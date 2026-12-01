@@ -169,13 +169,14 @@ class CrossProcessLock:
     def acquire(
         self,
         *,
+        blocking: bool = True,
         cancel_check: Callable[[], bool] | None = None,
         poll_seconds: float = _POLL_SECONDS,
     ) -> bool:
-        """Block until the lock is held.
+        """Take the lock, waiting for another holder by default.
 
-        Returns ``False`` when ``cancel_check`` asked to stop waiting; the lock
-        is not held in that case.
+        Returns ``False`` when canceled or when a nonblocking attempt finds
+        another holder.
         """
         key = os.path.normcase(str(self._path))
         with _HELD_LOCK:
@@ -211,6 +212,9 @@ class CrossProcessLock:
                         self._resource,
                     )
                 return True
+            if not blocking:
+                self._close_handle()
+                return False
             if not waited_for_another_process:
                 waited_for_another_process = True
                 logger.info(

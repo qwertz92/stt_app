@@ -151,6 +151,37 @@ def test_cancel_check_stops_waiting_without_taking_the_lock(tmp_path):
         holder.wait(timeout=30)
 
 
+def test_model_deletion_refuses_while_another_process_holds_the_default_cache(
+    monkeypatch, tmp_path
+):
+    from stt_app import model_download_coordinator as downloads
+
+    custom = tmp_path / "custom"
+    default = tmp_path / "default"
+    lock_dir = tmp_path / "locks"
+    ready = tmp_path / "ready"
+    monkeypatch.setattr(downloads, "_download_lock_dir", lambda: lock_dir)
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir",
+        lambda: str(default),
+    )
+    holder = _spawn_holder(lock_dir, downloads._cache_lock_resource(""), 10.0, ready)
+    try:
+        _wait_for_file(ready)
+        coordinator = downloads.ModelDownloadCoordinator()
+        with (
+            pytest.raises(downloads.ModelCacheBusy, match="download"),
+            coordinator.lock_caches_for_deletion(str(custom)),
+        ):
+            pytest.fail("the default cache is being written")
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+
+    with coordinator.lock_caches_for_deletion(str(custom)):
+        assert lock_path_for(str(custom), lock_dir=lock_dir).exists()
+
+
 @pytest.mark.parametrize(
     "resource",
     [r"C:\very\long\path\that\is\not\a\legal\filename", "", "a" * 500],

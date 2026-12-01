@@ -228,6 +228,25 @@ def test_an_empty_model_dir_maps_onto_one_shared_lock_identity():
     assert _cache_lock_resource("") != _cache_lock_resource(r"C:\models")
 
 
+def test_symlinked_model_dirs_share_the_cache_lock(monkeypatch, tmp_path):
+    from stt_app.model_download_coordinator import _cache_lock_resource
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(cache, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Cannot create a directory symlink: {exc}")
+
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir", lambda: str(alias)
+    )
+    monkeypatch.chdir(tmp_path)
+    assert _cache_lock_resource("") == _cache_lock_resource(str(cache))
+    assert _cache_lock_resource("alias") == _cache_lock_resource(str(cache))
+
+
 def test_cancelling_while_waiting_for_another_process_frees_the_slot(
     monkeypatch, tmp_path
 ):

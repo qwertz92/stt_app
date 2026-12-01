@@ -85,6 +85,78 @@ def test_cancelling_our_own_download_still_cleans_up(monkeypatch):
     assert cleaned == [("small", "D:/models")]
 
 
+def test_cancel_cleans_only_the_destination_while_holding_the_slot(
+    monkeypatch, tmp_path
+):
+    module = _load_download_model()
+    from stt_app.transcriber import local_faster_whisper
+
+    custom = tmp_path / "custom"
+    default = tmp_path / "default"
+    monkeypatch.setattr(
+        local_faster_whisper, "default_hf_cache_dir", lambda: str(default)
+    )
+    destination = local_faster_whisper.download_destination_dir("small", str(custom))
+    own_partial = destination / "blobs" / "own.incomplete"
+    foreign_partials = (
+        default / destination.name / "foreign.incomplete",
+        custom / "faster-whisper-small" / "foreign.ms-part",
+    )
+    for path in (own_partial, *foreign_partials):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"partial")
+
+    def coordinated_download(model_name, model_dir, callback):
+        try:
+            callback()
+        finally:
+            assert not own_partial.exists(), "cleanup raced the next lock owner"
+            assert all(path.exists() for path in foreign_partials)
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, "run_coordinated_download", coordinated_download)
+    monkeypatch.setattr(module, "download_model_snapshot", interrupted)
+
+    with pytest.raises(SystemExit) as excinfo:
+        module.download_model("small", str(custom))
+    assert excinfo.value.code == 130
+
+
+def test_download_initializes_system_trust_and_ca_environment(monkeypatch, capsys):
+    module = _load_download_model()
+    calls = []
+
+    def coordinated_download(model_name, model_dir, callback):
+        callback()
+        return True
+
+    def download(*args, **kwargs):
+        assert calls == ["trust store", "CA environment"]
+        return "snapshot"
+
+    monkeypatch.setattr(
+        module,
+        "inject_system_trust_store",
+        lambda: calls.append("trust store"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module,
+        "sync_ca_bundle_env_vars",
+        lambda: calls.append("CA environment"),
+        raising=False,
+    )
+    monkeypatch.setattr(module, "run_coordinated_download", coordinated_download)
+    monkeypatch.setattr(module, "download_model_snapshot", download)
+
+    monkeypatch.setattr(sys, "argv", ["download_model.py", "--model", "small"])
+    module.main()
+
+    assert "  -> snapshot" in capsys.readouterr().out
+
+
 def test_a_partial_the_cleanup_could_not_remove_is_reported(monkeypatch, capsys):
     """The script has the same two counts as the Local tab's drain, and said
     "Removed 1 incomplete file" for a partial that was still on the disk."""

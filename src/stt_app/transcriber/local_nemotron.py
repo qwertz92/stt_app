@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import io
 import json
 import logging
 import queue
 import threading
-import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -31,6 +30,7 @@ from .base import (
     ITranscriber,
     ModelNotCachedError,
     ProgressReporter,
+    StreamCancellation,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -38,6 +38,7 @@ from .base import (
     canceled_download_is_a_cancel,
     strip_language_tags,
 )
+from .local_onnx_asr import read_local_audio
 from .local_webgpu_asr import resolve_cached_webgpu_model_path
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,9 @@ class _StreamRun:
     on_error: StreamingErrorCallback | None
     abort_requested: threading.Event = dataclass_field(default_factory=threading.Event)
     result: _StreamResult = dataclass_field(default_factory=_StreamResult)
+    cancellation: StreamCancellation = dataclass_field(
+        default_factory=StreamCancellation
+    )
 
 
 def _default_runtime_module():
@@ -218,6 +222,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             runtime = self._runtime_module or _default_runtime_module()
             failures: list[str] = []
             for provider in self.provider_order:
+                self._raise_if_canceled()
                 try:
                     self._emit_progress(
                         f"Loading Nemotron INT4 with {provider.upper()}."
@@ -257,6 +262,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
 
     def _create_session(self) -> _InferenceSession:
         model = self._ensure_model()
+        self._raise_if_canceled()
         runtime = self._runtime
         if runtime is None:
             raise TranscriptionError("Nemotron ORT GenAI runtime is unavailable.")
@@ -278,11 +284,12 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             tokenizer_stream=tokenizer.create_stream(),
         )
 
-    @staticmethod
-    def _decode_available(session: _InferenceSession) -> str:
+    def _decode_available(self, session: _InferenceSession) -> str:
         text = ""
         while not session.generator.is_done():
+            self._raise_if_canceled()
             session.generator.generate_next_token()
+            self._raise_if_canceled()
             tokens = session.generator.get_next_tokens()
             for token in tokens:
                 piece = session.tokenizer_stream.decode(token)
@@ -309,14 +316,18 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         return text
 
     def _process_samples(self, session: _InferenceSession, samples: np.ndarray) -> str:
+        self._raise_if_canceled()
         inputs = session.processor.process(samples.astype(np.float32, copy=False))
+        self._raise_if_canceled()
         if inputs is None:
             return ""
         session.generator.set_inputs(inputs)
         return self._decode_available(session)
 
     def _flush_session(self, session: _InferenceSession) -> str:
+        self._raise_if_canceled()
         inputs = session.processor.flush()
+        self._raise_if_canceled()
         if inputs is None:
             return ""
         session.generator.set_inputs(inputs)
@@ -347,6 +358,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             # older run holding that lock.
             self._raise_if_canceled()
             samples = self._load_wav_samples(audio_source)
+            self._raise_if_canceled()
             return self._transcribe_samples(samples)
         except (TranscriptionError, TranscriptionCanceled):
             raise
@@ -415,11 +427,17 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         run.audio_queue.put(payload)
 
     def stop_stream(self) -> str:
+        return self.stop_stream_cancellable()
+
+    def stop_stream_cancellable(
+        self, cancel_check: Callable[[], bool] | None = None
+    ) -> str:
         with self._stream_lock:
             run = self._stream_run if self._stream_active else None
             if run is None:
                 raise TranscriptionError("Streaming session is not active.")
             thread = self._stream_thread
+            run.cancellation.check = cancel_check
         if thread is None:
             raise TranscriptionError("Streaming session was not initialized correctly.")
         run.audio_queue.put(_STREAM_SENTINEL)
@@ -428,6 +446,8 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             error = run.result.error
             text = run.result.final_text
             self._reset_stream_fields(run)
+        if isinstance(error, TranscriptionCanceled) and run.cancellation.observed:
+            raise error
         if error is not None:
             raise TranscriptionError(f"Nemotron streaming failed: {error}") from error
         return text.strip()
@@ -465,32 +485,39 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
     def _stream_worker(self, run: _StreamRun) -> None:
         pcm_buffer = bytearray()
         try:
-            # Load here rather than in start_stream: audio pushed meanwhile is
-            # buffered in run.audio_queue, so nothing is lost.
-            self._ensure_model()
-            with self._inference_lock:
-                session = self._create_session()
-                chunk_bytes = self._chunk_samples * 2
-                while True:
+            with run.cancellation.bind(self):
+                # Load here rather than in start_stream: audio pushed meanwhile is
+                # buffered in run.audio_queue, so nothing is lost.
+                self._raise_if_canceled()
+                self._ensure_model()
+                with self._inference_lock:
+                    session = self._create_session()
+                    chunk_bytes = self._chunk_samples * 2
+                    while True:
+                        if run.abort_requested.is_set():
+                            return
+                        self._raise_if_canceled()
+                        item = run.audio_queue.get()
+                        if item is _STREAM_SENTINEL:
+                            break
+                        pcm_buffer.extend(item)
+                        while len(pcm_buffer) >= chunk_bytes:
+                            if run.abort_requested.is_set():
+                                return
+                            payload = bytes(pcm_buffer[:chunk_bytes])
+                            del pcm_buffer[:chunk_bytes]
+                            self._process_stream_pcm(session, payload, run)
+
                     if run.abort_requested.is_set():
                         return
-                    item = run.audio_queue.get()
-                    if item is _STREAM_SENTINEL:
-                        break
-                    pcm_buffer.extend(item)
-                    while len(pcm_buffer) >= chunk_bytes:
-                        payload = bytes(pcm_buffer[:chunk_bytes])
-                        del pcm_buffer[:chunk_bytes]
-                        self._process_stream_pcm(session, payload, run)
-
-                if run.abort_requested.is_set():
-                    return
-                if pcm_buffer:
-                    self._process_stream_pcm(session, bytes(pcm_buffer), run)
-                self._flush_session(session)
-                run.result.final_text = session.text
+                    if pcm_buffer:
+                        self._process_stream_pcm(session, bytes(pcm_buffer), run)
+                    self._flush_session(session)
+                    run.result.final_text = session.text
         except Exception as exc:
             run.result.error = exc
+            if isinstance(exc, TranscriptionCanceled) and run.cancellation.observed:
+                return
             callback = run.on_error
             if run.abort_requested.is_set():
                 # The two exits above already return silently for an aborted
@@ -530,6 +557,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             np.frombuffer(pcm_bytes[:usable], dtype="<i2").astype(np.float32) / 32768.0
         )
         piece = self._process_samples(session, samples)
+        self._raise_if_canceled()
         if not piece or run.abort_requested.is_set():
             return
         callback = run.on_partial
@@ -548,39 +576,10 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         self._stream_thread = None
 
     def _load_wav_samples(self, audio_source: AudioInput) -> np.ndarray:
-        source = (
-            io.BytesIO(audio_source)
-            if isinstance(audio_source, bytes)
-            else str(audio_source)
+        samples, sample_rate = read_local_audio(
+            audio_source,
+            target_rate=self._sample_rate,
+            allow_raw_pcm=False,
+            check_canceled=self._raise_if_canceled,
         )
-        try:
-            with wave.open(source, "rb") as wav_file:
-                channels = wav_file.getnchannels()
-                sample_width = wav_file.getsampwidth()
-                sample_rate = wav_file.getframerate()
-                frame_count = wav_file.getnframes()
-                raw = wav_file.readframes(frame_count)
-        except (OSError, EOFError, wave.Error) as exc:
-            raise TranscriptionError(
-                "Nemotron currently accepts uncompressed PCM WAV audio only."
-            ) from exc
-
-        if sample_rate <= 0:
-            raise TranscriptionError("Nemotron WAV input has an invalid sample rate.")
-        samples = self._decode_pcm(raw, sample_width)
-        if channels > 1:
-            samples = samples[: len(samples) - (len(samples) % channels)]
-            samples = samples.reshape(-1, channels).mean(axis=1)
         return resample_linear(samples, sample_rate, self._sample_rate)
-
-    @staticmethod
-    def _decode_pcm(raw: bytes, sample_width: int) -> np.ndarray:
-        if sample_width == 1:
-            return (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128
-        if sample_width == 2:
-            return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
-        if sample_width == 4:
-            return np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648
-        raise TranscriptionError(
-            f"Nemotron does not support {sample_width * 8}-bit PCM WAV input."
-        )

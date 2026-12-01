@@ -247,10 +247,9 @@ provider failures remain visible. Benchmark summaries and exports retain the
 concise fallback reason. On the tested Intel Arc A750, Cohere and
 Granite 5.0 2B use the Transformers.js pipeline graph and work on WebGPU.
 
-Node.js cannot decode arbitrary audio files through `AudioContext`. The ONNX
-runner decodes WAV input itself and passes Float32 audio directly to
-Transformers.js. Use the app's last recording or another WAV file when
-benchmarking Cohere/Granite.
+The ONNX runner decodes PCM WAV input and passes Float32 audio directly to
+Transformers.js. For other offered formats, such as MP3 or FLAC, the app
+converts the selected file to a temporary mono PCM WAV for the runner.
 
 Long audio is handled conservatively. Cohere uses the Transformers.js Cohere
 ASR pipeline, which chunks long audio internally. Granite is processed through a
@@ -643,11 +642,11 @@ When you select e.g. `small` in Settings, faster-whisper resolves the model in t
 
 1. **Is the model name a directory path?** → If `model_size_or_path` points to an existing folder on disk (e.g. `C:\models\faster-whisper-small\`), it uses that folder directly.
 
-2. **Is the model in the cache?** → The short name (`small`) is mapped to a HuggingFace repo ID (`Systran/faster-whisper-small`). faster-whisper checks the HuggingFace cache (or the configured Model Dir) for a downloaded snapshot. If found → loads from cache, no internet needed.
+2. **Is the model in the cache?** → The app maps the short name (`small`) to its Hugging Face repository and opens an existing complete snapshot directly. It prefers the snapshot named by `refs/main` when available.
 
 3. **Download from HuggingFace Hub** → If no cache hit, the model is downloaded and cached. This only happens once per model.
 
-**Fallback behavior:** If the selected model cannot be loaded (download fails, file missing), the app falls back to any locally cached model (preferring `small` as last resort) and shows a warning.
+If the selected model cannot be loaded, the app reports the failure and keeps the selected model.
 
 ### HuggingFace cache structure
 

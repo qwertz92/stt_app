@@ -766,6 +766,82 @@ def test_default_model_dir_omits_download_root():
     assert "download_root" not in captured_kwargs
 
 
+def _write_whisper_snapshot(cache, revision, *, complete=True):
+    root = local_faster_whisper.download_destination_dir("small", str(cache))
+    snapshot = root / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    for name in ("config.json", "model.bin", "vocabulary.txt"):
+        (snapshot / name).write_bytes(b"fixture")
+    if complete:
+        (snapshot / "tokenizer.json").write_bytes(b"fixture")
+    return snapshot
+
+
+@pytest.mark.parametrize(
+    ("offline", "current_complete"), [(False, True), (True, False)]
+)
+def test_whisper_opens_the_resolved_complete_snapshot(
+    monkeypatch, tmp_path, real_model_prefetch, offline, current_complete
+):
+    old = _write_whisper_snapshot(tmp_path, "aaaaa")
+    current = _write_whisper_snapshot(tmp_path, "bbbbb", complete=current_complete)
+    ref = current.parent.parent / "refs" / "main"
+    ref.parent.mkdir()
+    ref.write_text(current.name + "\n", encoding="utf-8")
+    calls = []
+
+    def factory(path, **kwargs):
+        calls.append((path, kwargs))
+        return object()
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("a complete snapshot is already cached")
+
+    monkeypatch.setattr(local_faster_whisper, "_default_model_factory", factory)
+    monkeypatch.setattr(
+        local_faster_whisper.local_runtime_support, "unavailable_reason", lambda _: None
+    )
+    monkeypatch.setattr(
+        "stt_app.model_download_coordinator.run_coordinated_download",
+        unexpected_download,
+    )
+    LocalFasterWhisperTranscriber(
+        model_size="small", model_dir=str(tmp_path), offline_mode=offline
+    ).preload_model()
+
+    path, kwargs = calls[0]
+    assert Path(path) == (current if current_complete else old)
+    assert kwargs["local_files_only"] is True
+
+
+def test_whisper_rechecks_the_snapshot_after_the_download(
+    monkeypatch, tmp_path, real_model_prefetch
+):
+    def unexpected_factory(*args, **kwargs):
+        pytest.fail("WhisperModel would run its own download")
+
+    def incomplete_download(*args, **kwargs):
+        _write_whisper_snapshot(tmp_path, "downloaded", complete=False)
+        return True
+
+    monkeypatch.setattr(
+        local_faster_whisper, "_default_model_factory", unexpected_factory
+    )
+    monkeypatch.setattr(
+        local_faster_whisper.local_runtime_support, "unavailable_reason", lambda _: None
+    )
+    monkeypatch.setattr(
+        "stt_app.model_download_coordinator.run_coordinated_download",
+        incomplete_download,
+    )
+    transcriber = LocalFasterWhisperTranscriber(
+        model_size="small", model_dir=str(tmp_path)
+    )
+
+    with pytest.raises(TranscriptionError, match="no complete"):
+        transcriber.preload_model()
+
+
 def test_custom_vocabulary_passes_initial_prompt_to_batch_transcribe():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(

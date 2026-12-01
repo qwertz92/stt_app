@@ -314,6 +314,26 @@ def test_required_file_validation_rejects_incomplete_granite_5_0_snapshot(tmp_pa
     )
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 100\n"],
+)
+def test_corrupt_onnx_files_are_rejected_in_inventory_and_download(tmp_path, content):
+    model = "granite-speech-5.0-2b"
+    repo = MODEL_REPO_MAP[model]
+    root = local_webgpu_asr.webgpu_download_destination(model, str(tmp_path))
+    _materialise_required_files(repo, str(root))
+    assert resolve_cached_webgpu_model_path(model, str(tmp_path)) == root
+
+    bad_file = "onnx/decoder_model_merged_q4f16.onnx_data"
+    (root / bad_file).write_bytes(content)
+    assert resolve_cached_webgpu_model_path(model, str(tmp_path)) is None
+    with pytest.raises(RuntimeError, match=bad_file):
+        local_webgpu_asr._verify_downloaded_layout(
+            model, repo, root, local_webgpu_asr._MODEL_LAYOUTS[model]
+        )
+
+
 def test_webgpu_transcriber_defaults_auto_language_to_german():
     transcriber = LocalOnnxWebGpuTranscriber(
         model_size="cohere-transcribe-03-2026",
@@ -1983,6 +2003,14 @@ def test_without_a_measurement_the_runner_command_is_unchanged(monkeypatch, tmp_
 
     assert "--prefer" not in plain
     assert "--prefer" not in pinned
+
+
+def test_runner_receives_an_absolute_model_path(monkeypatch, tmp_path):
+    snapshot = _write_required_snapshot(tmp_path, "granite-speech-5.0-2b")
+    monkeypatch.chdir(tmp_path.parent)
+    command = _started_command(monkeypatch, snapshot.relative_to(tmp_path.parent))
+
+    assert Path(command[command.index("--model-path") + 1]) == snapshot
 
 
 @pytest.mark.parametrize(

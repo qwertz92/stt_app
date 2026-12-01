@@ -488,7 +488,7 @@ def test_nemotron_decode_strips_the_locale_marker_it_emits():
             self.text = ""
 
     session = _Session()
-    decoded = LocalNemotronTranscriber._decode_available(session)
+    decoded = LocalNemotronTranscriber()._decode_available(session)
 
     assert "<de-DE>" not in decoded, (
         f"locale marker reached the transcript: {decoded!r}"
@@ -544,7 +544,7 @@ def test_decoding_never_rewrites_text_it_already_emitted():
         session.generator = _Generator(remaining)
         session.tokenizer_stream = _Tokenizer(pieces)
         before = session.text
-        LocalNemotronTranscriber._decode_available(session)
+        LocalNemotronTranscriber()._decode_available(session)
         seen.append(before)
         assert session.text.startswith(before), (
             f"already-emitted text was rewritten: {before!r} -> "

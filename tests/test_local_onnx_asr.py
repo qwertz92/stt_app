@@ -258,29 +258,33 @@ def test_offline_mode_reports_a_missing_model_instead_of_downloading(monkeypatch
         transcriber._resolve_model_path()
 
 
-def test_bytes_and_path_wav_decoding_validate_identically(tmp_path):
-    """The bytes branch was a copy of the path reader that had dropped the
-    sample-width guard, so 24-bit audio was silently reinterpreted as 16-bit."""
-    import struct
+@pytest.mark.parametrize(
+    ("width", "sample"),
+    [
+        (1, b"\xc0"),
+        (3, b"\x00\x00\x40"),
+        (4, b"\x00\x00\x00\x40"),
+    ],
+)
+def test_bytes_and_path_decode_other_pcm_widths_identically(tmp_path, width, sample):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(width)
+        handle.setframerate(16000)
+        handle.writeframes(sample * 100)
+    payload = buffer.getvalue()
 
-    def wav_with_width(width: int) -> bytes:
-        frames = b"\x00" * (width * 100)
-        header = b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVE"
-        header += b"fmt " + struct.pack(
-            "<IHHIIHH", 16, 1, 1, 16000, 16000 * width, width, width * 8
-        )
-        header += b"data" + struct.pack("<I", len(frames))
-        return header + frames
+    transcriber, fake = _transcriber_with_fake_model(PARAKEET_MODEL_SIZE)
+    transcriber.transcribe_batch(payload)
+    path = tmp_path / f"w{width}.wav"
+    path.write_bytes(payload)
+    transcriber.transcribe_batch(str(path))
 
-    transcriber, _fake = _transcriber_with_fake_model(PARAKEET_MODEL_SIZE)
-    for width in (1, 3, 4):
-        payload = wav_with_width(width)
-        with pytest.raises(TranscriptionError, match="16-bit"):
-            transcriber.transcribe_batch(payload)
-        path = tmp_path / f"w{width}.wav"
-        path.write_bytes(payload)
-        with pytest.raises(TranscriptionError, match="16-bit"):
-            transcriber.transcribe_batch(str(path))
+    mono = np.full(100, 0.5, dtype=np.float32)
+    assert len(fake.calls) == 2
+    for call in fake.calls:
+        np.testing.assert_array_equal(call["waveform"], mono)
 
 
 def test_malformed_wav_surfaces_a_transcription_error(tmp_path):

@@ -41,11 +41,13 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from .app_paths import appdata_root
-from .file_lock import CrossProcessLock, FileLockUnavailable
+from .file_lock import CrossProcessLock, FileLockUnavailable, LockHeldInThisProcess
 
 logger = logging.getLogger(__name__)
 
@@ -59,13 +61,23 @@ def _download_lock_dir():
     return appdata_root() / "locks"
 
 
+def cache_directory_key(path: Path) -> Path:
+    """Resolve directory aliases and fold Windows extended path prefixes."""
+    real = os.path.realpath(path)
+    if real[:8].upper() == "\\\\?\\UNC\\":
+        real = "\\\\" + real[8:]
+    elif real.startswith("\\\\?\\") and real[5:6] == ":":
+        real = real[4:]
+    return Path(real)
+
+
 def _cache_lock_resource(model_dir: str) -> str:
     r"""Normalize a configured model dir into one lock identity.
 
     Two spellings of one directory must produce one lock, or both writers think
     they own it and the lock protects nothing. `os.path.normcase` alone is not
     enough -- it folds case and slashes but keeps `D:\models` and `D:\models\`
-    apart, and leaves `..` segments and relative paths untouched.
+    apart, and leaves directory aliases and relative paths untouched.
 
     The empty case is resolved to the *actual* default Hugging Face cache path
     rather than a sentinel, because a user who types that path into Model Dir by
@@ -77,7 +89,7 @@ def _cache_lock_resource(model_dir: str) -> str:
         from .transcriber.local_webgpu_asr import default_hf_cache_dir
 
         normalized = default_hf_cache_dir()
-    return os.path.normcase(os.path.abspath(os.path.normpath(normalized)))
+    return os.path.normcase(str(cache_directory_key(Path(normalized))))
 
 
 # Poll interval while waiting for the active download to finish. Short enough
@@ -90,6 +102,10 @@ ACQUIRE_JOINED = "joined"
 
 class ModelDownloadCanceled(RuntimeError):
     """Raised when a caller's own cancel check fires while it waits its turn."""
+
+
+class ModelCacheBusy(RuntimeError):
+    """A download holds the slot or is writing to a cache directory."""
 
 
 # Set once the app is quitting. Without it a caller blocked in `acquire()` keeps
@@ -156,6 +172,28 @@ class ModelDownloadCoordinator:
     def active(self) -> ActiveModelDownload | None:
         with self._condition:
             return self._active
+
+    @contextmanager
+    def lock_caches_for_deletion(self, model_dir: str) -> Iterator[None]:
+        """Reserve both cache roots for a delete, or refuse immediately."""
+        resources = {_cache_lock_resource(model_dir), _cache_lock_resource("")}
+        lock_dir = _download_lock_dir()
+        # Keep new in-process downloads outside even if their OS lock would
+        # degrade to process-local serialization. Never wait for a download
+        # in another process, such as the CLI or benchmark.
+        with self._condition, ExitStack() as stack:
+            if self._active is not None:
+                raise ModelCacheBusy("A model download is running.")
+            for resource in sorted(resources):
+                lock = CrossProcessLock(resource, lock_dir=lock_dir)
+                try:
+                    acquired = lock.acquire(blocking=False)
+                except LockHeldInThisProcess as exc:
+                    raise ModelCacheBusy("A model download is running.") from exc
+                if not acquired:
+                    raise ModelCacheBusy("A model download is running.")
+                stack.callback(lock.release)
+            yield
 
     # -- claiming ---------------------------------------------------------
 

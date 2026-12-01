@@ -24,7 +24,6 @@ layouts in `local_webgpu_asr`, and the resolve-or-download step through
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import math
@@ -51,9 +50,8 @@ from .base import (
 )
 from .local_onnx_asr import (
     _CancelWatchdog,
-    _pcm_bytes_to_float32,
-    _read_wav_float32,
     _RunAbortHandle,
+    read_local_audio,
     resolve_or_download_onnx_model,
 )
 
@@ -359,17 +357,9 @@ class LocalGraniteCtcTranscriber(ITranscriber, ProgressReporter):
     # -- transcription ----------------------------------------------------
 
     def _waveform_from(self, audio_source: AudioInput) -> np.ndarray:
-        if isinstance(audio_source, (str, Path)):
-            waveform, sample_rate = _read_wav_float32(Path(audio_source))
-        elif isinstance(audio_source, (bytes, bytearray)):
-            payload = bytes(audio_source)
-            if payload[:4] == b"RIFF":
-                waveform, sample_rate = _read_wav_float32(io.BytesIO(payload))
-            else:
-                waveform = _pcm_bytes_to_float32(payload)
-                sample_rate = AUDIO_SAMPLE_RATE
-        else:
-            raise TranscriptionError("Unsupported audio input for a local model.")
+        waveform, sample_rate = read_local_audio(
+            audio_source, check_canceled=self._raise_if_canceled
+        )
         return resample_linear(waveform, sample_rate, AUDIO_SAMPLE_RATE)
 
     def _transcribe_window(
@@ -405,10 +395,12 @@ class LocalGraniteCtcTranscriber(ITranscriber, ProgressReporter):
             # Decoding and resampling sit in front of the graph call's own
             # `try`, and a recording too long to hold is a `MemoryError`.
             raise TranscriptionError(f"Could not read the audio: {exc}") from exc
+        self._raise_if_canceled()
         if waveform.size == 0:
             return ""
 
         with self._model_lock:
+            self._raise_if_canceled()
             if self._session is None:
                 self._session, self._tokenizer = self._load_model()
             session = self._session

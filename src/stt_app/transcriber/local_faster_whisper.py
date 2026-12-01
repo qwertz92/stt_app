@@ -40,6 +40,7 @@ from ..config import (
     language_modes_for_selection,
     parse_custom_vocabulary,
 )
+from ..model_download_coordinator import cache_directory_key
 from ..model_download_progress import (
     ProgressHook,
     completed_download_bytes,
@@ -54,6 +55,8 @@ from ._pcm_audio import pcm16_wav_bytes
 from .base import (
     AudioInput,
     ITranscriber,
+    ModelNotCachedError,
+    StreamCancellation,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -127,25 +130,7 @@ class _StreamingSession:
     pcm_buffer: bytearray = field(default_factory=bytearray)
     abort_requested: threading.Event = field(default_factory=threading.Event)
     result: _StreamResult = field(default_factory=_StreamResult)
-
-
-_EXTENDED_PREFIX = "\\\\?\\"
-_EXTENDED_UNC_PREFIX = _EXTENDED_PREFIX + "UNC\\"
-
-
-def _same_directory_key(path: Path) -> Path:
-    r"""`realpath` of a directory with the extended-length prefix folded away.
-
-    `realpath` keeps a `\\?\` the caller wrote, so `\\?\C:\cache` and
-    `C:\cache` named one directory and were two keys. The prefix is dropped
-    for both of its forms (`\\?\C:\...` and `\\?\UNC\server\share`).
-    """
-    real = os.path.realpath(path)
-    if real.startswith(_EXTENDED_UNC_PREFIX):
-        real = "\\\\" + real[len(_EXTENDED_UNC_PREFIX) :]
-    elif real.startswith(_EXTENDED_PREFIX) and real[5:6] == ":":
-        real = real[len(_EXTENDED_PREFIX) :]
-    return Path(real)
+    cancellation: StreamCancellation = field(default_factory=StreamCancellation)
 
 
 def _model_cache_dirs(model_name: str, model_dir: str = "") -> list[Path]:
@@ -183,7 +168,7 @@ def _model_cache_dirs(model_name: str, model_dir: str = "") -> list[Path]:
         # separator, forward slashes, `..`); an 8.3 name and a `\\?\` prefix
         # survive in them, while the key folds the prefix away.
         base = Path(os.path.normpath(base_dir))
-        key = _same_directory_key(base)
+        key = cache_directory_key(base)
         if key in seen:
             continue
         seen.add(key)
@@ -287,13 +272,23 @@ def cached_model_paths(model_name: str, model_dir: str = "") -> list[Path]:
     ]
 
 
-def delete_cached_model(model_name: str, model_dir: str = "") -> int:
+def delete_cached_model(
+    model_name: str,
+    model_dir: str = "",
+    *,
+    confirmed_paths: tuple[Path, ...] | None = None,
+) -> int:
     """Delete local cache directories for a model.
 
     Returns the number of removed directories.
     """
     removed = 0
-    for root in cached_model_paths(model_name, model_dir):
+    roots = (
+        cached_model_paths(model_name, model_dir)
+        if confirmed_paths is None
+        else confirmed_paths
+    )
+    for root in roots:
         try:
             shutil.rmtree(root)
             removed += 1
@@ -468,8 +463,16 @@ def _remove_partials_under(root: Path, patterns: tuple[str, ...]) -> IncompleteC
 def cleanup_incomplete_model_download(
     model_name: str,
     model_dir: str = "",
+    *,
+    destination_only: bool = False,
 ) -> IncompleteCleanup:
     """Remove unusable partial files left by an interrupted model download."""
+    if destination_only:
+        root = download_destination_dir(model_name, model_dir)
+        if root is None or root.is_symlink() or os.path.isjunction(root):
+            return IncompleteCleanup()
+        return _remove_partials_under(root, _ALL_PARTIAL_PATTERNS)
+
     removed_files = 0
     removed_bytes = 0
     left_files = 0
@@ -773,24 +776,51 @@ def _snapshot_is_complete(directory: Path, model_name: str) -> bool:
     )
 
 
-def _has_valid_model_snapshot(cache_dir: Path, model_name: str) -> bool:
-    """Whether `cache_dir` holds a snapshot `WhisperModel` loads without a fetch.
+def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
+    """Find a loadable local snapshot, preferring the one named by `refs/main`.
 
-    The one rule for the inventory and the load path's pre-fetch, so the Models
-    tab's "installed" and the next dictation's "must download" cannot disagree.
+    An interrupted update can leave the ref pointing at an incomplete snapshot.
+    A complete older one can still be loaded directly without network access.
     """
     snapshots_dir = cache_dir / "snapshots"
-    if not snapshots_dir.is_dir():
-        return False
+    ref = cache_dir / "refs" / "main"
+    revision = ""
     try:
-        for snapshot in snapshots_dir.iterdir():
-            if not snapshot.is_dir():
-                continue
+        if ref.is_file():
+            with ref.open(encoding="utf-8") as handle:
+                revision = handle.read(256).strip()
+    except (OSError, UnicodeError):
+        pass
+    # A ref may only name a directory immediately inside snapshots.
+    if (
+        revision
+        and revision not in {".", ".."}
+        and not any(char in revision for char in ("/", "\\", ":", "\x00"))
+    ):
+        current = snapshots_dir / revision
+        if _snapshot_is_complete(current, model_name):
+            return current
+
+    try:
+        for snapshot in sorted(snapshots_dir.iterdir()):
             if _snapshot_is_complete(snapshot, model_name):
-                return True
+                return snapshot
     except OSError:
-        return False
-    return False
+        pass
+    return None
+
+
+def _has_valid_model_snapshot(cache_dir: Path, model_name: str) -> bool:
+    return _valid_model_snapshot(cache_dir, model_name) is not None
+
+
+def resolve_cached_whisper_snapshot(
+    model_name: str, model_dir: str = ""
+) -> Path | None:
+    destination = download_destination_dir(model_name, model_dir)
+    if destination is None:
+        return None
+    return _valid_model_snapshot(destination, model_name)
 
 
 def find_cached_models(model_dir: str = "") -> list[str]:
@@ -800,15 +830,9 @@ def find_cached_models(model_dir: str = "") -> list[str]:
     the canonical order of ``VALID_MODEL_SIZES``.
 
     The two families answer the question differently, because they *load*
-    differently. A faster-whisper model is only cached where its own loader
-    would find it: the app always passes a size name, so `WhisperModel` calls
-    `snapshot_download(repo_id, cache_dir=download_root)`, which reads that one
-    cache root and the `models--<repo>` layout alone. A copy in the default
-    cache is invisible to a configured Model Dir, and a flat folder is
-    invisible to both -- counting either reported "cached" for a model the
-    next dictation would spend gigabytes downloading, and that offline mode
-    could not load at all. `download_destination_dir` is that one directory,
-    which is also what the load path's own pre-fetch gates on.
+    differently. The faster-whisper loader takes a complete snapshot from the
+    `models--<repo>` layout under its one configured cache root, the default
+    when Model Dir is empty. The inventory looks in the same directory.
 
     The ONNX models are delegated to `find_cached_webgpu_models`, which
     validates each model's own required file list and deliberately does accept
@@ -934,7 +958,8 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                 # hundreds of megabytes for a model whose runtime cannot be
                 # imported here. Only the real import is asked: a factory
                 # handed in by a caller supplies its own runtime.
-                if self._model_factory is _default_model_factory:
+                default_factory = self._model_factory is _default_model_factory
+                if default_factory:
                     reason = local_runtime_support.unavailable_reason(self.model_size)
                     if reason:
                         raise TranscriptionError(reason)
@@ -942,33 +967,37 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                     "device": self.device,
                     "compute_type": self.compute_type,
                 }
-                # Use WhisperModel's native local_files_only instead of env var.
-                if self._offline_mode:
+                snapshot = self._coordinated_download_if_missing()
+                if default_factory:
+                    if snapshot is None:
+                        if self._offline_mode:
+                            raise ModelNotCachedError(
+                                f"Whisper model '{self.model_size}' is not cached "
+                                "locally. Disable Offline mode or download it "
+                                f"first. See {DOC_MODELS_PATH}."
+                            )
+                        raise TranscriptionError(
+                            f"Downloaded '{self.model_size}', but no complete "
+                            "Whisper snapshot was found."
+                        )
+                    # Passing a size would make WhisperModel resolve its own
+                    # snapshot through the Hub, outside the download slot.
                     kwargs["local_files_only"] = True
-                # download_root controls where HF caches model snapshots.
-                if self._model_dir:
-                    kwargs["download_root"] = self._model_dir
-                # WhisperModel downloads inside its own constructor via
-                # huggingface_hub, which no grep of this repo reveals. Fetch
-                # first, through the one download slot, so the default engine
-                # cannot race the Local tab or another transcriber into the
-                # same cache directory.
-                self._coordinated_download_if_missing()
-                self._model = self._model_factory(self.model_size, **kwargs)
+                    self._model = self._model_factory(
+                        str(snapshot.absolute()), **kwargs
+                    )
+                else:
+                    if self._offline_mode:
+                        kwargs["local_files_only"] = True
+                    if self._model_dir:
+                        kwargs["download_root"] = self._model_dir
+                    self._model = self._model_factory(self.model_size, **kwargs)
             return self._model
 
-    def _coordinated_download_if_missing(self) -> None:
-        if self._offline_mode:
-            return
-        # Gate on the directory WhisperModel will actually resolve, not on
-        # find_cached_models: that also accepts the default cache and a flat
-        # layout, so with a custom Model Dir it reported "cached" for a model
-        # the constructor would still download — uncoordinated.
-        destination = download_destination_dir(self.model_size, self._model_dir)
-        if destination is not None and _has_valid_model_snapshot(
-            destination, self.model_size
-        ):
-            return
+    def _coordinated_download_if_missing(self) -> Path | None:
+        snapshot = resolve_cached_whisper_snapshot(self.model_size, self._model_dir)
+        if snapshot is not None or self._offline_mode:
+            return snapshot
         from ..local_model_download import download_model_via_worker_process
         from ..model_download_coordinator import run_coordinated_download
 
@@ -986,6 +1015,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                 ),
                 cancel_check=self._is_cancel_requested,
             )
+        return resolve_cached_whisper_snapshot(self.model_size, self._model_dir)
 
     def preload_model(self) -> None:
         """Eagerly load/download the model.  Raises on failure."""
@@ -1078,10 +1108,9 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             else:
                 input_for_model = str(audio_source)
 
-            if self._is_cancel_requested():
-                raise TranscriptionCanceled()
-
+            self._raise_if_canceled()
             model = self._ensure_model()
+            self._raise_if_canceled()
             transcribe_kwargs: dict = {
                 "language": self._language_arg(),
                 "vad_filter": self.vad_filter,
@@ -1091,20 +1120,21 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             segments, _info = model.transcribe(input_for_model, **transcribe_kwargs)
 
             parts = []
+            self._raise_if_canceled()
             for segment in segments:
-                # Decoding happens lazily as we iterate, so checking here lets a
-                # long transcription stop between segments instead of finishing.
-                if self._is_cancel_requested():
-                    raise TranscriptionCanceled()
+                # Advancing the iterator decodes a segment. Check after it
+                # returns and again before advancing it for the next one.
+                self._raise_if_canceled()
                 text = getattr(segment, "text", "")
                 if text:
                     stripped = str(text).strip()
                     if stripped:
                         parts.append(stripped)
+                self._raise_if_canceled()
 
             return " ".join(parts).strip()
 
-        except TranscriptionCanceled:
+        except (ModelNotCachedError, TranscriptionCanceled):
             raise
         except Exception as exc:
             detail = self._format_transcription_error(exc)
@@ -1173,11 +1203,17 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         session.audio_queue.put(payload)
 
     def stop_stream(self) -> str:
+        return self.stop_stream_cancellable()
+
+    def stop_stream_cancellable(
+        self, cancel_check: Callable[[], bool] | None = None
+    ) -> str:
         with self._stream_lock:
             session = self._stream_session if self._stream_active else None
             if session is None:
                 raise TranscriptionError("Streaming session is not active.")
             stream_thread = self._stream_thread
+            session.cancellation.check = cancel_check
 
         if stream_thread is None:
             raise TranscriptionError("Streaming session was not initialized correctly.")
@@ -1190,6 +1226,11 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             text = session.result.final_text
             self._reset_stream_fields(session)
 
+        if (
+            isinstance(stream_error, TranscriptionCanceled)
+            and session.cancellation.observed
+        ):
+            raise stream_error
         if stream_error is not None:
             detail = self._format_transcription_error(
                 stream_error
@@ -1265,8 +1306,12 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         an error the decode handler already reported is not reported twice.
         """
         try:
-            self._run_stream_worker(session)
+            with session.cancellation.bind(self):
+                self._run_stream_worker(session)
         except BaseException as exc:
+            if isinstance(exc, TranscriptionCanceled) and session.cancellation.observed:
+                session.result.error = exc
+                return
             logger.exception("streaming_worker_failed")
             failure = session.result.error
             if failure is None:
@@ -1282,6 +1327,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         while True:
             if session.abort_requested.is_set():
                 return
+            self._raise_if_canceled()
 
             item = session.audio_queue.get()
             if item is _STREAM_SENTINEL:
@@ -1300,6 +1346,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             return
 
         try:
+            self._raise_if_canceled()
             if self.stream_final_full_pass:
                 final_text = self._transcribe_current_stream_buffer(session=session)
             else:
@@ -1457,6 +1504,8 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                 session=session,
             )
         except Exception as exc:
+            if isinstance(exc, TranscriptionCanceled) and session.cancellation.observed:
+                raise
             was_aborted = session.abort_requested.is_set()
             session.result.error = exc
             session.abort_requested.set()
@@ -1536,6 +1585,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         # twice and could disagree; and a raw window never contains the text
         # already inserted, which froze live insertion for the rest of the
         # session once the locked prefix no longer matched.
+        self._raise_if_canceled()
         if callback is not None and session.result.merged_text.strip():
             try:
                 callback(session.result.merged_text)

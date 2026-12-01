@@ -7,6 +7,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 from ..config import DEFAULT_LANGUAGE_MODE, VALID_LANGUAGE_MODES
@@ -45,6 +46,14 @@ def reset_transcription_shutdown_for_tests() -> None:
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+class IncompleteStreamError(TranscriptionError):
+    """A failed streaming stop with text the caller can still recover."""
+
+    def __init__(self, message: str, partial_text: str) -> None:
+        super().__init__(message)
+        self.partial_text = partial_text
 
 
 class ModelNotCachedError(TranscriptionError):
@@ -150,6 +159,35 @@ def strip_language_tags(text: str) -> str:
     return re.sub(r"[ 	]{2,}", " ", cleaned)
 
 
+_STREAM_CANCEL_SCOPE: ContextVar[tuple[object, StreamCancellation] | None] = ContextVar(
+    "stream_cancel_scope", default=None
+)
+
+
+class StreamCancellation:
+    """The finalize job's cancel check for one local stream generation."""
+
+    def __init__(self) -> None:
+        self.check: Callable[[], bool] | None = None
+        self.observed = False
+
+    def requested(self) -> bool:
+        check = self.check
+        if not self.observed and check is not None and check():
+            self.observed = True
+        return self.observed
+
+    @contextlib.contextmanager
+    def bind(self, transcriber: ITranscriber):
+        # Shared loading and decoding code polls the stream's check on its
+        # worker thread. A cache reuse or late worker still sees its own check.
+        token = _STREAM_CANCEL_SCOPE.set((transcriber, self))
+        try:
+            yield
+        finally:
+            _STREAM_CANCEL_SCOPE.reset(token)
+
+
 class ITranscriber(ABC):
     #: Polled while the transcriber waits for something interruptible. Every
     #: engine now needs one, not just the ones that can stop mid-decode: since
@@ -188,7 +226,12 @@ class ITranscriber(ABC):
         reader polls this every 0.25 s, so a broken check otherwise wrote the
         same traceback to the log several times a second for the whole run.
         """
-        check = self._cancel_check
+        stream_scope = _STREAM_CANCEL_SCOPE.get()
+        check = (
+            stream_scope[1].requested
+            if stream_scope is not None and stream_scope[0] is self
+            else self._cancel_check
+        )
         if check is None:
             return False
         try:
@@ -243,6 +286,7 @@ class ITranscriber(ABC):
         raise NotImplementedError("Streaming is not supported by this engine.")
 
     def stop_stream(self) -> str:
+        """Finalize the stream. An IncompleteStreamError also carries the received text."""
         raise NotImplementedError("Streaming is not supported by this engine.")
 
     def abort_stream(self) -> None:

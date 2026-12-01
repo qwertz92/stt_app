@@ -8,6 +8,14 @@ evidence; earlier versions and full measurements are in `docs/learning-log.md`
 and git history. Entry order is kept ("above/below" refers to this file);
 "Known limitations" is `docs/agents/known-limitations.md`.
 
+- **Use the verified model and audio path at runtime** (2026-12-02).
+  Whisper opens the complete cached snapshot directly. ONNX models must
+  have real artifact files and the Node runner receives an absolute
+  model path. Canonical cache paths share the download lock, including
+  directory aliases. Interrupted CLI downloads clean their own target
+  under the same lock. Local ONNX file import keeps native PCM support
+  and decodes the other offered formats in bounded PyAV blocks.
+
 Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-downloads.md` (original AGENTS.md: `df2642a`).
 
 - **Windows ARM64 drops CTranslate2 and nothing else**

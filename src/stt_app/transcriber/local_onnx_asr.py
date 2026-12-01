@@ -31,6 +31,7 @@ from ..config import (
     PARAKEET_MODEL_SIZE,
     language_modes_for_selection,
 )
+from ._audio_decode import decode_normalized_audio
 from .base import (
     AudioInput,
     ITranscriber,
@@ -208,8 +209,17 @@ def _source_size(source: str | Path | io.BytesIO) -> int:
     return Path(source).stat().st_size
 
 
-def _read_wav_float32(source: str | Path | io.BytesIO) -> tuple[np.ndarray, int]:
-    """Decode a 16-bit PCM WAV from a path or an in-memory buffer to mono float32.
+class _UnsupportedPcmWav(TranscriptionError):
+    """The fast PCM reader cannot identify the input's audio encoding."""
+
+
+def _read_wav_float32(
+    source: str | Path | io.BytesIO,
+    *,
+    extra_pcm_widths: bool = False,
+    check_canceled: Callable[[], None] | None = None,
+) -> tuple[np.ndarray, int]:
+    """Decode a PCM WAV from a path or an in-memory buffer to mono float32.
 
     Both the path and the bytes branch go through here so they cannot drift on
     validation; an earlier copy of this logic omitted the sample-width check and
@@ -228,60 +238,97 @@ def _read_wav_float32(source: str | Path | io.BytesIO) -> tuple[np.ndarray, int]
             sample_width = handle.getsampwidth()
             channels = handle.getnchannels()
             sample_rate = handle.getframerate()
-            declared_frames = handle.getnframes()
-            if sample_width == 2 and sample_rate > 0:
-                waveform = _decode_pcm16_blocks(
-                    handle, channels, declared_frames, _source_size(source)
+            if sample_rate <= 0:
+                raise TranscriptionError(
+                    "Could not read WAV audio: the file declares a sample rate of "
+                    f"{sample_rate} Hz."
                 )
-    except TranscriptionError:
+            if sample_width != 2 and not (extra_pcm_widths and sample_width in (1, 4)):
+                raise _UnsupportedPcmWav(
+                    "Only 16-bit PCM WAV audio is supported by this reader."
+                )
+            waveform = _decode_pcm_wav_blocks(
+                handle, channels, sample_width, _source_size(source), check_canceled
+            )
+    except (TranscriptionError, TranscriptionCanceled):
         raise
-    except Exception as exc:
+    except (wave.Error, EOFError) as exc:
+        raise _UnsupportedPcmWav(f"Could not read WAV audio: {exc}") from exc
+    except (OSError, OverflowError, MemoryError) as exc:
         raise TranscriptionError(f"Could not read WAV audio: {exc}") from exc
-    if sample_width != 2:
-        raise TranscriptionError(
-            "Only 16-bit PCM WAV audio is supported by this local model."
-        )
-    if sample_rate <= 0:
-        # `wave` checks the channel count and the sample width and not this,
-        # so a damaged header got as far as a resampler dividing by it.
-        raise TranscriptionError(
-            "Could not read WAV audio: the file declares a sample rate of "
-            f"{sample_rate} Hz."
-        )
     return waveform, sample_rate
 
 
-def _decode_pcm16_blocks(
-    handle: wave.Wave_read, channels: int, declared_frames: int, source_bytes: int
+def _decode_pcm_wav_blocks(
+    handle: wave.Wave_read,
+    channels: int,
+    sample_width: int,
+    source_bytes: int,
+    check_canceled: Callable[[], None] | None,
 ) -> np.ndarray:
-    """Mono float32 waveform of an open 16-bit WAV, decoded block by block.
+    """Mono float32 waveform of an open PCM WAV, decoded block by block.
 
     The buffer is sized by the frames the file can hold, not by the header's
     count alone: a damaged header may declare billions. A trailing partial
     frame (a cut file) is dropped, as it always was.
     """
-    frame_bytes = 2 * channels
-    capacity = min(declared_frames, source_bytes // frame_bytes)
+    dtype = {1: "u1", 2: "<i2", 4: "<i4"}[sample_width]
+    scale = 1 << (sample_width * 8 - 1)
+    frame_bytes = sample_width * channels
+    capacity = min(handle.getnframes(), source_bytes // frame_bytes)
     waveform = np.empty(capacity, dtype=np.float32)
     block_frames = max(1, min(_WAV_BLOCK_FRAMES, _WAV_BLOCK_MAX_BYTES // frame_bytes))
     filled = 0
     while filled < capacity:
+        if check_canceled is not None:
+            check_canceled()
         raw = handle.readframes(min(block_frames, capacity - filled))
         frames = len(raw) // frame_bytes
         if frames == 0:
             break
-        block = np.frombuffer(raw, dtype="<i2", count=frames * channels)
+        block = np.frombuffer(raw, dtype=dtype, count=frames * channels)
         block = block.astype(np.float32)
-        block /= 32768.0
+        if sample_width == 1:
+            block -= scale
+        block /= scale
         if channels > 1:
-            # Average to mono; the models are single-channel.
             block = block.reshape(-1, channels).mean(axis=1)
         waveform[filled : filled + frames] = block
         filled += frames
-    # A view, not a copy: a truncated file fills less than its header
-    # promised, and copying the shorter result doubled the peak. The unused
-    # tail is bounded by the file's own size.
+    # A view avoids copying the result if a truncated file fills fewer frames
+    # than its header promised.
     return waveform[:filled]
+
+
+def read_local_audio(
+    audio_source: AudioInput,
+    *,
+    target_rate: int = AUDIO_SAMPLE_RATE,
+    allow_raw_pcm: bool = True,
+    check_canceled: Callable[[], None] | None = None,
+) -> tuple[np.ndarray, int]:
+    """Read app recordings and normalize other supported file encodings."""
+    if isinstance(audio_source, (str, Path)):
+        source = Path(audio_source)
+    elif isinstance(audio_source, (bytes, bytearray)):
+        payload = bytes(audio_source)
+        if allow_raw_pcm and payload[:4] != b"RIFF":
+            return _pcm_bytes_to_float32(payload), AUDIO_SAMPLE_RATE
+        source = io.BytesIO(payload)
+    else:
+        raise TranscriptionError("Unsupported audio input for a local model.")
+
+    try:
+        return _read_wav_float32(
+            source, extra_pcm_widths=True, check_canceled=check_canceled
+        )
+    except _UnsupportedPcmWav:
+        if isinstance(source, io.BytesIO):
+            source.seek(0)
+        waveform = decode_normalized_audio(
+            source, target_rate=target_rate, check_canceled=check_canceled
+        )
+        return waveform, target_rate
 
 
 class LocalOnnxAsrTranscriber(ITranscriber, ProgressReporter):
@@ -515,22 +562,16 @@ class LocalOnnxAsrTranscriber(ITranscriber, ProgressReporter):
 
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         self._raise_if_canceled()
-        if isinstance(audio_source, (str, Path)):
-            waveform, sample_rate = _read_wav_float32(Path(audio_source))
-        elif isinstance(audio_source, (bytes, bytearray)):
-            payload = bytes(audio_source)
-            if payload[:4] == b"RIFF":
-                waveform, sample_rate = _read_wav_float32(io.BytesIO(payload))
-            else:
-                waveform = _pcm_bytes_to_float32(payload)
-                sample_rate = AUDIO_SAMPLE_RATE
-        else:
-            raise TranscriptionError("Unsupported audio input for a local model.")
+        waveform, sample_rate = read_local_audio(
+            audio_source, check_canceled=self._raise_if_canceled
+        )
+        self._raise_if_canceled()
 
         if waveform.size == 0:
             return ""
 
         with self._model_lock:
+            self._raise_if_canceled()
             if self._model is None:
                 self._model = self._load_model()
             model = self._model

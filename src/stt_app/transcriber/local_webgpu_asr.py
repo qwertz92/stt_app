@@ -5,6 +5,7 @@ import logging
 import os
 import queue
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,7 @@ from ..model_download_progress import (
 )
 from ..process_tree import no_window_flags
 from . import _node_packages
+from ._audio_decode import is_native_riff_wav, write_normalized_wav
 from .base import (
     AudioInput,
     ITranscriber,
@@ -482,10 +484,30 @@ def _model_cache_dirs(model_name: str, model_dir: str = "") -> list[Path]:
     return dirs
 
 
+def _is_complete_onnx_file(path: Path) -> bool:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            return False
+        # Git LFS pointers are small text files. Leave real graph and weight
+        # files unopened so inventory checks do not read model data.
+        if info.st_size > 1024:
+            return True
+        with path.open("rb") as handle:
+            prefix = handle.read(1024)
+        return bool(prefix) and not prefix.strip().startswith(
+            b"version https://git-lfs.github.com/spec/v1"
+        )
+    except OSError:
+        return False
+
+
 def _has_required_files(directory: Path, required_files: tuple[str, ...]) -> bool:
     if not directory.is_dir():
         return False
-    return all((directory / relative).is_file() for relative in required_files)
+    return all(
+        _is_complete_onnx_file(directory / relative) for relative in required_files
+    )
 
 
 def _valid_snapshot_path(model_name: str, cache_dir: Path) -> Path | None:
@@ -646,7 +668,7 @@ def _verify_downloaded_layout(
     local_dir: Path,
     layout: _OnnxModelLayout,
 ) -> None:
-    """Refuse to call a download finished while the weights are absent.
+    """Refuse to call a download finished while required files are unusable.
 
     A mirror can carry a repo's metadata without its large files: ModelScope's
     copy of onnx-community/cohere-transcribe-03-2026-ONNX holds the JSON and
@@ -654,20 +676,20 @@ def _verify_downloaded_layout(
     success, the model is left unloadable, and the failure surfaces much later
     as a runtime error that says nothing about the download.
     """
-    missing = [
+    unusable = [
         relative
         for relative in layout.required_files
-        if not (local_dir / relative).is_file()
+        if not _is_complete_onnx_file(local_dir / relative)
     ]
-    if not missing:
+    if not unusable:
         return
-    shown = ", ".join(missing[:4])
-    if len(missing) > 4:
-        shown = f"{shown}, and {len(missing) - 4} more"
+    shown = ", ".join(unusable[:4])
+    if len(unusable) > 4:
+        shown = f"{shown}, and {len(unusable) - 4} more"
     raise RuntimeError(
-        f"'{label}' downloaded incompletely: {len(missing)} required file(s) "
-        f"are missing ({shown}). The source that answered does not carry the "
-        f"weights for '{repo_id}'. Download the model on an unrestricted "
+        f"'{label}' downloaded incompletely: {len(unusable)} required file(s) "
+        f"are missing, unreadable, empty or Git LFS pointers ({shown}). "
+        f"Download the complete model for '{repo_id}' on an unrestricted "
         f"machine and point 'Model Dir' at it. See {DOC_MODELS_PATH}."
     )
 
@@ -1417,7 +1439,7 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             "--model",
             self.model_size,
             "--model-path",
-            str(snapshot),
+            str(snapshot.absolute()),
             "--device",
             self.device,
             "--dtype",
@@ -1471,20 +1493,29 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         restart_after_cpu_fallback = False
         self._raise_if_canceled()
         try:
-            if isinstance(audio_source, bytes):
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
-                    # The path is claimed before the write, not after: the
-                    # file already exists once `NamedTemporaryFile` returns,
-                    # so a write that fails (a full disk, a quota) left
-                    # `temp_path` None and the cleanup below skipped a real
-                    # file -- once per failed dictation, in %TEMP%, forever.
-                    temp_path = Path(handle.name)
-                    handle.write(audio_source)
-                audio_path = temp_path
+            source_path = (
+                None
+                if isinstance(audio_source, bytes)
+                else Path(audio_source).absolute()
+            )
+            if source_path is not None and is_native_riff_wav(source_path):
+                audio_path = source_path
             else:
-                audio_path = Path(audio_source)
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+                    # Claim the path before writing; a failed write or decode
+                    # (for example, on a full disk) still leaves a file to remove.
+                    temp_path = Path(handle.name)
+                    if isinstance(audio_source, bytes):
+                        handle.write(audio_source)
+                if source_path is not None:
+                    write_normalized_wav(
+                        source_path, temp_path, check_canceled=self._raise_if_canceled
+                    )
+                audio_path = temp_path
 
+            self._raise_if_canceled()
             with self._lock:
+                self._raise_if_canceled()
                 self._ensure_process()
                 state = self._process_state
                 if state is None or state.process.stdin is None:

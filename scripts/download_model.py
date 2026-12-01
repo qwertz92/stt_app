@@ -70,8 +70,13 @@ from stt_app.config import (
 from stt_app.model_download_coordinator import (
     run_coordinated_download,
 )
-from stt_app.ssl_utils import is_ssl_error
+from stt_app.ssl_utils import (
+    inject_system_trust_store,
+    is_ssl_error,
+    sync_ca_bundle_env_vars,
+)
 from stt_app.transcriber.local_faster_whisper import (
+    IncompleteCleanup,
     cleanup_incomplete_model_download,
     download_model_snapshot,
 )
@@ -161,32 +166,35 @@ def download_model(name: str, output_dir: str | None = None) -> str:
         sys.exit(1)
 
     print(f"Downloading {name} ({repo_id})...")
+    model_dir = output_dir or ""
     results: list[str] = []
-    # Tracks whether *this* process ever started writing. Ctrl+C while only
-    # waiting for the slot must not delete partial files: they belong to
-    # whoever holds it, and removing them makes a multi-gigabyte download
-    # the app has queued restart from zero. Same rule the app applies to
-    # its own preload cancel path through `has_explicit_interest`.
-    started_downloading = False
+    cleanup: IncompleteCleanup | None = None
 
     def _download() -> None:
-        nonlocal started_downloading
-        started_downloading = True
-        results.append(download_model_snapshot(name, output_dir or ""))
+        nonlocal cleanup
+        try:
+            results.append(download_model_snapshot(name, model_dir))
+        except KeyboardInterrupt:
+            # The next writer can start as soon as the callback exits and
+            # releases the slot. Clean up while it is still ours.
+            cleanup = cleanup_incomplete_model_download(
+                name, model_dir, destination_only=True
+            )
+            raise
 
     try:
-        # Take the same slot the app uses. The lock is machine-wide, so a
-        # run of this script while the app is downloading now waits for the
-        # app instead of putting two writers in one cache directory.
-        if not run_coordinated_download(name, output_dir or "", _download):
+        # Take the same slot the app uses. The lock is shared across this
+        # user's processes, so the script waits for any download in the app
+        # that is writing to the same cache directory.
+        if not run_coordinated_download(name, model_dir, _download):
             # Another caller in THIS process finished the same model first.
             # A single-threaded script cannot reach that, but re-fetching
             # outside the slot would be the one unlocked write path here,
             # so go through the slot again rather than around it.
-            run_coordinated_download(name, output_dir or "", _download)
+            run_coordinated_download(name, model_dir, _download)
         path = results[-1]
     except KeyboardInterrupt:
-        if not started_downloading:
+        if cleanup is None:
             print(
                 "\nCanceled while waiting for another process to finish "
                 "with this cache directory. Nothing was downloaded, and no "
@@ -194,10 +202,7 @@ def download_model(name: str, output_dir: str | None = None) -> str:
                 file=sys.stderr,
             )
             raise SystemExit(130) from None
-        removed_files, removed_bytes, left_files = cleanup_incomplete_model_download(
-            name,
-            output_dir or "",
-        )
+        removed_files, removed_bytes, left_files = cleanup
         removed_mb = removed_bytes / 1_000_000.0
         left = (
             f" {left_files} incomplete file{'s' if left_files != 1 else ''} could "
@@ -303,6 +308,8 @@ def main() -> None:
             print(f"  {name:20s} -> {repo_id}{note}")
         return
 
+    inject_system_trust_store()
+    sync_ca_bundle_env_vars()
     models = list(MODELS.keys()) if args.all else [args.model]
 
     for name in models:
