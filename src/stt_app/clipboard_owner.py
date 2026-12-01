@@ -524,17 +524,19 @@ class ClipboardOwner:
             if offer is None or offer.destroyed:
                 return
             own = self._own_reads > 0
-            served = (
+            permitted = (
                 own
                 or offer.released
                 or not (image in self._sync_programs and pid not in offer.target_pids)
             )
-            offer.requests.append(_Request(now, pid, image, own, served))
             text = offer.text
-        if served and not api.set_text(format_id, text):
+        if permitted and not api.set_text(format_id, text):
             _LOGGER.warning(
                 "clipboard_owner_render_failed reader=%s", _log_token(image)
             )
+            return
+        with self._lock:
+            offer.requests.append(_Request(now, pid, image, own, permitted))
 
     def _on_render_all(self) -> None:
         """The window is going away while it still owes the transcript."""

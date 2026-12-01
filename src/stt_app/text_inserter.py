@@ -8,7 +8,8 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 from .clipboard_owner import (
@@ -77,6 +78,10 @@ class TextMayHaveBeenPastedError(TextInsertionError):
     """
 
 
+class _SendInputNoEventsError(TextInsertionError):
+    """A SendInput call returned zero for every attempt."""
+
+
 class ClipboardEmptiedError(TextInsertionError):
     """`EmptyClipboard` succeeded and writing the new content did not.
 
@@ -87,6 +92,17 @@ class ClipboardEmptiedError(TextInsertionError):
     image or a file selection with plain text this app never touched. One
     flag cannot express both, which is what this class is for.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        sequence: int | None = None,
+        allow_clipboard_fallback: bool = True,
+    ) -> None:
+        super().__init__(message, allow_clipboard_fallback=allow_clipboard_fallback)
+        # Last sequence observed under the original open after our own mutation.
+        self.sequence = sequence
 
 
 class ClipboardContentionError(TextInsertionError):
@@ -217,6 +233,8 @@ class ClipboardState:
     has_text: bool
     text: str | None
     formats: tuple[tuple[int, str, bytes], ...] = ()
+    # Read while the capture still has the clipboard open.
+    sequence: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,11 +420,12 @@ GMEM_MOVEABLE = 0x0002
 # them at all: the paste fails cleanly before any keystroke, the clipboard is
 # put back and the Insert offer can paste it once SendInput works again.
 
-_UNAVAILABLE_CLIPBOARD_TEXT = object()
 # "No pending restore handed a previous clipboard state over to this
 # transaction", which `None` cannot express: a backend may legitimately
 # capture `None` as the state itself.
 _NO_INHERITED_STATE = object()
+# Direct backend restores have no earlier clipboard check to carry forward.
+_READ_SEQUENCE_AT_RESTORE = object()
 # The three answers of `TextInserter._restore_check`.
 _RESTORE_OURS = "ours"
 _RESTORE_CHANGED = "changed"
@@ -569,9 +588,12 @@ class Win32ClipboardBackend:
         # code should have to know.
         formats = self._copy_clipboard_formats(self._enumerate_clipboard_formats())
         text = self._unicode_text_or_none()
-        if text is not None:
-            return ClipboardState(has_text=True, text=text, formats=formats)
-        return ClipboardState(has_text=False, text=None, formats=formats)
+        return ClipboardState(
+            has_text=text is not None,
+            text=text,
+            formats=formats,
+            sequence=self.get_clipboard_sequence_number(),
+        )
 
     def _enumerate_clipboard_formats(self) -> list[int]:
         """Every format id on the clipboard, in the clipboard's own order.
@@ -749,7 +771,11 @@ class Win32ClipboardBackend:
         global_unlock(handle)
 
     def set_clipboard_text(
-        self, text: str, exclude_from_history: bool = False
+        self,
+        text: str,
+        exclude_from_history: bool = False,
+        *,
+        expected_sequence: int | None = None,
     ) -> ClipboardMarker:
         """Write `text` as the clipboard's only content and return its marker.
 
@@ -760,10 +786,19 @@ class Win32ClipboardBackend:
         that cannot be registered or set is logged and costs the exclusion,
         never the write.
         """
-        return self._write_clipboard_text(text, exclude_from_history, readers=None)
+        return self._write_clipboard_text(
+            text,
+            exclude_from_history,
+            readers=None,
+            expected_sequence=expected_sequence,
+        )
 
     def offer_clipboard_text(
-        self, text: str, reader_hwnd: int | None
+        self,
+        text: str,
+        reader_hwnd: int | None,
+        *,
+        expected_sequence: int | None = None,
     ) -> ClipboardMarker:
         """`set_clipboard_text` for a paste that puts the clipboard back, with
         a read receipt.
@@ -782,15 +817,22 @@ class Win32ClipboardBackend:
         (measured 2026-11-25, `scripts/diagnose_own_window_paste.py`).
         """
         owner = self._owner
-        if owner is None:
-            return self.set_clipboard_text(text, exclude_from_history=True)
-        readers = self._reader_pids(reader_hwnd)
-        if os.getpid() in readers or not owner.start():
-            return self.set_clipboard_text(text, exclude_from_history=True)
-        return self._write_clipboard_text(text, True, readers=readers)
+        readers = None
+        if owner is not None:
+            target_pids = self._reader_pids(reader_hwnd)
+            if os.getpid() not in target_pids and owner.start():
+                readers = target_pids
+        return self._write_clipboard_text(
+            text, True, readers=readers, expected_sequence=expected_sequence
+        )
 
     def _write_clipboard_text(
-        self, text: str, exclude_from_history: bool, *, readers: frozenset[int] | None
+        self,
+        text: str,
+        exclude_from_history: bool,
+        *,
+        readers: frozenset[int] | None,
+        expected_sequence: int | None,
     ) -> ClipboardMarker:
         """The write behind both: plain data, or announced for `readers`."""
         owner = self._owner if readers is not None else None
@@ -799,6 +841,7 @@ class Win32ClipboardBackend:
         # on the clipboard is ours to put back if no write of ours lands, and a
         # retry must not empty a clipboard someone else has written to since.
         emptied = False
+        mutation_sequence: int | None = None
         # Registering needs no open clipboard, so it stays out of the open.
         exclusion_format_ids = (
             self._history_exclusion_format_ids() if exclude_from_history else []
@@ -806,19 +849,31 @@ class Win32ClipboardBackend:
         exclusion_failures = 0
 
         def _write_into_open_clipboard() -> None:
-            nonlocal emptied, exclusion_failures, offer
+            nonlocal emptied, exclusion_failures, mutation_sequence, offer
             if emptied:
-                self._refuse_if_written_since_our_empty()
+                if mutation_sequence is None:
+                    raise _spent()
+                self._refuse_if_written_since_our_empty(mutation_sequence)
+            elif (
+                expected_sequence is not None
+                and self.get_clipboard_sequence_number() != expected_sequence
+            ):
+                raise ClipboardContentionError(
+                    "The clipboard changed before the transcript could be written; "
+                    "left its content untouched."
+                )
             try:
                 win32clipboard.EmptyClipboard()
             except Exception as exc:
                 _raise_if_clipboard_not_open(exc)
                 if emptied:
                     raise ClipboardEmptiedError(
-                        f"The clipboard was emptied but could not be written: {exc}"
+                        f"The clipboard was emptied but could not be written: {exc}",
+                        sequence=mutation_sequence,
                     ) from exc
                 raise
             emptied = True
+            mutation_sequence = self._sequence_after_mutation()
             try:
                 if owner is None:
                     win32clipboard.SetClipboardText(text, win32con.CF_UNICODETEXT)
@@ -830,7 +885,8 @@ class Win32ClipboardBackend:
             except Exception as exc:
                 _raise_if_clipboard_not_open(exc)
                 raise ClipboardEmptiedError(
-                    f"The clipboard was emptied but could not be written: {exc}"
+                    f"The clipboard was emptied but could not be written: {exc}",
+                    sequence=mutation_sequence,
                 ) from exc
             if exclude_from_history:
                 exclusion_failures = self._set_history_exclusion_formats(
@@ -844,7 +900,8 @@ class Win32ClipboardBackend:
             )
             if emptied:
                 return ClipboardEmptiedError(
-                    f"The clipboard was emptied but could not be written: {message}."
+                    f"The clipboard was emptied but could not be written: {message}.",
+                    sequence=mutation_sequence,
                 )
             return ClipboardContentionError(
                 f"{message}; left the current clipboard untouched."
@@ -988,7 +1045,12 @@ class Win32ClipboardBackend:
             format_ids.append(format_id)
         return format_ids
 
-    def _set_history_exclusion_formats(self, format_ids: list[int]) -> int:
+    def _set_history_exclusion_formats(
+        self,
+        format_ids: list[int],
+        *,
+        note_write: Callable[[], None] | None = None,
+    ) -> int:
         """Set each exclusion format on the open clipboard; return the misses."""
         failures = 0
         for format_id in format_ids:
@@ -1008,9 +1070,11 @@ class Win32ClipboardBackend:
                 written = False
             if not written:
                 failures += 1
+            elif note_write is not None:
+                note_write()
         return failures
 
-    def _refuse_if_written_since_our_empty(self) -> None:
+    def _refuse_if_written_since_our_empty(self, sequence: int) -> None:
         """A write retry must find the clipboard as our `EmptyClipboard` left it.
 
         Between our refused write and this retry, the program that closed the
@@ -1025,7 +1089,7 @@ class Win32ClipboardBackend:
                 "The clipboard could not be checked before writing to it again; "
                 "left it untouched."
             ) from exc
-        if first_format:
+        if first_format or self.get_clipboard_sequence_number() != sequence:
             raise ClipboardContentionError(
                 "Another program wrote to the clipboard while this app was "
                 "writing to it; left the current clipboard untouched."
@@ -1085,7 +1149,12 @@ class Win32ClipboardBackend:
         getter.restype = ctypes.wintypes.HWND
         return int(getter() or 0) or None
 
-    def restore_clipboard_state(self, state: ClipboardState) -> None:
+    def restore_clipboard_state(
+        self,
+        state: ClipboardState,
+        *,
+        expected_sequence: object = _READ_SEQUENCE_AT_RESTORE,
+    ) -> None:
         """Put back everything `capture_clipboard_state` was able to copy.
 
         A state with no formats -- an empty clipboard, a capture that hit the
@@ -1107,32 +1176,42 @@ class Win32ClipboardBackend:
         clipboard closed under us without raising, so a manager closing our
         open after the `EmptyClipboard` left the user with nothing. A
         reattempt never empties what someone else wrote: before our first
-        `EmptyClipboard` the counter must be unchanged since this call began,
-        and after it the clipboard may hold nothing but our own partial
+        `EmptyClipboard` the counter must still match the value from the
+        transaction's check (or this call's start for a direct restore).
+        After it the clipboard may hold nothing but our own partial
         restore (`_holds_only_our_restore`); either refusal raises
         `_ClipboardRestoreRefusedError`. A restore that wrote nothing it had
         to write raises `ClipboardEmptiedError`; the transaction retries it
         later (`TextInserter._finish_restore`).
         """
         emptied = False
+        mutation_sequence: int | None = None
         wrote_anything = False
         wants_text = bool(state.has_text and state.text is not None)
         # Registering needs no open clipboard, so it stays out of the open.
         exclusion_format_ids = self._history_exclusion_format_ids()
         exclusion_failures = 0
-        # Read before the first open: a reattempt that has not emptied yet
-        # must find nobody has written since.
-        sequence_before = self.get_clipboard_sequence_number()
+        if expected_sequence is _READ_SEQUENCE_AT_RESTORE:
+            expected_sequence = self.get_clipboard_sequence_number()
+
+        def _note_write() -> None:
+            nonlocal mutation_sequence
+            mutation_sequence = self._sequence_after_mutation()
 
         def _restore_into_open_clipboard() -> None:
             nonlocal emptied, wrote_anything, exclusion_failures
             if emptied:
-                if not self._holds_only_our_restore(state, exclusion_format_ids):
+                if mutation_sequence is None:
+                    raise _spent()
+                if (
+                    self.get_clipboard_sequence_number() != mutation_sequence
+                    or not self._holds_only_our_restore(state, exclusion_format_ids)
+                ):
                     raise _ClipboardRestoreRefusedError(
                         "Another program wrote to the clipboard while it was "
                         "being restored; left its content untouched."
                     )
-            elif self.get_clipboard_sequence_number() != sequence_before:
+            elif self.get_clipboard_sequence_number() != expected_sequence:
                 raise _ClipboardRestoreRefusedError(
                     "Another program wrote to the clipboard before it could be "
                     "restored; left its content untouched."
@@ -1141,9 +1220,15 @@ class Win32ClipboardBackend:
                 win32clipboard.EmptyClipboard()
             except Exception as exc:
                 _raise_if_clipboard_not_open(exc)
+                if emptied:
+                    raise ClipboardEmptiedError(
+                        f"The clipboard was emptied but could not be restored: {exc}",
+                        sequence=mutation_sequence,
+                    ) from exc
                 raise
             emptied = True
-            written = self._restore_clipboard_formats(state.formats)
+            _note_write()
+            written = self._restore_clipboard_formats(state.formats, _note_write)
             if wants_text and win32con.CF_UNICODETEXT not in written:
                 try:
                     win32clipboard.SetClipboardText(state.text, win32con.CF_UNICODETEXT)
@@ -1151,8 +1236,10 @@ class Win32ClipboardBackend:
                     _raise_if_clipboard_not_open(exc)
                     raise ClipboardEmptiedError(
                         f"The clipboard was emptied but its text could not be "
-                        f"written back: {exc}"
+                        f"written back: {exc}",
+                        sequence=mutation_sequence,
                     ) from exc
+                _note_write()
                 written.add(win32con.CF_UNICODETEXT)
             # Markers are not content. After one marked restore the next
             # capture carries ours as formats, and counting them let a restore
@@ -1167,7 +1254,8 @@ class Win32ClipboardBackend:
                         format_id
                         for format_id in exclusion_format_ids
                         if format_id not in written
-                    ]
+                    ],
+                    note_write=_note_write,
                 )
                 if wrote_anything
                 else 0
@@ -1180,7 +1268,8 @@ class Win32ClipboardBackend:
             )
             if emptied:
                 return ClipboardEmptiedError(
-                    f"The clipboard was emptied but could not be restored: {message}."
+                    f"The clipboard was emptied but could not be restored: {message}.",
+                    sequence=mutation_sequence,
                 )
             return ClipboardContentionError(f"{message}; left it untouched.")
 
@@ -1200,7 +1289,8 @@ class Win32ClipboardBackend:
         if not wrote_anything and had_content:
             raise ClipboardEmptiedError(
                 "The clipboard was emptied but none of its content could be "
-                "written back."
+                "written back.",
+                sequence=mutation_sequence,
             )
 
     def _holds_only_our_restore(
@@ -1279,7 +1369,9 @@ class Win32ClipboardBackend:
         return matched or not holds_content
 
     def _restore_clipboard_formats(
-        self, formats: tuple[tuple[int, str, bytes], ...]
+        self,
+        formats: tuple[tuple[int, str, bytes], ...],
+        note_write: Callable[[], None],
     ) -> set[int]:
         """Set every captured format; answer the ids that were set.
 
@@ -1292,6 +1384,7 @@ class Win32ClipboardBackend:
         for format_id, name, payload in formats:
             target_id = self._restore_target_format_id(format_id, name)
             if target_id and self._set_clipboard_bytes(target_id, payload):
+                note_write()
                 written.add(target_id)
                 continue
             failed += 1
@@ -1382,13 +1475,34 @@ class Win32ClipboardBackend:
         getter.restype = ctypes.wintypes.DWORD
         return int(getter() or 0)
 
+    def _sequence_after_mutation(self) -> int | None:
+        # Called immediately after a successful mutation under OpenClipboard.
+        # A fresh read after closing could capture a different writer's number.
+        try:
+            return self.get_clipboard_sequence_number() or None
+        except Exception:
+            _LOGGER.debug(
+                "Could not read the mutated clipboard's sequence", exc_info=True
+            )
+            return None
+
     def get_clipboard_text(self) -> str | None:
-        with self._own_read():
-            text, _lost_close = self._with_reopen("read", self._unicode_text_or_none)
+        text, _sequence = self.get_clipboard_text_and_sequence()
         return text
 
-    def send_ctrl_v(self) -> None:
-        _send_ctrl_v_input()
+    def get_clipboard_text_and_sequence(self) -> tuple[str | None, int | None]:
+        def read():
+            text = self._unicode_text_or_none()
+            return text, self.get_clipboard_sequence_number()
+
+        with self._own_read():
+            checked, _lost_close = self._with_reopen(
+                "read", read, reopen_on_lost_close=True
+            )
+        return checked
+
+    def send_ctrl_v(self, *, retry_guard: Callable[[], None] | None = None) -> None:
+        _send_ctrl_v_input(retry_guard=retry_guard)
 
     def wait_for_modifier_release(
         self,
@@ -1468,7 +1582,13 @@ class Win32ClipboardBackend:
     def send_paste(self, target_hwnd: int | None = None) -> str:
         return self.send_paste_with_mode("auto", target_hwnd=target_hwnd)
 
-    def send_paste_with_mode(self, mode: str, target_hwnd: int | None = None) -> str:
+    def send_paste_with_mode(
+        self,
+        mode: str,
+        target_hwnd: int | None = None,
+        *,
+        retry_guard: Callable[[], None] | None = None,
+    ) -> str:
         normalized = (mode or "auto").strip().lower()
         if normalized == "wm_paste":
             try:
@@ -1480,34 +1600,27 @@ class Win32ClipboardBackend:
                 ) from ignored
             raise TextInsertionError("WM_PASTE failed for target window.")
 
-        if normalized == "send_input":
-            self.send_ctrl_v()
-            return "send_input"
-
-        send_input_error: Exception | None = None
         try:
-            self.send_ctrl_v()
-            return "send_input"
-        except TextMayHaveBeenPastedError:
-            # A partial `SendInput` already delivered Ctrl-down and V-down, so
-            # the target pasted on the key-down. Falling through to WM_PASTE
-            # would paste the transcript a second time inside this one call --
-            # and `auto` is the default mode, so that was the shipped path.
-            raise
-        except Exception as exc:
-            send_input_error = exc
-
-        try:
-            if self._send_wm_paste(target_hwnd):
-                return "wm_paste"
-        except _WmPasteIgnoredError as ignored:
+            if retry_guard is None:
+                self.send_ctrl_v()
+            else:
+                self.send_ctrl_v(retry_guard=retry_guard)
+        except _SendInputNoEventsError as send_input_error:
+            if normalized == "send_input":
+                raise
+            if retry_guard is not None:
+                retry_guard()
+            try:
+                if self._send_wm_paste(target_hwnd):
+                    return "wm_paste"
+            except _WmPasteIgnoredError as ignored:
+                raise TextInsertionError(
+                    f"Auto paste failed: SendInput error: {send_input_error}; {ignored}"
+                ) from ignored
             raise TextInsertionError(
-                f"Auto paste failed: SendInput error: {send_input_error}; {ignored}"
-            ) from ignored
-
-        raise TextInsertionError(
-            f"Auto paste failed: SendInput error: {send_input_error}; WM_PASTE failed."
-        )
+                f"Auto paste failed: SendInput error: {send_input_error}; WM_PASTE failed."
+            ) from send_input_error
+        return "send_input"
 
     class _ClipboardContext:
         def __init__(
@@ -1893,7 +2006,9 @@ class TextInserter:
         # before this transaction overwrites the clipboard: its timer must not
         # fire into the middle of this one, and what it was going to put back
         # is what "the user's clipboard" still means.
-        previous_state, inherited_record = self._take_over_pending_restore()
+        previous_state, inherited_record, expected_sequence = (
+            self._take_over_pending_restore()
+        )
         if previous_state is _NO_INHERITED_STATE:
             # The one backend call outside the guarded region below, and its
             # `IsClipboardFormatAvailable` / `GetClipboardData` are unwrapped.
@@ -1910,6 +2025,8 @@ class TextInserter:
             # `TextInsertionError` and the streaming retry may safely try again.
             try:
                 previous_state = self._backend.capture_clipboard_state()
+                if isinstance(previous_state, ClipboardState):
+                    expected_sequence = previous_state.sequence
             except TextInsertionError:
                 raise
             except Exception as exc:
@@ -1917,6 +2034,7 @@ class TextInserter:
                     f"The current clipboard contents could not be read: {exc}"
                 ) from exc
         clipboard_marker: int | None = None
+        restore_sequence: int | None = None
         restore_previous_state = restore_clipboard
         actual_mode = "send_input"
         paste_error: Exception | None = None
@@ -1947,6 +2065,7 @@ class TextInserter:
                 written = self._write_transcript(
                     text,
                     restore_clipboard=restore_clipboard,
+                    expected_sequence=expected_sequence,
                     reader_hwnd=(
                         target_hwnd
                         if requested_mode == "wm_paste"
@@ -1969,11 +2088,12 @@ class TextInserter:
                     )
                     record.restore = "retry"
                 raise
-            except ClipboardEmptiedError:
+            except ClipboardEmptiedError as exc:
                 # Destructive half done, write half not: the clipboard is
                 # empty and putting it back is the only way the user gets
                 # their content again.
                 clipboard_was_set = True
+                restore_sequence = exc.sequence
                 # And that holds even when the caller asked us NOT to
                 # restore. `restore_clipboard=False` comes from "Keep
                 # transcript in clipboard", i.e. "leave what we wrote in
@@ -2007,16 +2127,9 @@ class TextInserter:
 
             if self._offer is not None:
                 self._backend.note_paste_keystroke(self._offer)
-            if hasattr(self._backend, "send_paste_with_mode"):
-                actual_mode = self._backend.send_paste_with_mode(
-                    requested_mode,
-                    target_hwnd=target_hwnd,
-                )
-            elif hasattr(self._backend, "send_paste"):
-                actual_mode = self._backend.send_paste(target_hwnd=target_hwnd)
-            else:
-                self._backend.send_ctrl_v()
-                actual_mode = "send_input"
+            actual_mode = self._send_paste(
+                requested_mode, target_hwnd, clipboard_marker, text, foreground_at_start
+            )
             paste_sent = True
             record.actual_mode = actual_mode
             self._note_paste_keystroke(actual_mode)
@@ -2038,19 +2151,17 @@ class TextInserter:
                     )
                     restore_previous_state = False
                     record.restore = "deferred"
-            elif self._clipboard_changed_after_set(clipboard_marker, text):
-                # The synchronous road only: `SendMessageTimeout(WM_PASTE)`
-                # has returned, so the target has read the clipboard and
-                # this check is about the window between our write and that
-                # read. After a SendInput paste the equivalent check is the
-                # one the deferred restore makes.
-                restore_previous_state = False
-                # Past the paste keystroke, so the target may already have
-                # read the transcript. Not retryable.
-                raise _ClipboardContentionAfterPaste(
-                    "Clipboard changed during paste; left the current "
-                    "clipboard untouched."
+            else:
+                # The synchronous WM_PASTE check also supplies the sequence
+                # the restore must verify before replacing the transcript.
+                changed, restore_sequence = self._clipboard_change_check(
+                    clipboard_marker, text
                 )
+                if changed:
+                    raise _ClipboardContentionAfterPaste(
+                        "Clipboard changed during paste; left the current "
+                        "clipboard untouched."
+                    )
         except Exception as exc:
             paste_error = exc
             if not paste_sent and isinstance(exc, TextMayHaveBeenPastedError):
@@ -2065,9 +2176,12 @@ class TextInserter:
                 # which is the same trade the unresponsive-target branch
                 # above makes.
                 restore_previous_state = False
-            elif clipboard_marker is not None:
+            elif write_landed:
                 try:
-                    if self._clipboard_changed_after_set(clipboard_marker, text):
+                    changed, restore_sequence = self._clipboard_change_check(
+                        clipboard_marker, text
+                    )
+                    if changed:
                         restore_previous_state = False
                         paste_error = ClipboardContentionError(
                             "Paste failed after the clipboard changed; left "
@@ -2080,31 +2194,44 @@ class TextInserter:
             if restore_previous_state and clipboard_was_set:
                 record.restore = "immediate"
                 try:
-                    self._backend.restore_clipboard_state(previous_state)
+                    if (
+                        not write_landed
+                        and restore_sequence is None
+                        and isinstance(self._backend, Win32ClipboardBackend)
+                    ):
+                        raise ClipboardEmptiedError(
+                            "The clipboard could not be verified after it was emptied.",
+                            allow_clipboard_fallback=False,
+                        )
+                    self._restore_clipboard(previous_state, restore_sequence)
                 except _ClipboardRestoreRefusedError as exc:
                     # Someone wrote after us: theirs now, never written over.
                     restore_error = exc
                     record.restore = "skipped_changed"
                 except Exception as exc:
                     restore_error = exc
-                    # Left emptied, or holding the transcript: written again
-                    # later rather than left that way for good. Emptied -- by
-                    # our write or by this restore -- leaves no content of ours
-                    # to recognise, so the counter read now is the evidence.
-                    record.restore = "retry"
+                    # A failed mutation can only be retried with the
+                    # sequence observed in its own open clipboard.
                     emptied = not write_landed or isinstance(exc, ClipboardEmptiedError)
-                    self._arm_restore_retry(
-                        transaction_id=transaction_id,
-                        previous_state=previous_state,
-                        marker=(
-                            self._clipboard_sequence_number()
-                            if emptied
-                            else clipboard_marker
-                        ),
-                        text=None if emptied else text,
-                        target_hwnd=target_hwnd,
-                        failed_attempts=1,
-                    )
+                    if isinstance(exc, ClipboardEmptiedError):
+                        retry_sequence = exc.sequence
+                    else:
+                        retry_sequence = (
+                            restore_sequence if emptied else clipboard_marker
+                        )
+                    if emptied and retry_sequence is None:
+                        record.restore = "failed"
+                        self._report_restore_failure()
+                    else:
+                        record.restore = "retry"
+                        self._arm_restore_retry(
+                            transaction_id=transaction_id,
+                            previous_state=previous_state,
+                            marker=retry_sequence,
+                            text=None if emptied else text,
+                            target_hwnd=target_hwnd,
+                            failed_attempts=1,
+                        )
             if (
                 inherited_record is not None
                 and not clipboard_was_set
@@ -2143,14 +2270,11 @@ class TextInserter:
         # re-raise `TextMayHaveBeenPastedError(allow_clipboard_fallback=
         # True)`. AGENTS.md recorded this as unreachable "because no caller
         # combines the two"; the two are combined inside this function.
-        fallback_allowed = getattr(paste_error, "allow_clipboard_fallback", True)
-        # The combined branch below cannot currently observe a False flag,
-        # and mutation testing cannot tell it apart: every path that
-        # produces one -- the pre-paste check, the post-paste check, and
-        # the handler's own construction -- sets `restore_previous_state =
-        # False` first, so `restore_error` stays None. Passed anyway, so a
-        # later False-flag path that leaves the restore enabled does not
-        # have to rediscover this.
+        fallback_allowed = (
+            getattr(paste_error, "allow_clipboard_fallback", True)
+            and getattr(restore_error, "allow_clipboard_fallback", True)
+            and record.restore not in ("retry", "failed")
+        )
         if paste_error is not None and restore_error is not None:
             raise combined_error(
                 f"Failed to paste text ({paste_error}) and failed to restore clipboard ({restore_error}).",
@@ -2179,8 +2303,37 @@ class TextInserter:
             # so there is no caller to raise to and the failure is logged --
             # see `_finish_restore`.
             raise TextMayHaveBeenPastedError(
-                f"Text pasted but clipboard restore failed: {restore_error}"
+                f"Text pasted but clipboard restore failed: {restore_error}",
+                allow_clipboard_fallback=fallback_allowed,
             ) from restore_error
+
+    def _send_paste(
+        self,
+        mode: str,
+        target_hwnd: int | None,
+        marker: int | None,
+        text: str,
+        foreground_at_start: int | None,
+    ) -> str:
+        def retry_guard() -> None:
+            self._raise_if_the_clipboard_changed(marker, text)
+            self._raise_if_the_foreground_changed(foreground_at_start)
+            if not self._modifiers_released():
+                raise TextInsertionError(
+                    "Paste canceled because a Ctrl, Alt, Shift, or Windows key "
+                    "was pressed. Release the keys and retry."
+                )
+
+        if isinstance(self._backend, Win32ClipboardBackend):
+            return self._backend.send_paste_with_mode(
+                mode, target_hwnd=target_hwnd, retry_guard=retry_guard
+            )
+        if hasattr(self._backend, "send_paste_with_mode"):
+            return self._backend.send_paste_with_mode(mode, target_hwnd=target_hwnd)
+        if hasattr(self._backend, "send_paste"):
+            return self._backend.send_paste(target_hwnd=target_hwnd)
+        self._backend.send_ctrl_v()
+        return "send_input"
 
     def _note_paste_keystroke(self, actual_mode: str) -> None:
         """Remember when a target may still read the clipboard late.
@@ -2196,7 +2349,12 @@ class TextInserter:
             self._last_paste_keystroke_at = None
 
     def _write_transcript(
-        self, text: str, *, restore_clipboard: bool, reader_hwnd: int | None
+        self,
+        text: str,
+        *,
+        restore_clipboard: bool,
+        reader_hwnd: int | None,
+        expected_sequence: int | None,
     ) -> object:
         """Put the transcript on the clipboard.
 
@@ -2205,12 +2363,23 @@ class TextInserter:
         the read receipt) and the process may (`set_offer_gate`); one the
         user keeps is ordinary data that outlives this app.
         """
+        write_options = {}
+        if isinstance(self._backend, Win32ClipboardBackend):
+            write_options["expected_sequence"] = expected_sequence
         offer = getattr(self._backend, "offer_clipboard_text", None)
         if restore_clipboard and callable(offer) and self._may_announce():
-            return offer(text, reader_hwnd)
+            return offer(text, reader_hwnd, **write_options)
         return self._backend.set_clipboard_text(
-            text, exclude_from_history=restore_clipboard
+            text, exclude_from_history=restore_clipboard, **write_options
         )
+
+    def _restore_clipboard(self, state: object, expected_sequence: int | None) -> None:
+        if isinstance(self._backend, Win32ClipboardBackend):
+            self._backend.restore_clipboard_state(
+                state, expected_sequence=expected_sequence
+            )
+        else:
+            self._backend.restore_clipboard_state(state)
 
     def _receipt_wait_remaining_s(self, record: _PendingRestore) -> float:
         """How much longer an unfetched transcript stays on the clipboard.
@@ -2396,12 +2565,14 @@ class TextInserter:
             return written.sequence
         return self._clipboard_sequence_number()
 
-    def _take_over_pending_restore(self) -> tuple[object, _PendingRestore | None]:
+    def _take_over_pending_restore(
+        self,
+    ) -> tuple[object, _PendingRestore | None, int | None]:
         """Settle a pending restore before this transaction overwrites it.
 
-        Returns the previous clipboard state to carry over and the record it
-        came from, or `(_NO_INHERITED_STATE, None)` when this transaction has
-        to capture the current clipboard itself. A transaction that inherits
+        Returns the state to carry over, its record, and the clipboard's
+        verified sequence. With no state to inherit, the transaction captures
+        the current clipboard itself. A transaction that inherits
         and then never touches the clipboard hands the record back
         (`_resume_pending_restore`).
 
@@ -2416,8 +2587,8 @@ class TextInserter:
         """
         record = self._pending_restore
         if record is None:
-            return _NO_INHERITED_STATE, None
-        verdict = self._restore_check(record)
+            return _NO_INHERITED_STATE, None, None
+        verdict, expected_sequence = self._restore_check(record)
         if verdict == _RESTORE_BUSY:
             # Unreadable right now. Only an unmoved counter still proves the
             # clipboard is ours: a user copy moves it, and inheriting then
@@ -2440,19 +2611,20 @@ class TextInserter:
                     "The clipboard is in use by another program."
                 )
             verdict = _RESTORE_OURS
+            expected_sequence = current
         self._pending_restore = None
         self._cancel_scheduled_restore(record)
         if verdict == _RESTORE_OURS:
             # A capture would take our own transcript for the user's
             # clipboard.
             self._log_restore_outcome(record, "superseded")
-            return record.previous_state, record
+            return record.previous_state, record, expected_sequence
         # The user copied something of their own in between, so the older
         # state is no longer what "the user's clipboard" means and restoring
         # it would overwrite what they just copied.
         self._log_restore_outcome(record, "superseded_changed")
         self._report_receipt(record)
-        return _NO_INHERITED_STATE, None
+        return _NO_INHERITED_STATE, None, None
 
     def _resume_pending_restore(self, record: _PendingRestore) -> None:
         """Make a taken-over record pending again. The caller holds the lock."""
@@ -2571,7 +2743,7 @@ class TextInserter:
         else wrote to ends the record quietly: `skipped_changed`.
         """
         self._pending_restore = None
-        verdict = self._restore_check(record)
+        verdict, expected_sequence = self._restore_check(record)
         if verdict == _RESTORE_CHANGED:
             self._log_restore_outcome(record, "skipped_changed")
             self._report_receipt(record)
@@ -2580,19 +2752,19 @@ class TextInserter:
             self._restore_attempt_failed(record, may_retry=may_retry, why="busy")
             return
         try:
-            self._backend.restore_clipboard_state(record.previous_state)
+            self._restore_clipboard(record.previous_state, expected_sequence)
         except _ClipboardRestoreRefusedError:
             self._log_restore_outcome(record, "skipped_changed")
             self._report_receipt(record)
             return
-        except ClipboardEmptiedError:
-            # Our `EmptyClipboard` went through, so the transcript is gone and
-            # at most a partial restore of ours is there: from now on only the
-            # counter, read after our last write, can recognise it.
+        except ClipboardEmptiedError as exc:
+            # A partial restore is identifiable only by our mutation's sequence.
             record.text = None
-            record.marker = self._clipboard_sequence_number()
+            record.marker = exc.sequence
             self._report_receipt(record)
-            self._restore_attempt_failed(record, may_retry=may_retry, why="failed")
+            self._restore_attempt_failed(
+                record, may_retry=may_retry and record.marker is not None, why="failed"
+            )
             return
         except Exception:
             # Nothing of ours touched the clipboard: the record stands as is.
@@ -2667,8 +2839,8 @@ class TextInserter:
                 return
             self._finish_restore(record)
 
-    def _restore_check(self, record: _PendingRestore) -> str:
-        """Is the clipboard still ours to restore: ours, changed or busy?
+    def _restore_check(self, record: _PendingRestore) -> tuple[str, int | None]:
+        """Return ours, changed or busy, with the sequence verified as ours.
 
         A record that left our transcript there is ours while the clipboard
         reads exactly that text -- a clipboard manager may set the same
@@ -2691,14 +2863,17 @@ class TextInserter:
         if record.text is None:
             current = self._clipboard_sequence_number()
             if record.marker is not None and current == record.marker:
-                return _RESTORE_OURS
-            return _RESTORE_CHANGED
+                return _RESTORE_OURS, current
+            return _RESTORE_CHANGED, None
         try:
-            changed = self._clipboard_changed_after_set(record.marker, record.text)
+            changed, expected_sequence = self._clipboard_change_check(
+                record.marker, record.text
+            )
         except ClipboardContentionError:
-            # `_clipboard_text` turns a failed read into contention.
-            return _RESTORE_BUSY
-        return _RESTORE_CHANGED if changed else _RESTORE_OURS
+            return _RESTORE_BUSY, None
+        if changed:
+            return _RESTORE_CHANGED, None
+        return _RESTORE_OURS, expected_sequence
 
     def _report_restore_failure(self) -> None:
         handler = self._restore_failure_handler
@@ -2827,22 +3002,15 @@ class TextInserter:
         except Exception:
             return None
 
-    def _clipboard_text(self):
-        getter = getattr(self._backend, "get_clipboard_text", None)
-        if not callable(getter):
-            return _UNAVAILABLE_CLIPBOARD_TEXT
-        try:
-            return getter()
-        except Exception as exc:
-            raise ClipboardContentionError(
-                "Clipboard could not be verified; left the current clipboard untouched."
-            ) from exc
-
     def _clipboard_changed_after_set(
-        self,
-        marker: int | None,
-        expected_text: str,
+        self, marker: int | None, expected_text: str
     ) -> bool:
+        changed, _sequence = self._clipboard_change_check(marker, expected_text)
+        return changed
+
+    def _clipboard_change_check(
+        self, marker: int | None, expected_text: str
+    ) -> tuple[bool, int | None]:
         """Is the clipboard still holding what this app last wrote?
 
         The content is the evidence and the sequence number is only a fallback
@@ -2854,9 +3022,9 @@ class TextInserter:
         equal number over a stranger's text was reported as "unchanged", so
         the transaction pasted the stranger's text and then restored over it.
 
-        Comparing content costs one clipboard read that the equal-number case
-        used to skip; `_clipboard_text` raises `ClipboardContentionError` when
-        that read fails, which every caller treats as "not ours to write".
+        The Win32 backend reads the sequence in the same open clipboard as
+        the text. A destructive operation uses that sequence to detect a copy
+        made after this check. A failed read raises clipboard contention.
 
         An announced transcript (`_offer`) is not read back: the read would
         fetch it from our own window and use the receipt up. Its evidence is
@@ -2864,17 +3032,25 @@ class TextInserter:
         `EmptyClipboard` by anyone since. Once that fails, whatever is there
         is someone else's and is read like any other content.
         """
-        if self._offer is not None and self._backend.offer_intact(self._offer):
-            return False
-        current_text = self._clipboard_text()
-        if current_text is not _UNAVAILABLE_CLIPBOARD_TEXT:
-            return current_text != expected_text
-        # No way to read the content back at all. The counter is all there is,
-        # and with no counter either there is no evidence of a change.
-        current_marker = self._clipboard_sequence_number()
-        if marker is not None and current_marker is not None:
-            return current_marker != marker
-        return False
+        if self._offer is not None:
+            sequence = self._clipboard_sequence_number()
+            if self._backend.offer_intact(self._offer):
+                return False, sequence
+        try:
+            if isinstance(self._backend, Win32ClipboardBackend):
+                text, sequence = self._backend.get_clipboard_text_and_sequence()
+                return text != expected_text, sequence
+            getter = getattr(self._backend, "get_clipboard_text", None)
+            if callable(getter):
+                return getter() != expected_text, None
+        except Exception as exc:
+            raise ClipboardContentionError(
+                "Clipboard could not be verified; left the current clipboard untouched."
+            ) from exc
+        # With no text reader, the counter is our only evidence.
+        sequence = self._clipboard_sequence_number()
+        changed = marker is not None and sequence is not None and sequence != marker
+        return changed, sequence
 
     def insert_text_with_options(
         self,
@@ -2986,6 +3162,7 @@ def _send_input_batch(
     *,
     cleanup_events: list[INPUT] | None = None,
     committed_after: int | None = None,
+    retry_guard: Callable[[], None] | None = None,
 ) -> None:
     """Send one input batch, retrying only while nothing at all was delivered.
 
@@ -3010,7 +3187,11 @@ def _send_input_batch(
 
     last_error = 0
     last_sent = 0
-    for _ in range(SENDINPUT_RETRY_ATTEMPTS):
+    for attempt in range(SENDINPUT_RETRY_ATTEMPTS):
+        if attempt:
+            time.sleep(SENDINPUT_RETRY_SLEEP_S)
+            if retry_guard is not None:
+                retry_guard()
         ctypes.set_last_error(0)
         sent = send_input(
             expected,
@@ -3036,9 +3217,10 @@ def _send_input_batch(
                 except Exception:
                     pass
             break
-        time.sleep(SENDINPUT_RETRY_SLEEP_S)
 
     detail = _format_sendinput_failure(last_sent, expected, last_error)
+    if last_sent == 0:
+        raise _SendInputNoEventsError(detail)
     if committed_after is not None and last_sent >= committed_after:
         raise TextMayHaveBeenPastedError(detail)
     raise TextInsertionError(detail)
@@ -3053,9 +3235,10 @@ def _modified_key_inputs(modifier_vk: int, key_vk: int) -> list[INPUT]:
     ]
 
 
-def _send_ctrl_v_input() -> None:
+def _send_ctrl_v_input(*, retry_guard: Callable[[], None] | None = None) -> None:
     _send_input_batch(
         _modified_key_inputs(VK_CONTROL, VK_V),
+        retry_guard=retry_guard,
         cleanup_events=[
             _keyboard_input(VK_V, keyup=True),
             _keyboard_input(VK_CONTROL, keyup=True),

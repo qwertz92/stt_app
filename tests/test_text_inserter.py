@@ -958,7 +958,7 @@ def test_auto_mode_does_not_fall_through_after_a_wm_paste_timeout(monkeypatch):
     backend = Win32ClipboardBackend()
 
     def _refused_ctrl_v():
-        raise TextInsertionError("SendInput failed (sent 0 events).")
+        raise text_inserter._SendInputNoEventsError("SendInput failed (sent 0 events).")
 
     monkeypatch.setattr(backend, "send_ctrl_v", _refused_ctrl_v)
     monkeypatch.setattr(
@@ -1033,7 +1033,7 @@ def test_auto_mode_still_falls_back_when_nothing_was_delivered(monkeypatch):
     wm_paste_calls = []
 
     def _refused_ctrl_v():
-        raise TextInsertionError("SendInput failed (sent 0 events).")
+        raise text_inserter._SendInputNoEventsError("SendInput failed (sent 0 events).")
 
     monkeypatch.setattr(backend, "send_ctrl_v", _refused_ctrl_v)
     monkeypatch.setattr(
@@ -1081,7 +1081,7 @@ def test_auto_mode_does_not_fall_back_to_wm_paste_for_a_chromium_window(monkeypa
     sent = _chromium_window(backend, monkeypatch)
 
     def _refused_ctrl_v():
-        raise TextInsertionError("SendInput failed (sent 0 events).")
+        raise text_inserter._SendInputNoEventsError("SendInput failed (sent 0 events).")
 
     monkeypatch.setattr(backend, "send_ctrl_v", _refused_ctrl_v)
 
@@ -1431,20 +1431,13 @@ def test_a_post_paste_reraise_keeps_the_refusal_to_touch_the_clipboard():
     backend = _SequencedFailAfterPasteBackend()
     inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
 
-    seen = []
-
-    def _clipboard_changed(marker, text):
-        # Clean before the paste, changed by the time the failure is handled.
-        seen.append(1)
-        return len(seen) > 1
-
     def _arming_blows_up(**_kwargs):
+        backend.sequence += 1  # A new copy landed after the keystroke.
         raise OSError("the restore could not be armed after the paste went out")
 
     # Arming the deferred restore is what now runs after the keystroke, so it
     # is the raise site that reaches the classification. (Its own scheduling
     # failure is caught inside; this forces the surrounding path.)
-    inserter._clipboard_changed_after_set = _clipboard_changed
     inserter._arm_deferred_restore = _arming_blows_up
 
     with pytest.raises(TextMayHaveBeenPastedError) as caught:
@@ -2205,8 +2198,8 @@ def test_the_backend_reads_the_sequence_number_after_closing_the_clipboard(
 
     marker = backend.set_clipboard_text("transcript")
 
-    assert fake.calls == ["open", "empty", "set", "close", "sequence"], (
-        f"the counter was not read after CloseClipboard: {fake.calls}"
+    assert fake.calls[-3:] == ["set", "close", "sequence"], (
+        f"the successful write's counter was not read after CloseClipboard: {fake.calls}"
     )
     assert marker == text_inserter.ClipboardMarker(sequence=4711)
 
@@ -2849,7 +2842,9 @@ def test_a_failed_enumeration_costs_the_formats_and_not_the_transcript(monkeypat
         backend=backend, sleep_fn=lambda _s: None, schedule_fn=RecordingScheduler()
     )
     monkeypatch.setattr(backend, "send_paste_with_mode", lambda *_a, **_k: "wm_paste")
-    monkeypatch.setattr(backend, "get_clipboard_text", lambda: "the transcript")
+    monkeypatch.setattr(
+        backend, "get_clipboard_text_and_sequence", lambda: ("the transcript", None)
+    )
     monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
 
     state = backend.capture_clipboard_state()
@@ -2950,7 +2945,7 @@ def _not_open_backend(clipboard, monkeypatch):
     backend = _backend_on(clipboard, monkeypatch)
     pasted = []
 
-    def _send(mode, target_hwnd=None):
+    def _send(mode, target_hwnd=None, **_kwargs):
         pasted.append((mode, target_hwnd))
         return "send_input"
 
@@ -2958,6 +2953,301 @@ def _not_open_backend(clipboard, monkeypatch):
     monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
     monkeypatch.setattr(backend, "wait_for_paste_target_ready", lambda *_a: True)
     return backend, pasted
+
+
+def _copy_after_next_close(clipboard):
+    close = clipboard.CloseClipboard
+
+    def close_and_copy():
+        close()
+        clipboard.CloseClipboard = close
+        clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
+
+    clipboard.CloseClipboard = close_and_copy
+
+
+@pytest.mark.parametrize("restore_clipboard", [True, False])
+@pytest.mark.parametrize("copy_at_write_open", [True, False])
+def test_a_copy_after_capture_is_left_untouched(
+    monkeypatch, restore_clipboard, copy_at_write_open
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend, pasted = _not_open_backend(clipboard, monkeypatch)
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler
+    )
+    if copy_at_write_open:
+        opens = _count_opens_from_now(clipboard)
+
+        def copy_before_open():
+            if opens["n"] == 2:
+                clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
+
+        opens["hook"] = copy_before_open
+    else:
+        _copy_after_next_close(clipboard)
+
+    with pytest.raises(ClipboardContentionError) as raised:
+        inserter.insert_text_with_options(
+            "transcript", restore_clipboard=restore_clipboard
+        )
+
+    assert not raised.value.allow_clipboard_fallback
+    assert clipboard.text == "new copy"
+    assert pasted == []
+    assert scheduler.pending == []
+
+
+@pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
+def test_a_copy_after_the_restore_check_is_left_untouched(monkeypatch, mode):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend, _pasted = _not_open_backend(clipboard, monkeypatch)
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler
+    )
+
+    def paste(_mode, **_kwargs):
+        _copy_after_next_close(clipboard)
+        return mode
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", paste)
+    if mode == "wm_paste":
+        with pytest.raises(TextMayHaveBeenPastedError) as raised:
+            inserter.insert_text_with_options("transcript", paste_mode=mode)
+        assert not raised.value.allow_clipboard_fallback
+    else:
+        assert inserter.insert_text_with_options("transcript", paste_mode=mode)
+        assert scheduler.fire_pending() == 1
+
+    assert clipboard.text == "new copy"
+    assert scheduler.pending == []
+
+
+def test_a_copy_after_pending_restore_takeover_is_left_untouched(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend, pasted = _not_open_backend(clipboard, monkeypatch)
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler
+    )
+    assert inserter.insert_text_with_options("first transcript")
+    _copy_after_next_close(clipboard)
+
+    with pytest.raises(ClipboardContentionError):
+        inserter.insert_text_with_options("second transcript")
+
+    scheduler.fire_pending()
+    assert clipboard.text == "new copy"
+    assert len(pasted) == 1
+
+
+def test_a_copy_after_a_failed_transcript_write_is_left_untouched(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+
+    def fail_transcript(text, format_id):
+        if text == "transcript":
+            _copy_after_next_close(clipboard)
+            raise OSError("the transcript could not be written")
+        return write_text(text, format_id)
+
+    clipboard.SetClipboardText = fail_transcript
+    with pytest.raises(TextInsertionError) as raised:
+        inserter.insert_text_with_options("transcript")
+
+    assert clipboard.text == "new copy"
+    assert scheduler.pending == []
+    assert reports == []
+    assert not raised.value.allow_clipboard_fallback
+
+
+def test_a_copy_while_failed_write_recovery_cannot_open_is_left_untouched(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    backend._retry_count = 1
+    write_text = clipboard.SetClipboardText
+    open_clipboard = clipboard.OpenClipboard
+
+    def refuse_recovery_open():
+        clipboard.OpenClipboard = open_clipboard
+        write_text("new copy", CF_UNICODETEXT)
+        raise OSError("another program holds the clipboard")
+
+    def fail_transcript(text, format_id):
+        if text == "transcript":
+            clipboard.OpenClipboard = refuse_recovery_open
+            raise OSError("the transcript could not be written")
+        return write_text(text, format_id)
+
+    clipboard.SetClipboardText = fail_transcript
+    with pytest.raises(TextInsertionError) as raised:
+        inserter.insert_text_with_options("transcript")
+
+    assert clipboard.text == "new copy"
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "new copy"
+    assert scheduler.pending == []
+    assert reports == []
+    assert not raised.value.allow_clipboard_fallback
+
+
+@pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
+def test_a_copy_after_a_failed_restore_is_left_untouched(monkeypatch, mode):
+    clipboard = _NotOpenClipboard(contents=[(CF_DIB, b"the screenshot")])
+    inserter, backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    monkeypatch.setattr(backend, "send_paste_with_mode", lambda *_a, **_kw: mode)
+    write_data = clipboard.user32.SetClipboardData
+
+    def refuse_screenshot(format_id, handle):
+        if format_id == CF_DIB:
+            clipboard.user32.SetClipboardData = write_data
+            _copy_after_next_close(clipboard)
+            return 0
+        return write_data(format_id, handle)
+
+    clipboard.user32.SetClipboardData = _Win32Stub(refuse_screenshot)
+    if mode == "wm_paste":
+        with pytest.raises(TextMayHaveBeenPastedError) as raised:
+            inserter.insert_text_with_options("transcript", paste_mode=mode)
+    else:
+        assert inserter.insert_text_with_options("transcript", paste_mode=mode)
+        assert scheduler.fire_pending() == 1
+
+    assert clipboard.text == "new copy"
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "new copy"
+    assert scheduler.pending == []
+    assert reports == []
+    if mode == "wm_paste":
+        assert not raised.value.allow_clipboard_fallback
+
+
+@pytest.mark.parametrize("failed_step", ["write", "restore"])
+def test_a_failed_clipboard_mutation_without_a_sequence_is_not_replayed(
+    monkeypatch, failed_step
+):
+    clipboard = _NotOpenClipboard(contents=[(CF_DIB, b"the screenshot")])
+    inserter, backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    read_sequence = backend.get_clipboard_sequence_number
+    empty = clipboard.EmptyClipboard
+    empty_without_sequence = False
+
+    def empty_clipboard():
+        nonlocal empty_without_sequence
+        empty()
+        empty_without_sequence = True
+
+    def fail_transcript(_text, _format_id):
+        raise OSError("the transcript could not be written")
+
+    def get_sequence():
+        return None if empty_without_sequence else read_sequence()
+
+    monkeypatch.setattr(backend, "get_clipboard_sequence_number", get_sequence)
+    if failed_step == "write":
+        clipboard.EmptyClipboard = empty_clipboard
+        clipboard.SetClipboardText = fail_transcript
+        with pytest.raises(TextInsertionError) as raised:
+            inserter.insert_text_with_options("transcript")
+        assert not raised.value.allow_clipboard_fallback
+    else:
+        assert inserter.insert_text_with_options("transcript")
+        clipboard.EmptyClipboard = empty_clipboard
+        clipboard.set_failures.add(CF_DIB)
+        assert scheduler.fire_pending() == 1
+
+    assert clipboard.payloads == {}
+    assert scheduler.pending == []
+    assert len(reports) == 1
+
+
+@pytest.mark.parametrize("changed", ["foreground", "clipboard", "modifier"])
+@pytest.mark.parametrize("zeroes", [1, text_inserter.SENDINPUT_RETRY_ATTEMPTS])
+def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, zeroes):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    foreground = 100
+    modifiers_released = True
+    wm_paste_calls = []
+    attempts = 0
+
+    def deliver(count):
+        nonlocal attempts, foreground, modifiers_released
+        attempts += 1
+        if attempts == zeroes:
+            if changed == "foreground":
+                foreground = 101
+            elif changed == "clipboard":
+                clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
+            else:
+                modifiers_released = False
+        return 0 if attempts <= zeroes else count
+
+    send_input = _FakeSendInput(deliver)
+    monkeypatch.setattr(text_inserter.ctypes, "WinDLL", _fake_user32(send_input))
+    monkeypatch.setattr(text_inserter, "SENDINPUT_RETRY_SLEEP_S", 0)
+    monkeypatch.setattr(backend, "get_foreground_window", lambda: foreground)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: modifiers_released)
+    monkeypatch.setattr(
+        backend,
+        "_send_wm_paste",
+        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+    )
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=RecordingScheduler()
+    )
+
+    with pytest.raises(TextInsertionError):
+        inserter.insert_text_with_options(
+            "transcript", target_hwnd=100, paste_mode="auto"
+        )
+
+    assert send_input.batches == [4] * zeroes
+    assert wm_paste_calls == []
+    assert clipboard.text == ("new copy" if changed == "clipboard" else "Guten Tag")
+
+
+def test_auto_does_not_fall_back_after_only_ctrl_down_was_sent(monkeypatch):
+    backend = Win32ClipboardBackend()
+    send_input = _FakeSendInput(lambda count: 1 if count == 4 else count)
+    monkeypatch.setattr(text_inserter.ctypes, "WinDLL", _fake_user32(send_input))
+    wm_paste_calls = []
+    monkeypatch.setattr(
+        backend,
+        "_send_wm_paste",
+        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+    )
+
+    with pytest.raises(TextInsertionError) as raised:
+        backend.send_paste_with_mode("auto", target_hwnd=100)
+
+    assert not isinstance(raised.value, TextMayHaveBeenPastedError)
+    assert send_input.batches == [4, 2]
+    assert wm_paste_calls == []
 
 
 def test_a_write_whose_close_is_refused_counts_as_set_when_it_landed(monkeypatch):
@@ -3636,7 +3926,7 @@ def _inserter_on_a_holdable_clipboard(clipboard, monkeypatch):
 def _transcript_stays_after_a_refused_send(clipboard, backend, held, monkeypatch):
     """The send fails before any event; the immediate restore cannot open."""
 
-    def _send(mode, target_hwnd=None):
+    def _send(mode, target_hwnd=None, **_kwargs):
         held["after"] = 1  # the except arm's read opens; the restore does not
         raise RuntimeError("SendInput refused before any event")
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -30,12 +31,16 @@ from stt_app.clipboard_owner import (
     PasteReceipt,
 )
 from stt_app.text_inserter import (
+    ClipboardContentionError,
     ClipboardMarker,
     TextInserter,
     TextMayHaveBeenPastedError,
     Win32ClipboardBackend,
 )
 
+# The test runner's PID can also be small inside a Linux PID namespace.
+TARGET_PID = os.getpid() + 1
+CHILD_PID = os.getpid() + 2
 RESTORE_DELAY_S = 1.5
 RECEIPT_WAIT_S = 3.0
 
@@ -458,6 +463,12 @@ class _FakeOwner:
     def receipt(self, _offer):
         return NO_RECEIPT
 
+    def own_read(self):
+        return nullcontext()
+
+    def note_keystroke(self, _offer):
+        pass
+
 
 class _OfferingWin32Clipboard:
     """`win32clipboard` for an announced write: the open names its window."""
@@ -484,6 +495,9 @@ class _OfferingWin32Clipboard:
 
     def IsClipboardFormatAvailable(self, format_id):
         return format_id in self.formats
+
+    def EnumClipboardFormats(self, _previous):
+        return 0  # The transaction tests start with an empty clipboard.
 
     def RegisterClipboardFormat(self, _name):
         return 0
@@ -532,7 +546,9 @@ def _offering_backend(monkeypatch, owner):
     monkeypatch.setattr(text_inserter, "win32clipboard", clipboard)
     monkeypatch.setattr(text_inserter, "win32con", SimpleNamespace(CF_UNICODETEXT=13))
     backend = Win32ClipboardBackend(owner=owner)
-    backend._user32 = _OfferingUser32(clipboard, pid_of={500: 11, 501: 11, 502: 12})
+    backend._user32 = _OfferingUser32(
+        clipboard, pid_of={500: TARGET_PID, 501: TARGET_PID, 502: CHILD_PID}
+    )
     if owner is not None:
         owner.calls = clipboard.calls
     return backend, clipboard
@@ -555,7 +571,51 @@ def test_the_backend_announces_the_text_for_its_owner_window(monkeypatch):
         "close",
     ]
     assert backend._user32.announced == [13]
-    assert owner.offers == [("transcript", frozenset({11, 12}))]
+    assert owner.offers == [("transcript", frozenset({TARGET_PID, CHILD_PID}))]
+
+
+def test_the_backend_refuses_to_announce_over_a_new_copy(monkeypatch):
+    owner = _FakeOwner()
+    backend, clipboard = _offering_backend(monkeypatch, owner)
+
+    with pytest.raises(ClipboardContentionError):
+        backend.offer_clipboard_text("transcript", 500, expected_sequence=6)
+
+    assert clipboard.opened_for == [9000]
+    assert "empty" not in clipboard.calls
+    assert owner.offers == []
+
+
+def test_a_copy_after_the_offer_check_is_left_untouched(monkeypatch):
+    owner = _FakeOwner()
+    backend, clipboard = _offering_backend(monkeypatch, owner)
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend,
+        sleep_fn=lambda _s: None,
+        schedule_fn=scheduler,
+        receipt_wait_s=0,
+    )
+    monkeypatch.setattr(
+        backend, "send_paste_with_mode", lambda *_a, **_kw: "send_input"
+    )
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    assert inserter.insert_text_with_options("transcript")
+    assert clipboard.calls.count("announce") == 1
+
+    def intact_then_copy(offer):
+        intact = owner.intact and offer == len(owner.offers)
+        owner.intact = False
+        clipboard.formats = {99}
+        backend._user32.GetClipboardSequenceNumber._result = 8
+        return intact
+
+    monkeypatch.setattr(owner, "is_intact", intact_then_copy)
+    assert scheduler.fire_pending() == 1
+
+    assert clipboard.formats == {99}
+    assert clipboard.calls.count("empty") == 1
+    assert scheduler.pending == []
 
 
 @pytest.mark.parametrize("owner", [None, _FakeOwner(starts=False)])

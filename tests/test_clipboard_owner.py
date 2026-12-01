@@ -152,6 +152,24 @@ def test_the_target_fetching_the_text_after_the_keystroke_is_a_read():
         owner.close()
 
 
+def test_failed_rendering_does_not_count_as_a_read(monkeypatch):
+    owner, api, clock = _started()
+    try:
+        serial = _offer(owner, clock)
+        real_set_text = api.set_text
+        monkeypatch.setattr(api, "set_text", lambda *_args: False)
+
+        _request(owner, api, TARGET_PID)
+        assert owner.receipt(serial).verdict == RECEIPT_UNREAD
+
+        monkeypatch.setattr(api, "set_text", real_set_text)
+        clock.now += 1
+        _request(owner, api, TARGET_PID)
+        assert owner.receipt(serial).verdict == RECEIPT_READ
+    finally:
+        owner.close()
+
+
 def test_a_request_before_the_keystroke_proves_nothing_about_the_paste():
     owner, api, clock = _started()
     try:
