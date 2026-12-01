@@ -1,3 +1,4 @@
+import threading
 import types
 
 import pytest
@@ -80,8 +81,9 @@ def _fake_sd_with_wasapi():
 
 
 @pytest.fixture(autouse=True)
-def _clean_live_stream_registry(monkeypatch):
+def _clean_portaudio_lifecycle(monkeypatch):
     monkeypatch.setattr(audio_devices, "_live_stream_ids", set())
+    monkeypatch.setattr(audio_devices, "_portaudio_needs_initialization", False)
 
 
 def test_list_prefers_wasapi_filters_inputs_and_numbers_twins(monkeypatch):
@@ -105,22 +107,23 @@ def test_the_second_of_two_identical_microphones_can_be_selected(monkeypatch):
     assert resolve_input_device("USB Microphone (#2)") == 5
 
 
-def test_a_number_never_reuses_the_name_of_a_real_device(monkeypatch):
+@pytest.mark.parametrize("real_device_index", [1, 2])
+def test_a_number_never_reuses_the_name_of_a_real_device(
+    monkeypatch, real_device_index
+):
+    names = ["Mic", "Mic"]
+    names.insert(real_device_index, "Mic (#2)")
     fake = _FakeSd(
         hostapis=({"name": "Windows WASAPI"},),
         devices=[
-            {"name": "Mic", "hostapi": 0, "max_input_channels": 1},
-            {"name": "Mic (#2)", "hostapi": 0, "max_input_channels": 1},
-            {"name": "Mic", "hostapi": 0, "max_input_channels": 1},
+            {"name": name, "hostapi": 0, "max_input_channels": 1} for name in names
         ],
     )
     monkeypatch.setattr(audio_devices, "sd", fake)
 
-    assert [info.name for info in list_input_devices()] == [
-        "Mic",
-        "Mic (#2)",
-        "Mic (#3)",
-    ]
+    assert resolve_input_device("Mic") == 0
+    assert resolve_input_device("Mic (#2)") == real_device_index
+    assert resolve_input_device("Mic (#3)") == 3 - real_device_index
 
 
 def test_list_falls_back_to_default_host_api_without_wasapi(monkeypatch):
@@ -248,6 +251,99 @@ def test_a_failed_terminate_is_not_reported_as_a_successful_refresh(monkeypatch)
     assert try_refresh_input_devices() is False
     assert fake.initialize_calls == 0, (
         "PortAudio was initialized on top of a failed terminate"
+    )
+
+
+def test_refresh_retries_initialization_after_terminating_successfully(monkeypatch):
+    fake = _fake_sd_with_wasapi()
+    initialized = True
+
+    def _terminate():
+        nonlocal initialized
+        fake.terminate_calls += 1
+        if not initialized:
+            raise RuntimeError("PortAudio not initialized")
+        initialized = False
+
+    def _initialize():
+        nonlocal initialized
+        fake.initialize_calls += 1
+        if fake.initialize_calls == 1:
+            raise RuntimeError("Audio driver temporarily unavailable")
+        assert not initialized
+        initialized = True
+
+    query_hostapis = fake.query_hostapis
+
+    def _query_hostapis(index=None):
+        if not initialized:
+            raise RuntimeError("PortAudio not initialized")
+        return query_hostapis(index)
+
+    monkeypatch.setattr(fake, "_terminate", _terminate)
+    monkeypatch.setattr(fake, "_initialize", _initialize)
+    monkeypatch.setattr(fake, "query_hostapis", _query_hostapis)
+    monkeypatch.setattr(audio_devices, "sd", fake)
+
+    assert try_refresh_input_devices() is False
+    assert audio_devices.query_input_devices() == ([], False)
+
+    stream = object()
+    register_live_stream(stream)
+    assert try_refresh_input_devices() is False
+    unregister_live_stream(stream)
+    assert fake.terminate_calls == fake.initialize_calls == 1
+
+    assert try_refresh_input_devices() is True
+    assert fake.terminate_calls == 1
+    assert fake.initialize_calls == 2
+    assert resolve_input_device("USB Microphone") == 4
+
+    assert try_refresh_input_devices() is True
+    assert fake.terminate_calls == 2
+    assert fake.initialize_calls == 3
+
+
+def test_picker_reports_unavailable_without_querying_during_portaudio_refresh(
+    monkeypatch,
+):
+    fake = _fake_sd_with_wasapi()
+    native_queries = []
+    query_hostapis = fake.query_hostapis
+
+    def _query_hostapis(index=None):
+        native_queries.append(index)
+        return query_hostapis(index)
+
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _hold_refresh_guard():
+        with audio_devices.portaudio_guard():
+            ready.set()
+            release.wait(timeout=2)
+
+    monkeypatch.setattr(fake, "query_hostapis", _query_hostapis)
+    monkeypatch.setattr(audio_devices, "sd", fake)
+    refresh = threading.Thread(target=_hold_refresh_guard, daemon=True)
+    refresh.start()
+    try:
+        assert ready.wait(timeout=2)
+        choices = audio_devices.input_device_choices("USB Microphone")
+        assert audio_devices.query_input_devices() == ([], False)
+        assert audio_devices.system_default_input_name() == ""
+        assert not native_queries
+        assert choices.default_name == ""
+        assert choices.entries[-1] == (
+            "USB Microphone (device list unavailable)",
+            "USB Microphone",
+        )
+    finally:
+        release.set()
+        refresh.join(timeout=2)
+
+    assert ("USB Microphone", "USB Microphone") in (
+        audio_devices.input_device_choices("USB Microphone").entries
     )
 
 

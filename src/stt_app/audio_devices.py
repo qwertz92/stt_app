@@ -23,6 +23,8 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -41,6 +43,8 @@ _WASAPI_NAME_FRAGMENT = "wasapi"
 _portaudio_lock = threading.RLock()
 _live_streams_lock = threading.Lock()
 _live_stream_ids: set[int] = set()
+# Set only after a successful terminate, under _portaudio_lock.
+_portaudio_needs_initialization = False
 
 
 class NoInputDeviceError(RuntimeError):
@@ -66,7 +70,8 @@ class AudioSystemUnavailableError(RuntimeError):
     recording device and sends the user to the Sound settings. The most likely
     cause is this app's own re-enumeration: ``try_refresh_input_devices``
     terminates PortAudio and returns False when the following initialize
-    fails, and from then on every query raises "PortAudio not initialized".
+    fails, and every query raises "PortAudio not initialized" until the
+    next successful initialization.
     Measured on a machine with five working microphones, the old code reported
     that as a missing driver the app could not work around -- the opposite of
     the truth, and a dead end for the user. A fresh re-enumeration repairs it,
@@ -101,6 +106,17 @@ class InputDeviceInfo:
 def portaudio_guard() -> threading.RLock:
     """Lock held while opening a stream so re-enumeration cannot interleave."""
     return _portaudio_lock
+
+
+@contextmanager
+def _try_portaudio_guard() -> Iterator[bool]:
+    """Protect native inventory reads without waiting on the GUI thread."""
+    acquired = _portaudio_lock.acquire(blocking=False)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            _portaudio_lock.release()
 
 
 def register_live_stream(stream: object) -> None:
@@ -148,18 +164,21 @@ def system_default_input_name() -> str:
     PortAudio answer the name is the one at the last (re-)initialization, so
     a default changed in Windows shows after the next re-enumeration.
     """
-    host_api_index = _input_host_api_index()
-    if host_api_index is None:
-        return ""
-    try:
-        host_api = sd.query_hostapis(host_api_index)
-        device_index = int(host_api.get("default_input_device", -1))
-        if device_index < 0:
+    with _try_portaudio_guard() as acquired:
+        if not acquired:
             return ""
-        device = sd.query_devices(device_index)
-        return str(device.get("name", "")).strip()
-    except Exception:
-        return ""
+        host_api_index = _input_host_api_index()
+        if host_api_index is None:
+            return ""
+        try:
+            host_api = sd.query_hostapis(host_api_index)
+            device_index = int(host_api.get("default_input_device", -1))
+            if device_index < 0:
+                return ""
+            device = sd.query_devices(device_index)
+            return str(device.get("name", "")).strip()
+        except Exception:
+            return ""
 
 
 def query_input_devices() -> tuple[list[InputDeviceInfo], bool]:
@@ -170,6 +189,13 @@ def query_input_devices() -> tuple[list[InputDeviceInfo], bool]:
     empty list because PortAudio raised needs a re-enumeration. Callers that
     only render a list can keep using ``list_input_devices``.
     """
+    with _try_portaudio_guard() as acquired:
+        if not acquired:
+            return [], False
+        return _read_input_devices()
+
+
+def _read_input_devices() -> tuple[list[InputDeviceInfo], bool]:
     host_api_index = _input_host_api_index()
     if host_api_index is None:
         return [], False
@@ -177,8 +203,7 @@ def query_input_devices() -> tuple[list[InputDeviceInfo], bool]:
         devices = sd.query_devices()
     except Exception:
         return [], False
-    seen: set[str] = set()
-    result: list[InputDeviceInfo] = []
+    inputs: list[InputDeviceInfo] = []
     for index, device in enumerate(devices):
         try:
             if int(device.get("hostapi", -1)) != host_api_index:
@@ -188,15 +213,20 @@ def query_input_devices() -> tuple[list[InputDeviceInfo], bool]:
         except (TypeError, ValueError):
             continue
         name = str(device.get("name", "")).strip()
-        if not name:
-            continue
-        name = _distinct_name(name, seen)
+        if name:
+            inputs.append(InputDeviceInfo(name=name, index=index))
+
+    reserved = {info.name for info in inputs}
+    seen: set[str] = set()
+    result: list[InputDeviceInfo] = []
+    for info in inputs:
+        name = _distinct_name(info.name, seen, reserved)
         seen.add(name)
-        result.append(InputDeviceInfo(name=name, index=index))
+        result.append(InputDeviceInfo(name=name, index=info.index))
     return result, True
 
 
-def _distinct_name(name: str, taken: set[str]) -> str:
+def _distinct_name(name: str, taken: set[str], reserved: set[str]) -> str:
     """`name`, or `name (#2)`, `name (#3)` ... for a later device of that name.
 
     Two identical microphones list under one name, and the persisted
@@ -209,9 +239,9 @@ def _distinct_name(name: str, taken: set[str]) -> str:
     if name not in taken:
         return name
     number = 2
-    while f"{name} (#{number})" in taken:
+    while (alias := f"{name} (#{number})") in taken or alias in reserved:
         number += 1
-    return f"{name} (#{number})"
+    return alias
 
 
 class InputDeviceChoices(NamedTuple):
@@ -230,15 +260,21 @@ def input_device_choices(selected_name: str) -> InputDeviceChoices:
     selection that is missing, marked so that offering it cannot silently
     drop it.
 
-    "Not connected" is claimed only when PortAudio answered. While the
-    controller's refresh worker re-initializes PortAudio (holding
-    `portaudio_guard` across terminate/initialize, seconds on a locked-down
-    audio stack) a query gets no device list at all, and a picker then called
-    a plugged-in microphone "(not connected)" -- a false statement about the
-    user's hardware. The value is the same either way, so a save in that
-    window still keeps the selection.
+    The default name and device list are read under one guard. If a
+    refresh holds it, both queries skip PortAudio: termination can free
+    the native device information while a query is reading it. The picker
+    reports the list as unavailable and keeps the stored selection.
     """
-    default_name = system_default_input_name()
+    default_name = ""
+    devices: list[InputDeviceInfo] = []
+    answered = False
+    with _try_portaudio_guard() as acquired:
+        if acquired:
+            default_name = system_default_input_name()
+            try:
+                devices, answered = query_input_devices()
+            except Exception:
+                pass
     entries = [
         (
             f"System default: {default_name}"
@@ -247,10 +283,6 @@ def input_device_choices(selected_name: str) -> InputDeviceChoices:
             SYSTEM_DEFAULT_INPUT_DEVICE,
         )
     ]
-    try:
-        devices, answered = query_input_devices()
-    except Exception:
-        devices, answered = [], False
     names = [info.name for info in devices]
     entries.extend((name, name) for name in names)
     if selected_name and selected_name not in names:
@@ -346,35 +378,34 @@ def try_refresh_input_devices(logger: logging.Logger | None = None) -> bool:
     ``Pa_Terminate`` would invalidate it. The caller is expected to close the
     warm stream first and retry later when a recording was active.
     """
+    global _portaudio_needs_initialization
     with _portaudio_lock:
         live = live_stream_count()
         if live > 0:
             if logger is not None:
                 logger.info("audio_device_refresh_skipped live_streams=%d", live)
             return False
-        try:
-            sd._terminate()
-        except Exception:
-            if logger is not None:
-                logger.exception("PortAudio terminate failed during refresh")
-            # Do not initialize on top of it. `Pa_Initialize`/`Pa_Terminate`
-            # are reference-counted, and sounddevice's `_terminate` raises
-            # *before* decrementing its own counter -- so continuing here left
-            # PortAudio at 2. Every later refresh then terminated 2 -> 1
-            # (no real shutdown, no device rescan), initialized 1 -> 2, logged
-            # `audio_device_refresh_done` and returned True: hot-plug
-            # detection silently dead for the rest of the session while the
-            # log and the Settings "Refresh" button both said it worked.
-            # PortAudio is still initialized, so leaving the count alone is
-            # the consistent state; the caller is told the refresh did not
-            # happen.
-            return False
+        if not _portaudio_needs_initialization:
+            try:
+                sd._terminate()
+            except Exception:
+                if logger is not None:
+                    logger.exception("PortAudio terminate failed during refresh")
+                # PortAudio and sounddevice leave their initialization
+                # counts unchanged on a failed terminate. Initializing here
+                # would raise the count to two, so later refreshes could
+                # terminate once without rebuilding the device list.
+                return False
+            # If initialization fails, the next refresh must begin there:
+            # terminating an uninitialized PortAudio would fail too.
+            _portaudio_needs_initialization = True
         try:
             sd._initialize()
         except Exception:
             if logger is not None:
                 logger.exception("PortAudio initialize failed during refresh")
             return False
+        _portaudio_needs_initialization = False
         if logger is not None:
             logger.info(
                 "audio_device_refresh_done input_devices=%d",

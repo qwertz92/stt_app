@@ -57,6 +57,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
     with paInvalidSampleRate (-9997) on a 48 kHz endpoint.
   - `audio_devices.try_refresh_input_devices` re-initializes PortAudio; an
     open-lock plus live-stream registry refuses it while any stream is open.
+    If termination succeeds but initialization fails, the next refresh
+    retries initialization directly. PortAudio cannot terminate twice at
+    initialization count zero.
   - `audio_device_listener.py` (comtypes `IMMNotificationClient`, no polling)
     triggers the coalesced close-idle / re-enumerate / reopen; during a
     recording it defers to stop/abort. Without COM: Settings "Refresh" and
@@ -168,9 +171,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   (`audio_devices.system_default_input_name`), else "System default (follow
   Windows)".
 - **A picker says "(device list unavailable)" when PortAudio did not
-  answer**, "(not connected)" only when it did: `query_input_devices` takes
-  no lock (Qt thread) while the worker holds `portaudio_guard`. The value is
-  unchanged, so a Save keeps the selection.
+  answer**, "(not connected)" only when it did. The default name and
+  inventory are read together under a nonblocking `portaudio_guard` so
+  termination cannot invalidate a native device-info pointer during the
+  read. A busy guard leaves the selection intact.
+- **Every physical warm stream has a distinct callback identity.** Retiring
+  a stream invalidates its callbacks even if the native stream is still
+  closing. The attach captures the last callback time and input buffer
+  size before exposing the new consumer. A burst arriving during attach
+  cannot erase the backlog the stop must count.
 - **The overlay's microphone menu writes the setting like the Lang menu**
   (2026-10-03, `controller.set_input_device_name`): saved straight to the
   store (a refusal reported through `_report_unsaved_overlay_setting`), then

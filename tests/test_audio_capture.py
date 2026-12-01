@@ -117,14 +117,14 @@ def test_capture_attaches_to_running_warm_stream(monkeypatch):
     assert len(FakeInputStream.instances) == 1
     assert capture.is_recording is True
     chunk = np.ones((160, 1), dtype=np.float32) * 0.25
-    warm._dispatch(chunk, 160, None, None)
+    FakeInputStream.instances[0].kwargs["callback"](chunk, 160, None, None)
     wav_bytes = capture.stop()
     assert wav_bytes
     # The warm stream keeps running for the next recording.
     assert warm.is_running is True
     # After detaching, further audio is discarded instead of recorded.
     recorded_chunks = len(capture._chunks)
-    warm._dispatch(chunk, 160, None, None)
+    FakeInputStream.instances[0].kwargs["callback"](chunk, 160, None, None)
     assert len(capture._chunks) == recorded_chunks
     warm.close()
     assert FakeInputStream.instances[0].closed is True
@@ -305,7 +305,7 @@ def test_warm_restart_is_deferred_while_a_recording_is_attached(monkeypatch):
     assert len(FakeInputStream.instances) == 1
     assert FakeInputStream.instances[0].closed is False
     chunk = np.ones((160, 1), dtype=np.float32) * 0.25
-    warm._dispatch(chunk, 160, None, None)
+    FakeInputStream.instances[0].kwargs["callback"](chunk, 160, None, None)
     assert len(capture._chunks) == 1
 
     capture.stop()
@@ -334,7 +334,7 @@ def test_warm_request_close_is_deferred_until_detach(monkeypatch):
     # The recording keeps its audio source until it stops.
     assert FakeInputStream.instances[0].closed is False
     chunk = np.ones((160, 1), dtype=np.float32) * 0.25
-    warm._dispatch(chunk, 160, None, None)
+    FakeInputStream.instances[0].kwargs["callback"](chunk, 160, None, None)
     assert len(capture._chunks) == 1
     # A pending close also refuses new consumers.
     assert warm.attach(lambda *a: None, SYSTEM_DEFAULT_INPUT_DEVICE) is False
@@ -1153,6 +1153,36 @@ def test_late_warm_callback_cannot_write_into_next_recording(monkeypatch):
     assert len(capture._chunks) == 1
     capture.stop()
     warm.close()
+
+
+def test_retired_native_warm_callback_cannot_feed_the_replacement(monkeypatch):
+    warm, streams = _running_warm_stream_with_blocking_close(monkeypatch)
+    capture = AudioCapture(sample_rate=16000, channels=1, warm_stream=warm)
+    old_callback = streams[0].kwargs["callback"]
+    chunk = np.full((160, 1), 0.25, dtype=np.float32)
+
+    try:
+        warm.request_restart()
+        assert streams[0].closing.wait(timeout=2)
+        assert warm.ensure_started()
+        new_callback = streams[1].kwargs["callback"]
+
+        old_callback(chunk, 160, None, None)
+        capture.start()
+        was_delivering_at_attach = capture.is_delivering_audio
+        old_callback(chunk, 160, None, None)
+        blocks_from_old = capture.callback_count
+        new_callback(chunk, 160, None, None)
+        total_blocks = capture.callback_count
+
+        assert not was_delivering_at_attach
+        assert blocks_from_old == 0
+        assert total_blocks == 1
+    finally:
+        capture.stop(drain=False)
+        for stream in streams:
+            stream.release_close.set()
+        warm.close()
 
 
 @pytest.mark.parametrize("warm", [False, True])
@@ -2284,7 +2314,8 @@ def test_a_warm_stall_across_hotkey_and_stop_keeps_the_seconds_before_the_stop(
     monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", _RunningStream)
     warm = WarmMicrophoneStream(sample_rate=16000, channels=1)
     assert warm.ensure_started() is True
-    warm._dispatch(_block(), 1600, None, None)  # the last block before the stall
+    callback = FakeInputStream.instances[-1].kwargs["callback"]
+    callback(_block(), 1600, None, None)  # the last block before the stall
     clock.now += 1.0
     capture = AudioCapture(sample_rate=16000, channels=1, warm_stream=warm)
     capture.start()
@@ -2293,7 +2324,7 @@ def test_a_warm_stall_across_hotkey_and_stop_keeps_the_seconds_before_the_stop(
     def _burst():
         time.sleep(0.2)
         for _ in range(65):  # 1 s before the attach, 5 s after it, then later
-            warm._dispatch(_block(), 1600, None, None)
+            callback(_block(), 1600, None, None)
 
     burst = threading.Thread(target=_burst, daemon=True)
     burst.start()
@@ -2320,10 +2351,12 @@ def test_a_reopened_warm_stream_does_not_inherit_the_old_streams_silence(
     monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", _RunningStream)
     warm = WarmMicrophoneStream(sample_rate=16000, channels=1)
     assert warm.ensure_started() is True
-    warm._dispatch(_block(), 1600, None, None)
+    callback = FakeInputStream.instances[-1].kwargs["callback"]
+    callback(_block(), 1600, None, None)
     assert warm.close_if_idle() is True
     clock.now += 60.0
     assert warm.ensure_started() is True
+    callback = FakeInputStream.instances[-1].kwargs["callback"]
     capture = AudioCapture(sample_rate=16000, channels=1, warm_stream=warm)
     capture.start()
     clock.now += 3.0  # the stop, the new stream's callback thread stalled
@@ -2331,12 +2364,65 @@ def test_a_reopened_warm_stream_does_not_inherit_the_old_streams_silence(
     def _burst():
         time.sleep(0.2)
         for _ in range(60):
-            warm._dispatch(_block(), 1600, None, None)
+            callback(_block(), 1600, None, None)
 
     frames, _waited = _stop_during_a_stall(capture, _burst)
     warm.close()
 
     assert frames <= 31 * 1600, f"{frames / 16000:.2f}s kept of a 3.0 s recording"
+
+
+def test_warm_attach_keeps_the_gap_before_a_callback_arriving_during_attach(
+    monkeypatch,
+):
+    """A callback may begin the buffered burst just as attach returns."""
+    clock = _Clock()
+    monkeypatch.setattr(audio_capture_module, "_clock", clock)
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", _RunningStream)
+    FakeInputStream.instances = []
+    warm = WarmMicrophoneStream(sample_rate=16000, channels=1)
+    assert warm.ensure_started()
+    callback = FakeInputStream.instances[0].kwargs["callback"]
+    callback(_block(), 1600, None, None)
+    clock.now += 4.0
+    capture = AudioCapture(sample_rate=16000, channels=1, warm_stream=warm)
+    original_attach = warm.attach_with_timing
+    original_on_audio = capture._on_audio_for_generation
+    consumer_called = threading.Event()
+    first_block = threading.Thread(
+        target=lambda: callback(_block(), 1600, None, None), daemon=True
+    )
+
+    def _notify_consumer(*args):
+        consumer_called.set()
+        original_on_audio(*args)
+
+    def _attach_and_begin_burst(consumer, device_key):
+        attachment = original_attach(consumer, device_key)
+        first_block.start()
+        assert consumer_called.wait(timeout=2)
+        return attachment
+
+    monkeypatch.setattr(capture, "_on_audio_for_generation", _notify_consumer)
+    monkeypatch.setattr(warm, "attach_with_timing", _attach_and_begin_burst)
+
+    def _resume_burst():
+        time.sleep(0.2)
+        for _ in range(60):
+            callback(_block(), 1600, None, None)
+
+    try:
+        capture.start()
+        first_block.join(timeout=2)
+        assert capture.callback_count == 1
+        clock.now += 1.0
+        frames, _waited = _stop_during_a_stall(capture, _resume_burst)
+        assert 49 * 1600 <= frames <= 51 * 1600, f"{frames / 16000:.2f}s kept"
+    finally:
+        if first_block.ident is not None:
+            first_block.join(timeout=2)
+        capture.stop(drain=False)
+        warm.close()
 
 
 @pytest.mark.parametrize(
@@ -2427,7 +2513,8 @@ def test_a_warm_attach_logs_how_long_the_stream_had_been_silent(monkeypatch, cap
     FakeInputStream.instances = []
     warm = WarmMicrophoneStream(sample_rate=16000, channels=1)
     assert warm.ensure_started() is True
-    warm._dispatch(_block(), 1600, None, None)
+    callback = FakeInputStream.instances[-1].kwargs["callback"]
+    callback(_block(), 1600, None, None)
     clock.now += 4.0
     logger = logging.getLogger("test.audio_capture.attach")
     capture = AudioCapture(
@@ -2437,7 +2524,7 @@ def test_a_warm_attach_logs_how_long_the_stream_had_been_silent(monkeypatch, cap
         capture.start()
         clock.now += 0.1
         for _ in range(42):
-            warm._dispatch(_block(), 1600, None, None)
+            callback(_block(), 1600, None, None)
         wav_bytes = capture.stop()
     warm.close()
 
@@ -2574,13 +2661,14 @@ def test_a_warm_capture_delivers_audio_if_its_stream_just_called_back(
     monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", FakeInputStream)
     warm = WarmMicrophoneStream(sample_rate=16000, channels=1)
     assert warm.ensure_started() is True
-    warm._dispatch(_block(), 1600, None, None)
+    callback = FakeInputStream.instances[-1].kwargs["callback"]
+    callback(_block(), 1600, None, None)
     clock.now += silent_s
     capture = AudioCapture(sample_rate=16000, channels=1, warm_stream=warm)
     capture.start()
 
     assert capture.is_delivering_audio is delivering
-    warm._dispatch(_block(), 1600, None, None)
+    callback(_block(), 1600, None, None)
     assert capture.is_delivering_audio is True
     capture.stop()
     warm.close()

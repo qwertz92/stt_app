@@ -437,6 +437,13 @@ class _CaptureTiming:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _WarmAttachment:
+    anchor: float
+    callback_gap_s: float
+    buffer_s: float
+
+
 class WarmMicrophoneStream:
     """Keeps one PortAudio input stream open so recording starts instantly.
 
@@ -500,21 +507,13 @@ class WarmMicrophoneStream:
         self._retiring: list = []
         self._closes_in_flight = 0
         self._idle = threading.Condition(self._lock)
-        # `_clock()` at the current stream's last callback, consumer or not;
-        # written by the PortAudio thread (one float store), read at attach,
-        # and cleared under `_lock` whenever a stream is retired or accepted:
-        # kept across a reopen, an attach before the new stream's first
-        # callback read the old stream's silence as a stall (review round 2
-        # P3: a 60 s gap, counted as 20 s of pre-attach audio at the stop).
+        # Identifies the physical stream used by the native callback. An
+        # open attempt gets its own identity even if the restart generation
+        # did not change. Publish and retire it under the same lock as the
+        # consumer and the callback timestamp.
+        self._stream_callback_token: object | None = None
         self._last_callback_at: float | None = None
-        # The buffer the running stream was opened with (`_open_input_stream`).
         self._buffer_s = AUDIO_INPUT_BUFFER_S
-
-    @property
-    def buffer_s(self) -> float:
-        """The buffer the running stream was opened with; read at attach."""
-        with self._lock:
-            return self._buffer_s
 
     @property
     def is_running(self) -> bool:
@@ -601,6 +600,11 @@ class WarmMicrophoneStream:
         invisible to `close_if_idle`; it is `_closed`, checked under the
         lock, that refuses it once `close` has run.
         """
+        callback_token = object()
+
+        def stream_callback(indata, frames, time_info, status) -> None:
+            self._dispatch(callback_token, indata, frames, time_info, status)
+
         stream = None
         opened_key = SYSTEM_DEFAULT_INPUT_DEVICE
         buffer_s = AUDIO_INPUT_BUFFER_S
@@ -642,7 +646,7 @@ class WarmMicrophoneStream:
                     channels=self.channels,
                     block_size=self.block_size,
                     device_index=device_index,
-                    callback=self._dispatch,
+                    callback=stream_callback,
                     logger=self._logger,
                 )
                 try:
@@ -675,6 +679,7 @@ class WarmMicrophoneStream:
                     if accepted:
                         self._stream = stream
                         self._opened_device_key = opened_key
+                        self._stream_callback_token = callback_token
                         self._last_callback_at = None
                         self._buffer_s = buffer_s
                     elif stream is not None:
@@ -713,7 +718,13 @@ class WarmMicrophoneStream:
         return accepted
 
     def attach(self, consumer: Callable, expected_device_key: str) -> bool:
-        """Route the running stream's audio to ``consumer``; False if not running.
+        """Route the running stream's audio to ``consumer`` if available."""
+        return self.attach_with_timing(consumer, expected_device_key) is not None
+
+    def attach_with_timing(
+        self, consumer: Callable, expected_device_key: str
+    ) -> _WarmAttachment | None:
+        """Attach and snapshot the running stream's timing under one lock.
 
         ``expected_device_key`` is required, and checked here rather than by
         the caller. A warm stream still open on a different device -- a
@@ -743,22 +754,20 @@ class WarmMicrophoneStream:
             elif self._opened_device_key != expected_device_key:
                 refusal = "other_device"
             else:
+                # Snapshot before publishing the consumer. Its first block
+                # may arrive with audio buffered during the gap, and updating
+                # the timestamp with that block would hide the gap from stop.
+                anchor = _clock()
+                last = self._last_callback_at
+                gap = float("inf") if last is None else anchor - last
+                timing = _WarmAttachment(anchor, gap, self._buffer_s)
                 self._consumer = consumer
-                return True
+                return timing
         # The recording now cold-opens, which on the stacks this stream exists
         # for takes seconds; the log says why the warm stream did not serve it.
         if self._logger is not None:
             self._logger.info("warm_microphone_attach_refused reason=%s", refusal)
-        return False
-
-    def seconds_since_last_callback(self) -> float | None:
-        """How long PortAudio has not called back; None if it never did.
-
-        Read at attach: a warm stream whose callback thread is stalled at the
-        hotkey delivers the audio from before the attach in its first burst.
-        """
-        last = self._last_callback_at
-        return None if last is None else _clock() - last
+        return None
 
     def stream_is_active(self) -> bool | None:
         """PortAudio's answer whether the running stream still runs."""
@@ -830,22 +839,25 @@ class WarmMicrophoneStream:
             return None
         self._generation += 1
         generation = self._generation
-        stream = self._stream
-        self._stream = None
-        self._opened_device_key = None
-        self._last_callback_at = None
+        self._retire_stream_locked()
         if self._starting:
             # The in-flight open observes the generation bump, discards
             # its stream, and retries via the pending flag.
             self._pending_restart = True
             return None
-        if stream is not None:
-            self._retiring.append(stream)
         return lambda: self._spawn_or_run(
             lambda: self._close_and_reopen(generation),
             "stt_app_warm_mic_restart",
             fallback=self._close_retiring,
         )
+
+    def _retire_stream_locked(self) -> None:
+        if self._stream is not None:
+            self._retiring.append(self._stream)
+        self._stream = None
+        self._opened_device_key = None
+        self._stream_callback_token = None
+        self._last_callback_at = None
 
     def request_close(self) -> None:
         """Close, deferred until an attached recording finishes."""
@@ -963,12 +975,7 @@ class WarmMicrophoneStream:
                             own_closes,
                         )
                     return False
-                stream = self._stream
-                self._stream = None
-                self._opened_device_key = None
-                self._last_callback_at = None
-                if stream is not None:
-                    self._retiring.append(stream)
+                self._retire_stream_locked()
                 if not self._retiring:
                     if not self._starting and not self._closes_in_flight:
                         return True
@@ -1004,15 +1011,10 @@ class WarmMicrophoneStream:
         with self._lock:
             self._closed = True
             self._generation += 1
-            stream = self._stream
-            self._stream = None
+            self._retire_stream_locked()
             self._consumer = None
-            self._opened_device_key = None
-            self._last_callback_at = None
             self._pending_restart = False
             self._pending_close = False
-            if stream is not None:
-                self._retiring.append(stream)
         self._close_retiring()
         # A helper's close in flight is not in `_retiring` any more; waiting
         # for it keeps the live-stream registry clear when this returns.
@@ -1090,16 +1092,22 @@ class WarmMicrophoneStream:
     def _spawn(target: Callable[[], None], name: str) -> None:
         threading.Thread(target=target, name=name, daemon=True).start()
 
-    def _dispatch(self, indata, frames, time_info, status) -> None:
-        self._last_callback_at = _clock()
-        consumer = self._consumer
-        if consumer is None:
-            return
+    def _dispatch(
+        self, callback_token: object, indata, frames, time_info, status
+    ) -> None:
         try:
-            consumer(indata, frames, time_info, status)
+            with self._lock:
+                if callback_token is not self._stream_callback_token:
+                    return
+                self._last_callback_at = _clock()
+                consumer = self._consumer
+            # The consumer takes the capture lock, which its stop already
+            # holds when asking the warm stream whether it runs.
+            if consumer is not None:
+                consumer(indata, frames, time_info, status)
         except Exception:
             if self._logger is not None:
-                self._logger.exception("Warm microphone consumer failed")
+                self._logger.exception("Warm microphone callback failed")
 
 
 class AudioCapture:
@@ -1251,40 +1259,25 @@ class AudioCapture:
             self.vad.reset()
 
         warm = self._warm_stream
-        # Taken before the attach: a block can arrive between the attach and
-        # any statement after it.
-        attach_at = _clock()
         if (
             warm is not None
             and warm.sample_rate == self.sample_rate
             and warm.block_size == self.block_size
-            # The device check lives inside `attach`, under the lock that
-            # also publishes the stream, so it cannot be separated from the
-            # attach it guards. A warm stream still open on a different
-            # (previously selected, or stale-default) device falls through to
-            # a cold open on the right one.
-            and warm.attach(session_callback, self._device_key)
         ):
-            # The shared stream is already running; attaching is instant and
-            # audio flows from the very next callback block. A callback thread
-            # stalled at this moment delivers the audio since its last block
-            # in that first burst, the part before the attach included: kept,
-            # because cutting at the attach would also cut what was said
-            # between the hotkey and the attach (seconds under a stall), and
-            # PortAudio's timestamps cannot tell the parts apart (MME reports
-            # 0, WASAPI times in the future, measured 2026-10-10). The gap is
-            # logged instead.
-            gap = warm.seconds_since_last_callback()
-            buffer_s = warm.buffer_s
+            # The attach checks the device under the lock that publishes
+            # the stream. Hold the capture lock until the timing is set so
+            # that the first block is accounted against that snapshot.
             with self._lock:
                 if generation == self._capture_generation:
-                    self._timing.anchor = attach_at
-                    self._timing.buffer_s = buffer_s
-                    self._timing.warm_attach_gap_s = (
-                        float("inf") if gap is None else gap
+                    attachment = warm.attach_with_timing(
+                        session_callback, self._device_key
                     )
-            self._warm_attached = True
-            return
+                    if attachment is not None:
+                        self._timing.anchor = attachment.anchor
+                        self._timing.buffer_s = attachment.buffer_s
+                        self._timing.warm_attach_gap_s = attachment.callback_gap_s
+                        self._warm_attached = True
+                        return
 
         try:
             # Resolved INSIDE the guard, together with the open. A PortAudio
