@@ -120,6 +120,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_release.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1 -SkipBundleBuild
 ```
 
+The bundle build writes a local manifest next to the staged folder. The installer
+checks the project's version and the SHA-256 hash of the staged executable
+against that manifest. If the check fails, run the installer build without
+`-SkipBundleBuild` to rebuild the bundle.
+
 Output:
 
 - `release\stt_app-win-x64\stt_app.exe`
@@ -161,7 +166,8 @@ for it to finish green (`gh workflow run windows-release.yml --ref main`, then
 `gh run watch`): it runs the identical gate and build the tag will run and
 uploads the installer and ZIP as a three-day artifact, but verifies no tag and
 publishes nothing, so a red gate costs a dry run instead of a published tag.
-Never start it with a tag as the ref: that run publishes. The v0.12.0 build
+Manual runs also remain artifact-only when the selected ref is a tag.
+The v0.12.0 build
 failed on a test that only the runner's smaller screen exposes, which no local
 check can reproduce; `docs/agents/build-release-and-testing.md` has the
 details and what the dry run does not cover.
@@ -186,7 +192,20 @@ confirmation, runs the same `npm audit` the release workflow runs (always, even
 with `--skip-tests`; without npm on PATH, or on an advisory, it stops before
 changing anything), and then changes files, runs `uv lock`, runs checks, creates
 the release metadata commit when one is needed, pushes `main`, creates the
-annotated tag, and pushes the tag.
+signed annotated tag, and pushes the tag.
+
+If the final tag push is interrupted, retry from the same clean checkout with
+the same version and remote:
+
+```powershell
+python .\scripts\create_release.py --resume-tag --version 0.7.0
+```
+
+The retry verifies the local tag's signature and target commit, checks the
+release metadata and remote `main`, then pushes that tag if it is missing
+upstream. If the remote already has the same tag object, the script reports
+that it is present. A conflicting tag stops the retry and leaves both tags
+available for inspection.
 
 Release pages intentionally publish both user-facing Windows assets:
 
@@ -207,14 +226,14 @@ uv lock
 git add pyproject.toml uv.lock src\stt_app\__init__.py installer\windows\stt_app.iss
 git commit
 git push origin main
-git tag -a v0.7.0 -m "Release v0.7.0"
+git tag -s v0.7.0 -m "Release v0.7.0"
 git push origin v0.7.0
 ```
 
 The workflow `.github/workflows/windows-release.yml` is wired so that:
 
-- manual runs build candidate artifacts only,
-- `v*` tags build the same artifacts and attach them to a GitHub Release.
+- manual runs build candidate artifacts only, including when started on a tag,
+- pushes of `v*` tags build the same artifacts and attach them to a GitHub Release.
 - tag builds fail fast unless the tag matches `pyproject.toml`,
   `stt_app.__version__`, the installer fallback version, and `uv.lock`
   (`v0.7.0` requires `version = "0.7.0"`).

@@ -178,6 +178,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/windows-platform.m
   posts one tray notice through a `GuiThreadReporter`, held until the tray icon
   exists. Only for a source checkout (never a frozen build, the same test as
   `local_webgpu_asr._find_source_package_root`); the command is `uv sync` when
-  the running interpreter is the checkout's `.venv` and `uv.lock` exists.
+  the running interpreter is the checkout's `.venv`, `uv.lock` exists,
+  and `pyvenv.cfg` has the uv marker. A pip-created environment gets a
+  PowerShell command invoking its own interpreter.
   Nothing is installed automatically: that is a separate decision.
   **Unverified live**: not run against a real stale checkout.

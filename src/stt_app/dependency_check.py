@@ -127,22 +127,19 @@ def find_outdated(
 def update_command(
     root: Path, prefix: str | None = None, executable: str | None = None
 ) -> str:
-    """The command that fits this checkout.
-
-    `uv sync` when its `.venv` is the environment running the app and `uv.lock`
-    exists; otherwise pip of the interpreter that is running the app (a bare
-    `pip` may belong to another Python on PATH).
-    """
+    """The PowerShell command that fits this checkout's running interpreter."""
     environment = Path(prefix or sys.prefix)
     try:
-        uv_managed = (root / "uv.lock").is_file() and (
+        if (root / "uv.lock").is_file() and (
             environment.resolve() == (root / ".venv").resolve()
-        )
-    except OSError:
-        uv_managed = False
-    if uv_managed:
-        return "uv sync"
-    return f'"{executable or sys.executable}" -m pip install -r {REQUIREMENTS_FILE}'
+        ):
+            settings = (environment / "pyvenv.cfg").read_text(encoding="utf-8-sig")
+            if re.search(r"(?m)^[ \t]*uv[ \t]*=[ \t]*\S", settings):
+                return "uv sync"
+    except (OSError, UnicodeError):
+        pass
+    interpreter = (executable or sys.executable).replace("'", "''")
+    return f"& '{interpreter}' -m pip install -r {REQUIREMENTS_FILE}"
 
 
 def outdated_packages_message(outdated: list[Outdated], command: str) -> str:
@@ -153,7 +150,7 @@ def outdated_packages_message(outdated: list[Outdated], command: str) -> str:
     )
     return (
         f"Python packages are out of date after an update: {shown}. "
-        f"Run in the app folder: {command} - then restart the app."
+        f"Run in PowerShell from the app folder: {command} - then restart the app."
     )
 
 

@@ -60,37 +60,52 @@ def test_a_byte_order_mark_does_not_drop_the_first_pin(tmp_path):
     assert dc.read_pins(path) == {"PySide6": "6.12.0", "sounddevice": "0.5.6"}
 
 
-def test_the_command_is_uv_sync_for_the_uv_environment_only(tmp_path):
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / "uv.lock").write_text("", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("environment_config", "has_lock", "same_environment", "expected_uv"),
+    [
+        ("uv = 0.7.20\nversion_info = 3.12.10\n", True, True, True),
+        ("home = C:\\Python312\nversion = 3.12.10\n", True, True, False),
+        (None, True, True, False),
+        ("uv = 0.7.20\n", False, True, False),
+        ("uv = 0.7.20\n", True, False, False),
+    ],
+)
+def test_the_command_is_uv_sync_for_the_uv_environment_only(
+    tmp_path, environment_config, has_lock, same_environment, expected_uv
+):
+    checkout_venv = tmp_path / ".venv"
+    checkout_venv.mkdir()
+    if environment_config is not None:
+        (checkout_venv / "pyvenv.cfg").write_text(environment_config, encoding="utf-8")
+    if has_lock:
+        (tmp_path / "uv.lock").touch()
+    environment = checkout_venv if same_environment else tmp_path / "elsewhere"
 
-    assert dc.update_command(tmp_path, prefix=str(tmp_path / ".venv")) == "uv sync"
-    # Not the checkout's own environment: the pip of the running interpreter,
-    # never a bare `pip` that may belong to another Python on PATH.
-    pip = '"C:\\Python312\\python.exe" -m pip install -r requirements-win.txt'
-    assert (
-        dc.update_command(
-            tmp_path,
-            prefix=str(tmp_path / "elsewhere"),
-            executable="C:\\Python312\\python.exe",
-        )
-        == pip
+    command = dc.update_command(
+        tmp_path, prefix=str(environment), executable=r"C:\Python 312\python.exe"
     )
-    (tmp_path / "uv.lock").unlink()
+
+    assert command == (
+        "uv sync"
+        if expected_uv
+        else r"& 'C:\Python 312\python.exe' -m pip install -r requirements-win.txt"
+    )
+
+
+def test_the_pip_command_quotes_literal_powershell_paths(tmp_path):
+    command = dc.update_command(tmp_path, executable=r"C:\O'Neil\$tools\python.exe")
+
     assert (
-        dc.update_command(
-            tmp_path,
-            prefix=str(tmp_path / ".venv"),
-            executable="C:\\Python312\\python.exe",
-        )
-        == pip
+        command
+        == r"& 'C:\O''Neil\$tools\python.exe' -m pip install -r requirements-win.txt"
     )
 
 
 def test_the_default_command_names_the_running_interpreter(tmp_path):
     command = dc.update_command(tmp_path, prefix=str(tmp_path / "elsewhere"))
+    escaped_executable = sys.executable.replace("'", "''")
 
-    assert command.startswith(f'"{sys.executable}" -m pip install -r ')
+    assert command.startswith(f"& '{escaped_executable}' -m pip install -r ")
 
 
 def test_the_message_names_the_packages_and_the_command():

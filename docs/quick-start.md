@@ -22,9 +22,8 @@ uv sync --group dev
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements-dev-win.txt
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev-win.txt
 ```
 
 </details>
@@ -33,6 +32,12 @@ python -m pip install -r requirements-dev-win.txt
 
 ```powershell
 uv run python main.py
+```
+
+If you installed with pip, start the app with that environment's Python:
+
+```powershell
+.\.venv\Scripts\python.exe main.py
 ```
 
 A small overlay window appears in the top-right corner and a tray icon is added to the system tray.

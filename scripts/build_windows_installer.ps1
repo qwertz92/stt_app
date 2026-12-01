@@ -15,15 +15,7 @@ if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This installer build script is intended to run on Windows."
 }
 
-function Get-ProjectVersion {
-    $pyprojectPath = Join-Path $repoRoot "pyproject.toml"
-    $pyprojectText = Get-Content -Raw -Path $pyprojectPath
-    $match = [regex]::Match($pyprojectText, '(?m)^version\s*=\s*"([^"]+)"')
-    if (-not $match.Success) {
-        throw "Unable to determine project version from $pyprojectPath"
-    }
-    return $match.Groups[1].Value
-}
+. (Join-Path $PSScriptRoot "_windows_release_bundle.ps1")
 
 function Resolve-InnoSetupCompiler {
     param(
@@ -74,12 +66,26 @@ if (-not $SkipBundleBuild) {
 }
 
 $appExe = Join-Path $releaseRoot "stt_app.exe"
-if (-not (Test-Path $appExe)) {
-    throw "Expected release bundle not found: $appExe"
+if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
+    throw "Expected release bundle not found: $appExe. Run again without -SkipBundleBuild."
+}
+
+$manifestPath = Get-BundleManifestPath -BundleRoot $releaseRoot
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    throw "Bundle manifest not found: $manifestPath. Run again without -SkipBundleBuild."
+}
+
+$version = Get-ProjectVersion -RepositoryRoot $repoRoot
+$manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+if ($manifest.Version -cne $version) {
+    throw "Staged bundle version '$($manifest.Version)' differs from project version '$version'. Run again without -SkipBundleBuild."
+}
+$actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $appExe).Hash
+if ($manifest.ExecutableSha256 -cne $actualHash) {
+    throw "Staged executable does not match the bundle manifest. Run again without -SkipBundleBuild."
 }
 
 $compiler = Resolve-InnoSetupCompiler -OverridePath $CompilerPath
-$version = Get-ProjectVersion
 $scriptPath = Join-Path $repoRoot "installer\windows\stt_app.iss"
 $outputDir = Join-Path $repoRoot "release\installer"
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null

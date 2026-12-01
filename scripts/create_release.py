@@ -92,7 +92,10 @@ def validate_new_release_version(
     current: ReleaseVersion | None = None,
 ) -> None:
     if version.tag in existing_tags:
-        raise CreateReleaseError(f"Release tag {version.tag} already exists.")
+        raise CreateReleaseError(
+            f"Release tag {version.tag} already exists. If its push was interrupted, "
+            f"use --resume-tag --version {version.text} with the same remote."
+        )
     if latest is not None and version <= latest:
         raise CreateReleaseError(
             f"Release version {version.text} must be higher than latest tag "
@@ -166,19 +169,141 @@ def create_release(
             f"==> Release metadata already matches {version.text}; tagging current main.",
             flush=True,
         )
-    _run(["git", "push", remote, "main"], root=root)
-    _run(["git", "tag", "-a", version.tag, "-m", f"Release {version.tag}"], root=root)
-    _run(["git", "push", remote, version.tag], root=root)
+    _run(
+        ["git", "push", "--no-follow-tags", remote, "refs/heads/main:refs/heads/main"],
+        root=root,
+    )
+    _run(["git", "tag", "-s", version.tag, "-m", f"Release {version.tag}"], root=root)
+    _push_release_tag(version, f"refs/tags/{version.tag}", remote=remote, root=root)
 
 
-def _ensure_release_branch(*, root: Path, remote: str) -> None:
+def resume_release_tag(
+    *,
+    version: ReleaseVersion,
+    remote: str,
+    root: Path = REPO_ROOT,
+) -> None:
+    head = _main_head(root=root)
+    _ensure_no_tracked_changes(root=root)
+    tag_ref = f"refs/tags/{version.tag}"
+    tag_object = _signed_release_tag(version.tag, tag_ref, head, root=root)
+    remote_refs = _remote_release_refs(remote, root=root)
+    if remote_refs.get("refs/heads/main") != head:
+        raise CreateReleaseError(
+            f"Remote main at {remote} must match local main before retrying {version.tag}."
+        )
+
+    remote_tag = remote_refs.get(tag_ref)
+    if remote_tag is not None and remote_tag != tag_object:
+        raise CreateReleaseError(
+            f"Remote tag {version.tag} at {remote} points to a different object. "
+            "Inspect both tags before taking further action."
+        )
+
+    remote_tags = [
+        ref.removeprefix("refs/tags/")
+        for ref in remote_refs
+        if ref.startswith("refs/tags/")
+    ]
+    verify_release(
+        version.tag, root=root, released_tags=[*git_release_tags(root), *remote_tags]
+    )
+    if remote_tag == tag_object:
+        print(f"Release tag {version.tag} is already present at {remote}.")
+        return
+
+    _ensure_javascript_audit_passes(root=root)
+    _push_release_tag(version, tag_object, remote=remote, root=root)
+    print(f"Release tag {version.tag} was pushed. GitHub Actions will publish assets.")
+
+
+def _signed_release_tag(tag: str, tag_ref: str, head: str, *, root: Path) -> str:
+    try:
+        tag_object = _git_stdout(
+            ["git", "rev-parse", "--verify", f"{tag_ref}^{{tag}}"], root=root
+        )
+    except subprocess.CalledProcessError as exc:
+        raise CreateReleaseError(
+            f"Retry requires the local signed annotated tag {tag}."
+        ) from exc
+    payload = _git_stdout(["git", "cat-file", "tag", tag_object], root=root)
+    if not payload.startswith(f"object {head}\ntype commit\ntag {tag}\n"):
+        raise CreateReleaseError(
+            f"The existing tag must be named {tag} and point directly at local HEAD."
+        )
+    _run(["git", "verify-tag", tag_object], root=root)
+    return tag_object
+
+
+def _remote_release_refs(remote: str, *, root: Path) -> dict[str, str]:
+    push_urls = _git_stdout(
+        ["git", "remote", "get-url", "--push", "--all", remote], root=root
+    ).splitlines()
+    if len(push_urls) != 1:
+        raise CreateReleaseError(
+            f"Tag retry requires exactly one push URL for {remote}."
+        )
+    try:
+        # A remote can have separate fetch and push URLs. Query the one that
+        # would receive the tag, without printing its raw URL on failure.
+        output = _git_stdout(
+            [
+                "git",
+                "ls-remote",
+                "--refs",
+                "--",
+                push_urls[0],
+                "refs/heads/main",
+                "refs/tags/v[0-9]*",
+            ],
+            root=root,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise CreateReleaseError(
+            f"Unable to read remote main and tags from the push URL for {remote}."
+        ) from exc
+    refs = {}
+    for line in output.splitlines():
+        object_id, reference = line.split("\t", maxsplit=1)
+        refs[reference] = object_id
+    return refs
+
+
+def _push_release_tag(
+    version: ReleaseVersion, source: str, *, remote: str, root: Path
+) -> None:
+    try:
+        _run(
+            [
+                "git",
+                "push",
+                "--no-follow-tags",
+                remote,
+                f"{source}:refs/tags/{version.tag}",
+            ],
+            root=root,
+        )
+    except (subprocess.CalledProcessError, KeyboardInterrupt):
+        print(
+            f"Tag push for {version.tag} did not finish. Retry with "
+            f"--resume-tag --version {version.text} and the same remote.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
+
+
+def _main_head(*, root: Path) -> str:
     branch = _git_stdout(["git", "branch", "--show-current"], root=root)
     if branch != "main":
         raise CreateReleaseError(
             f"Release script must run on main, but current branch is {branch!r}."
         )
+    return _git_stdout(["git", "rev-parse", "HEAD"], root=root)
 
-    local_head = _git_stdout(["git", "rev-parse", "HEAD"], root=root)
+
+def _ensure_release_branch(*, root: Path, remote: str) -> None:
+    local_head = _main_head(root=root)
     remote_head = _git_stdout(["git", "rev-parse", f"{remote}/main"], root=root)
     if local_head != remote_head:
         raise CreateReleaseError(
@@ -315,10 +440,13 @@ def _prompt_for_version(
     return select_release_version(raw_value, latest=latest, current=current)
 
 
-def _confirm_release(version: ReleaseVersion) -> None:
-    answer = input(
-        f"Create, commit, push, tag, and publish {version.tag}? Type 'yes' to continue: "
+def _confirm_release(version: ReleaseVersion, *, resume_tag: bool = False) -> None:
+    action = (
+        "Retry pushing existing release tag"
+        if resume_tag
+        else "Create, commit, push, tag, and publish"
     )
+    answer = input(f"{action} {version.tag}? Type 'yes' to continue: ")
     if answer.strip().lower() != "yes":
         raise CreateReleaseError("Release canceled.")
 
@@ -345,6 +473,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--resume-tag",
+        action="store_true",
+        help="Retry an interrupted tag push. Requires an explicit --version.",
+    )
+    parser.add_argument(
         "--remote",
         default="origin",
         help="Git remote to fetch and push. Defaults to origin.",
@@ -356,6 +489,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.resume_tag:
+            if not args.version:
+                parser.error("--resume-tag requires --version")
+            version = ReleaseVersion.parse(args.version)
+            if not args.yes:
+                _confirm_release(version, resume_tag=True)
+            resume_release_tag(version=version, remote=args.remote)
+            return 0
         _run(["git", "fetch", "--tags", args.remote], root=REPO_ROOT)
         tags = git_release_tags()
         latest = latest_release_version(tags)

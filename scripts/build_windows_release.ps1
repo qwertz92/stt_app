@@ -13,6 +13,8 @@ if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     throw "This build script is intended to run on Windows."
 }
 
+. (Join-Path $PSScriptRoot "_windows_release_bundle.ps1")
+
 # $ErrorActionPreference governs cmdlet errors only. A native command that
 # fails just sets $LASTEXITCODE: Windows PowerShell 5.1 -- which is what
 # `powershell -File` in windows-release.yml runs -- has no
@@ -50,6 +52,10 @@ foreach ($stale in @("build", "dist", "release")) {
     }
 }
 
+$version = Get-ProjectVersion -RepositoryRoot $repoRoot
+uv run --no-sync python scripts/release_version.py verify $version
+Assert-LastExitCode "release version verification"
+
 Write-Host "==> Building PyInstaller bundle"
 uv run pyinstaller --noconfirm --clean stt_app.spec
 Assert-LastExitCode "pyinstaller"
@@ -81,6 +87,14 @@ if (-not $SkipZip) {
     Write-Host "==> Creating zip archive"
     Compress-Archive -Path (Join-Path $releaseRoot "*") -DestinationPath $zipPath
 }
+
+$appExe = Join-Path $releaseRoot "stt_app.exe"
+$manifest = @{
+    Version = $version
+    ExecutableSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $appExe).Hash
+}
+$manifest | ConvertTo-Json |
+    Set-Content -Encoding UTF8 -LiteralPath (Get-BundleManifestPath -BundleRoot $releaseRoot)
 
 Write-Host ""
 Write-Host "Build complete:"

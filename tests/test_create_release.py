@@ -232,6 +232,14 @@ def test_the_release_audits_the_javascript_dependencies_before_changing_anything
     assert audit < run.position_of("<bump>")
     assert audit < run.position_of("uv")
     assert audit < run.position_of("git")
+    assert ["git", "tag", "-s", "v0.12.4", "-m", "Release v0.12.4"] in run.calls
+    assert [
+        "git",
+        "push",
+        "--no-follow-tags",
+        "origin",
+        "refs/tags/v0.12.4:refs/tags/v0.12.4",
+    ] in run.calls
     # `--skip-tests` really did skip the suite; only the audit is unconditional.
     assert any("pytest" in call for call in run.calls) is not skip_tests
 
@@ -275,3 +283,197 @@ def test_the_audit_is_the_command_both_workflows_run(workflow):
     commands = re.findall(r"(?m)^\s*run:\s*(npm audit\b.*?)\s*$", text)
 
     assert commands == ["npm " + " ".join(module.NPM_AUDIT_ARGS)]
+
+
+def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
+    text = (_REPO_ROOT / ".github/workflows/windows-release.yml").read_text(
+        encoding="utf-8"
+    )
+    for step in (
+        "Verify release tag matches project version",
+        "Publish GitHub release assets",
+    ):
+        assert (
+            f"- name: {step}\n"
+            "        if: github.event_name == 'push' && !github.event.deleted && "
+            "startsWith(github.ref, 'refs/tags/v')\n"
+        ) in text
+    assert text.index('git ls-remote --exit-code --refs origin "refs/tags/$tag"') < (
+        text.index("gh release view $tag")
+    )
+    assert "--verify-tag" in text
+
+
+@pytest.mark.parametrize(
+    ("remote_state", "tag_state", "expected_error"),
+    [
+        ("missing", "valid", None),
+        ("same", "valid", None),
+        ("different", "valid", "different object"),
+        ("advanced_main", "valid", "Remote main"),
+        ("newer_tag", "valid", "older than existing release"),
+        ("missing", "unsigned", "verify-tag"),
+        ("missing", "different_commit", "point directly at"),
+        ("missing", "different_name", "point directly at"),
+        ("missing", "lightweight", "signed annotated tag"),
+        ("multiple_urls", "valid", "exactly one push URL"),
+        ("unreachable", "valid", "Unable to read remote main and tags"),
+    ],
+)
+def test_retry_reconciles_the_exact_signed_tag_before_any_push(
+    monkeypatch, tmp_path, remote_state, tag_state, expected_error
+):
+    module = _load_create_release_module()
+    version = module.ReleaseVersion.parse("0.12.4")
+    ref = f"refs/tags/{version.tag}"
+    head, tag_object, other_object = "1" * 40, "2" * 40, "3" * 40
+    remote_main = other_object if remote_state == "advanced_main" else head
+    remote_refs = f"{remote_main}\trefs/heads/main\n"
+    if remote_state in {"same", "different"}:
+        remote_tag = tag_object if remote_state == "same" else other_object
+        remote_refs += f"{remote_tag}\t{ref}\n"
+    if remote_state == "newer_tag":
+        remote_refs += f"{other_object}\trefs/tags/v0.12.5\n"
+    tagged_commit = other_object if tag_state == "different_commit" else head
+    tag_name = "v0.12.3" if tag_state == "different_name" else version.tag
+    calls = []
+    push_url = "https://git.example.invalid/push/stt_app"
+    push_urls = (
+        f"{push_url}\nhttps://second.example.invalid"
+        if remote_state == "multiple_urls"
+        else push_url
+    )
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        outputs = {
+            ("git", "branch", "--show-current"): "main",
+            ("git", "rev-parse", "HEAD"): head,
+            ("git", "status", "--porcelain", "--untracked-files=normal"): "",
+            ("git", "rev-parse", "--verify", f"{ref}^{{tag}}"): tag_object,
+            ("git", "cat-file", "tag", tag_object): (
+                f"object {tagged_commit}\ntype commit\ntag {tag_name}\n"
+                "tagger Test <test@example.invalid>\n\nRelease\n"
+            ),
+            ("git", "remote", "get-url", "--push", "--all", "origin"): push_urls,
+            (
+                "git",
+                "ls-remote",
+                "--refs",
+                "--",
+                push_url,
+                "refs/heads/main",
+                "refs/tags/v[0-9]*",
+            ): remote_refs,
+            ("git", "tag", "--list", "v[0-9]*"): "v0.12.4\n",
+            ("git", "verify-tag", tag_object): "",
+            ("git", "push", "--no-follow-tags", "origin", f"{tag_object}:{ref}"): "",
+            (_NPM, *module.NPM_AUDIT_ARGS): "",
+        }
+        should_fail = (
+            (tag_state == "unsigned" and command[1:2] == ["verify-tag"])
+            or (
+                tag_state == "lightweight" and command[1:3] == ["rev-parse", "--verify"]
+            )
+            or (remote_state == "unreachable" and command[1:2] == ["ls-remote"])
+        )
+        if should_fail:
+            assert kwargs["check"]
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0, stdout=outputs[tuple(command)])
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(module.shutil, "which", lambda name: _NPM)
+    for name in module.RELEASE_METADATA_PATHS:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            {
+                "pyproject.toml": f'[project]\nversion = "{version.text}"\n',
+                "uv.lock": f'[[package]]\nname = "stt-app"\nversion = "{version.text}"\n',
+                "src/stt_app/__init__.py": f'__version__ = "{version.text}"\n',
+                "installer/windows/stt_app.iss": f'#define MyAppVersion "{version.text}"\n',
+            }[name],
+            encoding="utf-8",
+        )
+
+    if expected_error is None:
+        module.resume_release_tag(version=version, remote="origin", root=tmp_path)
+    else:
+        with pytest.raises(
+            (
+                module.CreateReleaseError,
+                module.ReleaseVersionError,
+                subprocess.CalledProcessError,
+            )
+        ) as raised:
+            module.resume_release_tag(version=version, remote="origin", root=tmp_path)
+        assert expected_error in str(raised.value)
+
+    pushes = [command for command in calls if command[:2] == ["git", "push"]]
+    if remote_state == "missing" and tag_state == "valid":
+        assert pushes == [
+            ["git", "push", "--no-follow-tags", "origin", f"{tag_object}:{ref}"]
+        ]
+    else:
+        assert pushes == []
+
+
+def test_resume_flag_requires_an_explicit_version(monkeypatch, capsys):
+    module = _load_create_release_module()
+    monkeypatch.setattr(
+        module, "_run", lambda *args, **kwargs: pytest.fail("unexpected command")
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        module.main(["--resume-tag"])
+
+    assert raised.value.code == 2
+    assert "--resume-tag requires --version" in capsys.readouterr().err
+
+
+def test_resume_flag_preserves_existing_local_tags_before_reconciling(monkeypatch):
+    module = _load_create_release_module()
+    calls = []
+    monkeypatch.setattr(
+        module, "resume_release_tag", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setattr(
+        module, "_run", lambda *args, **kwargs: pytest.fail("unexpected command")
+    )
+
+    assert module.main(["--resume-tag", "--version", "0.12.4", "--yes"]) == 0
+    assert calls == [
+        {"version": module.ReleaseVersion.parse("0.12.4"), "remote": "origin"}
+    ]
+
+
+def test_interrupted_tag_push_leaves_tag_in_place_and_prints_retry(
+    monkeypatch, tmp_path, capsys
+):
+    module = _load_create_release_module()
+    version = module.ReleaseVersion.parse("0.12.4")
+    calls = []
+
+    def interrupted_push(command, *, root):
+        calls.append(command)
+        assert root == tmp_path
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, "_run", interrupted_push)
+
+    with pytest.raises(KeyboardInterrupt):
+        module._push_release_tag(
+            version, "refs/tags/v0.12.4", remote="origin", root=tmp_path
+        )
+
+    assert calls == [
+        [
+            "git",
+            "push",
+            "--no-follow-tags",
+            "origin",
+            "refs/tags/v0.12.4:refs/tags/v0.12.4",
+        ]
+    ]
+    assert "--resume-tag --version 0.12.4" in capsys.readouterr().err

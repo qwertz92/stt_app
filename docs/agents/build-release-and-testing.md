@@ -60,17 +60,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     `npm audit`, the Inno Setup install, the portable bundle, the installer
     and its checksum -- on whichever ref it is started on (`gh workflow run
     windows-release.yml --ref main`, then `gh run watch`).
-  - **It skips the two steps guarded by `startsWith(github.ref,
-    'refs/tags/v')`**: "Verify release tag matches project version" and
+  - **Only a tag push runs the two publication steps**:
+    "Verify release tag matches project version" and
     "Publish GitHub release assets". It adds one guarded by
     `github.event_name == 'workflow_dispatch'`: "Upload manual workflow
     artifacts" keeps the ZIP, installer and checksum as the artifact
     `stt_app-windows-release` for three days. So nothing is published and no
     release or tag is created. (The workflow's own comment records the dry
     run for v0.9.0 failing on seven layout tests, run 35378290905.)
-  - **Never dispatch with a tag as the ref**: `github.ref` is then
-    `refs/tags/v...`, and the run takes the tag path, verifies and
-    publishes.
+  - Use `main` for the release-candidate dry run. A manual dispatch on a
+    tag also creates an artifact only. The publish step on a tag push
+    verifies that the remote tag exists.
+  - If pushing a signed tag failed, `create_release.py --resume-tag --version`
+    verifies its identity and signature and compares it to the actual push
+    destination. An installer built with `-SkipBundleBuild` requires the
+    bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
     on, and `create_release.py` then adds the bump commit (`pyproject.toml`,
     `uv.lock`, `src/stt_app/__init__.py`, the Inno script) on top and tags
