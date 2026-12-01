@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape
 from .app_paths import benchmark_history_path
 from .benchmark_environment import BenchmarkEnvironment, safe_int, text_or_empty
 from .csv_safety import export_safe_text, spreadsheet_safe_cell
-from .local_benchmark import BenchmarkCase, _case_from_dict
+from .local_benchmark import BenchmarkCase, _case_from_dict, _finite_or_none
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
@@ -527,7 +527,7 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
                     case.error or "",
                 ]
             )
-    return rows
+    return [[_finite_or_none(value) for value in row] for row in rows]
 
 
 def _context_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:

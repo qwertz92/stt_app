@@ -33,10 +33,13 @@ from stt_app.local_benchmark import (
     BenchmarkCancelled,
     BenchmarkCase,
     BenchmarkRun,  # noqa: F401 - re-exported for script tests and JSON helpers.
+    _best_case,
     _case_from_dict,
+    _finite_or_none,
     _format_number,
     _format_seconds,
     _safe_float,
+    normalize_benchmark_language,
     normalize_webgpu_benchmark_devices,
 )
 from stt_app.local_benchmark import (
@@ -47,6 +50,13 @@ from stt_app.local_benchmark import (
 )
 from stt_app.local_benchmark import (
     run_benchmark_cases as _shared_run_benchmark_cases,
+)
+from stt_app.local_model_download import _remove_canceled_partials
+from stt_app.model_download_coordinator import (
+    ModelDownloadCanceled,
+    download_shutdown_requested,
+    model_download_coordinator,
+    run_coordinated_download,
 )
 from stt_app.persistence import atomic_write_bytes
 from stt_app.transcriber.local_faster_whisper import (
@@ -254,6 +264,31 @@ def _print_model_table(show_sizes: bool) -> None:
         print(f"{model:<28} {runtime:<16} {repo:<48} {size_human:<14}")
 
 
+def _download_confirmed_model(model_name: str) -> float:
+    download_seconds = 0.0
+
+    def download() -> None:
+        nonlocal download_seconds
+        # Another process may have populated the cache while we waited.
+        if model_name in find_cached_models(""):
+            return
+        started = time.perf_counter()
+        try:
+            download_model_snapshot(model_name)
+        except KeyboardInterrupt:
+            # Run cleanup before releasing the slot. A Ctrl+C while waiting
+            # never enters this callback and leaves the active transfer alone.
+            if not download_shutdown_requested() and not (
+                model_download_coordinator().has_waiting_download(model_name, "")
+            ):
+                _remove_canceled_partials(model_name, "")
+            raise
+        download_seconds = time.perf_counter() - started
+
+    run_coordinated_download(model_name, "", download, explicit=True)
+    return download_seconds
+
+
 def _ensure_models_available(
     model_names: list[str],
 ) -> dict[str, float]:
@@ -305,17 +340,15 @@ def _ensure_models_available(
             .strip()
             .lower()
         )
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         answer = "a"
 
     if answer in ("a", "abort"):
         print("  Aborted by user.")
         sys.exit(0)
 
-    if answer in ("s", "skip"):
+    if answer not in ("y", "yes"):
         print("  Skipping downloads - benchmarking cached models only.")
-        for model_name in uncached:
-            download_times.pop(model_name, None)
         return download_times
 
     # Phase 3: download uncached models.
@@ -327,16 +360,20 @@ def _ensure_models_available(
 
         label = f"  [{i}/{len(uncached)}] {model_name}"
         print(f"{label} - downloading ({repo_id})...")
-        dl_start = time.perf_counter()
         try:
-            download_model_snapshot(model_name)
-            elapsed = time.perf_counter() - dl_start
-            print(f"  Downloaded in {_format_seconds(elapsed)}")
+            elapsed = _download_confirmed_model(model_name)
+            if elapsed > 0:
+                print(f"  Downloaded in {_format_seconds(elapsed)}")
+            else:
+                print("  Model already cached.")
             download_times[model_name] = elapsed
+        except ModelDownloadCanceled:
+            raise
         except Exception as exc:
-            elapsed = time.perf_counter() - dl_start
-            print(f"  Download failed ({_format_seconds(elapsed)}): {exc}")
-            download_times[model_name] = elapsed
+            print(f"  Download failed: {exc}")
+            # Keep the requested case in the report. Its local-only load can
+            # report a cache miss without starting a second download.
+            download_times[model_name] = math.nan
 
     return download_times
 
@@ -453,7 +490,7 @@ def _run_case(
     vad_filter: bool,
     warmup: bool,
     threads: int,
-    webgpu_device: str = "auto",
+    webgpu_device: str | None = None,
     download_seconds: float = 0.0,
 ) -> BenchmarkCase:
     cases = _shared_run_benchmark_cases(
@@ -467,7 +504,8 @@ def _run_case(
         vad_filter=vad_filter,
         warmup=warmup,
         threads=threads,
-        webgpu_devices=[webgpu_device],
+        webgpu_devices=[webgpu_device] if webgpu_device is not None else None,
+        offline_mode=True,
         progress_callback=lambda text: print(f"  {text}", flush=True),
         cancel_check=_cancel_check,
     )
@@ -637,31 +675,35 @@ def _successful_cases(cases: list[BenchmarkCase]) -> list[BenchmarkCase]:
 
 def _print_best_cases(cases: list[BenchmarkCase]) -> None:
     successful = _successful_cases(cases)
-    if not successful:
+    fastest = _best_case(successful, key=lambda case: case.avg_seconds)
+    best_rtf = _best_case(successful, key=lambda case: case.avg_rtf)
+    if fastest is None and best_rtf is None:
         return
-
-    fastest = min(successful, key=lambda case: case.avg_seconds)
-    best_rtf = min(successful, key=lambda case: case.avg_rtf)
 
     print("")
     print("Best model comparison:")
-    print(
-        f"- Best latency: {fastest.model} ({fastest.device}/{fastest.compute_type}), "
-        f"avg={_format_seconds(fastest.avg_seconds)}, rtf={_format_number(fastest.avg_rtf)}"
-    )
-    print(
-        f"- Best RTF: {best_rtf.model} ({best_rtf.device}/{best_rtf.compute_type}), "
-        f"avg={_format_seconds(best_rtf.avg_seconds)}, rtf={_format_number(best_rtf.avg_rtf)}"
-    )
-
-    print("")
-    print("Top by latency:")
-    ranked = sorted(successful, key=lambda case: case.avg_seconds)
-    for index, case in enumerate(ranked[:3], start=1):
+    if fastest is not None:
         print(
-            f"  {index}. {case.model:<14} {case.device:<8} {case.compute_type:<10} "
-            f"avg={_format_seconds(case.avg_seconds):<9} rtf={_format_number(case.avg_rtf)}"
+            f"- Best latency: {fastest.model} ({fastest.device}/{fastest.compute_type}), "
+            f"avg={_format_seconds(fastest.avg_seconds)}, rtf={_format_number(fastest.avg_rtf)}"
         )
+    if best_rtf is not None:
+        print(
+            f"- Best RTF: {best_rtf.model} ({best_rtf.device}/{best_rtf.compute_type}), "
+            f"avg={_format_seconds(best_rtf.avg_seconds)}, rtf={_format_number(best_rtf.avg_rtf)}"
+        )
+    if fastest is not None:
+        print("")
+        print("Top by latency:")
+        ranked = sorted(
+            (case for case in successful if math.isfinite(case.avg_seconds)),
+            key=lambda case: case.avg_seconds,
+        )
+        for index, case in enumerate(ranked[:3], start=1):
+            print(
+                f"  {index}. {case.model:<14} {case.device:<8} {case.compute_type:<10} "
+                f"avg={_format_seconds(case.avg_seconds):<9} rtf={_format_number(case.avg_rtf)}"
+            )
 
 
 def _write_csv(
@@ -670,6 +712,10 @@ def _write_csv(
     environment: BenchmarkEnvironment | None = None,
 ) -> None:
     _shared_write_csv(path, cases, environment=environment)
+
+
+def _json_fields(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+    return {name: _finite_or_none(value) for name, value in fields}
 
 
 def main() -> int:
@@ -700,6 +746,7 @@ def main() -> int:
 
     model_names = _parse_csv(args.models, fallback=[DEFAULT_FASTER_WHISPER_MODEL_SIZE])
     compute_types = _parse_csv(args.compute_types, fallback=["int8"])
+    language = normalize_benchmark_language(args.language)
     try:
         webgpu_devices = normalize_webgpu_benchmark_devices(args.webgpu_devices)
     except ValueError as exc:
@@ -720,6 +767,7 @@ def main() -> int:
     print(f"compute_types: {', '.join(compute_types)}")
     print(f"runs per case: {args.runs}")
     print(f"beam_size: {args.beam_size}")
+    print(f"language: {language or 'auto'}")
     print(f"vad_filter: {args.vad_filter}")
     print(f"warmup: {args.warmup}")
     print(f"threads: {args.threads if args.threads > 0 else 'default'}")
@@ -730,7 +778,11 @@ def main() -> int:
     # Pre-download phase: ensure all models are available before timing.
     print("")
     print("Ensuring models are available...")
-    download_times = _ensure_models_available(model_names)
+    try:
+        download_times = _ensure_models_available(model_names)
+    except (KeyboardInterrupt, ModelDownloadCanceled):
+        print("\nModel download canceled.")
+        return 130
     # User may have chosen to skip uncached models.
     model_names = [m for m in model_names if m in download_times]
     if not model_names:
@@ -758,7 +810,7 @@ def main() -> int:
                         ),
                         "runs": args.runs,
                         "beam_size": args.beam_size,
-                        "language": args.language,
+                        "language": language,
                         "vad_filter": args.vad_filter,
                         "warmup": args.warmup,
                         "threads": args.threads,
@@ -778,11 +830,10 @@ def main() -> int:
                     ),
                     "runs": args.runs,
                     "beam_size": args.beam_size,
-                    "language": args.language,
+                    "language": language,
                     "vad_filter": args.vad_filter,
                     "warmup": args.warmup,
                     "threads": args.threads,
-                    "webgpu_device": "auto",
                     "download_seconds": download_times.get(model_name, 0.0),
                 }
             )
@@ -799,11 +850,10 @@ def main() -> int:
                     "compute_type": compute_type,
                     "runs": args.runs,
                     "beam_size": args.beam_size,
-                    "language": args.language,
+                    "language": language,
                     "vad_filter": args.vad_filter,
                     "warmup": args.warmup,
                     "threads": args.threads,
-                    "webgpu_device": "auto",
                     "download_seconds": download_times.get(model_name, 0.0),
                 }
             )
@@ -862,11 +912,13 @@ def main() -> int:
             "models": model_names,
             "runs_per_case": args.runs,
             "beam_size": args.beam_size,
+            "language": language or "auto",
             "vad_filter": args.vad_filter,
             "warmup": args.warmup,
             "threads": args.threads,
+            "isolated_case": args.isolated_case,
             "environment": asdict(environment),
-            "results": [asdict(case) for case in cases],
+            "results": [asdict(case, dict_factory=_json_fields) for case in cases],
         }
         # `write_text` truncates the destination before the first byte goes
         # in, and `--json-out` is routinely a file that already exists, so a
@@ -874,7 +926,7 @@ def main() -> int:
         # export here: build the bytes, then replace in one step.
         atomic_write_bytes(
             args.json_out,
-            json.dumps(payload, indent=2).encode("utf-8"),
+            json.dumps(payload, indent=2, allow_nan=False).encode("utf-8"),
         )
         print(f"Saved JSON report to: {args.json_out.resolve()}")
 

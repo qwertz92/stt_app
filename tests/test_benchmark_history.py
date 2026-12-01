@@ -880,3 +880,42 @@ def test_a_cap_that_is_not_a_number_keeps_the_file_whole(tmp_path, cap):
 
     assert len(store.load()) == 6
     assert len(store.recent_entries(cap)) == 6
+
+
+def test_a_legacy_run_without_durations_keeps_measured_statistics_and_exports(tmp_path):
+    payload = _one_entry_payload()
+    runs = payload[0]["cases"][0]["runs"]
+    missing = {**runs[0], "run_index": 2, "real_time_factor": None}
+    del missing["seconds"]
+    runs.extend(
+        [
+            missing,
+            {
+                **runs[0],
+                "run_index": 3,
+                "seconds": math.inf,
+                "real_time_factor": math.nan,
+            },
+            {**runs[0], "run_index": 4, "seconds": 3.0, "real_time_factor": 0.3},
+        ]
+    )
+    path = tmp_path / "benchmark_history.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    entry = BenchmarkHistoryStore(path=path).recent_entries(1)[0]
+    case = entry.cases[0]
+
+    for suffix in ("csv", "xlsx", "md"):
+        export_benchmark_entry(tmp_path / f"report.{suffix}", entry)
+
+    assert len(case.runs) == 4
+    assert case.avg_seconds == pytest.approx(2.0)
+    assert case.stdev_seconds == pytest.approx(1.0)
+    assert case.avg_rtf == pytest.approx(0.2)
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "report.csv").read_text(encoding="utf-8").splitlines()
+        )
+    )
+    assert [row["seconds"] for row in rows] == ["1.0", "", "", "3.0"]
+    assert [row["real_time_factor"] for row in rows] == ["0.1", "", "", "0.3"]
+    assert [row["avg_seconds"] for row in rows] == ["2.0"] * 4

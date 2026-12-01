@@ -7,7 +7,7 @@ import logging
 import math
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from typing import Any
 from . import local_runtime_support
 from .benchmark_environment import BenchmarkEnvironment, text_or_empty
 from .config import (
+    DEFAULT_LANGUAGE_MODE,
     LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_MODEL_RUNTIME,
@@ -43,17 +44,9 @@ def _raise_if_canceled(cancel_check: Callable[[], bool] | None) -> None:
 
 
 def _audio_duration_seconds(path: Path) -> float | None:
-    try:
-        import wave
+    from .transcriber._audio_decode import audio_duration_seconds
 
-        with wave.open(str(path), "rb") as handle:
-            frames = handle.getnframes()
-            rate = handle.getframerate()
-            if rate > 0:
-                return frames / float(rate)
-    except Exception:
-        return None
-    return None
+    return audio_duration_seconds(path)
 
 
 def _safe_float(value: Any, default: float = math.nan) -> float:
@@ -78,6 +71,22 @@ def _format_number(value: float, digits: int = 3) -> str:
     if not math.isfinite(value):
         return "-"
     return f"{value:.{digits}f}"
+
+
+def _finite_or_none(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _mean_of_measurements(values: Iterable[float]) -> float:
+    measured = [value for value in values if math.isfinite(value)]
+    return statistics.mean(measured) if measured else math.nan
+
+
+def normalize_benchmark_language(language: str | None) -> str | None:
+    hint = (language or "").strip()
+    return hint if hint and hint.lower() != DEFAULT_LANGUAGE_MODE else None
 
 
 def normalize_webgpu_benchmark_devices(
@@ -141,21 +150,18 @@ class BenchmarkCase:
 
     @property
     def avg_seconds(self) -> float:
-        if not self.runs:
-            return math.nan
-        return statistics.mean(run.seconds for run in self.runs)
+        return _mean_of_measurements(run.seconds for run in self.runs)
 
     @property
     def avg_rtf(self) -> float:
-        if not self.runs:
-            return math.nan
-        return statistics.mean(run.real_time_factor for run in self.runs)
+        return _mean_of_measurements(run.real_time_factor for run in self.runs)
 
     @property
     def stdev_seconds(self) -> float:
-        if len(self.runs) < 2:
+        measured = [run.seconds for run in self.runs if math.isfinite(run.seconds)]
+        if len(measured) < 2:
             return math.nan
-        return statistics.pstdev(run.seconds for run in self.runs)
+        return statistics.pstdev(measured)
 
 
 def _run_from_dict(data: dict[str, Any]) -> BenchmarkRun:
@@ -276,6 +282,8 @@ def _run_case(
         raise RuntimeError(reason)
     from faster_whisper import WhisperModel
 
+    from .transcriber.local_faster_whisper import resolve_cached_whisper_snapshot
+
     total_steps = runs + (1 if warmup else 0)
     step = 0
 
@@ -291,7 +299,9 @@ def _run_case(
     }
     if model_dir:
         model_kwargs["download_root"] = model_dir
-    model = WhisperModel(model_name, **model_kwargs)
+    snapshot = resolve_cached_whisper_snapshot(model_name, model_dir)
+    model_path = str(snapshot.absolute()) if snapshot is not None else model_name
+    model = WhisperModel(model_path, **model_kwargs)
     load_seconds = time.perf_counter() - model_start
     runtime_model = getattr(model, "model", None)
     resolved_device = str(getattr(runtime_model, "device", "") or device)
@@ -390,26 +400,23 @@ def _run_onnx_case(
     device: str = "auto",
     vad_filter: bool = False,
     model_dir: str = "",
+    offline_mode: bool = False,
     progress_callback: Callable[[str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> BenchmarkCase:
     from .transcriber.local_granite_ctc import LocalGraniteCtcTranscriber
     from .transcriber.local_nemotron import LocalNemotronTranscriber
     from .transcriber.local_onnx_asr import LocalOnnxAsrTranscriber
-    from .transcriber.local_webgpu_asr import LocalOnnxWebGpuTranscriber
+    from .transcriber.local_webgpu_asr import (
+        _RUNTIME_DEVICE_LABELS,
+        LocalOnnxWebGpuTranscriber,
+    )
 
     total_steps = runs + (1 if warmup else 0)
     step = 0
-    # Parakeet ignores the language and only offers "auto"; the Granite CTC
-    # graph detects the language itself and offers "auto" for the same reason.
-    default_language = (
-        "auto"
-        if model_name in LOCAL_NEMOTRON_MODEL_SIZES
-        or model_name in LOCAL_ONNX_ASR_MODEL_SIZES
-        or model_name in LOCAL_GRANITE_CTC_MODEL_SIZES
-        else "de"
-    )
-    language_mode = language or default_language
+    # Each transcriber owns its Auto behavior, including Cohere's specific
+    # fallback when its runtime requires a language argument.
+    language_mode = language or DEFAULT_LANGUAGE_MODE
 
     _raise_if_canceled(cancel_check)
     if progress_callback is not None:
@@ -423,6 +430,7 @@ def _run_onnx_case(
             provider_order=provider_order,
             use_runtime_vad=vad_filter,
             model_dir=model_dir,
+            offline_mode=offline_mode,
         )
     elif model_name in LOCAL_ONNX_ASR_MODEL_SIZES:
         # CPU-only runtime: the device policy does not apply, and Parakeet
@@ -431,6 +439,7 @@ def _run_onnx_case(
             model_size=model_name,
             language_mode=language_mode,
             model_dir=model_dir,
+            offline_mode=offline_mode,
         )
     elif model_name in LOCAL_GRANITE_CTC_MODEL_SIZES:
         # Also CPU-only, and with no language input: it normalizes any
@@ -439,6 +448,7 @@ def _run_onnx_case(
             model_size=model_name,
             language_mode=language_mode,
             model_dir=model_dir,
+            offline_mode=offline_mode,
         )
     else:
         transcriber = LocalOnnxWebGpuTranscriber(
@@ -446,6 +456,7 @@ def _run_onnx_case(
             language_mode=language_mode,
             device=device,
             model_dir=model_dir,
+            offline_mode=offline_mode,
         )
     # `_raise_if_canceled` only polls between measurable steps, so before this
     # the load itself was uninterruptible: an uncached model downloads from the
@@ -486,6 +497,7 @@ def _run_onnx_case(
         duration_hint = _audio_duration_seconds(audio_path) or math.nan
 
         all_runs: list[BenchmarkRun] = []
+        measured_devices: set[str] = set()
         for run_index in range(1, runs + 1):
             step += 1
             _raise_if_canceled(cancel_check)
@@ -493,10 +505,20 @@ def _run_onnx_case(
                 progress_callback(
                     f"[{step}/{total_steps}] {model_name}: run {run_index}/{runs}..."
                 )
+            # The WebGPU runner can close its child after a CPU fallback.
+            # Reload before measuring to observe the new starting device and
+            # keep model startup separate from transcription latency.
+            if not getattr(transcriber, "is_model_loaded", True):
+                transcriber.preload_model()
+            device_before = transcriber.runtime_device
             started = time.perf_counter()
             transcript = transcriber.transcribe_batch(audio_path)
             elapsed = time.perf_counter() - started
-            final_runtime_device = transcriber.runtime_device or final_runtime_device
+            device_after = transcriber.runtime_device
+            final_runtime_device = device_after or final_runtime_device
+            measured_devices.update(
+                device for device in (device_before, device_after) if device
+            )
             runtime_details = str(
                 getattr(transcriber, "runtime_details_text", "") or runtime_details
             )
@@ -512,7 +534,7 @@ def _run_onnx_case(
                     real_time_factor=rtf,
                     transcript_chars=len(transcript),
                     transcript_words=transcript_words,
-                    detected_language=language_mode,
+                    detected_language="",
                     language_probability=math.nan,
                     transcript=str(transcript or "").strip(),
                 )
@@ -528,6 +550,17 @@ def _run_onnx_case(
                 # the rest of the benchmark.
                 _LOGGER.exception("Failed to clear the benchmark cancel hook")
         transcriber.close()
+
+    if len(measured_devices) > 1:
+        final_runtime_device = "mixed"
+        devices = ", ".join(
+            sorted(
+                _RUNTIME_DEVICE_LABELS.get(device, device)
+                for device in measured_devices
+            )
+        )
+        device_details = f"Measured on multiple devices: {devices}."
+        runtime_details = "\n".join(filter(None, (runtime_details, device_details)))
 
     return BenchmarkCase(
         model=model_name,
@@ -569,7 +602,7 @@ def benchmark_device_targets(
     targets: list[str] = []
     for target in requested:
         order = nemotron_provider_order(target)
-        resolved = target if len(order) > 1 else order[0]
+        resolved = "auto" if len(order) > 1 else order[0]
         if resolved not in targets:
             targets.append(resolved)
     return targets or [fallback_device]
@@ -707,6 +740,9 @@ def planned_benchmark_cases(
     planned: list[PlannedBenchmarkCase] = []
     for model_name in model_names:
         runtime = LOCAL_MODEL_RUNTIME.get(model_name, "")
+        requested = webgpu_device_targets
+        if runtime == "onnxruntime-genai" and webgpu_devices is None:
+            requested = [device]
         display_compute_type = (
             f"onnx-{LOCAL_ONNX_MODEL_PRECISION.get(model_name, 'q4')}"
             if runtime
@@ -719,9 +755,7 @@ def planned_benchmark_cases(
                 device_target=device_target,
                 display_compute_type=display_compute_type,
             )
-            for device_target in benchmark_device_targets(
-                runtime, webgpu_device_targets, device
-            )
+            for device_target in benchmark_device_targets(runtime, requested, device)
         )
     return planned
 
@@ -740,6 +774,7 @@ def run_benchmark_cases(
     threads: int = 0,
     model_dir: str = "",
     webgpu_devices: str | list[str] | tuple[str, ...] | None = None,
+    offline_mode: bool = False,
     progress_callback: Callable[[str], None] | None = None,
     case_callback: Callable[[BenchmarkCase], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
@@ -753,10 +788,7 @@ def run_benchmark_cases(
     # importable without touching the transcriber package at all.
     from .transcriber.base import TranscriptionCanceled
 
-    # Read once, and blank is no language. The CLI's `--language " "` is a
-    # truthy string: every `language or default` below kept it, the
-    # English-only guard refused its model for "the language '  '".
-    language = (str(language).strip() or None) if language is not None else None
+    language = normalize_benchmark_language(language)
     path = Path(audio_path)
     cases: list[BenchmarkCase] = []
     planned = planned_benchmark_cases(model_names, webgpu_devices, device, compute_type)
@@ -810,6 +842,7 @@ def run_benchmark_cases(
                     device=device_target,
                     vad_filter=vad_filter,
                     model_dir=model_dir,
+                    offline_mode=offline_mode,
                     progress_callback=progress_callback,
                     cancel_check=cancel_check,
                 )
@@ -823,6 +856,7 @@ def run_benchmark_cases(
                     device=device_target,
                     vad_filter=vad_filter,
                     model_dir=model_dir,
+                    offline_mode=offline_mode,
                     progress_callback=progress_callback,
                     cancel_check=cancel_check,
                 )

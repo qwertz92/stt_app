@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
 import math
 import os
 import queue
@@ -364,7 +365,7 @@ def test_nemotron_benchmark_defaults_to_auto_and_can_force_dml(monkeypatch, tmp_
     assert instances[0].kwargs["language_mode"] == "auto"
     assert instances[0].kwargs["provider_order"] == ("dml",)
     assert instances[0].kwargs["use_runtime_vad"] is True
-    assert case.runs[0].detected_language == "auto"
+    assert case.runs[0].detected_language == ""
     assert case.runtime_details == "Fallback attempts: webgpu: unsupported"
 
 
@@ -1656,3 +1657,280 @@ def test_the_summary_names_the_best_among_measured_cases_only():
 
     assert "Fastest average latency" not in alone
     assert "Best real-time factor" not in alone
+
+
+@pytest.mark.parametrize("answer", ["", "n", "ye", "skip"])
+def test_a_download_requires_confirmation(monkeypatch, answer):
+    module = _load_benchmark_module()
+    downloaded = []
+    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
+    monkeypatch.setattr(module, "find_cached_models", lambda _directory: ["small"])
+    monkeypatch.setattr(module, "download_model_snapshot", downloaded.append)
+
+    assert module._ensure_models_available(["small", "large-v3"]) == {"small": 0.0}
+    assert downloaded == []
+
+
+@pytest.mark.parametrize("answer", ["y", " YES "])
+def test_a_confirmed_download_holds_the_shared_cache_slot(monkeypatch, answer):
+    from stt_app.model_download_coordinator import model_download_coordinator
+
+    module = _load_benchmark_module()
+    coordinator = model_download_coordinator()
+    seen = []
+    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
+    monkeypatch.setattr(module, "find_cached_models", lambda _directory: [])
+    monkeypatch.setattr(
+        module,
+        "download_model_snapshot",
+        lambda name: seen.append((name, coordinator.active())),
+    )
+
+    download_times = module._ensure_models_available(["large-v3"])
+
+    assert len(seen) == 1
+    name, active = seen[0]
+    assert name == "large-v3"
+    assert active is not None
+    assert (active.model_name, active.model_dir, active.explicit) == (name, "", True)
+    assert download_times[name] > 0
+    assert coordinator.active() is None
+
+
+@pytest.mark.parametrize("has_waiter", [False, True])
+def test_a_canceled_download_cleans_up_only_when_it_holds_the_slot(
+    monkeypatch, has_waiter
+):
+    from stt_app.model_download_coordinator import model_download_coordinator
+    from stt_app.transcriber import local_faster_whisper
+
+    module = _load_benchmark_module()
+    coordinator = model_download_coordinator()
+    cleaned = []
+
+    def interrupted(_name):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "yes")
+    monkeypatch.setattr(module, "find_cached_models", lambda _directory: [])
+    monkeypatch.setattr(module, "download_model_snapshot", interrupted)
+    monkeypatch.setattr(coordinator, "has_waiting_download", lambda *_args: has_waiter)
+
+    def cleanup(name, directory):
+        cleaned.append((name, directory, coordinator.active()))
+        return SimpleNamespace(left_files=0)
+
+    monkeypatch.setattr(
+        local_faster_whisper,
+        "cleanup_incomplete_model_download",
+        cleanup,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        module._ensure_models_available(["large-v3"])
+
+    assert coordinator.active() is None
+    if has_waiter:
+        assert cleaned == []
+        return
+    assert len(cleaned) == 1
+    name, directory, active = cleaned[0]
+    assert (name, directory) == ("large-v3", "")
+    assert active is not None
+    assert active.model_name == name
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_order"),
+    [
+        ("cpu", ("cpu",)),
+        ("dml", ("dml",)),
+        ("gpu", ("dml",)),
+        ("cuda", ("dml", "cpu")),
+        ("auto", ("dml", "cpu")),
+    ],
+)
+def test_the_cli_selects_the_nemotron_provider_and_reports_the_runtime(
+    monkeypatch, tmp_path, target, expected_order
+):
+    module = _load_benchmark_module()
+    model = "nemotron-3.5-asr-streaming-0.6b-int4"
+    report = tmp_path / "report.json"
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"RIFF")
+    instances = []
+
+    class FakeNemotron:
+        def __init__(self, *, provider_order, **kwargs):
+            instances.append((provider_order, kwargs.get("offline_mode")))
+            self.runtime_device = provider_order[-1]
+
+        def preload_model(self):
+            pass
+
+        def transcribe_batch(self, _path):
+            return "Hallo"
+
+        def close(self):
+            pass
+
+    def reject_constant(value):
+        pytest.fail(f"Invalid JSON number {value}")
+
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_nemotron.LocalNemotronTranscriber", FakeNemotron
+    )
+    monkeypatch.setattr(module, "find_cached_models", lambda _directory: [model])
+    monkeypatch.setattr(
+        module, "collect_benchmark_environment", local_benchmark.BenchmarkEnvironment
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "benchmark_local.py",
+            str(audio),
+            "--models",
+            model,
+            "--device",
+            target,
+            "--webgpu-devices",
+            "webgpu",
+            "--language",
+            "de",
+            "--no-isolated-case",
+            "--json-out",
+            str(report),
+        ],
+    )
+
+    assert module.main() == 0
+
+    assert instances == [(expected_order, True)]
+    payload = json.loads(
+        report.read_text(encoding="utf-8"), parse_constant=reject_constant
+    )
+    assert payload["device"] == target
+    assert payload["language"] == "de"
+    assert payload["isolated_case"] is False
+    assert len(payload["results"]) == 1
+    case = payload["results"][0]
+    assert case["device"] == expected_order[-1]
+    run = case["runs"][0]
+    assert run["language_probability"] is None
+    assert run["audio_duration_seconds"] is None
+    assert run["real_time_factor"] is None
+    assert run["seconds"] >= 0
+
+
+def test_explicit_auto_does_not_send_a_language_code_to_faster_whisper(
+    monkeypatch, tmp_path
+):
+    options = []
+
+    def fake_whisper_case(**kwargs):
+        options.append(kwargs["language"])
+        return _one_case(local_benchmark, "Hallo")
+
+    monkeypatch.setattr(local_benchmark, "_run_case", fake_whisper_case)
+
+    cases = local_benchmark.run_benchmark_cases(
+        audio_path=tmp_path / "sample.wav",
+        model_names=["small"],
+        language=" Auto ",
+    )
+
+    assert options == [None]
+    assert cases[0].error is None
+
+
+@pytest.mark.parametrize("language", [None, "auto", "en"])
+def test_granite_webgpu_receives_the_requested_language(
+    monkeypatch, tmp_path, language
+):
+    modes = []
+
+    class FakeGranite:
+        runtime_device = "webgpu"
+
+        def __init__(self, *, language_mode, **_kwargs):
+            modes.append(language_mode)
+
+        def preload_model(self):
+            pass
+
+        def transcribe_batch(self, _path):
+            return "Hello"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_webgpu_asr.LocalOnnxWebGpuTranscriber",
+        FakeGranite,
+    )
+
+    cases = local_benchmark.run_benchmark_cases(
+        audio_path=tmp_path / "sample.wav",
+        model_names=["granite-speech-5.0-2b"],
+        language=language,
+    )
+
+    assert modes == [language or "auto"]
+    assert cases[0].runs[0].detected_language == ""
+
+
+@pytest.mark.parametrize(
+    ("warmup", "restart_on_cpu_fallback", "expected_device"),
+    [(False, False, "mixed"), (True, False, "cpu"), (True, True, "mixed")],
+)
+def test_a_device_change_during_a_measured_run_cannot_rank_either_device(
+    monkeypatch, tmp_path, warmup, restart_on_cpu_fallback, expected_device
+):
+    model = "granite-speech-5.0-2b"
+
+    class FakeFallbackTranscriber:
+        def __init__(self, *, device, **_kwargs):
+            self.initial_device = device if device != "auto" else "webgpu"
+            self.allow_fallback = device == "auto"
+            self.is_model_loaded = False
+
+        def preload_model(self):
+            self.runtime_device = self.initial_device
+            self.is_model_loaded = True
+
+        def transcribe_batch(self, _path):
+            if self.allow_fallback:
+                self.runtime_device = "cpu"
+                if restart_on_cpu_fallback:
+                    self.is_model_loaded = False
+            return "Hello"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_webgpu_asr.LocalOnnxWebGpuTranscriber",
+        FakeFallbackTranscriber,
+    )
+    monkeypatch.setattr(local_benchmark, "_audio_duration_seconds", lambda _path: 10.0)
+
+    fallback, pinned = local_benchmark.run_benchmark_cases(
+        audio_path=tmp_path / "sample.wav",
+        model_names=[model],
+        webgpu_devices="auto,webgpu",
+        runs=2,
+        warmup=warmup,
+    )
+
+    assert pinned.device == "webgpu"
+    assert fallback.device == expected_device
+    if expected_device == "cpu":
+        assert model in local_benchmark.measured_fastest_devices([fallback, pinned])
+    else:
+        assert "WebGPU" in fallback.runtime_details
+        assert "CPU" in fallback.runtime_details
+        assert local_benchmark.measured_fastest_devices([fallback, pinned]) == {}
+        assert local_benchmark.uncomparable_device_models([fallback, pinned]) == {
+            model: ("webgpu",)
+        }
