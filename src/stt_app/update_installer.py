@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -89,6 +90,18 @@ def _expected_sha256(raw: bytes) -> str:
     return match.group(1).lower()
 
 
+def _installer_matches(path: Path, size: int, expected_hash: str) -> bool:
+    try:
+        with path.open("rb") as installer:
+            return (
+                os.fstat(installer.fileno()).st_size == size
+                and hashlib.file_digest(installer, "sha256").hexdigest()
+                == expected_hash
+            )
+    except OSError:
+        return False
+
+
 def download_verified_installer(
     result: UpdateCheckResult,
     destination_dir: Path,
@@ -98,12 +111,15 @@ def download_verified_installer(
     timeout_s: float = 30.0,
     urlopen=urllib.request.urlopen,
 ) -> Path:
+    def check_cancelled() -> None:
+        if cancelled is not None and cancelled():
+            raise UpdateDownloadCancelled("The update download was cancelled.")
+
     if not result.supports_in_app_update:
         raise ValueError("This release does not provide a verifiable installer.")
+    check_cancelled()
     destination_dir.mkdir(parents=True, exist_ok=True)
     target = destination_dir / INSTALLER_ASSET_NAME
-    partial = target.with_suffix(f"{target.suffix}.partial")
-    partial.unlink(missing_ok=True)
 
     with _open_trusted_url(
         result.installer_checksum_url,
@@ -111,6 +127,7 @@ def download_verified_installer(
         urlopen=urlopen,
     ) as response:
         checksum_raw = response.read(_CHECKSUM_RESPONSE_LIMIT + 1)
+    check_cancelled()
     if len(checksum_raw) > _CHECKSUM_RESPONSE_LIMIT:
         raise ValueError("The installer checksum exceeded the size limit.")
     expected_hash = _expected_sha256(checksum_raw)
@@ -118,19 +135,25 @@ def download_verified_installer(
     digest = hashlib.sha256()
     downloaded = 0
     total = int(result.installer_size)
+    # A cancelled dialog can close while its download thread is still unwinding.
+    # Each attempt owns its partial file and publishes to the same final name.
+    fd, partial_name = tempfile.mkstemp(
+        prefix=".installer-", suffix=".partial", dir=destination_dir
+    )
+    partial = Path(partial_name)
     try:
         with (
+            os.fdopen(fd, "wb") as destination,
             _open_trusted_url(
                 result.installer_url,
                 timeout_s=timeout_s,
                 urlopen=urlopen,
             ) as response,
-            partial.open("wb") as destination,
         ):
             while True:
-                if cancelled is not None and cancelled():
-                    raise UpdateDownloadCancelled("The update download was cancelled.")
+                check_cancelled()
                 chunk = response.read(_DOWNLOAD_CHUNK_BYTES)
+                check_cancelled()
                 if not chunk:
                     break
                 downloaded += len(chunk)
@@ -144,13 +167,21 @@ def download_verified_installer(
             os.fsync(destination.fileno())
         if downloaded != total:
             raise ValueError("The installer size did not match the release metadata.")
-        if digest.hexdigest().lower() != expected_hash:
+        if digest.hexdigest() != expected_hash:
             raise ValueError("The installer SHA-256 checksum did not match.")
-        os.replace(partial, target)
+        check_cancelled()
+        try:
+            os.replace(partial, target)
+        except PermissionError:
+            # Windows can refuse replacement while another attempt is using the
+            # published installer. Reuse it only if it matches this release.
+            check_cancelled()
+            if not _installer_matches(target, total, expected_hash):
+                raise
+            check_cancelled()
         return target
-    except Exception:
+    finally:
         partial.unlink(missing_ok=True)
-        raise
 
 
 def verify_windows_publisher_signature(
