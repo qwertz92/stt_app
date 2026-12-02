@@ -15,6 +15,7 @@ GITHUB_RELEASES_URL = "https://github.com/qwertz92/stt_app/releases"
 GITHUB_LATEST_RELEASE_API = (
     "https://api.github.com/repos/qwertz92/stt_app/releases/latest"
 )
+SKIP_STARTUP_UPDATE_CHECK_ENV_VAR = "STT_APP_SKIP_STARTUP_UPDATE_CHECK"
 
 _UrlOpen = Callable[..., Any]
 _MAX_RELEASE_RESPONSE_BYTES = 1_000_000

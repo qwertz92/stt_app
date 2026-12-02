@@ -58,7 +58,11 @@ from .transcriber.local_webgpu_asr import (
 from .transcript_history import TranscriptHistoryStore
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
-from .update_checker import UpdateCheckResult, check_for_updates
+from .update_checker import (
+    SKIP_STARTUP_UPDATE_CHECK_ENV_VAR,
+    UpdateCheckResult,
+    check_for_updates,
+)
 from .update_ui import show_update_available_dialog, show_update_status_dialog
 from .win_tray_icon import create_tray_icon
 
@@ -927,6 +931,8 @@ def _show_tray_notice(tray_icon, title: str, notice: str) -> None:
 
 
 def _schedule_startup_update_check(checker: _TrayUpdateChecker) -> None:
+    if os.environ.get(SKIP_STARTUP_UPDATE_CHECK_ENV_VAR) == "1":
+        return
     QtCore.QTimer.singleShot(5000, lambda: checker.start(manual=False))
 
 

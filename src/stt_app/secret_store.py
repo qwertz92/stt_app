@@ -32,6 +32,8 @@ class KeyringSecretStore:
         keyring_backend=None,
         service_name: str = KEYRING_SERVICE_NAME,
         legacy_service_names: tuple[str, ...] = LEGACY_KEYRING_SERVICE_NAMES,
+        *,
+        migrate_legacy_keys: bool = True,
     ) -> None:
         if keyring_backend is None:
             import keyring  # type: ignore
@@ -48,6 +50,7 @@ class KeyringSecretStore:
             and name.strip() != self._service_name
         )
         self._insecure_fallback_enabled = False
+        self._migrate_legacy_keys = migrate_legacy_keys
         self._insecure_path: Path = insecure_keys_path()
         # Share the lock across stores for this profile. A legacy read can
         # write a key, so it must finish before a concurrent save or delete.
@@ -243,15 +246,16 @@ class KeyringSecretStore:
                 legacy_value = self._get_keyring_value(legacy_name, provider)
                 if legacy_value is None:
                     continue
-                try:
-                    self._keyring.set_password(
-                        self._service_name,
-                        provider,
-                        legacy_value,
-                    )
-                    self._keyring.delete_password(legacy_name, provider)
-                except Exception:
-                    pass
+                if self._migrate_legacy_keys:
+                    try:
+                        self._keyring.set_password(
+                            self._service_name,
+                            provider,
+                            legacy_value,
+                        )
+                        self._keyring.delete_password(legacy_name, provider)
+                    except Exception:
+                        pass
                 return legacy_value
             if self._insecure_fallback_enabled:
                 return self._get_insecure_api_key(provider)

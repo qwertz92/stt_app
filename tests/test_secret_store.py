@@ -100,6 +100,21 @@ def test_keyring_secret_store_reads_legacy_service_and_migrates():
     assert backend.get_password("tts-app-test", "openai") is None
 
 
+def test_diagnostics_can_read_a_legacy_key_without_migrating_it():
+    backend = FakeKeyringBackend()
+    backend.set_password("tts-app-test", "openai", "legacy-key")
+    store = KeyringSecretStore(
+        keyring_backend=backend,
+        service_name="stt-app-test",
+        legacy_service_names=("tts-app-test",),
+        migrate_legacy_keys=False,
+    )
+
+    assert store.get_api_key("openai") == "legacy-key"
+    assert backend.get_password("stt-app-test", "openai") is None
+    assert backend.get_password("tts-app-test", "openai") == "legacy-key"
+
+
 @pytest.mark.parametrize("replacement", [None, "replacement-key"])
 def test_keyring_mutation_takes_precedence_over_a_pending_migration(
     tmp_path, monkeypatch, replacement

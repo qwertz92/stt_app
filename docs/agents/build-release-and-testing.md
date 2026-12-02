@@ -98,6 +98,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     without an endpoint, custom without a base URL), `--engine NAME` to limit
     it. It uses paid quota and the user's regions and endpoints, read
     read-only from the real `settings.json`; the owner decides when to run it.
+    `--no-shutdown-probe` skips the separate AssemblyAI upload used to
+    check quitting during a batch poll. The diagnostic reads existing
+    keyring credentials without migrating them.
     The roster update of 2026-11-24 changed ids and request fields that no
     test could exercise live, so it is the first thing to run.
 - **`scripts/setup_node_windows.py`**: numeric `major.minor.patch` only,

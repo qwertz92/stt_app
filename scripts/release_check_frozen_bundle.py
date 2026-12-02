@@ -32,8 +32,8 @@ WHAT IT TOUCHES
 * The GUI pass puts a tray icon on screen for 40 seconds and then kills it.
   It registers global hotkeys, which the running copy of the app already
   holds -- those errors are expected and are reported as such.
-* No network beyond what a model load would attempt, which offline mode
-  refuses.
+* The GUI child skips the automatic startup update check. Offline mode
+  refuses model downloads.
 
 HOW LONG IT TAKES
 About 25 seconds with `--no-gui` and no `--node-models`; about a minute more
@@ -71,6 +71,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _release_check_common as common
 
 common.add_src_to_sys_path()
+
+from stt_app.update_checker import SKIP_STARTUP_UPDATE_CHECK_ENV_VAR  # noqa: E402
 
 EVENT_PREFIX = "@@STTBENCH@@"
 
@@ -299,7 +301,9 @@ def gui_pass(checks: common.Checks, exe: Path, sandbox: Path) -> None:
     (settings_dir / "settings.json").write_text(
         json.dumps({"schema_version": 23, "offline_mode": True}), encoding="utf-8"
     )
-    gui = subprocess.Popen([str(exe)], env=common.child_environment(sandbox))
+    env = common.child_environment(sandbox)
+    env[SKIP_STARTUP_UPDATE_CHECK_ENV_VAR] = "1"
+    gui = subprocess.Popen([str(exe)], env=env)
     log_path = settings_dir / "logs" / "dictation.log"
     log_text = ""
     # In a `finally`: the started app has a tray icon and tries to take global

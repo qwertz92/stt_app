@@ -3,7 +3,7 @@
 WHAT IT CHECKS
 For every clip given on the command line:
 
-  * one batch request for EVERY remote engine the app offers (AssemblyAI,
+  * one batch transcription for EVERY remote engine the app offers (AssemblyAI,
     Groq, OpenAI, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR,
     Speechmatics, Mistral, Meta, OpenRouter, Soniox and the custom endpoint), each with the
     engine's default model and through the app's own transcriber,
@@ -12,7 +12,7 @@ For every clip given on the command line:
     audio every 100 ms, exactly as the microphone delivers it), partials are counted, and
     `stop_stream()` has to return the final text.
 
-and then, once and always last:
+and then, once and always last unless `--no-shutdown-probe` is given:
 
   * a quit during the AssemblyAI batch poll. `request_transcription_shutdown`
     sets a process-wide flag that is never cleared, so any case after it
@@ -38,9 +38,10 @@ failures that only show up on the user's machine, with the user's key, after
 a release.
 
 WHAT IT TOUCHES
-* The network, and the user's paid quota at every provider that has a key.
-  Roughly one request per clip per engine plus one realtime session per clip
-  for AssemblyAI and for Deepgram.
+* The network, and the user's paid quota at every selected provider with a key.
+  One batch transcription per clip per engine, one realtime session per clip
+  for each selected streaming engine, and one additional AssemblyAI batch job
+  for the shutdown probe if selected. A batch job may make several API requests.
 * The API keys: read by the app's own `KeyringSecretStore` from the Windows
   credential manager and handed straight to `create_transcriber`. They are
   never printed, never logged and never written to the report.
@@ -93,6 +94,7 @@ import time
 import wave
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -125,6 +127,8 @@ STREAMING_PROVIDERS = tuple(
 )
 LANGUAGE_TOKEN = re.compile(r"(?:auto|[A-Za-z]{2}(?:-[A-Za-z]{2})?)\Z")
 PREVIEW_CHARS = 60
+_POLL_START_TIMEOUT_S = 60
+_POLL_SHUTDOWN_TIMEOUT_S = 40
 
 LOG_LINES: list[str] = []
 
@@ -343,6 +347,17 @@ def shutdown_case(
         settings_for("assemblyai", "auto", routing), secret_store=store
     )
     outcome: dict[str, object] = {}
+    poll_started = threading.Event()
+    finished = threading.Event()
+    poll_started_or_finished = threading.Event()
+    fetch = type(transcriber)._fetch_transcript
+
+    def observe_fetch(aai, transcript_id):
+        # Entering the status fetch proves submission succeeded and the job
+        # was pending when the real poll started.
+        poll_started.set()
+        poll_started_or_finished.set()
+        return fetch(aai, transcript_id)
 
     def run() -> None:
         started = time.perf_counter()
@@ -350,25 +365,56 @@ def shutdown_case(
             outcome["text"] = transcriber.transcribe_batch(clip.read_bytes())
         except Exception as exc:
             outcome["error"] = f"{type(exc).__name__}: {exc}"[:600]
-        outcome["seconds"] = round(time.perf_counter() - started, 2)
+            outcome["interrupted_poll"] = isinstance(
+                exc, transcriber_base.TranscriptionError
+            ) and str(exc).startswith(
+                "The application is shutting down; the AssemblyAI job was left running "
+            )
+        finally:
+            outcome["seconds"] = round(time.perf_counter() - started, 2)
+            finished.set()
+            poll_started_or_finished.set()
 
     worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    time.sleep(2.5)  # the upload is done or under way; the poll has usually begun
-    flagged_at = time.perf_counter()
-    transcriber_base.request_transcription_shutdown()
-    worker.join(40)
+    with patch.object(
+        type(transcriber), "_fetch_transcript", staticmethod(observe_fetch)
+    ):
+        worker.start()
+        poll_started_or_finished.wait(_POLL_START_TIMEOUT_S)
+        reached_poll = poll_started.is_set()
+        flagged_at = None
+        if not finished.is_set():
+            flagged_at = time.perf_counter()
+            transcriber_base.request_transcription_shutdown()
+        worker.join(_POLL_SHUTDOWN_TIMEOUT_S)
+
     ended = not worker.is_alive()
     case["worker_ended"] = ended
-    case["seconds_from_quit_to_end"] = round(time.perf_counter() - flagged_at, 2)
-    case.update(outcome)
-    case["ok"] = bool(ended and ("error" in outcome or "text" in outcome))
+    case["poll_started_before_quit"] = reached_poll
+    case["seconds_from_quit_to_end"] = (
+        round(time.perf_counter() - flagged_at, 2)
+        if flagged_at is not None and ended
+        else None
+    )
+    if ended:
+        case.update(outcome)
+    if ended and "text" in outcome:
+        case["ok"] = None
+        checks.skipped(name, "job finished before polling could be interrupted")
+        return case
+
+    case["ok"] = bool(
+        ended
+        and reached_poll
+        and flagged_at is not None
+        and outcome.get("interrupted_poll")
+    )
     checks.verdict(
         name,
         bool(case["ok"]),
-        f"worker_ended={ended} after={case['seconds_from_quit_to_end']}s "
-        f"outcome={'error' if 'error' in outcome else 'text'}: "
-        f"{common.ascii_safe(outcome.get('error', ''))[:160]}",
+        f"poll_started={reached_poll} worker_ended={ended} "
+        f"seconds_from_quit_to_end={case['seconds_from_quit_to_end']} "
+        f"error={common.ascii_safe(case.get('error', ''))[:160]}",
     )
     return case
 
@@ -407,6 +453,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Leave out the realtime cases (one per streaming engine), which run in real time.",
     )
+    parser.add_argument(
+        "--no-shutdown-probe",
+        action="store_true",
+        help="Leave out the additional paid AssemblyAI batch job used to check shutdown.",
+    )
     common.add_report_argument(parser)
     return parser
 
@@ -432,8 +483,8 @@ def main() -> int:
     # Which fields were found, never their values: an endpoint can name a
     # private resource.
     checks.details["saved_routing_fields_used"] = sorted(routing)
-    store = KeyringSecretStore()
-    available = {engine: store.has_api_key(engine) for engine in PROVIDERS}
+    store = KeyringSecretStore(migrate_legacy_keys=False)
+    available = {engine: store.has_api_key(engine) for engine in engines}
     checks.details["providers_with_a_key"] = available
     cases: list[dict[str, object]] = []
     checks.details["cases"] = cases
@@ -471,7 +522,11 @@ def main() -> int:
 
     # Always last: the flag this sets is process-wide and never cleared.
     shutdown_name = "assemblyai.quit_during_the_batch_poll"
-    reason = skip_for("assemblyai")
+    reason = (
+        "--no-shutdown-probe was given"
+        if args.no_shutdown_probe
+        else skip_for("assemblyai")
+    )
     if reason:
         checks.skipped(shutdown_name, reason)
     else:

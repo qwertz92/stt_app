@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ctypes
 import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -86,3 +88,39 @@ def test_a_missing_default_model_is_reported_and_not_silently_dropped(
     ]
     assert "frozen.benchmark.granite-5.0-470m-turboctc-multi" in skipped
     assert "frozen.benchmark.small" not in skipped
+
+
+def test_gui_smoke_pass_disables_the_apps_startup_update_timer(monkeypatch, tmp_path):
+    if sys.platform != "win32":
+        # Importing the tray definition creates its callback type on Windows.
+        # This test schedules a Qt timer without creating a native tray icon.
+        monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+    from stt_app import main as app
+
+    monkeypatch.delenv("STT_APP_SKIP_STARTUP_UPDATE_CHECK", raising=False)
+    launch_envs = []
+    scheduled = []
+    monkeypatch.setattr(
+        app.QtCore.QTimer, "singleShot", lambda *args: scheduled.append(args)
+    )
+
+    def launch(_argv, *, env):
+        launch_envs.append(env)
+        return SimpleNamespace(poll=lambda: 0)
+
+    monkeypatch.setattr(script.subprocess, "Popen", launch)
+    monkeypatch.setattr(script.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(script.common.Checks, "current", None)
+
+    script.gui_pass(script.common.Checks("test"), tmp_path / "stt_app.exe", tmp_path)
+
+    monkeypatch.setenv(
+        "STT_APP_SKIP_STARTUP_UPDATE_CHECK",
+        launch_envs[0].get("STT_APP_SKIP_STARTUP_UPDATE_CHECK", ""),
+    )
+    app._schedule_startup_update_check(SimpleNamespace())
+    assert scheduled == []
+
+    monkeypatch.delenv("STT_APP_SKIP_STARTUP_UPDATE_CHECK")
+    app._schedule_startup_update_check(SimpleNamespace())
+    assert len(scheduled) == 1
