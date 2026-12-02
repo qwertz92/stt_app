@@ -130,6 +130,7 @@ from .persistence import (
     parse_json_bool,
     quarantine_corrupt_file,
     refuse_to_overwrite_unreadable,
+    store_unavailable_error,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -1051,6 +1052,18 @@ class SettingsStore:
         return self._path
 
     def load(self) -> AppSettings:
+        return self._load(require_readable=False)
+
+    def load_for_edit(self) -> AppSettings:
+        """Read the settings to be merged into a write, or raise on unknown data."""
+        return self._load(require_readable=True)
+
+    def update_fields(self, **edits: Any) -> None:
+        """Apply an edit to the committed settings under the store lock."""
+        with self._lock:
+            self.save(replace(self.load_for_edit(), **edits))
+
+    def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
             # Both, and this is the worst of the five stores that had
             # this guard: on a missing primary it writes defaults *and*
@@ -1073,18 +1086,18 @@ class SettingsStore:
             # a rewrite that was never going to be made, and the settings
             # themselves are answered from the backup.
             primary_unreadable = source == SOURCE_BACKUP_PRIMARY_UNREADABLE
-            if primary_unreadable:
+            if primary_unreadable or source == SOURCE_UNREADABLE:
                 note_unreadable_store(self._path)
+                if require_readable:
+                    raise store_unavailable_error(self._path)
             if source == SOURCE_UNREADABLE:
                 # The file is there and could not be opened. Defaults are
                 # returned so the app still starts, but nothing is moved and
                 # nothing is written: quarantining would rename the user's
                 # settings out from under the name the next load reads, and
                 # the missing-both branch above would save these defaults
-                # over them. `save` refuses for as long as the file cannot
-                # be read, which is what stops the dialog writing this
-                # default set plus its edits back.
-                note_unreadable_store(self._path)
+                # over them. Writers use load_for_edit() so these defaults
+                # cannot be mistaken for the settings they should merge.
                 return AppSettings()
             if payload is None:
                 quarantine_corrupt_file(self._path, include_backup=True)
@@ -1141,7 +1154,7 @@ class SettingsStore:
         shown = {(m["engine"], m["from"], m["to"]) for m in moves or []}
         with self._lock:
             try:
-                settings = self.load()
+                settings = self.load_for_edit()
                 if not settings.pending_model_moves:
                     return
                 left = (
@@ -1218,7 +1231,10 @@ class SettingsStore:
             # The same recovering read `load` uses: with the primary missing or
             # damaged, the backup still holds the moves, and a save that wrote
             # `[]` here wrote it into the backup too.
-            payload, _source = load_json_with_backup(self._path, expected_type=dict)
+            payload, source = load_json_with_backup(self._path, expected_type=dict)
+            if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
+                note_unreadable_store(self._path)
+                raise store_unavailable_error(self._path)
             stored = _valid_moves(_stored_moves(payload)) if payload else []
             self._write(replace(settings, pending_model_moves=stored), extra)
 

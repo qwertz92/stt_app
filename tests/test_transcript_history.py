@@ -4,6 +4,8 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
+
 from stt_app.persistence import backup_path
 from stt_app.transcript_history import (
     TranscriptHistoryEntry,
@@ -12,6 +14,36 @@ from stt_app.transcript_history import (
     map_recent_entry_rows,
     recent_entries_change_plan,
 )
+
+
+def test_add_entry_reports_when_retention_excludes_the_new_transcript(tmp_path):
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    future_entry = TranscriptHistoryEntry(
+        created_at="2099-01-01T00:00:00+00:00",
+        text="Existing transcript",
+        engine="local",
+        model="small",
+        mode="import",
+    )
+    history.save([future_entry])
+    recorded = TranscriptHistoryEntry.new(
+        text="New result", engine="local", model="small", mode="import"
+    )
+
+    assert history.add_entry(recorded, max_items=1) is False
+    assert history.load() == [future_entry]
+
+
+def test_edit_refuses_identical_history_entries_without_an_unambiguous_target(tmp_path):
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    entry = TranscriptHistoryEntry.new(
+        text="Prior result", engine="local", model="small", mode="batch"
+    )
+    history.save([entry, entry])
+
+    with pytest.raises(ValueError, match="identical copies"):
+        history.update_entry_text(history.load()[1], "Different")
+    assert history.load() == [entry, entry]
 
 
 def test_add_entry_persists_and_respects_max_items(tmp_path):
@@ -535,6 +567,26 @@ def test_a_trim_after_an_import_deletes_the_oldest_by_time_not_by_position(tmp_p
     )
     assert sum(1 for e in kept if e.created_at.startswith("2024")) == 28
     assert kept == sorted(kept, key=lambda e: e.created_at), "stored out of order"
+
+
+def test_import_never_trims_entries_when_history_is_already_over_the_limit(tmp_path):
+    store = TranscriptHistoryStore(tmp_path / "history.json")
+    existing = [
+        _dated("2026-01-01T09:00:00+00:00", "old"),
+        _dated("2026-01-02T09:00:00+00:00", "existing"),
+    ]
+    store.save(existing)
+    before = store.storage_signature()
+
+    imported_count = store.append_import_entries(
+        [_dated("2099-01-01T09:00:00+00:00", "incoming")],
+        max_items=1,
+        confirmed_count=1,
+    )
+
+    assert imported_count == 0
+    assert store.load() == existing
+    assert store.storage_signature() == before
 
 
 def test_entries_sharing_a_timestamp_keep_their_insertion_order(tmp_path):

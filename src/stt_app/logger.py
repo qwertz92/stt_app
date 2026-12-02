@@ -130,15 +130,24 @@ class AppLogger:
         lines written since the restart (owner's report, 2026-10-23).
         """
         lines: list[str] = []
+        unreadable: list[str] = []
         # Oldest backup first so the copied text stays chronological.
         for path in [*self._rotated_log_paths(), self._log_path]:
-            if not path.exists():
+            try:
+                lines.extend(
+                    path.read_text(encoding="utf-8", errors="replace").splitlines()
+                )
+            except FileNotFoundError:
                 continue
-            lines.extend(
-                path.read_text(encoding="utf-8", errors="replace").splitlines()
-            )
+            except OSError:
+                unreadable.append(path.name)
+        skipped = [f"Could not read: {', '.join(unreadable)}"] if unreadable else []
         if not lines:
-            return "No diagnostics available yet."
+            return (
+                "\n".join(["No diagnostics available.", *skipped])
+                if skipped
+                else ("No diagnostics available yet.")
+            )
 
         session, with_previous = self._current_session_lines(lines)
         truncated = len(session) > max_lines
@@ -151,7 +160,7 @@ class AppLogger:
         if truncated:
             scope = f"{scope}, last {max_lines} lines"
         header = f"Log file: {self._log_path} ({scope})"
-        return "\n".join([header, *session[-max_lines:]])
+        return "\n".join([header, *skipped, *session[-max_lines:]])
 
     @staticmethod
     def _current_session_lines(lines: list[str]) -> tuple[list[str], bool]:

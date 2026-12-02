@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
+import pytest
+
+from stt_app import persistence
 from stt_app.last_recording_store import LastRecordingStore
 
 
@@ -42,11 +46,15 @@ def test_conditional_transition_does_not_modify_a_newer_recording(tmp_path):
         audio_path=tmp_path / "last_recording.wav",
         state_path=tmp_path / "last_recording.json",
     )
-    first = store.save_recording(b"RIFF-first", keep_after_success=False)
+    first = store.save_recording(
+        b"RIFF-first", keep_after_success=False, language_mode="de"
+    )
     snapshot = store.snapshot_managed_recording(store.audio_path)
     assert snapshot is not None
     assert snapshot.recording_id == first.recording_id
     assert snapshot.audio_bytes == b"RIFF-first"
+    assert snapshot.language_mode == "de"
+    assert snapshot.status == "captured"
 
     second = store.save_recording(b"RIFF-second", keep_after_success=False)
 
@@ -93,6 +101,169 @@ def test_conditional_transition_does_not_modify_a_newer_recording(tmp_path):
     assert current is not None
     assert current.status == "canceled"
     assert current.error == "canceled by its own job"
+
+
+@pytest.mark.parametrize(
+    ("phase", "has_previous"),
+    [
+        ("before_metadata", True),
+        ("before_audio", False),
+        ("before_audio", True),
+        ("after_audio", True),
+    ],
+)
+def test_restart_recovers_a_recording_after_an_interrupted_save(
+    tmp_path, monkeypatch, phase, has_previous
+):
+    paths = {
+        "audio_path": tmp_path / "last_recording.wav",
+        "state_path": tmp_path / "last_recording.json",
+    }
+    writer = LastRecordingStore(**paths)
+    previous_id = ""
+    if has_previous:
+        previous_id = writer.save_recording(
+            b"RIFF-previous", keep_after_success=False
+        ).recording_id
+    write_text = persistence.atomic_write_text
+    replace = Path.replace
+
+    def interrupt_metadata(path, value, **kwargs):
+        if (
+            phase == "before_metadata" and path.name == "last_recording.json.pending"
+        ) or (phase == "after_audio" and path == paths["state_path"]):
+            raise SystemExit(1)
+        return write_text(path, value, **kwargs)
+
+    def interrupt_audio(path, target):
+        if phase == "before_audio" and target == paths["audio_path"]:
+            raise SystemExit(1)
+        return replace(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(persistence, "atomic_write_text", interrupt_metadata)
+        fault.setattr(Path, "replace", interrupt_audio)
+        with pytest.raises(SystemExit):
+            writer.save_recording(
+                b"RIFF-new", keep_after_success=True, language_mode="de"
+            )
+
+    restarted = LastRecordingStore(**paths)
+    assert restarted.selectable_path() == paths["audio_path"]
+    assert restarted.has_recoverable_recording() is True
+    state = restarted.load()
+    assert state is not None
+    assert state.recording_id not in {"", previous_id}
+    assert state.keep_after_success is True
+    assert state.language_mode == ("" if phase == "before_metadata" else "de")
+    assert restarted.mark_completed(expected_recording_id=previous_id) is False
+    snapshot = restarted.snapshot_managed_recording(paths["audio_path"])
+    assert snapshot is not None
+    assert snapshot.recording_id == state.recording_id
+    assert snapshot.audio_bytes == b"RIFF-new"
+    assert LastRecordingStore(**paths).load() == state
+
+
+@pytest.mark.parametrize("blocked", ["primary", "backup"])
+def test_a_refused_metadata_write_never_rebinds_new_audio_to_an_old_id(
+    tmp_path, monkeypatch, blocked
+):
+    paths = {
+        "audio_path": tmp_path / "last_recording.wav",
+        "state_path": tmp_path / "last_recording.json",
+    }
+    state_path = paths["state_path"]
+    backup_path = persistence.backup_path(state_path)
+    writer = LastRecordingStore(**paths)
+    previous = writer.save_recording(b"RIFF-previous", keep_after_success=False)
+    write_text = persistence.atomic_write_text
+    blocked_path = state_path if blocked == "primary" else backup_path
+
+    def refuse(path, value, **kwargs):
+        if path == blocked_path:
+            raise PermissionError("metadata held by another process")
+        return write_text(path, value, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(persistence, "atomic_write_text", refuse)
+        current = writer.save_recording(
+            b"RIFF-current", keep_after_success=False, language_mode="de"
+        )
+        if blocked == "backup":
+            state_path.unlink()
+        restarted = LastRecordingStore(**paths)
+        assert restarted.load() == current
+        assert (
+            restarted.mark_completed(expected_recording_id=previous.recording_id)
+            is False
+        )
+        assert paths["audio_path"].read_bytes() == b"RIFF-current"
+
+    assert restarted.load() == current
+    assert json.loads(backup_path.read_text(encoding="utf-8"))["recording_id"] == (
+        current.recording_id
+    )
+    assert restarted.mark_completed(expected_recording_id=current.recording_id) is True
+    assert restarted.load() is None
+
+
+def test_unreadable_primary_leaves_pending_audio_and_both_metadata_copies_untouched(
+    tmp_path, files_no_read_gets_past
+):
+    paths = {
+        "audio_path": tmp_path / "last_recording.wav",
+        "state_path": tmp_path / "last_recording.json",
+    }
+    state_path = paths["state_path"]
+    backup_path = persistence.backup_path(state_path)
+    writer = LastRecordingStore(**paths)
+    previous = writer.save_recording(b"RIFF-previous", keep_after_success=False)
+    old_metadata = (state_path.read_bytes(), backup_path.read_bytes())
+
+    with files_no_read_gets_past(state_path):
+        current = writer.save_recording(b"RIFF-current", keep_after_success=False)
+        restarted = LastRecordingStore(**paths)
+        assert restarted.load() == current
+        with pytest.raises(persistence.StoreUnavailableError):
+            restarted.mark_completed(expected_recording_id=previous.recording_id)
+        with pytest.raises(persistence.StoreUnavailableError):
+            restarted.mark_completed(expected_recording_id=current.recording_id)
+        assert paths["audio_path"].read_bytes() == b"RIFF-current"
+
+    assert (state_path.read_bytes(), backup_path.read_bytes()) == old_metadata
+    assert restarted.load() == current
+
+
+def test_pending_cleanup_failure_does_not_roll_back_a_committed_status(
+    tmp_path, monkeypatch
+):
+    paths = {
+        "audio_path": tmp_path / "last_recording.wav",
+        "state_path": tmp_path / "last_recording.json",
+    }
+    store = LastRecordingStore(**paths)
+    pending_path = tmp_path / "last_recording.json.pending"
+    unlink = Path.unlink
+
+    def refuse_pending_cleanup(path, **kwargs):
+        if path == pending_path:
+            raise PermissionError("pending metadata held by another process")
+        return unlink(path, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", refuse_pending_cleanup)
+        recorded = store.save_recording(b"RIFF-current", keep_after_success=True)
+        assert pending_path.is_file()
+        assert store.mark_completed(expected_recording_id=recorded.recording_id) is True
+        restarted = LastRecordingStore(**paths)
+        assert restarted.load().status == "completed"
+        assert restarted.has_recoverable_recording() is False
+        snapshot = restarted.snapshot_managed_recording(paths["audio_path"])
+        assert snapshot is not None
+        assert snapshot.status == "completed"
+
+    assert restarted.load().status == "completed"
+    assert not pending_path.exists()
 
 
 def test_clear_failure_preserves_state_for_a_later_retry(tmp_path):

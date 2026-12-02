@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from os import stat_result
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 from uuid import uuid4
 
@@ -33,6 +36,10 @@ RECOVERABLE_RECORDING_STATUSES = {
     "failed",
     "canceled",
 }
+SELECTED_RECORDING_UNAVAILABLE = (
+    "The selected recording was replaced or removed. Choose an available recording "
+    "and try again."
+)
 _CURRENT_SCHEMA_VERSION = 1
 
 
@@ -86,11 +93,21 @@ class LastRecordingState:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectedAudioFile:
+    path: Path
+    recording_id: str | None = None
+    language_mode: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ManagedRecordingSnapshot:
     """Immutable audio and identity captured for a managed-file import."""
 
     audio_bytes: bytes
     recording_id: str
+    language_mode: str = ""
+    status: str = "captured"
+    created_at: str = ""
 
 
 class LastRecordingStore:
@@ -105,9 +122,14 @@ class LastRecordingStore:
         self._audio_path.parent.mkdir(parents=True, exist_ok=True)
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = lock_for_path(self._state_path)
-        # Whether the last `load()` through this instance reached the state
-        # file; see `TranscriptHistoryStore.__init__` for why the flag is safe.
-        self._last_read_unreadable = False
+        self._pending_state_path = self._state_path.with_suffix(
+            self._state_path.suffix + ".pending"
+        )
+        self._staged_audio_path = self._audio_path.with_suffix(
+            self._audio_path.suffix + ".pending"
+        )
+        # Mutations check this under the lock after their own load.
+        self._unavailable_path: Path | None = None
 
     @property
     def audio_path(self) -> Path:
@@ -119,75 +141,145 @@ class LastRecordingStore:
 
     def load(self) -> LastRecordingState | None:
         with self._lock:
-            self._last_read_unreadable = False
-            # Both: the backup carries the recovery state that makes
-            # Retry work after a crash, which is when the primary is most
-            # likely to be missing.
-            if (
-                not self._state_path.exists()
-                and not backup_path(self._state_path).exists()
-            ):
+            self._unavailable_path = None
+            try:
+                pending = self._read_pending_state()
+            except (OSError, ValueError):
+                self._note_unavailable(self._pending_state_path)
                 return self._orphaned_audio_state()
-            payload, source = load_json_with_backup(
-                self._state_path,
-                expected_type=dict,
-            )
-            # The backup answered and the primary is there, unopened. Its content
-            # is unknown, so the recovery below must not run: the quarantine would
-            # rename the primary out from under the name the next load reads and
-            # the republish would put the backup over it, and nothing here can
-            # tell which of the two copies is the newer one. The data is answered
-            # from the backup in memory, and the unreadable flag keeps every
-            # read-modify-write off the file until it can be read again.
-            if source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
-                self._last_read_unreadable = True
-                note_unreadable_store(self._state_path)
-            if source == SOURCE_UNREADABLE:
-                # The state file is there and could not be opened, so what it
-                # records about this recording -- `keep_after_success` above
-                # all -- is unknown. Quarantining would rename that state out
-                # from under the name the next load reads. The orphaned-audio
-                # state below keeps Retry working, and the refusal in
-                # `_refuse_when_unreadable` keeps every `mark_*` from writing
-                # over the file: without it `mark_completed` read the orphan
-                # state, found `keep_after_success` False and deleted the WAV.
-                self._last_read_unreadable = True
-                note_unreadable_store(self._state_path)
+            try:
+                staged = self._staged_audio_stat()
+            except OSError:
+                self._note_unavailable(self._staged_audio_path)
                 return self._orphaned_audio_state()
-            if payload is None:
-                quarantine_corrupt_file(self._state_path, include_backup=True)
-                return self._orphaned_audio_state()
-            state = LastRecordingState.from_dict(payload)
-            if not state.audio_path:
-                state.audio_path = str(self._audio_path)
-            if source == "backup":
-                # Republish, like every other store that recovers. Without it
-                # the data lives only in the `.bak` until something happens to
-                # write state again, so a second loss takes it for good.
-                #
-                # Guarded because the republish is a convenience: the state is
-                # already in hand. Letting its write escape threw it away with
-                # it -- measured with the primary gone and the directory
-                # unwritable, `load()` raised `PermissionError` and returned
-                # nothing, where the recovered state was right there.
+            if staged is not None:
                 try:
-                    self._save_state(state)
+                    if pending is None:
+                        # The WAV reached disk before its metadata. Recover it as
+                        # a new dictation with unknown language and keep its audio.
+                        pending = self._new_state(keep_after_success=True)
+                        pending.created_at = datetime.fromtimestamp(
+                            staged.st_mtime, UTC
+                        ).isoformat(timespec="seconds")
+                        self._write_pending_state(pending)
+                    self._staged_audio_path.replace(self._audio_path)
                 except OSError:
                     _LOGGER.exception(
-                        "Could not republish %s from its backup",
-                        self._state_path,
+                        "Could not install staged recording %s", self._staged_audio_path
                     )
+                    self._unavailable_path = self._staged_audio_path
+                    return self._orphaned_audio_state()
+            if pending is not None:
+                return self._finish_pending(pending)
+            return self._load_committed_state()
+
+    def _read_committed_state(self) -> tuple[LastRecordingState | None, str]:
+        try:
+            payload, source = load_json_with_backup(
+                self._state_path, expected_type=dict
+            )
+        except OSError:
+            # Inspecting either file's existence can also be denied.
+            payload, source = None, SOURCE_UNREADABLE
+        if source in {SOURCE_BACKUP_PRIMARY_UNREADABLE, SOURCE_UNREADABLE}:
+            self._note_unavailable(self._state_path)
+        if payload is None:
+            return None, source
+        state = LastRecordingState.from_dict(payload)
+        if not state.audio_path:
+            state.audio_path = str(self._audio_path)
+        return state, source
+
+    def load_for_edit(self) -> LastRecordingState | None:
+        with self._lock:
+            state = self.load()
+            self._refuse_when_unreadable()
             return state
 
-    def _refuse_when_unreadable(self) -> None:
-        """Stop a read-modify-write whose read never reached the state file.
+    def _load_committed_state(self) -> LastRecordingState | None:
+        state, source = self._read_committed_state()
+        if state is None:
+            if source != SOURCE_UNREADABLE:
+                quarantine_corrupt_file(self._state_path, include_backup=True)
+            return self._orphaned_audio_state()
+        if source == "backup":
+            # A readable backup can answer even when republishing it fails.
+            try:
+                self._save_state(state)
+            except OSError:
+                _LOGGER.exception(
+                    "Could not republish %s from its backup", self._state_path
+                )
+        return state
 
-        See `persistence.StoreUnavailableError`. `save_recording` is not one
-        of these: it replaces the recording and its state wholesale, so it
-        needs nothing from the file it overwrites.
-        """
-        if self._last_read_unreadable:
-            raise store_unavailable_error(self._state_path)
+    def _read_pending_state(self) -> LastRecordingState | None:
+        try:
+            payload = json.loads(self._pending_state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid pending recording metadata")
+        state = LastRecordingState.from_dict(payload)
+        if not state.recording_id:
+            raise ValueError("Pending recording metadata has no recording ID")
+        state.audio_path = str(self._audio_path)
+        return state
+
+    def _staged_audio_stat(self) -> stat_result | None:
+        try:
+            audio_stat = self._staged_audio_path.stat()
+        except FileNotFoundError:
+            return None
+        if not S_ISREG(audio_stat.st_mode):
+            raise store_unavailable_error(self._staged_audio_path)
+        return audio_stat
+
+    def _write_pending_state(self, state: LastRecordingState) -> None:
+        atomic_write_json(self._pending_state_path, asdict(state))
+
+    def _finish_pending(self, pending: LastRecordingState) -> LastRecordingState:
+        # The staged WAV has been renamed to the canonical path. A metadata copy
+        # for another ID describes the previous WAV. A copy for this ID can carry
+        # a later status if removing the pending metadata was blocked.
+        committed, source = self._read_committed_state()
+        if committed is not None and committed.recording_id == pending.recording_id:
+            state = committed
+        else:
+            state = pending
+        if self._unavailable_path is not None:
+            return state
+        try:
+            payload = asdict(state)
+            if source != "primary" or state is pending:
+                atomic_write_json(self._state_path, payload)
+            # Finish only after the backup also identifies the new WAV. A
+            # failed backup write must not permit recovery of the previous ID.
+            atomic_write_json(backup_path(self._state_path), payload)
+            self._pending_state_path.unlink()
+        except OSError:
+            _LOGGER.exception(
+                "Could not finish saving recording metadata %s", self._state_path
+            )
+        return state
+
+    def _note_unavailable(self, path: Path) -> None:
+        self._unavailable_path = path
+        note_unreadable_store(path)
+
+    def _refuse_when_unreadable(self) -> None:
+        if self._unavailable_path is not None:
+            raise store_unavailable_error(self._unavailable_path)
+
+    def _new_state(
+        self, *, keep_after_success: bool, language_mode: str = ""
+    ) -> LastRecordingState:
+        return LastRecordingState(
+            audio_path=str(self._audio_path),
+            recording_id=uuid4().hex,
+            created_at=_utc_now(),
+            keep_after_success=bool(keep_after_success),
+            language_mode=str(language_mode or "").strip().lower(),
+        )
 
     def save_recording(
         self,
@@ -197,23 +289,40 @@ class LastRecordingStore:
         language_mode: str = "",
     ) -> LastRecordingState:
         with self._lock:
-            atomic_write_bytes(self._audio_path, bytes(wav_bytes))
-            state = LastRecordingState(
-                audio_path=str(self._audio_path),
-                recording_id=uuid4().hex,
-                created_at=_utc_now(),
-                status="captured",
-                keep_after_success=bool(keep_after_success),
-                language_mode=str(language_mode or "").strip().lower(),
+            if (
+                self._pending_state_path.exists()
+                or self._staged_audio_stat() is not None
+            ):
+                previous = self.load()
+                self._refuse_when_unreadable()
+                if self._pending_state_path.exists():
+                    raise OSError(f"Could not finish saving {self._audio_path.name}")
+                if (
+                    previous is not None
+                    and previous.status in RECOVERABLE_RECORDING_STATUSES
+                ):
+                    raise OSError(
+                        "A recovered recording must be kept before replacing it."
+                    )
+            self._unavailable_path = None
+            state = self._new_state(
+                keep_after_success=keep_after_success, language_mode=language_mode
             )
-            self._save_state(state)
-            return state
+            # Publishing the pending metadata first makes the WAV replacement
+            # recoverable. The staged file's presence tells recovery whether
+            # this atomic rename has happened.
+            atomic_write_bytes(self._staged_audio_path, bytes(wav_bytes))
+            self._write_pending_state(state)
+            self._staged_audio_path.replace(self._audio_path)
+            return self._finish_pending(state)
 
     def snapshot_managed_recording(
         self,
         path: str | Path,
+        *,
+        expected_recording_id: str | None = None,
     ) -> ManagedRecordingSnapshot | None:
-        """Snapshot managed audio and its ID before an asynchronous import."""
+        """Snapshot managed audio only if it still has the selected ID."""
         if not self.is_managed_audio_path(path):
             return None
         with self._lock:
@@ -221,20 +330,34 @@ class LastRecordingStore:
             self._refuse_when_unreadable()
             if state is None or not self._audio_path.is_file():
                 return None
-            if not state.recording_id:
-                state.recording_id = uuid4().hex
-                if not state.created_at:
-                    state.created_at = _utc_now()
-                state.audio_path = str(self._audio_path)
-                self._save_state(state)
+            if expected_recording_id is not None and (
+                state.recording_id != expected_recording_id
+            ):
+                return None
             try:
                 audio_bytes = self._audio_path.read_bytes()
-            except OSError:
+            except FileNotFoundError:
                 return None
+            self._ensure_recording_identity(state)
             return ManagedRecordingSnapshot(
                 audio_bytes=audio_bytes,
                 recording_id=state.recording_id,
+                language_mode=state.language_mode,
+                status=state.status,
+                created_at=state.created_at,
             )
+
+    def _ensure_recording_identity(self, state: LastRecordingState) -> None:
+        """Assign an ID to an existing WAV whose old metadata did not have one."""
+        if state.recording_id:
+            return
+        state.recording_id = uuid4().hex
+        if not state.created_at:
+            state.created_at = datetime.fromtimestamp(
+                self._audio_path.stat().st_mtime, UTC
+            ).isoformat(timespec="seconds")
+        state.audio_path = str(self._audio_path)
+        self._save_state(state)
 
     def mark_transcribing(
         self,
@@ -334,23 +457,41 @@ class LastRecordingStore:
         archived_recordings_dir: str | Path | None = None,
     ) -> Path | None:
         with self._lock:
-            candidates: list[Path] = []
-            if self._audio_path.is_file():
-                if self._managed_recording_is_recoverable():
-                    return self._audio_path
-                candidates.append(self._audio_path)
-            archived = self._latest_archived_recording(archived_recordings_dir)
-            if archived is not None and not self.is_managed_audio_path(archived):
-                candidates.append(archived)
-            if not candidates:
-                return None
-            return max(candidates, key=self._recording_sort_key)
+            return self._selectable_path(self.load(), archived_recordings_dir)
 
-    def _managed_recording_is_recoverable(self) -> bool:
-        state = self.load()
-        if state is None:
-            return False
-        return state.status in RECOVERABLE_RECORDING_STATUSES
+    def selectable_recording(
+        self, archived_recordings_dir: str | Path | None = None
+    ) -> SelectedAudioFile | None:
+        """Select a file and capture the ID and language if it is managed."""
+        with self._lock:
+            state = self.load()
+            path = self._selectable_path(state, archived_recordings_dir)
+            if path is None:
+                return None
+            if path != self._audio_path:
+                return SelectedAudioFile(path)
+            self._refuse_when_unreadable()
+            if state is None:
+                return None
+            self._ensure_recording_identity(state)
+            return SelectedAudioFile(path, state.recording_id, state.language_mode)
+
+    def _selectable_path(
+        self,
+        state: LastRecordingState | None,
+        archived_recordings_dir: str | Path | None,
+    ) -> Path | None:
+        candidates: list[Path] = []
+        if self._audio_path.is_file():
+            if state is not None and state.status in RECOVERABLE_RECORDING_STATUSES:
+                return self._audio_path
+            candidates.append(self._audio_path)
+        archived = self._latest_archived_recording(archived_recordings_dir)
+        if archived is not None and not self.is_managed_audio_path(archived):
+            candidates.append(archived)
+        if not candidates:
+            return None
+        return max(candidates, key=self._recording_sort_key)
 
     @staticmethod
     def _latest_archived_recording(
@@ -408,17 +549,16 @@ class LastRecordingStore:
 
     def clear(self, *, expected_recording_id: str | None = None) -> bool:
         with self._lock:
-            if expected_recording_id is not None:
-                state = self.load()
-                # The identity check is the only read this method makes, so
-                # it is the only branch with a read to refuse. Called without
-                # an expected id it reads nothing and deletes rather than
-                # rewrites; `mark_completed` is the one caller in `src/` and
-                # it always passes the id it just read, having refused above
-                # if that read did not reach the file.
-                self._refuse_when_unreadable()
-                if state is None or state.recording_id != expected_recording_id:
-                    return False
+            state = self.load()
+            self._refuse_when_unreadable()
+            if expected_recording_id is not None and (
+                state is None or state.recording_id != expected_recording_id
+            ):
+                return False
+            # Removing either side while pending metadata is still needed
+            # could resurrect stale metadata or leave a staged WAV hidden.
+            if self._pending_state_path.exists():
+                return False
             try:
                 self._audio_path.unlink(missing_ok=True)
             except OSError:

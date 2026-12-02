@@ -37,7 +37,7 @@ from stt_app.config import (
     VALID_MODEL_SIZES,
     parse_custom_vocabulary,
 )
-from stt_app.persistence import backup_path
+from stt_app.persistence import StoreUnavailableError, backup_path
 from stt_app.settings_dialog_helpers import (
     local_model_short_label,
     model_move_notices,
@@ -2416,3 +2416,24 @@ def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary
     assert [
         move["from"] for move in SettingsStore(path).load().pending_model_moves
     ] == ["tiny"]
+
+
+@pytest.mark.parametrize("primary", ["missing", "damaged"])
+def test_save_leaves_the_only_settings_copy_when_its_read_is_blocked(
+    tmp_path, files_no_read_gets_past, primary
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    original = json.dumps(AppSettings(language_mode="de").to_dict()).encode()
+    backup.write_bytes(original)
+    if primary == "damaged":
+        path.write_text("{bad", encoding="utf-8")
+
+    with files_no_read_gets_past(backup), pytest.raises(StoreUnavailableError):
+        SettingsStore(path).save(AppSettings())
+
+    assert backup.read_bytes() == original
+    if primary == "damaged":
+        assert path.read_text(encoding="utf-8") == "{bad"
+    else:
+        assert not path.exists()

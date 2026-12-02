@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
@@ -172,6 +172,13 @@ class TranscriptHistoryStore:
             entries, self._last_read_unreadable = self._load_from_path(self._path)
             return entries
 
+    def load_for_edit(self) -> list[TranscriptHistoryEntry]:
+        """Read history for a decision that could delete stored audio."""
+        with self._lock:
+            entries = self.load()
+            self._refuse_when_unreadable()
+            return entries
+
     def _refuse_when_unreadable(self) -> None:
         """Stop a read-modify-write whose read never reached the file.
 
@@ -194,14 +201,16 @@ class TranscriptHistoryStore:
                 keep_backup=True,
             )
 
-    def add_entry(self, entry: TranscriptHistoryEntry, max_items: int) -> None:
-        self.append_entries([entry], max_items=max_items)
+    def add_entry(
+        self, entry: TranscriptHistoryEntry, max_items: int | Callable[[], int]
+    ) -> bool:
+        return bool(self.append_entries([entry], max_items=max_items))
 
     def append_entries(
         self,
         entries: list[TranscriptHistoryEntry],
         *,
-        max_items: int,
+        max_items: int | Callable[[], int],
     ) -> int:
         incoming = [item for item in entries if item.text.strip()]
         if not incoming:
@@ -209,8 +218,42 @@ class TranscriptHistoryStore:
         with self._lock:
             current = self.load()
             self._refuse_when_unreadable()
-            merged = self._trim_entries(current + incoming, max_items=max_items)
-            self.save(merged)
+            # A queued file import must not trim with the former limit after
+            # another history operation changed the committed retention.
+            limit = max_items() if callable(max_items) else max_items
+            merged = self._trim_entries(current + incoming, max_items=limit)
+            retained_ids = {id(item) for item in merged}
+            retained = sum(id(item) in retained_ids for item in incoming)
+            if retained:
+                self.save(merged)
+            return retained
+
+    def append_import_entries(
+        self,
+        entries: list[TranscriptHistoryEntry],
+        *,
+        max_items: int,
+        confirmed_count: int,
+    ) -> int:
+        """Fill current free slots with the newest confirmed imports.
+
+        Recount and write under the same lock as dictation saves. Even when
+        a confirmation was shown with more space or history is already above
+        its limit, this operation never uses retention to remove stored entries.
+        """
+        incoming = [item for item in entries if item.text.strip()]
+        limit = _normalize_limit(max_items)
+        with self._lock:
+            current = self.load()
+            self._refuse_when_unreadable()
+            available = min(confirmed_count, len(incoming))
+            if limit:
+                available = min(available, limit - len(current))
+            if available <= 0:
+                return 0
+            if available < len(incoming):
+                incoming = select_newest_entries(incoming, max_items=available)
+            self.save(self._trim_entries(current + incoming, max_items=0))
         return len(incoming)
 
     def apply_max_items(self, max_items: int) -> int:
@@ -277,6 +320,11 @@ class TranscriptHistoryStore:
         with self._lock:
             current = self.load()
             self._refuse_when_unreadable()
+            if current.count(original) > 1:
+                raise ValueError(
+                    "This transcript has identical copies in History. "
+                    "Remove a duplicate before editing it."
+                )
             try:
                 index = current.index(original)
             except ValueError:

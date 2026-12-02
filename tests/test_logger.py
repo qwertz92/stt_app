@@ -111,6 +111,27 @@ def test_diagnostics_text_includes_rotated_backups(tmp_path):
     assert lines[1:] == ["oldest", "older", "current"]
 
 
+def test_diagnostics_keeps_readable_logs_when_a_backup_cannot_be_opened(
+    monkeypatch, tmp_path
+):
+    log = AppLogger(root_dir=tmp_path)
+    backup = log.log_path.with_name(log.log_path.name + ".1")
+    backup.write_text("older\n", encoding="utf-8")
+    log.log_path.write_text("current\n", encoding="utf-8")
+    read = type(backup).read_text
+
+    def read_log(path, *args, **kwargs):
+        if path == backup:
+            raise PermissionError("locked log")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(backup), "read_text", read_log)
+    text = log.diagnostics_text()
+
+    assert "current" in text
+    assert f"Could not read: {backup.name}" in text
+
+
 def test_configure_is_idempotent(tmp_path):
     al = AppLogger(root_dir=tmp_path)
     # Force second configure attempt

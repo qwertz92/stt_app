@@ -161,6 +161,19 @@ class UnfinishedRecordingStore:
         Returns where it went. Raises `OSError` when the move fails; the file
         then stays where it was.
         """
+        target = self._retained_path(recording, directory, as_kept_copy=as_kept_copy)
+        return Path(shutil.move(str(recording.path), str(target)))
+
+    def copy_to(self, recording: UnfinishedRecording, directory: Path) -> Path:
+        """Publish a kept copy while the original is still recoverable."""
+        target = self._retained_path(recording, directory, as_kept_copy=True)
+        atomic_write_bytes(target, recording.path.read_bytes())
+        return target
+
+    @staticmethod
+    def _retained_path(
+        recording: UnfinishedRecording, directory: Path, *, as_kept_copy: bool
+    ) -> Path:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         stem = recording.path.stem
@@ -171,7 +184,7 @@ class UnfinishedRecordingStore:
         while target.exists():
             counter += 1
             target = directory / f"{stem}_{counter}.wav"
-        return Path(shutil.move(str(recording.path), str(target)))
+        return target
 
     def take_back(self, path: Path) -> Path:
         """Return a kept copy (`kept_<stamp>_<id>[.<language>][_<n>].wav`)

@@ -209,7 +209,7 @@ def test_an_import_snapshot_can_never_read_a_half_written_recording(
     original_write = module.atomic_write_bytes
 
     def paused_write(path, payload):
-        if Path(path) == audio_path:
+        if Path(path) == audio_path.with_suffix(".wav.pending"):
             write_started.set()
             assert release_write.wait(timeout=5)
         original_write(path, payload)
