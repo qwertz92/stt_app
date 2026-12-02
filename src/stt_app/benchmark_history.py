@@ -5,6 +5,7 @@ import io
 import logging
 import math
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -351,18 +352,22 @@ class BenchmarkHistoryStore:
         return entries, primary_unreadable
 
 
-def export_benchmark_entry(path: Path, entry: BenchmarkHistoryEntry) -> None:
+def export_benchmark_entry(
+    path: Path,
+    entry: BenchmarkHistoryEntry,
+    *,
+    publish: Callable[[Path, Path], None] | None = None,
+) -> None:
     suffix = path.suffix.lower()
     if suffix == ".xlsx":
-        _write_xlsx(path, entry)
-        return
-    if suffix == ".csv":
-        _write_csv(path, entry)
-        return
-    if suffix in {".md", ".markdown"}:
-        _write_markdown(path, entry)
-        return
-    raise ValueError("Benchmark export path must end in .csv, .xlsx, or .md.")
+        data = _xlsx_bytes(entry)
+    elif suffix == ".csv":
+        data = _csv_bytes(entry)
+    elif suffix in {".md", ".markdown"}:
+        data = _markdown_bytes(entry)
+    else:
+        raise ValueError("Benchmark export path must end in .csv, .xlsx, or .md.")
+    atomic_write_bytes(path, data, publish=publish)
 
 
 def _csv_cell(value: Any) -> Any:
@@ -377,21 +382,15 @@ def _csv_cell(value: Any) -> Any:
     return export_safe_text(safe) if isinstance(safe, str) else safe
 
 
-def _write_csv(path: Path, entry: BenchmarkHistoryEntry) -> None:
-    # Build first, replace second. Writing straight into the path the user
-    # picked in a Save dialog truncates whatever was there before a single row
-    # has been produced, so an export that then failed destroyed the file it
-    # was told to overwrite: measured, a transcript carrying one lone surrogate
-    # left a 638-byte fragment of a benchmark where the user's own file had
-    # been. Every export goes through `atomic_write_bytes` for that reason.
+def _csv_bytes(entry: BenchmarkHistoryEntry) -> bytes:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(_export_headers())
     writer.writerows([_csv_cell(value) for value in row] for row in _export_rows(entry))
-    atomic_write_bytes(path, buffer.getvalue().encode("utf-8"))
+    return buffer.getvalue().encode("utf-8")
 
 
-def _write_xlsx(path: Path, entry: BenchmarkHistoryEntry) -> None:
+def _xlsx_bytes(entry: BenchmarkHistoryEntry) -> bytes:
     rows = [_export_headers()]
     rows.extend(_export_rows(entry))
 
@@ -402,10 +401,10 @@ def _write_xlsx(path: Path, entry: BenchmarkHistoryEntry) -> None:
         archive.writestr("xl/workbook.xml", _workbook_xml())
         archive.writestr("xl/_rels/workbook.xml.rels", _workbook_rels_xml())
         archive.writestr("xl/worksheets/sheet1.xml", _worksheet_xml(rows))
-    atomic_write_bytes(path, buffer.getvalue())
+    return buffer.getvalue()
 
 
-def _write_markdown(path: Path, entry: BenchmarkHistoryEntry) -> None:
+def _markdown_bytes(entry: BenchmarkHistoryEntry) -> bytes:
     lines = [
         "# Benchmark Results",
         "",
@@ -418,7 +417,7 @@ def _write_markdown(path: Path, entry: BenchmarkHistoryEntry) -> None:
         _markdown_table(_export_headers(), _export_rows(entry)),
         "",
     ]
-    atomic_write_bytes(path, "\n".join(lines).encode("utf-8"))
+    return "\n".join(lines).encode("utf-8")
 
 
 def _export_headers() -> list[str]:

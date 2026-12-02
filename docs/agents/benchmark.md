@@ -186,7 +186,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   (`spreadsheet_safe_cell` passes numbers). All formats build bytes and call
   `atomic_write_bytes` (opening the path truncated the old file). Tests: a
   raising row builder keeps the old bytes; the atomic writer is the only
-  thing touching the destination.
+  thing touching the destination. The app confirms replacement after it
+  has resolved the format suffix. For a new name, publication fails if
+  another file reaches the destination first. After an explicit overwrite
+  confirmation the app rechecks the file identity just before replacement.
 - **Benchmark stylesheets are scoped to widget types**
   (`_BENCHMARK_RESULT_SURFACE_STYLESHEET`, `_BENCHMARK_DETAILS_STYLESHEET`:
   `QTableWidget`, `QHeaderView::section`, `QTableCornerButton::section`,

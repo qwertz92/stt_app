@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 
 import pytest
@@ -946,9 +947,10 @@ def test_the_history_list_rates_a_run_by_its_measured_cases(tmp_path):
     [
         ("report.txt", QtWidgets.QMessageBox.No),
         ("report.txt", QtWidgets.QMessageBox.Yes),
-        ("report.csv", None),
+        ("report.csv", QtWidgets.QMessageBox.No),
+        ("report.csv", QtWidgets.QMessageBox.Yes),
     ],
-    ids=["decline-changed-name", "confirm-changed-name", "confirmed-in-file-dialog"],
+    ids=["decline-changed-name", "confirm-changed-name", "decline", "confirm"],
 )
 def test_export_requires_agreement_for_the_file_it_actually_replaces(
     selected_name, overwrite, monkeypatch, tmp_path
@@ -958,17 +960,19 @@ def test_export_requires_agreement_for_the_file_it_actually_replaces(
     target = tmp_path / "report.csv"
     original = b"existing,unrelated,data\n"
     target.write_bytes(original)
+
+    def _select(*_args, options=None):
+        assert options == QtWidgets.QFileDialog.Option.DontConfirmOverwrite
+        return str(tmp_path / selected_name), "CSV files (*.csv)"
+
     monkeypatch.setattr(
         QtWidgets.QFileDialog,
         "getSaveFileName",
-        staticmethod(
-            lambda *_args: (str(tmp_path / selected_name), "CSV files (*.csv)")
-        ),
+        staticmethod(_select),
     )
     prompts = []
 
     def _answer(_parent, _title, message, buttons, default_button):
-        assert overwrite is not None, "the file dialog already confirmed this path"
         prompts.append(message)
         assert buttons == (QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
         assert default_button == QtWidgets.QMessageBox.No
@@ -982,10 +986,90 @@ def test_export_requires_agreement_for_the_file_it_actually_replaces(
         assert target.read_bytes() == original
     else:
         assert b"exported transcript" in target.read_bytes()
-    if overwrite is not None:
-        assert len(prompts) == 1
-        assert str(target) in prompts[0]
+    assert len(prompts) == 1
+    assert str(target) in prompts[0]
+    if selected_name != target.name:
         assert not (tmp_path / selected_name).exists()
+    _ = app
+
+
+@pytest.mark.parametrize("selected_name", ["report.csv", "report.txt"])
+def test_export_preserves_a_file_created_just_before_publication(
+    selected_name, monkeypatch, tmp_path
+):
+    dialog, app = _dialog()
+    target = tmp_path / "exports" / "report.csv"
+    target.parent.mkdir()
+    original = b"created by another program"
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        staticmethod(
+            lambda *_a, **_k: (
+                str(target.with_name(selected_name)),
+                "CSV files (*.csv)",
+            )
+        ),
+    )
+    warnings = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "warning",
+        staticmethod(lambda _parent, _title, message: warnings.append(message)),
+    )
+    fsync = os.fsync
+
+    def create_destination_after_staging(fd):
+        fsync(fd)
+        assert not target.exists()
+        target.write_bytes(original)
+
+    monkeypatch.setattr(os, "fsync", create_destination_after_staging)
+
+    dialog._export_benchmark_entry(_stored_entry("exported transcript"))
+
+    assert target.read_bytes() == original
+    assert list(target.parent.iterdir()) == [target]
+    assert len(warnings) == 1 and str(target) in warnings[0]
+    assert dialog.benchmark_status_label.text().startswith("Export failed")
+    _ = app
+
+
+def test_export_does_not_replace_a_different_file_after_confirmation(
+    monkeypatch, tmp_path
+):
+    dialog, app = _dialog()
+    target = tmp_path / "exports" / "report.csv"
+    target.parent.mkdir()
+    target.write_bytes(b"the file in the overwrite prompt")
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        staticmethod(
+            lambda *_a, **_k: (str(target.with_suffix(".txt")), "CSV files (*.csv)")
+        ),
+    )
+    newer = b"a different file created while the prompt was open"
+    replacement = target.with_name("replacement.csv")
+    replacement.write_bytes(newer)
+
+    def confirm(*_args):
+        replacement.replace(target)
+        return QtWidgets.QMessageBox.Yes
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(confirm))
+    warnings = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "warning",
+        staticmethod(lambda _parent, _title, message: warnings.append(message)),
+    )
+
+    dialog._export_benchmark_entry(_stored_entry("exported transcript"))
+
+    assert target.read_bytes() == newer
+    assert list(target.parent.iterdir()) == [target]
+    assert len(warnings) == 1 and str(target) in warnings[0]
     _ = app
 
 
@@ -1010,6 +1094,7 @@ def test_a_failed_export_replaces_the_previous_exports_status(monkeypatch, tmp_p
 
     dialog._export_benchmark_entry(entry)
     assert dialog.benchmark_status_label.text() == f"Benchmark exported to {target}."
+    target.unlink()
 
     def _refuse(*_a, **_k):
         raise RuntimeError("int too large to convert to float")

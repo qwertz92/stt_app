@@ -166,7 +166,12 @@ def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None
     atomic_write_bytes(path, text.encode(encoding))
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    *,
+    publish: Callable[[Path, Path], None] | None = None,
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -179,12 +184,25 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, path)
+        if publish is None:
+            os.replace(temp_path, path)
+        else:
+            publish(temp_path, path)
     finally:
         try:
             temp_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def publish_new_file(staged: Path, path: Path) -> None:
+    """Publish a complete sibling file and fail if the destination exists."""
+    if os.name == "nt":
+        # Windows rename refuses an existing destination and works on filesystems
+        # without hard links. On POSIX, rename would replace the destination.
+        os.rename(staged, path)
+    else:
+        os.link(staged, path)
 
 
 def atomic_write_json(

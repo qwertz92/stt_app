@@ -38,6 +38,7 @@ from .local_benchmark import (
     planned_benchmark_cases,
     uncomparable_device_models,
 )
+from .persistence import publish_new_file
 from .settings_dialog_helpers import (
     _INLINE_FIELD_BUTTON_SPACING_PX,
     _THREAD_START_ERRORS,
@@ -370,6 +371,20 @@ def _benchmark_models_label(entry: BenchmarkHistoryEntry) -> tuple[str, str]:
         return "-", "-"
     count = f"{len(names)} model{'' if len(names) == 1 else 's'}"
     return f"{count}: {', '.join(names)}", f"{count}:\n" + "\n".join(names)
+
+
+def _export_destination_stamp(path: Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        getattr(info, "st_birthtime_ns", info.st_ctime_ns),
+    )
 
 
 def _benchmark_created_label(value: str) -> str:
@@ -3217,11 +3232,11 @@ class _BenchmarkMixin:
             "Export benchmark results",
             str(suggested),
             "CSV files (*.csv);;Excel workbooks (*.xlsx);;Markdown files (*.md)",
+            options=QtWidgets.QFileDialog.Option.DontConfirmOverwrite,
         )
         if not path:
             return
-        selected_path = Path(path)
-        output_path = selected_path
+        output_path = Path(path)
         if output_path.suffix.lower() not in {".csv", ".xlsx", ".md", ".markdown"}:
             if "xlsx" in selected_filter.lower():
                 suffix = ".xlsx"
@@ -3234,10 +3249,10 @@ class _BenchmarkMixin:
                 suffix = ".csv"
             output_path = output_path.with_suffix(suffix)
         try:
-            # The file dialog only confirms overwriting the path it returned.
-            if output_path != selected_path and (
-                output_path.exists() or output_path.is_symlink()
-            ):
+            # The picker returns a name, without whether it confirmed an overwrite.
+            # Ask here once for the destination after applying the format suffix.
+            confirmed_stamp = _export_destination_stamp(output_path)
+            if confirmed_stamp is not None:
                 answer = QtWidgets.QMessageBox.question(
                     self,
                     "Replace existing benchmark export?",
@@ -3247,7 +3262,27 @@ class _BenchmarkMixin:
                 )
                 if answer != QtWidgets.QMessageBox.Yes:
                     return
-            export_benchmark_entry(output_path, entry)
+
+            def publish(staged: Path, destination: Path) -> None:
+                if confirmed_stamp is not None:
+                    current_stamp = _export_destination_stamp(destination)
+                    if current_stamp == confirmed_stamp:
+                        staged.replace(destination)
+                        return
+                    if current_stamp is not None:
+                        raise OSError(
+                            f"The destination changed while exporting: {destination}. "
+                            "Choose Export again to save."
+                        )
+                try:
+                    publish_new_file(staged, destination)
+                except FileExistsError as exc:
+                    raise OSError(
+                        f"A file appeared at the destination: {destination}. "
+                        "Choose Export again to save."
+                    ) from exc
+
+            export_benchmark_entry(output_path, entry, publish=publish)
         except Exception as exc:
             # The status line as well: it went on naming the previous
             # export's file after the user had dismissed this failure.

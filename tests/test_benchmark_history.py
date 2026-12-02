@@ -565,7 +565,8 @@ def test_only_the_atomic_writer_touches_the_export_target(
 
     written: list[tuple[Path, int]] = []
 
-    def spy(path, data):
+    def spy(path, data, *, publish=None):
+        assert publish is None
         written.append((path, len(data)))
 
     monkeypatch.setattr("stt_app.benchmark_history.atomic_write_bytes", spy)
