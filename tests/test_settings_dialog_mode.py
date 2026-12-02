@@ -5136,6 +5136,64 @@ def test_import_start_transcribes_without_confirmation(monkeypatch, tmp_path):
     _ = app
 
 
+@pytest.mark.parametrize(
+    ("saved", "draft", "before_save", "after_save"),
+    [
+        ("", "Splonk => Splunk", "Open Splonk.", "Open Splunk."),
+        ("Splonk => Splunk", "", "Open Splunk.", "Open Splonk."),
+    ],
+)
+def test_import_only_applies_saved_personal_corrections(
+    monkeypatch, tmp_path, saved, draft, before_save, after_save
+):
+    store = _FakeSettingsStore(AppSettings(engine="local", personal_corrections=saved))
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, app = make_controller(settings_store=store, history_store=history)
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+        controller=controller,
+    )
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            transcribe_batch=lambda _audio: "Open Splonk."
+        ),
+    )
+    monkeypatch.setattr(
+        settings_dialog_import_module,
+        "threading",
+        SimpleNamespace(Thread=_ImmediateThread),
+    )
+    monkeypatch.setattr(
+        QtWidgets.QInputDialog, "getMultiLineText", lambda *_args: (draft, True)
+    )
+    try:
+        dialog.personal_corrections_button.click()
+        assert dialog.has_unsaved_changes()
+        assert store.load().personal_corrections == saved
+
+        audio = tmp_path / "speech.wav"
+        audio.write_bytes(b"RIFF")
+        dialog.tabs.setCurrentWidget(dialog._import_tab)
+        dialog._set_selected_import_file(str(audio))
+        dialog.import_start_button.click()
+        app.processEvents()
+        assert dialog.import_result_text.toPlainText() == before_save
+        assert [entry.text for entry in history.load()] == [before_save]
+
+        dialog._save_button.click()
+        assert store.load().personal_corrections == draft
+        dialog.import_start_button.click()
+        app.processEvents()
+        assert dialog.import_result_text.toPlainText() == after_save
+        assert [entry.text for entry in history.load()] == [before_save, after_save]
+    finally:
+        dialog.close()
+        controller.shutdown()
+
+
 def test_import_blocks_typed_unsaved_remote_key_instead_of_using_stored_key(
     monkeypatch,
     tmp_path,

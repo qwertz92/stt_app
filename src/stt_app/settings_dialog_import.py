@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -475,10 +476,15 @@ class _ImportTabMixin:
                 self.import_language_combo.count() > 1
             )
             return
-        settings = self._build_current_settings(
-            engine_override=import_engine,
-            model_override=import_model,
-            language_override=import_language,
+        # Personal corrections take effect on Settings Save, even when an
+        # import can use the current dialog's other options immediately.
+        settings = replace(
+            self._build_current_settings(
+                engine_override=import_engine,
+                model_override=import_model,
+                language_override=import_language,
+            ),
+            personal_corrections=self._loaded_settings.personal_corrections,
         )
 
         def _run() -> None:
