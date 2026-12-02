@@ -12,11 +12,12 @@ import logging
 import threading
 import time
 import urllib.parse
+from types import SimpleNamespace
 
 import pytest
 
 from stt_app.transcriber import elevenlabs_realtime
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
 
 KEY = "xi-secret-0123456789abcdef"
@@ -103,7 +104,8 @@ def test_the_key_goes_in_a_header_and_the_url_names_the_live_model():
     t = _transcriber(language="de")
     t.start_stream()
     ws = _FakeSocket.instances[-1]
-    assert f"xi-api-key: {KEY}" in ws.header
+    ws.sock = SimpleNamespace(connect=lambda *_: None)
+    assert f"xi-api-key: {KEY}" in ws.header()
     assert KEY not in ws.url
     assert ws.url.startswith("wss://api.elevenlabs.io/v1/speech-to-text/realtime?")
     params = _params(ws)
@@ -184,7 +186,9 @@ def test_stop_does_not_wait_forever_for_the_final_segment(monkeypatch):
     ws = _FakeSocket.instances[-1]
     ws.say(message_type="partial_transcript", text="unfinished words")
     started = time.monotonic()
-    assert t.stop_stream() == "unfinished words"
+    with pytest.raises(IncompleteStreamError, match="final commit") as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "unfinished words"
     assert time.monotonic() - started < 2.0
 
 
@@ -197,6 +201,33 @@ def test_an_insufficient_audio_answer_to_the_final_commit_is_not_an_error():
         message_type="insufficient_audio_activity", error="not enough speech"
     )
     assert t.stop_stream() == "all said"
+
+
+def test_a_final_answer_just_before_the_deadline_succeeds(monkeypatch):
+    monkeypatch.setattr(elevenlabs_realtime, "_FINAL_COMMIT_WAIT_S", 0.1)
+    t = _transcriber()
+    t.start_stream()
+    _FakeSocket.on_commit = lambda sock: sock.say(
+        message_type="committed_transcript", text="the end"
+    )
+
+    assert t.stop_stream() == "the end"
+
+
+def test_a_throttled_final_commit_preserves_the_partial_text():
+    t = _transcriber()
+    t.start_stream()
+    ws = _FakeSocket.instances[-1]
+    ws.say(message_type="partial_transcript", text="already received")
+    _FakeSocket.on_commit = lambda sock: sock.say(
+        message_type="commit_throttled", error="try again"
+    )
+
+    with pytest.raises(
+        IncompleteStreamError, match="throttled the final commit"
+    ) as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "already received"
 
 
 def test_a_handshake_the_server_refuses_is_a_readable_error():
@@ -251,7 +282,9 @@ def test_a_server_error_message_reaches_on_error_once_with_a_sentence(
     ws.say(message_type="error", error="second")
     assert len(errors) == 1 and expected in errors[0]
     ws.say(message_type="committed_transcript", text="kept")
-    assert t.stop_stream() == "kept"
+    with pytest.raises(IncompleteStreamError, match=expected) as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "kept"
 
 
 def test_a_failed_session_without_text_raises_at_stop():
@@ -282,7 +315,9 @@ def test_a_socket_closed_mid_stream_is_reported_and_keeps_the_text():
     assert len(errors) == 1
     assert "closed by the service (code 1011)" in errors[0]
     assert "HTTP" not in errors[0]
-    assert t.stop_stream() == "already said"
+    with pytest.raises(IncompleteStreamError, match="code 1011") as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "already said"
 
 
 def test_a_stop_before_the_handshake_finished_leaves_no_orphan_session():
@@ -429,13 +464,14 @@ def test_a_partial_after_the_first_commit_keeps_the_wait_open_until_its_commit()
     assert t.stop_stream() == "one two"
 
 
-def test_a_server_close_during_stop_is_not_an_error_and_ends_the_wait_at_once():
+def test_a_server_close_before_the_commit_answer_ends_the_wait_at_once():
     t = _transcriber()
     errors: list[str] = []
     t.start_stream(on_error=errors.append)
     _FakeSocket.on_commit = staticmethod(lambda sock: sock.server_closes(1000, "bye"))
     started = time.monotonic()
-    assert t.stop_stream() == ""
+    with pytest.raises(TranscriptionError, match="final commit"):
+        t.stop_stream()
     assert time.monotonic() - started < 1.0
     assert errors == []
 
@@ -445,7 +481,8 @@ def test_a_close_that_only_calls_on_close_during_stop_ends_the_wait_at_once():
     t.start_stream()
     _FakeSocket.on_commit = staticmethod(lambda sock: sock.on_close(sock, 1000, "done"))
     started = time.monotonic()
-    t.stop_stream()
+    with pytest.raises(TranscriptionError, match="final commit"):
+        t.stop_stream()
     assert time.monotonic() - started < 1.0
 
 
@@ -460,7 +497,9 @@ def test_audio_not_sent_before_the_stop_is_logged_when_text_is_returned(
     _FakeSocket.instances[-1].say(message_type="committed_transcript", text="early")
     for _ in range(10):
         t.push_audio_chunk(b"\x01\x00" * 8)
-    assert t.stop_stream() == "early"
+    with pytest.raises(IncompleteStreamError, match="queued audio") as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "early"
     assert "could not be sent before the stop" in caplog.text
 
 
@@ -487,14 +526,21 @@ def test_a_connection_reset_during_the_final_wait_with_text_returns_it_and_warns
     t.start_stream(on_error=lambda _m: None)
     _FakeSocket.instances[-1].say(message_type="committed_transcript", text="said")
     _FakeSocket.on_commit = staticmethod(_reset_then_close)
-    assert t.stop_stream() == "said"
+    with pytest.raises(IncompleteStreamError, match="connection reset") as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "said"
     assert "last words may be missing" in caplog.text
 
 
-def test_a_normal_server_close_during_the_final_wait_without_text_returns_empty():
+def test_a_normal_server_close_after_a_silent_commit_answer_returns_empty():
     t = _transcriber()
     t.start_stream()
-    _FakeSocket.on_commit = staticmethod(lambda sock: sock.server_closes(1001, "away"))
+
+    def silent_commit(sock):
+        sock.say(message_type="insufficient_audio_activity", error="silence")
+        sock.server_closes(1001, "away")
+
+    _FakeSocket.on_commit = staticmethod(silent_commit)
     assert t.stop_stream() == ""
 
 
@@ -520,7 +566,9 @@ def test_an_abnormal_close_without_a_preceding_error_warns_when_text_is_returned
     t = _transcriber()
     t.start_stream()
     _FakeSocket.on_commit = staticmethod(_say_then_close_without_error)
-    assert t.stop_stream() == "hi"
+    with pytest.raises(IncompleteStreamError, match="code 1011") as raised:
+        t.stop_stream()
+    assert raised.value.partial_text == "hi"
     assert "last words may be missing" in caplog.text
 
 

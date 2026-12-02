@@ -28,7 +28,9 @@ from ._http_utils import (
     audio_content_type,
     format_ssl_error_message,
     http_error_suffix,
+    json_from_reply,
     key_redactor,
+    missing_field_error,
     multipart_form_data,
     open_request,
     transcript_from_json,
@@ -174,8 +176,24 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
         request.add_header("Authorization", f"Bearer {self._api_key}")
         try:
             with open_request(request, timeout=10, provider_name="Mistral") as resp:
-                if resp.status == 200:
-                    return True, "Connection OK — API key is valid."
+                if resp.status != 200:
+                    return False, "Unexpected response from the Mistral API."
+                body = json_from_reply(
+                    resp.read(), prefix="Mistral", redact=self._scrub
+                )
+            models = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(models, list):
+                raise missing_field_error(
+                    body, prefix="Mistral", field="data", redact=self._scrub
+                )
+            if not all(
+                isinstance(model, dict)
+                and isinstance(model.get("id"), str)
+                and model["id"]
+                for model in models
+            ):
+                return False, "Mistral returned a model list with an invalid entry."
+            return True, "Connection OK — API key is valid."
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 return False, (
@@ -187,8 +205,7 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
                 f"API returned HTTP {exc.code}{http_error_suffix(exc, self._scrub)}",
             )
         except Exception as exc:
-            return False, f"Connection failed: {self._format_error(exc)}"
-        return False, "Unexpected response from the Mistral API."
+            return False, self._scrub(f"Connection failed: {self._format_error(exc)}")
 
     def start_stream(self, on_partial: StreamingCallback | None = None) -> None:
         raise NotImplementedError(

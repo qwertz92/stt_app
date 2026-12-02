@@ -9,6 +9,14 @@ history are in `docs/learning-log.md` and git history.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.md` (original AGENTS.md: `df2642a`).
 
+- **Connection tests verify each provider's expected response shape**
+  (2026-12-02). A company proxy can return an HTTP 200 login page. Azure
+  uses its normal transcription response reader for a silent test clip.
+  Groq submits an audio request once, with redirect and retry disabled.
+  Fun-ASR, Deepgram, ElevenLabs and Soniox refuse WebSocket redirects.
+  AssemblyAI verifies the connected origin before audio is sent or text
+  delivered.
+
 - **A vendor's superseded model is removed, and a saved choice of it is moved
   once with a notice (2026-11-24, owner's rule).** The app offers a vendor's
   newest generation only; an older model stays only for a reason written in
@@ -391,8 +399,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     never as an HTTP status. While stopping (before the session closes the
     socket itself, the `_closing` flag), a close code 1000 or 1001 only ends the
     wait; any other close code or a non-close error (connection reset, TLS) is
-    recorded for the stop: without text it raises, with text the text is returned
-    and a WARNING says the last words may be missing. The server's close reason
+    recorded for the stop. It raises an error and carries along the text
+    already received when available. The server's close reason
     stays in the sentence (scrubbed, cut to 100 characters). Without that answer the last partial is the tail, so a
     stop never loses text and never waits unboundedly. Not documented, so
     guessed: whether an empty final commit is answered when nothing is
@@ -836,10 +844,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     the microphone is dead and the stream ends with a message naming that.
   - **Stop**: drain the sender, send the empty text frame, wait up to 10 s for
     `{"finished": true}` (a socket that closes ends the wait too), close. The text
-    received so far is always returned; a missing `finished` is logged, not
-    raised. An error before any text raises with the vendor's sentence; an
-    error after text returns the text (a finished transcription is never
-    discarded).
+    received so far returns with success only when the server confirms
+    `finished`. An error carries the vendor's sentence and any partial
+    transcript for the controller to preserve.
   - **Errors** are a message with `error_code`, `error_type`, `error_message`,
     after which the server closes: 401/403 say the key is invalid or from a
     project in another region than the Region on the Providers tab (the host

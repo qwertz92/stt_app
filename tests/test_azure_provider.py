@@ -97,6 +97,15 @@ class TestEndpointNormalization:
         assert url.startswith(f"{_ENDPOINT}/speechtotext/transcriptions:transcribe")
         assert "api-version=" in url
 
+    @pytest.mark.parametrize(
+        "route", ["", "/", "/speechtotext/transcriptions:transcribe"]
+    )
+    def test_build_transcribe_url_preserves_the_configured_api_version(self, route):
+        query = "api-version=2025-10-15"
+        assert build_transcribe_url(f"{_ENDPOINT}{route}?{query}") == (
+            f"{_ENDPOINT}/speechtotext/transcriptions:transcribe?{query}"
+        )
+
 
 class TestAzureInit:
     def test_missing_api_key_raises(self):
@@ -536,6 +545,7 @@ class TestAzureSilentRecording:
             {"phrases": []},
             {"combinedPhrases": None, "durationMilliseconds": 0},
             {"combinedPhrases": [], "phrases": []},
+            {"combinedPhrases": [{"text": None}]},
         ],
     )
     @patch("stt_app.transcriber.azure_provider.open_request")
@@ -548,12 +558,18 @@ class TestAzureSilentRecording:
         "reply",
         [
             {"combinedPhrases": None},
+            {"combinedPhrases": [0]},
+            {"phrases": [0]},
+            {"combinedPhrases": [{"text": 1}], "durationMilliseconds": 1000},
             {"text": None},
             {"text": 5},
+            {"durationMilliseconds": None},
+            {"phrases": {}},
             {},
             [],
             {"status": "ok"},
             {"error": {"message": "gateway down"}},
+            {"error": {"message": "gateway down"}, "durationMilliseconds": 1000},
         ],
     )
     @patch("stt_app.transcriber.azure_provider.open_request")
@@ -574,17 +590,51 @@ class TestAzureSilentRecording:
 
 
 class TestAzureConnectionTest:
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {"combinedPhrases": []},
+            {"durationMilliseconds": 1000, "phrases": []},
+            {"durationMilliseconds": 1000},
+            {"text": ""},
+        ],
+    )
     @patch("stt_app.transcriber.azure_provider.open_request")
-    def test_connection_success(self, mock_urlopen):
-        mock_urlopen.return_value = _fake_response(
-            json.dumps({"combinedPhrases": []}), status=200
-        )
+    def test_connection_success(self, mock_urlopen, reply):
+        mock_urlopen.return_value = _fake_response(json.dumps(reply))
         t = AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT)
 
         ok, msg = t.test_connection()
 
         assert ok is True
         assert "valid" in msg.lower()
+
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ("<html>Proxy sign-in</html>", "HTML page"),
+            ("", "empty"),
+            ("{}", "combinedPhrases"),
+            ('{"error":{"message":"Unavailable"}}', "Unavailable"),
+            ('{"combinedPhrases":[0]}', "combinedPhrases"),
+            ('{"phrases":[0],"durationMilliseconds":1000}', "phrases"),
+            (
+                '{"error":{"message":"Unavailable"},"durationMilliseconds":1000}',
+                "Unavailable",
+            ),
+        ],
+    )
+    @patch("stt_app.transcriber.azure_provider.open_request")
+    def test_connection_requires_a_transcription_result(
+        self, mock_urlopen, reply, message
+    ):
+        mock_urlopen.return_value = _fake_response(reply)
+        t = AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT)
+
+        ok, msg = t.test_connection()
+
+        assert ok is False
+        assert message in msg
 
     @patch("stt_app.transcriber.azure_provider.open_request")
     def test_connection_auth_failure(self, mock_urlopen):

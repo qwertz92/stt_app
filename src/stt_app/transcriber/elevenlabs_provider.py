@@ -27,6 +27,7 @@ from ._http_utils import (
     audio_content_type,
     format_ssl_error_message,
     http_error_suffix,
+    json_from_reply,
     key_redactor,
     multipart_form_data,
     normalize_transcript_text,
@@ -308,7 +309,15 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
         try:
             with open_request(req, timeout=10, provider_name="ElevenLabs") as resp:
                 if resp.status == 200:
-                    return True, "Connection OK — API key is valid."
+                    body = json_from_reply(
+                        resp.read(), prefix="Connection test failed", redact=self._scrub
+                    )
+                    user_id = body.get("user_id") if isinstance(body, dict) else None
+                    if isinstance(user_id, str) and user_id.strip():
+                        return True, "Connection OK — API key is valid."
+                    return False, (
+                        "The ElevenLabs response did not contain a nonempty 'user_id'."
+                    )
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 return False, (
@@ -318,6 +327,8 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             return False, (
                 f"API returned HTTP {exc.code}{http_error_suffix(exc, self._scrub)}"
             )
+        except TranscriptionError as exc:
+            return False, self._scrub(str(exc))
         except Exception as exc:
             return False, f"Connection failed: {self._format_error(exc)}"
         return False, "Unexpected response from ElevenLabs API."

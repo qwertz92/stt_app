@@ -47,6 +47,7 @@ from ._http_utils import (
     normalize_transcript_text,
     recovered_text_suffix,
 )
+from ._websocket_client import require_websocket_upgrade
 from .base import (
     AudioInput,
     ITranscriber,
@@ -231,12 +232,15 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
         ssl_ctx = create_ssl_context()
         if ssl_ctx is not None:
             sslopt = {"context": ssl_ctx}
-        return websocket.create_connection(
+        socket = websocket.create_connection(
             self._ws_url,
             header=[f"Authorization: bearer {self._api_key}"],
             timeout=timeout_s,
             sslopt=sslopt,
+            redirect_limit=0,
         )
+        require_websocket_upgrade(socket)
+        return socket
 
     # -- Request building -------------------------------------------------------
 

@@ -35,7 +35,13 @@ from ..config import (
 )
 from ..ssl_utils import is_ssl_error
 from ._http_utils import format_ssl_error_message, key_redactor
-from .base import StreamingCallback, StreamingErrorCallback, TranscriptionError
+from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
+from .base import (
+    IncompleteStreamError,
+    StreamingCallback,
+    StreamingErrorCallback,
+    TranscriptionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +63,8 @@ _QUEUE_MAX_CHUNKS = (
     math.ceil(AUDIO_INPUT_BUFFER_S * 1000 / AUDIO_BLOCK_DURATION_MS) + 32
 )
 _DRAIN_TIMEOUT_S = 2.0
-# After the final commit the answer is awaited at most this long; the text of
-# the last partial is used when it does not arrive.
+# The wait for the final commit answer is bounded. On expiry the caller
+# receives the best available text and the reason it is incomplete.
 _FINAL_COMMIT_WAIT_S = 3.0
 # The wait ends once an answer arrived, no partial is pending and no transcript
 # message came for this long: a VAD commit for earlier audio can land before the
@@ -193,7 +199,8 @@ class ElevenLabsRealtimeSession:
     def connect(self) -> None:
         """Open the socket and wait for `session_started` (a worker thread only)."""
         try:
-            ws = self._websocket.WebSocketApp(
+            ws = fixed_host_websocket_app(
+                self._websocket,
                 self.url(),
                 header=[f"xi-api-key: {self._api_key}"],
                 on_open=lambda _ws: None,
@@ -289,6 +296,7 @@ class ElevenLabsRealtimeSession:
         return None
 
     def _on_socket_error(self, _ws, error) -> None:
+        scrub_websocket_error(error, self._scrub)
         if self._closing.is_set():
             # Our own close (websocket-client reports a close frame here before
             # `on_close`): not a failure.
@@ -305,9 +313,7 @@ class ElevenLabsRealtimeSession:
     def _fail_during_stop(self, message: str) -> None:
         """A real failure during the drain, the final commit or the final wait.
 
-        Recorded for `finish`, which raises it or returns the text so far.
-        `on_error` is gone by then, so the log line is what says that the last
-        words may be missing; it is written for the first failure only.
+        Recorded for `finish`, which reports the error and any partial text.
         """
         with self._lock:
             first = self._error is None
@@ -319,19 +325,21 @@ class ElevenLabsRealtimeSession:
         self._fail(message)
 
     def _on_close(self, _ws, status, reason) -> None:
-        # Also ends the final wait of a stop.
-        self._closed.set()
-        if self._closing.is_set():
-            return
-        with self._lock:
-            stopping = self._state == "retiring"
-        sentence = self._closed_by_service(status, reason)
-        if stopping:
-            if status not in (None, 1000, 1001):
-                self._fail_during_stop(sentence)
-            return
-        self._fail(sentence)
-        self._ready.set()
+        # Store a specific failure before waking the stop's final wait.
+        try:
+            if self._closing.is_set():
+                return
+            with self._lock:
+                stopping = self._state == "retiring"
+            sentence = self._closed_by_service(status, reason)
+            if stopping:
+                if status not in (None, 1000, 1001):
+                    self._fail_during_stop(sentence)
+                return
+            self._fail(sentence)
+            self._ready.set()
+        finally:
+            self._closed.set()
 
     def _closed_by_service(self, status, reason) -> str:
         """The sentence for a close of the server, with its code and reason if any."""
@@ -393,8 +401,13 @@ class ElevenLabsRealtimeSession:
         elif kind in _NON_FATAL:
             logger.warning("ElevenLabs: %s: %s", kind, self._detail(payload))
             with self._lock:
-                if self._awaiting_answer:
+                awaiting_answer = self._awaiting_answer
+                if awaiting_answer and kind == "insufficient_audio_activity":
                     self._answered = True
+            if awaiting_answer and kind == "commit_throttled":
+                self._keep_error(
+                    f"{_PROVIDER} failed: the service throttled the final commit."
+                )
         elif kind == "warning":
             logger.warning(
                 "ElevenLabs warning: %s",
@@ -540,8 +553,9 @@ class ElevenLabsRealtimeSession:
             ws, thread, sender = self._ws, self._thread, self._sender
         try:
             if self._failed_or_closed():
-                # Nothing to commit to: the text so far is all there will be.
-                pass
+                self._keep_error(
+                    f"{_PROVIDER} failed: the connection closed before the final commit."
+                )
             elif self._drain_sender(sender):
                 with self._lock:
                     self._awaiting_answer, self._answered = True, False
@@ -552,9 +566,13 @@ class ElevenLabsRealtimeSession:
                     name="commit",
                 )
                 if send_error is None:
-                    self._await_final_answer()
+                    if not self._await_final_answer():
+                        self._keep_error(
+                            f"{_PROVIDER} failed: the service did not finish the final commit."
+                        )
                 else:
-                    self._keep_error(self._describe_socket_error(send_error))
+                    detail = self._describe_socket_error(send_error)
+                    self._keep_error(f"The final commit could not be sent. {detail}")
                     logger.warning(
                         "ElevenLabs streaming: the final commit could not be sent; "
                         "the last words may be missing from the text."
@@ -577,27 +595,27 @@ class ElevenLabsRealtimeSession:
             text = self._combined_locked()
             error = self._error
             self._on_partial = None
-        if error is not None and not text:
+        if error is not None:
+            if text:
+                raise IncompleteStreamError(error, text)
             raise TranscriptionError(error)
         return text
 
-    def _await_final_answer(self) -> None:
-        """Wait for the answer to the final commit, and for the server to go quiet."""
+    def _await_final_answer(self) -> bool:
+        """Wait for a commit answer with no pending text and then quiet or close."""
         deadline = time.monotonic() + _FINAL_COMMIT_WAIT_S
         while True:
             now = time.monotonic()
-            if now >= deadline or self._closed.is_set():
-                return
+            closed = self._closed.is_set()
             with self._lock:
                 if self._error is not None:
-                    return
-                done = (
-                    self._answered
-                    and not self._partial_text
-                    and now - self._last_transcript_at >= _FINAL_QUIET_S
-                )
-            if done:
-                return
+                    return False
+                answered = self._answered and not self._partial_text
+                quiet = now - self._last_transcript_at >= _FINAL_QUIET_S
+            if closed or now >= deadline:
+                return answered
+            if answered and quiet:
+                return True
             time.sleep(0.02)
 
     def _failed_or_closed(self) -> bool:

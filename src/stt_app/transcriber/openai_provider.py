@@ -25,10 +25,12 @@ from ._http_utils import (
     audio_content_type,
     format_ssl_error_message,
     http_error_suffix,
+    json_from_reply,
     key_redactor,
     multipart_form_data,
     normalize_transcript_text,
     open_request,
+    reply_error_text,
     transcript_from_json,
 )
 from .base import (
@@ -228,8 +230,21 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
         req.add_header("Authorization", self._auth_header())
         try:
             with open_request(req, timeout=10, provider_name="OpenAI") as resp:
-                if resp.status == 200:
-                    return True, "Connection OK — API key is valid."
+                if resp.status != 200:
+                    return False, "Unexpected response from OpenAI API."
+                body = json_from_reply(resp.read(), prefix="OpenAI", redact=self._scrub)
+            if (
+                isinstance(body, dict)
+                and body.get("object") == "model"
+                and body.get("id") == self._model
+            ):
+                return True, "Connection OK — API key is valid."
+            detail = reply_error_text(body, self._scrub)
+            if detail:
+                return False, f"OpenAI answered HTTP 200 with an error: {detail}"
+            return False, (
+                f"OpenAI did not confirm availability of model '{self._model}'."
+            )
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 return False, (
@@ -240,8 +255,7 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
                 f"API returned HTTP {exc.code}{http_error_suffix(exc, self._scrub)}"
             )
         except Exception as exc:
-            return False, f"Connection failed: {self._format_error(exc)}"
-        return False, "Unexpected response from OpenAI API."
+            return False, self._scrub(f"Connection failed: {self._format_error(exc)}")
 
     def start_stream(self, on_partial: StreamingCallback | None = None) -> None:
         raise NotImplementedError(

@@ -155,13 +155,36 @@ class TestElevenLabsBatchTranscription:
 class TestElevenLabsConnectionTest:
     @patch("stt_app.transcriber.elevenlabs_provider.open_request")
     def test_connection_success(self, mock_urlopen):
-        mock_urlopen.return_value = _fake_response("{}", status=200)
+        mock_urlopen.return_value = _fake_response(
+            '{"user_id": "placeholder-user"}', status=200
+        )
         t = ElevenLabsTranscriber(api_key="k")
 
         ok, msg = t.test_connection()
 
         assert ok is True
         assert "valid" in msg.lower()
+
+    @pytest.mark.parametrize(
+        ("payload", "message_part"),
+        [
+            ("<html><title>Proxy sign-in</title></html>", "HTML page"),
+            ('{"user_id": ""}', "user_id"),
+            ('{"user_id": "  "}', "user_id"),
+            ('{"user_id": 123}', "user_id"),
+        ],
+    )
+    @patch("stt_app.transcriber.elevenlabs_provider.open_request")
+    def test_connection_refuses_non_provider_success(
+        self, mock_urlopen, payload, message_part
+    ):
+        mock_urlopen.return_value = _fake_response(payload, status=200)
+        t = ElevenLabsTranscriber(api_key="placeholder")
+
+        ok, message = t.test_connection()
+
+        assert not ok
+        assert message_part in message
 
     @patch("stt_app.transcriber.elevenlabs_provider.open_request")
     def test_connection_auth_failure(self, mock_urlopen):

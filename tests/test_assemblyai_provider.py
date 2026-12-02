@@ -14,7 +14,7 @@ import pytest
 
 from stt_app.transcriber import _job_poll as job_poll_module
 from stt_app.transcriber.assemblyai_provider import AssemblyAITranscriber
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 
 # ---------------------------------------------------------------------------
 # Fake assemblyai module for injection
@@ -100,6 +100,8 @@ class FakeStreamingClient:
     def disconnect(self, terminate=False):
         self.terminated = bool(terminate)
         self.connected = False
+        if terminate and "Termination" in self.handlers:
+            self.emit("Termination", SimpleNamespace(type="Termination"))
 
     # -- test helpers -------------------------------------------------------
 
@@ -668,8 +670,8 @@ class TestAssemblyAIStreaming:
         with pytest.raises(TranscriptionError, match="WebSocket disconnected"):
             t.stop_stream()
 
-    def test_on_error_with_text_returns_text(self):
-        """If text was received before an error, stop_stream returns it."""
+    def test_on_error_with_text_preserves_partial_text(self):
+        """Stopping a failed stream preserves the text and the reason."""
         t, clients = _make_streaming_transcriber()
         t.start_stream()
 
@@ -677,9 +679,25 @@ class TestAssemblyAIStreaming:
         client.emit_turn("Hello.", turn_order=0, end_of_turn=True)
         client.emit_error(RuntimeError("late error"))
 
-        # Text was collected before the error → return it.
-        result = t.stop_stream()
-        assert result == "Hello."
+        with pytest.raises(IncompleteStreamError, match="late error") as raised:
+            t.stop_stream()
+        assert raised.value.partial_text == "Hello."
+
+    def test_unsolicited_termination_is_reported_with_the_text(self):
+        t, clients = _make_streaming_transcriber()
+        errors = []
+        t.start_stream(on_error=errors.append)
+        client = clients[0]
+        client.emit_turn("Hello.", turn_order=0, end_of_turn=True)
+        client.emit("Termination", SimpleNamespace(type="Termination"))
+
+        assert len(errors) == 1
+        assert "terminated the stream before it was stopped" in errors[0]
+        with pytest.raises(
+            IncompleteStreamError, match="terminated the stream"
+        ) as raised:
+            t.stop_stream()
+        assert raised.value.partial_text == "Hello."
 
     def test_empty_turn_transcript_ignored(self):
         """Empty turn transcripts are not recorded."""
@@ -953,6 +971,9 @@ def test_the_connection_test_uses_an_ssl_context_like_every_other_provider(
     class _Resp:
         status = 200
 
+        def read(self):
+            return b'{"page_details": {"result_count": 0}, "transcripts": []}'
+
         def __enter__(self):
             return self
 
@@ -983,6 +1004,28 @@ def test_the_connection_test_uses_an_ssl_context_like_every_other_provider(
 
     assert ok is True, message
     assert seen["context"] is sentinel, "the connection test ran without TLS setup"
+
+
+@pytest.mark.parametrize(
+    ("payload", "message_part"),
+    [
+        (b"<html><title>Proxy sign-in</title></html>", "HTML page"),
+        (b'{"page_details": {}, "transcripts": {}}', "transcripts"),
+        (b'{"page_details": [], "transcripts": []}', "page_details"),
+    ],
+)
+def test_connection_refuses_non_provider_success(monkeypatch, payload, message_part):
+    from stt_app.transcriber import assemblyai_provider as provider
+
+    response = io.BytesIO(payload)
+    response.status = 200
+    monkeypatch.setattr(provider, "open_request", lambda *_args, **_kwargs: response)
+    t = AssemblyAITranscriber(api_key="placeholder", aai_module=_make_fake_aai())
+
+    ok, message = t.test_connection()
+
+    assert not ok
+    assert message_part in message
 
 
 def test_a_failed_connection_test_reports_what_the_api_said(monkeypatch):
@@ -1474,6 +1517,47 @@ class TestStreamStopBudget:
         assert "websocket_connect(" in source
         assert "close_timeout" not in source
 
+    def test_the_pinned_sdk_clean_close_reaches_the_provider(self, monkeypatch):
+        import assemblyai.streaming.v3 as sdk
+        from websockets.exceptions import ConnectionClosedOK
+        from websockets.frames import Close
+
+        # Use the actual SDK's close dispatch and registration without opening
+        # a socket or running its reader/writer threads.
+        monkeypatch.setattr(sdk.StreamingClient, "connect", lambda *_: None)
+        t = AssemblyAITranscriber(api_key="placeholder", aai_module=_make_fake_aai())
+        errors = []
+        t.start_stream(on_error=errors.append)
+        client = t._stream_client
+        client._report_connection_closed(
+            ConnectionClosedOK(Close(1000, ""), Close(1000, ""), True)
+        )
+
+        assert len(errors) == 1
+        assert "closed the connection before acknowledging termination" in errors[0]
+        with pytest.raises(TranscriptionError, match="acknowledging termination"):
+            t.stop_stream()
+
+    def test_the_pinned_sdk_checks_the_connected_origin_before_reporting_ready(
+        self, monkeypatch
+    ):
+        import assemblyai.streaming.v3 as sdk
+        from websockets.uri import parse_uri
+
+        def connect(client, _parameters):
+            uri = parse_uri("wss://example.test/stream")
+            client._websocket = SimpleNamespace(
+                protocol=SimpleNamespace(uri=uri), close=lambda: None
+            )
+
+        monkeypatch.setattr(sdk.StreamingClient, "connect", connect)
+        t = AssemblyAITranscriber(api_key="placeholder", aai_module=_make_fake_aai())
+        with pytest.raises(TranscriptionError, match="another origin"):
+            t.start_stream()
+
+        with pytest.raises(TranscriptionError, match="not active"):
+            t.push_audio_chunk(b"\x00\x00")
+
     def test_the_terminate_timeout_is_pinned_on_the_real_options(self, monkeypatch):
         """Inheriting the SDK's default puts the two numbers back together.
 
@@ -1542,6 +1626,7 @@ class TestStreamStopBudget:
             client.emit_turn("und das war das ende", turn_order=1, end_of_turn=True)
             client.terminated = bool(terminate)
             client.connected = False
+            client.emit("Termination", SimpleNamespace(type="Termination"))
 
         client.disconnect = _slow_disconnect
 
@@ -1573,11 +1658,13 @@ class TestStreamStopBudget:
         client.disconnect = _hanging_disconnect
         started = time.monotonic()
         try:
-            t.stop_stream()
+            with pytest.raises(IncompleteStreamError, match="Termination") as raised:
+                t.stop_stream()
             elapsed = time.monotonic() - started
         finally:
             released.set()
 
+        assert raised.value.partial_text == "etwas gesagt"
         assert elapsed < 1.0, f"the join ignored its budget: {elapsed:.2f}s"
 
 
@@ -1827,7 +1914,9 @@ class TestAssemblyAIRegion:
         with patch(
             "stt_app.transcriber.assemblyai_provider.open_request"
         ) as mock_urlopen:
-            mock_urlopen.return_value.__enter__.return_value.status = 200
+            response = mock_urlopen.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"page_details": {}, "transcripts": []}'
             ok, _message = t.test_connection()
         assert ok is True
         request = mock_urlopen.call_args[0][0]
@@ -1840,7 +1929,9 @@ class TestAssemblyAIRegion:
         with patch(
             "stt_app.transcriber.assemblyai_provider.open_request"
         ) as mock_urlopen:
-            mock_urlopen.return_value.__enter__.return_value.status = 200
+            response = mock_urlopen.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"page_details": {}, "transcripts": []}'
             t.test_connection()
         request = mock_urlopen.call_args[0][0]
         assert request.full_url == "https://api.assemblyai.com/v2/transcript?limit=1"

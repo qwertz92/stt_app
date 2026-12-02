@@ -436,11 +436,44 @@ class TestOpenAILongRecordings:
 class TestOpenAIConnectionTest:
     @patch("stt_app.transcriber.openai_provider.open_request")
     def test_connection_success(self, mock_urlopen):
-        mock_urlopen.return_value = _fake_response("{}", status=200)
+        mock_urlopen.return_value = _fake_response(
+            json.dumps(
+                {
+                    "id": DEFAULT_OPENAI_MODEL,
+                    "object": "model",
+                    "created": 1686935002,
+                    "owned_by": "openai",
+                }
+            )
+        )
         t = OpenAITranscriber(api_key="k")
         ok, msg = t.test_connection()
         assert ok is True
         assert "valid" in msg.lower()
+        assert mock_urlopen.call_args.args[0].full_url == (
+            f"{OPENAI_API_BASE}/models/{DEFAULT_OPENAI_MODEL}"
+        )
+
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ("<html>Proxy sign-in</html>", "HTML page"),
+            ("", "empty"),
+            ("{}", "model"),
+            ('{"id":"different-model","object":"model"}', "model"),
+            ('{"error":{"message":"Unavailable"}}', "Unavailable"),
+        ],
+    )
+    @patch("stt_app.transcriber.openai_provider.open_request")
+    def test_connection_requires_the_configured_model(
+        self, mock_urlopen, reply, message
+    ):
+        mock_urlopen.return_value = _fake_response(reply)
+
+        ok, msg = OpenAITranscriber(api_key="k").test_connection()
+
+        assert ok is False
+        assert message in msg
 
     @patch("stt_app.transcriber.openai_provider.open_request")
     def test_connection_auth_failure(self, mock_urlopen):

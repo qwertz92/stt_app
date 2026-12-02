@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import wave
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -51,7 +52,9 @@ class FakeModelsData:
 
 class FakeModelsList:
     def __init__(self, ids: list[str] | None = None):
-        self.data = [FakeModelsData(mid) for mid in (ids or ["whisper-large-v3"])]
+        self.object = "list"
+        model_ids = ids if ids is not None else ["whisper-large-v3"]
+        self.data = [FakeModelsData(model_id) for model_id in model_ids]
 
 
 class FakeModels:
@@ -564,11 +567,33 @@ class TestGroqConnectionTest:
         assert ok is True
         assert "valid" in msg.lower()
 
-    def test_no_whisper_models_still_ok(self):
-        cls = _make_fake_groq_class(model_ids=["llama-3"])
+    @pytest.mark.parametrize("model_ids", [[], ["llama-3"]])
+    def test_no_whisper_models_still_ok(self, model_ids):
+        cls = _make_fake_groq_class(model_ids=model_ids)
         t = GroqTranscriber(api_key="key", groq_client_class=cls)
-        ok, _msg = t.test_connection()
+        ok, msg = t.test_connection()
         assert ok is True
+        assert "no whisper models" in msg
+
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ("<html>Proxy sign-in</html>", "HTML page"),
+            (SimpleNamespace(object="list"), "model list"),
+            (SimpleNamespace(object="not-list", data=[]), "model list"),
+            (SimpleNamespace(object="list", data={}), "model list"),
+            (SimpleNamespace(object="list", data=[SimpleNamespace(id="")]), "model"),
+        ],
+    )
+    def test_connection_requires_a_model_list(self, reply, message):
+        cls = _make_fake_groq_class()
+        t = GroqTranscriber(api_key="key", groq_client_class=cls)
+
+        with patch.object(FakeModels, "list", return_value=reply):
+            ok, msg = t.test_connection()
+
+        assert ok is False
+        assert message in msg
 
     def test_connection_failure(self):
         class FailClient:
@@ -730,55 +755,27 @@ class TestSettingsStoreGroq:
 # ---------------------------------------------------------------------------
 
 
-class TestGroqSSLBundle:
-    def test_build_client_passes_httpx_verify_when_ssl_context_available(
-        self, monkeypatch
+class TestGroqTransport:
+    @pytest.mark.parametrize("has_ca_bundle", [True, False])
+    def test_build_client_disables_redirects_and_retries(
+        self, monkeypatch, has_ca_bundle
     ):
-        """When create_ssl_context() returns a context, _build_client should
-        pass an httpx.Client with verify=<SSLContext> to the Groq constructor."""
         import ssl
 
-        fake_ctx = ssl.create_default_context()
+        from groq import DefaultHttpxClient
+
+        ssl_context = ssl.create_default_context() if has_ca_bundle else None
         monkeypatch.setattr(
             "stt_app.transcriber.groq_provider.create_ssl_context",
-            lambda: fake_ctx,
+            lambda: ssl_context,
         )
+        monkeypatch.setenv("GROQ_BASE_URL", "https://alternate.example.test")
 
-        captured_kwargs: list[dict] = []
-
-        class SpyGroqClient:
-            def __init__(self, **kwargs):
-                captured_kwargs.append(kwargs)
-
-        t = GroqTranscriber(
-            api_key="test-key",
-            groq_client_class=SpyGroqClient,
-        )
-        t._groq_class = SpyGroqClient
-        t._build_client()
-
-        assert len(captured_kwargs) == 1
-        assert "http_client" in captured_kwargs[0]
-
-    def test_build_client_uses_default_when_no_bundle(self, monkeypatch):
-        """Without a CA bundle, _build_client should NOT pass http_client."""
-        monkeypatch.setattr(
-            "stt_app.transcriber.groq_provider.create_ssl_context",
-            lambda: None,
-        )
-
-        captured_kwargs: list[dict] = []
-
-        class SpyGroqClient:
-            def __init__(self, **kwargs):
-                captured_kwargs.append(kwargs)
-
-        t = GroqTranscriber(
-            api_key="test-key",
-            groq_client_class=SpyGroqClient,
-        )
-        t._groq_class = SpyGroqClient
-        t._build_client()
-
-        assert len(captured_kwargs) == 1
-        assert "http_client" not in captured_kwargs[0]
+        with patch("groq.DefaultHttpxClient", wraps=DefaultHttpxClient) as http_client:
+            with GroqTranscriber(api_key="test-key")._build_client() as client:
+                assert client.base_url.host == "api.groq.com"
+                assert client.max_retries == 0
+                assert client._client.follow_redirects is False
+            http_client.assert_called_once_with(
+                follow_redirects=False, verify=ssl_context or True
+            )

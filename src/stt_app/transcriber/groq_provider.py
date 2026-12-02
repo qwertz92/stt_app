@@ -27,6 +27,7 @@ from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     errors_scrubbed,
+    is_markup_page,
     is_page_instead_of_text,
     key_redactor,
     missing_field_error,
@@ -112,24 +113,22 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
         return self._groq_class
 
     def _build_client(self):
-        """Create a Groq client instance.
-
-        When a custom CA bundle is detected (via ``SSL_CERT_FILE`` or
-        ``REQUESTS_CA_BUNDLE``), an ``httpx.Client(verify=<SSLContext>)``
-        is passed so that corporate proxy / Zscaler certificates are
-        trusted regardless of which env var the user has set.
-        """
+        """Create the SDK client with one attempt at each audio upload."""
         cls = self._get_groq_class()
-        ssl_ctx = create_ssl_context()
-        if ssl_ctx is not None:
-            try:
-                import httpx
+        from groq import DefaultHttpxClient
 
-                http_client = httpx.Client(verify=ssl_ctx)
-                return cls(api_key=self._api_key, http_client=http_client)
-            except ImportError:
-                pass  # httpx not installed; fall through to default client
-        return cls(api_key=self._api_key)
+        # Keep the SDK's timeout and connection pool. A configured CA bundle
+        # also works when set through REQUESTS_CA_BUNDLE, which HTTPX ignores.
+        http_client = DefaultHttpxClient(
+            follow_redirects=False, verify=create_ssl_context() or True
+        )
+        # A failed response can arrive after the service accepted the audio.
+        return cls(
+            api_key=self._api_key,
+            base_url="https://api.groq.com",
+            http_client=http_client,
+            max_retries=0,
+        )
 
     def _get_client(self):
         if self._client is None:
@@ -271,7 +270,19 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
             client = self._get_client()
             # List available models to verify key.
             models = client.models.list()
-            model_ids = [m.id for m in models.data] if hasattr(models, "data") else []
+            if isinstance(models, str) and is_markup_page(models.encode("utf-8")):
+                return False, "Groq returned an HTML page instead of the model list."
+            entries = getattr(models, "data", None)
+            if getattr(models, "object", None) != "list" or not isinstance(
+                entries, list
+            ):
+                return False, "Groq did not return a model list."
+            model_ids = [getattr(entry, "id", None) for entry in entries]
+            if any(
+                not isinstance(model_id, str) or not model_id.strip()
+                for model_id in model_ids
+            ):
+                return False, "Groq returned a model list with an invalid entry."
             whisper_found = any("whisper" in mid for mid in model_ids)
             if whisper_found:
                 return True, "Connection OK — API key is valid."

@@ -18,7 +18,7 @@ from websocket import WebSocketConnectionClosedException
 
 from stt_app.config import AUDIO_BLOCK_DURATION_MS, AUDIO_INPUT_BUFFER_S
 from stt_app.transcriber import deepgram_provider
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 from stt_app.transcriber.deepgram_provider import (
     DEFAULT_DEEPGRAM_MODEL,
     DeepgramTranscriber,
@@ -29,9 +29,9 @@ from stt_app.transcriber.deepgram_provider import (
 # ---------------------------------------------------------------------------
 
 
-def _make_fake_response(body: dict, status: int = 200):
+def _make_fake_response(body: dict | bytes, status: int = 200):
     """Create a fake urllib response context manager."""
-    encoded = json.dumps(body).encode("utf-8")
+    encoded = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
 
     class FakeResponse:
         def __init__(self):
@@ -436,6 +436,26 @@ class TestDeepgramConnectionTest:
         assert ok is True
         assert "valid" in msg.lower()
 
+    @pytest.mark.parametrize(
+        ("payload", "message_part"),
+        [
+            (b"<html><title>Proxy sign-in</title></html>", "HTML page"),
+            (b"{}", "projects"),
+            (b'{"projects": {}}', "projects"),
+        ],
+    )
+    @patch("stt_app.transcriber.deepgram_provider.open_request")
+    def test_connection_refuses_non_provider_success(
+        self, mock_urlopen, payload, message_part
+    ):
+        mock_urlopen.return_value = _make_fake_response(payload, status=200)
+        t = DeepgramTranscriber(api_key="placeholder")
+
+        ok, message = t.test_connection()
+
+        assert not ok
+        assert message_part in message
+
     @patch("stt_app.transcriber.deepgram_provider.open_request")
     def test_auth_failure(self, mock_urlopen):
         mock_urlopen.side_effect = urllib.error.HTTPError(
@@ -524,7 +544,7 @@ class _FakeWebSocketApp:
             if _FakeWebSocketApp.release_binary_send is not None:
                 assert _FakeWebSocketApp.release_binary_send.wait(timeout=2.0)
         if payload == json.dumps({"type": "CloseStream"}):
-            self.server_close()
+            self.complete_stream()
             return
         if (
             payload == json.dumps({"type": "Finalize"})
@@ -549,6 +569,13 @@ class _FakeWebSocketApp:
         """The app's own close of the socket (`on_close` only)."""
         self.closed = True
         self.on_close(self, 1000, "closed")
+
+    def complete_stream(self, code: int = 1000):
+        self.on_message(
+            self,
+            json.dumps({"type": "Metadata", "request_id": "test", "duration": 0.0}),
+        )
+        self.server_close(code)
 
     def server_close(self, code: int = 1000, reason: str = ""):
         """A close frame of the server, as websocket-client 1.9.2 delivers it.
@@ -750,7 +777,7 @@ class TestDeepgramStreaming:
     def test_a_silent_stop_with_the_real_event_order_returns_empty_text(
         self, monkeypatch
     ):
-        t, _ws, errors = self._open_stream(monkeypatch, finalize_text="")
+        t, _ws, errors = self._open_stream(monkeypatch, finalize_text=None)
 
         assert t.stop_stream() == ""
         assert errors == []
@@ -766,10 +793,36 @@ class TestDeepgramStreaming:
 
     def test_a_going_away_close_during_the_stop_is_not_an_error(self, monkeypatch):
         t, ws, errors = self._open_stream(monkeypatch, finalize_text="")
-        self._fail_on_close_stream(ws, lambda w: w.server_close(1001))
+        self._fail_on_close_stream(ws, lambda w: w.complete_stream(1001))
 
         assert t.stop_stream() == ""
         assert errors == []
+
+    @pytest.mark.parametrize("code", [1000, 1001])
+    def test_a_normal_close_without_final_metadata_preserves_partial_text(
+        self, monkeypatch, code
+    ):
+        t, ws, errors = self._open_stream(monkeypatch, finalize_text="hello world")
+        self._fail_on_close_stream(ws, lambda w: w.server_close(code))
+
+        with pytest.raises(IncompleteStreamError, match="Metadata") as raised:
+            t.stop_stream()
+
+        assert raised.value.partial_text == "hello world"
+        assert not errors
+
+    def test_metadata_before_close_stream_does_not_confirm_a_silent_stop(
+        self, monkeypatch
+    ):
+        t, ws, errors = self._open_stream(monkeypatch, finalize_text=None)
+        ws.on_message(ws, json.dumps({"type": "Metadata", "request_id": "earlier"}))
+        self._fail_on_close_stream(ws, lambda w: w.server_close(1000))
+
+        with pytest.raises(TranscriptionError, match="Metadata") as raised:
+            t.stop_stream()
+
+        assert not isinstance(raised.value, IncompleteStreamError)
+        assert not errors
 
     def test_a_connection_reset_during_the_stop_without_text_raises(self, monkeypatch):
         t, ws, _errors = self._open_stream(monkeypatch, finalize_text="")
@@ -778,13 +831,31 @@ class TestDeepgramStreaming:
         with pytest.raises(TranscriptionError, match="connection reset by peer"):
             t.stop_stream()
 
-    def test_a_connection_reset_during_the_stop_with_text_returns_the_text(
+    def test_a_connection_reset_during_the_stop_preserves_partial_text(
         self, monkeypatch
     ):
         t, ws, _errors = self._open_stream(monkeypatch, finalize_text="hello world")
         self._fail_on_close_stream(ws, self._reset)
 
-        assert t.stop_stream() == "hello world"
+        with pytest.raises(
+            IncompleteStreamError, match="connection reset by peer"
+        ) as raised:
+            t.stop_stream()
+        assert raised.value.partial_text == "hello world"
+
+    def test_a_missing_close_acknowledgment_preserves_partial_text(self, monkeypatch):
+        t, ws, _errors = self._open_stream(monkeypatch, finalize_text="hello world")
+        monkeypatch.setattr(deepgram_provider, "_STREAM_SERVER_CLOSE_TIMEOUT_S", 0.05)
+        send = ws.send
+
+        def no_close_reply(payload, opcode=None):
+            if payload != json.dumps({"type": "CloseStream"}):
+                send(payload, opcode)
+
+        ws.send = no_close_reply
+        with pytest.raises(IncompleteStreamError, match="closing the stream") as raised:
+            t.stop_stream()
+        assert raised.value.partial_text == "hello world"
 
     def test_an_abnormal_close_during_the_stop_without_text_raises(self, monkeypatch):
         t, ws, _errors = self._open_stream(monkeypatch, finalize_text="")
@@ -796,13 +867,15 @@ class TestDeepgramStreaming:
         ):
             t.stop_stream()
 
-    def test_an_abnormal_close_during_the_stop_with_text_returns_the_text(
+    def test_an_abnormal_close_during_the_stop_preserves_partial_text(
         self, monkeypatch
     ):
         t, ws, _errors = self._open_stream(monkeypatch, finalize_text="hello world")
         self._fail_on_close_stream(ws, lambda w: w.server_close(1011, "internal error"))
 
-        assert t.stop_stream() == "hello world"
+        with pytest.raises(IncompleteStreamError, match="internal error") as raised:
+            t.stop_stream()
+        assert raised.value.partial_text == "hello world"
 
     def test_a_normal_close_mid_dictation_is_reported_once_as_a_service_close(
         self, monkeypatch
@@ -1189,6 +1262,7 @@ class TestDeepgramStreaming:
         t = DeepgramTranscriber(api_key="key")
         monkeypatch.setattr(t, "_get_websocket_module", lambda: _FakeWebSocketModule)
 
+        pusher = None
         try:
             t.start_stream()
             t.push_audio_chunk(b"first")
@@ -1210,6 +1284,8 @@ class TestDeepgramStreaming:
             )
         finally:
             release_send.set()
+            if pusher is not None:
+                pusher.join(timeout=5.1)
             t.abort_stream()
             _FakeWebSocketApp.binary_send_started = None
             _FakeWebSocketApp.release_binary_send = None

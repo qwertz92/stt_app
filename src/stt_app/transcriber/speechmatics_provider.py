@@ -40,6 +40,7 @@ from ._http_utils import (
     is_page_instead_of_text,
     json_from_reply,
     key_redactor,
+    missing_field_error,
     multipart_form_data,
     normalize_transcript_text,
     open_request,
@@ -319,14 +320,13 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
                 )
         return text
 
-    @staticmethod
-    def _job_failure(job: dict[str, Any], job_id: str) -> str:
+    def _job_failure(self, job: dict[str, Any], job_id: str) -> str:
         messages = [
             str(error.get("message")).strip()
             for error in job.get("errors") or []
             if isinstance(error, dict) and str(error.get("message") or "").strip()
         ]
-        reason = f": {'; '.join(messages)[:300]}" if messages else ""
+        reason = f": {self._scrub('; '.join(messages))[:300]}" if messages else ""
         return (
             f"Speechmatics did not transcribe the recording (job status "
             f"{job['status']}){reason}. Job id {job_id}."
@@ -334,9 +334,23 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
 
     def test_connection(self) -> tuple[bool, str]:
         try:
-            with self._request(f"{self._base_url}/jobs/") as resp:
-                if resp.status == 200:
-                    return True, "Connection OK — API key is valid."
+            with self._request(f"{self._base_url}/jobs/?limit=1") as resp:
+                if resp.status != 200:
+                    return False, "Unexpected response from the Speechmatics API."
+                body = json_from_reply(
+                    resp.read(), prefix=_PROVIDER, redact=self._scrub
+                )
+            jobs = body.get("jobs") if isinstance(body, dict) else None
+            if not isinstance(jobs, list):
+                raise missing_field_error(
+                    body, prefix=_PROVIDER, field="jobs", redact=self._scrub
+                )
+            if not all(
+                isinstance(job, dict) and isinstance(job.get("id"), str) and job["id"]
+                for job in jobs
+            ):
+                return False, "Speechmatics returned a job list with an invalid entry."
+            return True, "Connection OK — API key is valid."
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 return False, (
@@ -348,8 +362,7 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
                 f"API returned HTTP {exc.code}{http_error_suffix(exc, self._scrub)}",
             )
         except Exception as exc:
-            return False, f"Connection failed: {self._format_error(exc)}"
-        return False, "Unexpected response from the Speechmatics API."
+            return False, self._scrub(f"Connection failed: {self._format_error(exc)}")
 
     def start_stream(self, on_partial: StreamingCallback | None = None) -> None:
         raise NotImplementedError(

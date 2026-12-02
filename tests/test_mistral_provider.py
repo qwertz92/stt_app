@@ -203,13 +203,35 @@ def test_a_long_recording_is_split_with_the_threshold(recorder, monkeypatch):
     assert seen["limit"] == remote_batch_part_limit("mistral", DEFAULT_MISTRAL_MODEL)
 
 
-def test_the_connection_test_reads_the_model_list(recorder):
-    recorder.answer = json_response({"data": []})
+@pytest.mark.parametrize(
+    "models", [[], [{"id": DEFAULT_MISTRAL_MODEL, "object": "model"}]]
+)
+def test_the_connection_test_reads_the_model_list(recorder, models):
+    recorder.answer = json_response({"object": "list", "data": models})
     ok, message = MistralTranscriber("k").test_connection()
     assert ok, message
     (request,) = recorder.requests
     assert request.get_method() == "GET"
     assert request.full_url == "https://api.mistral.ai/v1/models"
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        ("<html>Proxy sign-in</html>", "HTML page"),
+        ("", "empty"),
+        ("{}", "data"),
+        ('{"data":[null]}', "model"),
+        ('{"error":{"message":"Unavailable"}}', "Unavailable"),
+    ],
+)
+def test_the_connection_test_requires_a_model_list(recorder, reply, message):
+    recorder.answer = fake_response(reply)
+
+    ok, msg = MistralTranscriber("k").test_connection()
+
+    assert ok is False
+    assert message in msg
 
 
 def test_the_connection_test_reports_an_invalid_key(recorder):

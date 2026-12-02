@@ -12,12 +12,13 @@ import logging
 import ssl
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from stt_app.config import STREAMING_ENGINES, VALID_ENGINES, supports_streaming
 from stt_app.transcriber import soniox_stream
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 from stt_app.transcriber.soniox_provider import SonioxTranscriber
 
 _KEY = "sx-live-0123456789abcdef"
@@ -152,7 +153,7 @@ def _tokens(*tokens: dict, **extra) -> dict:
 @pytest.fixture(autouse=True)
 def _fresh_fake():
     _FakeApp.instances = []
-    _FakeApp.end_reply = []
+    _FakeApp.end_reply = [_tokens(finished=True)]
     _FakeApp.end_close = "normal"
     _FakeApp.open_error = None
     _FakeApp.never_opens = False
@@ -193,7 +194,8 @@ class TestSonioxStreamingStart:
         ws = _start(transcriber)
         try:
             assert ws.url == "wss://stt-rt.soniox.com/transcribe-websocket"
-            assert ws.header == [f"Authorization: Bearer {_KEY}"]
+            ws.sock = SimpleNamespace(connect=lambda *_: None)
+            assert ws.header() == [f"Authorization: Bearer {_KEY}"]
             assert _KEY not in ws.url
             assert _KEY not in "".join(ws.texts())
         finally:
@@ -311,6 +313,37 @@ class TestSonioxStreamingText:
         finally:
             transcriber.abort_stream()
 
+    def test_metadata_keeps_the_pending_tail_for_stop(self, monkeypatch):
+        seen = []
+        transcriber = _transcriber(monkeypatch)
+        ws = _start(transcriber, on_partial=seen.append)
+        ws.deliver(_tokens(_token("Hallo", True), _token(" Welt", False)))
+        ws.deliver({"final_audio_proc_ms": 100})
+        ws.deliver(_tokens(total_audio_proc_ms=120))
+
+        assert transcriber.stop_stream() == "Hallo Welt"
+        assert seen == ["Hallo Welt"]
+
+    def test_tokens_in_an_error_message_are_delivered_before_the_error(
+        self, monkeypatch
+    ):
+        events = []
+        transcriber = _transcriber(monkeypatch)
+        ws = _start(
+            transcriber,
+            on_partial=lambda text: events.append(("text", text)),
+            on_error=lambda message: events.append(("error", message)),
+        )
+        ws.deliver(
+            _tokens(_token("Last words", True), error_code=503, error_message="later")
+        )
+
+        assert events[0] == ("text", "Last words")
+        assert events[1][0] == "error"
+        with pytest.raises(IncompleteStreamError, match="later") as raised:
+            transcriber.stop_stream()
+        assert raised.value.partial_text == "Last words"
+
     def test_the_markers_the_model_may_add_are_never_text(self, monkeypatch):
         seen: list[str] = []
         transcriber = _transcriber(monkeypatch)
@@ -352,17 +385,17 @@ class TestSonioxStreamingText:
         transcriber.abort_stream()
 
     def test_the_provisional_tail_at_the_end_is_kept_when_finished_never_comes(
-        self, monkeypatch, caplog
+        self, monkeypatch
     ):
-        caplog.set_level(logging.WARNING)
         monkeypatch.setattr(soniox_stream, "_FINISH_WAIT_S", 0.2)
         transcriber = _transcriber(monkeypatch)
         ws = _start(transcriber)
         _FakeApp.end_reply = None
         ws.deliver(_tokens(_token("Hallo", True), _token(" Welt", False)))
 
-        assert transcriber.stop_stream() == "Hallo Welt"
-        assert "no 'finished' message" in caplog.text
+        with pytest.raises(IncompleteStreamError, match="finished") as raised:
+            transcriber.stop_stream()
+        assert raised.value.partial_text == "Hallo Welt"
 
     def test_a_partial_callback_that_raises_is_logged_once_and_the_text_survives(
         self, monkeypatch, caplog
@@ -558,12 +591,14 @@ class TestSonioxStreamingFailures:
             transcriber.start_stream(on_error=errors.append)
         assert all("{" not in e and "Handshake" not in e for e in errors)
 
-    def test_an_error_after_text_returns_the_text_and_not_the_error(self, monkeypatch):
+    def test_an_error_after_text_preserves_partial_text(self, monkeypatch):
         transcriber = _transcriber(monkeypatch)
         ws = _start(transcriber)
         ws.deliver(_tokens(_token("Schon gesagt", True)))
         ws.deliver(self._error_frame(503, "service_unavailable", "later"))
-        assert transcriber.stop_stream() == "Schon gesagt"
+        with pytest.raises(IncompleteStreamError, match="later") as raised:
+            transcriber.stop_stream()
+        assert raised.value.partial_text == "Schon gesagt"
 
     def test_the_service_ending_the_stream_early_is_reported(self, monkeypatch):
         errors: list[str] = []
@@ -724,13 +759,13 @@ class TestSonioxStreamingEnd:
         assert session._error is None
         assert "last words may be missing" not in caplog.text
 
-    def test_a_normal_close_without_finished_during_the_stop_is_not_a_failure(
-        self, monkeypatch
-    ):
+    def test_a_normal_close_without_finished_preserves_partial_text(self, monkeypatch):
         transcriber = _transcriber(monkeypatch)
         _start(transcriber)
         _FakeApp.end_reply = [_tokens(_token("Eins", True))]
-        assert transcriber.stop_stream() == "Eins"
+        with pytest.raises(IncompleteStreamError, match="finished") as raised:
+            transcriber.stop_stream()
+        assert raised.value.partial_text == "Eins"
 
     def test_a_reset_during_the_stop_without_text_raises_a_sentence(self, monkeypatch):
         transcriber = _transcriber(monkeypatch)
@@ -740,18 +775,18 @@ class TestSonioxStreamingEnd:
         with pytest.raises(TranscriptionError, match="Connection to remote host"):
             transcriber.stop_stream()
 
-    def test_a_reset_during_the_stop_with_text_returns_it_and_warns_once(
-        self, monkeypatch, caplog
-    ):
-        caplog.set_level(logging.WARNING)
+    def test_a_reset_during_the_stop_preserves_partial_text(self, monkeypatch):
         transcriber = _transcriber(monkeypatch)
         ws = _start(transcriber)
         ws.deliver(_tokens(_token("Schon da", True)))
         _FakeApp.end_reply = []
         _FakeApp.end_close = "reset"
 
-        assert transcriber.stop_stream() == "Schon da"
-        assert caplog.text.count("last words may be missing") == 1
+        with pytest.raises(
+            IncompleteStreamError, match="Connection to remote host"
+        ) as raised:
+            transcriber.stop_stream()
+        assert raised.value.partial_text == "Schon da"
 
     def test_an_abnormal_close_during_the_stop_is_a_failure(self, monkeypatch, caplog):
         caplog.set_level(logging.WARNING)
@@ -796,10 +831,12 @@ class TestSonioxStreamingEnd:
         session = self._session(transcriber)
         _FakeApp.end_reply = None
         monkeypatch.setattr(soniox_stream, "_FINISH_WAIT_S", 0.1)
-        transcriber.stop_stream()
+        with pytest.raises(TranscriptionError, match="finished"):
+            transcriber.stop_stream()
+        stop_error = session._error
 
         ws.on_error(ws, ConnectionResetError("late"))
         ws.on_close(ws, 1006, "late")
 
         assert errors == []
-        assert session._error is None
+        assert session._error is stop_error

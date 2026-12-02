@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from types import NoneType
 
 from ..config import (
     AUDIO_SAMPLE_RATE,
@@ -47,6 +48,7 @@ from ._http_utils import (
     normalize_transcript_text,
     open_request,
     read_http_error_detail,
+    reply_error_text,
 )
 from ._pcm_audio import pcm16_wav_bytes
 from .base import (
@@ -126,15 +128,11 @@ def normalize_azure_endpoint(endpoint: str) -> str:
 
 def build_transcribe_url(endpoint: str) -> str:
     """Build the full ``:transcribe`` URL (with api-version) from *endpoint*."""
-    base = normalize_azure_endpoint(endpoint)
-    if "/speechtotext/transcriptions" in base:
-        url = base
-    else:
-        url = f"{base}{_TRANSCRIBE_PATH}"
-    if "api-version=" not in url:
-        separator = "&" if "?" in url else "?"
-        url = f"{url}{separator}api-version={AZURE_SPEECH_API_VERSION}"
-    return url
+    base = urllib.parse.urlsplit(normalize_azure_endpoint(endpoint))
+    query = base.query or urllib.parse.urlencode(
+        {"api-version": AZURE_SPEECH_API_VERSION}
+    )
+    return base._replace(path=_TRANSCRIBE_PATH, query=query).geturl()
 
 
 def _content_type_for(filename: str) -> str:
@@ -275,29 +273,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             with open_request(
                 req, timeout=timeout, provider_name="Azure LLM Speech"
             ) as resp:
-                payload = resp.read()
-
-            prefix = "Azure transcription failed"
-            body = json_from_reply(payload, prefix=prefix, redact=self._scrub)
-            if not isinstance(body, dict) or not any(
-                (
-                    isinstance(body.get("combinedPhrases"), list),
-                    isinstance(body.get("text"), str),
-                    # Microsoft marks no member of the result as required and
-                    # does not say what a silent recording returns: a reply
-                    # that is recognisably a transcription result is silence
-                    # even without `combinedPhrases`, as it always was.
-                    "durationMilliseconds" in body,
-                    "phrases" in body,
-                )
-            ):
-                raise missing_field_error(
-                    body,
-                    prefix=prefix,
-                    field="combinedPhrases",
-                    redact=self._scrub,
-                )
-            return self._extract_transcript(body)
+                return self._parse_transcript(resp.read())
         except FileNotFoundError as exc:
             raise TranscriptionError(
                 "Azure transcription failed: missing file path. "
@@ -313,20 +289,49 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
                 raise TranscriptionError(format_ssl_error_message("Azure")) from exc
             raise TranscriptionError(f"Azure transcription failed: {exc}") from exc
 
-    @staticmethod
-    def _extract_transcript(body: object) -> str:
-        if not isinstance(body, dict):
-            return ""
-        combined = body.get("combinedPhrases")
-        if isinstance(combined, list) and combined:
-            texts = [
-                str(item.get("text", "")) for item in combined if isinstance(item, dict)
-            ]
-            return normalize_transcript_text(" ".join(t for t in texts if t))
-        # Some responses may carry a single top-level text field.
-        if isinstance(body.get("text"), str):
-            return normalize_transcript_text(body["text"])
-        return ""
+    def _parse_transcript(self, payload: bytes) -> str:
+        prefix = "Azure transcription failed"
+        body = json_from_reply(payload, prefix=prefix, redact=self._scrub)
+        if isinstance(body, dict):
+            if body.get("error") is not None:
+                detail = reply_error_text(body, self._scrub)
+                raise TranscriptionError(
+                    f"{prefix}: the answer contains an error"
+                    + (f": {detail}" if detail else ".")
+                )
+            for field in ("combinedPhrases", "phrases"):
+                phrases = body.get(field)
+                if phrases is None:
+                    continue
+                if not isinstance(phrases, list):
+                    raise TranscriptionError(f"{prefix}: invalid '{field}' array.")
+                if any(
+                    not isinstance(phrase, dict)
+                    or not isinstance(phrase.get("text"), (str, NoneType))
+                    for phrase in phrases
+                ):
+                    raise TranscriptionError(f"{prefix}: invalid '{field}' entry.")
+            combined = body.get("combinedPhrases")
+            if isinstance(combined, list) and combined:
+                text = normalize_transcript_text(
+                    " ".join(item.get("text") or "" for item in combined)
+                )
+                if text:
+                    return text
+            # Some responses may carry a single top-level text field.
+            if isinstance(body.get("text"), str):
+                return normalize_transcript_text(body["text"])
+            # Microsoft documents these fields but does not specify which ones
+            # it sends for silence. Any one of them can identify the result.
+            if (
+                isinstance(combined, list)
+                or isinstance(body.get("phrases"), list)
+                or type(body.get("durationMilliseconds")) is int
+            ):
+                return ""
+        raise missing_field_error(
+            body, prefix=prefix, field="combinedPhrases", redact=self._scrub
+        )
 
     def _http_error(self, exc: urllib.error.HTTPError) -> TranscriptionError:
         detail = self._read_error_detail(exc)
@@ -375,17 +380,18 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
                 req, timeout=20, provider_name="Azure LLM Speech"
             ) as resp:
                 if 200 <= resp.status < 300:
+                    self._parse_transcript(resp.read())
                     return True, "Connection OK — endpoint and key are valid."
                 return False, f"Unexpected response: HTTP {resp.status}."
         except urllib.error.HTTPError as exc:
             error = self._http_error(exc)
             return False, str(error)
         except TranscriptionError as exc:
-            return False, str(exc)
+            return False, self._scrub(str(exc))
         except Exception as exc:
             if _is_ssl_error(exc):
                 return False, format_ssl_error_message("Azure")
-            return False, f"Connection failed: {exc}"
+            return False, self._scrub(f"Connection failed: {exc}")
 
     # -- Streaming stubs --------------------------------------------------------
     # Azure LLM Speech is a synchronous file-based ("fast transcription") API;

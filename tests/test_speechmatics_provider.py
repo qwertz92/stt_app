@@ -236,6 +236,19 @@ class TestSpeechmaticsErrors:
         assert "Audio fetch error" in message
         assert _JOB_ID in message
 
+    def test_a_rejected_job_scrubs_the_key_before_shortening_the_reason(self, service):
+        key = "test-key-not-a-credential"
+        service.statuses = ["rejected"]
+        service.job_errors = [{"message": f"{'x' * 290}{key}"}]
+
+        with pytest.raises(TranscriptionError, match=_JOB_ID) as caught:
+            SpeechmaticsTranscriber(key, poll_interval_s=0.0).transcribe_batch(
+                wav_seconds(1.0)
+            )
+
+        assert "[hidden]" in str(caught.value)
+        assert key[:10] not in str(caught.value)
+
     def test_a_rejected_submit_says_what_the_service_said(self, service):
         service.submit_error = http_error(
             "https://x/v2/jobs/",
@@ -445,13 +458,35 @@ class TestSpeechmaticsParts:
 
 
 class TestSpeechmaticsConnection:
-    def test_the_connection_test_lists_jobs_in_the_region(self, service):
+    @pytest.mark.parametrize("jobs", [[], [{"id": _JOB_ID, "status": "done"}]])
+    def test_the_connection_test_lists_jobs_in_the_region(self, service, jobs):
+        service.list_answer = json_response({"jobs": jobs})
         ok, message = _transcriber(region="us1").test_connection()
         assert ok, message
         (request,) = service.requests
         assert request.get_method() == "GET"
-        assert request.full_url == "https://us1.asr.api.speechmatics.com/v2/jobs/"
+        assert (
+            request.full_url == "https://us1.asr.api.speechmatics.com/v2/jobs/?limit=1"
+        )
         assert request.get_header("Authorization") == "Bearer sm-key"
+
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ("<html>Proxy sign-in</html>", "HTML page"),
+            ("", "empty"),
+            ("{}", "jobs"),
+            ('{"jobs":[null]}', "job"),
+            ('{"error":{"message":"Unavailable"}}', "Unavailable"),
+        ],
+    )
+    def test_the_connection_test_requires_a_job_list(self, service, reply, message):
+        service.list_answer = fake_response(reply)
+
+        ok, msg = _transcriber().test_connection()
+
+        assert ok is False
+        assert message in msg
 
     def test_an_invalid_key_reads_as_one(self, service):
         service.list_answer = http_error("https://x", 401)

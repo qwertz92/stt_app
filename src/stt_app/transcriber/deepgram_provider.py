@@ -45,8 +45,10 @@ from ._http_utils import (
     missing_field_error,
     open_request,
 )
+from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     AudioInput,
+    IncompleteStreamError,
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
@@ -271,6 +273,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         self._stream_connected = threading.Event()
         self._stream_closed = threading.Event()
         self._stream_finalize_received = threading.Event()
+        self._stream_close_metadata_pending = False
         self._stream_error: Exception | None = None
         self._stream_on_partial: StreamingCallback | None = None
         self._stream_on_error: StreamingErrorCallback | None = None
@@ -300,7 +303,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         params["keyterm"] = list(self._vocabulary_terms)
 
     def _format_stream_error(self, error: Exception) -> str:
-        detail = str(error)
+        detail = self._scrub(str(error))
         if _is_ssl_error(error):
             detail = (
                 "SSL certificate verification failed (likely a corporate "
@@ -473,7 +476,17 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         try:
             with open_request(req, timeout=10, provider_name="Deepgram") as resp:
                 if resp.status == 200:
-                    return True, "Connection OK — API key is valid."
+                    body = json_from_reply(
+                        resp.read(), prefix="Connection test failed", redact=self._scrub
+                    )
+                    if isinstance(body, dict) and isinstance(
+                        body.get("projects"), list
+                    ):
+                        return True, "Connection OK — API key is valid."
+                    return (
+                        False,
+                        "The Deepgram response did not contain a 'projects' list.",
+                    )
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
                 return False, (
@@ -483,6 +496,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             return False, (
                 f"API returned HTTP {exc.code}{http_error_suffix(exc, self._scrub)}"
             )
+        except TranscriptionError as exc:
+            return False, self._scrub(str(exc))
         except Exception as exc:
             if _is_ssl_error(exc):
                 return False, (
@@ -491,7 +506,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                     "REQUESTS_CA_BUNDLE to your corporate CA .pem file. "
                     f"See {DOC_SSL_PROXY_PATH} for details."
                 )
-            return False, f"Connection failed: {exc}"
+            return False, self._scrub(f"Connection failed: {exc}")
 
         return False, "Unexpected response from Deepgram API."
 
@@ -519,6 +534,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         self._stream_on_error = None
         self._stream_finals = []
         self._stream_partial_text = ""
+        self._stream_close_metadata_pending = False
         self._stream_error = None
         self._stream_error_reported = False
         self._stream_partial_callback_failed = False
@@ -609,6 +625,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             self._handle_stream_message(generation, callback_ws, message)
 
         def _on_error(callback_ws, error):
+            scrub_websocket_error(error, self._scrub)
             if not isinstance(error, Exception):
                 error = RuntimeError(str(error))
             close_code = _close_code(error)
@@ -665,7 +682,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 )
 
         try:
-            ws = websocket.WebSocketApp(
+            ws = fixed_host_websocket_app(
+                websocket,
                 url,
                 header=[f"Authorization: Token {self._api_key}"],
                 on_open=_on_open,
@@ -681,8 +699,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 ):
                     self._reset_stream_state_locked()
             raise TranscriptionError(
-                f"Deepgram streaming failed to initialize: {exc}"
-            ) from exc
+                f"Deepgram streaming failed to initialize: {self._scrub(str(exc))}"
+            ) from None
 
         thread = threading.Thread(
             target=ws.run_forever,
@@ -730,8 +748,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 if self._stream_session_matches_locked(generation, ws):
                     self._reset_stream_state_locked()
             raise TranscriptionError(
-                f"Deepgram streaming failed to start: {exc}"
-            ) from exc
+                f"Deepgram streaming failed to start: {self._scrub(str(exc))}"
+            ) from None
 
         connected.wait(timeout=8.0)
         with self._stream_lock:
@@ -769,7 +787,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 self._reset_stream_state_locked()
 
         if error is not None:
-            detail = str(error)
+            detail = self._scrub(str(error))
             if _is_ssl_error(error):
                 detail = (
                     "SSL certificate verification failed (likely a corporate "
@@ -777,7 +795,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 )
             raise TranscriptionError(
                 f"Deepgram streaming failed to connect: {detail}"
-            ) from error
+            ) from None
         if not session_matches:
             raise TranscriptionError(
                 "Deepgram streaming session was stopped while connecting."
@@ -1131,8 +1149,11 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             if not retired:
                 self._retire_stream_state_if_ours(generation, ws)
 
-        if error is not None and not text:
-            raise TranscriptionError(self._format_stream_error(error)) from error
+        if error is not None:
+            message = self._format_stream_error(error)
+            if text:
+                raise IncompleteStreamError(message, text)
+            raise TranscriptionError(message)
         return text
 
     def _finalize_stream(
@@ -1213,8 +1234,12 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 )
 
             if control_error is None:
-                # CloseStream asks Deepgram to flush any remaining audio, send
-                # final Results plus Metadata, and close the WebSocket.
+                # Mark the request before sending it: the reader can get
+                # final Metadata before the sending thread returns.
+                with self._stream_lock:
+                    if not self._stream_session_matches_locked(generation, ws):
+                        raise TranscriptionError("Streaming session is not active.")
+                    self._stream_close_metadata_pending = True
                 control_error = self._send_stream_control(ws, "CloseStream")
                 if control_error is not None:
                     self._record_stream_error(
@@ -1223,14 +1248,25 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                         control_error,
                         notify=False,
                     )
-                else:
-                    closed.wait(timeout=_STREAM_SERVER_CLOSE_TIMEOUT_S)
+                elif not closed.wait(timeout=_STREAM_SERVER_CLOSE_TIMEOUT_S):
+                    self._record_stream_error(
+                        generation,
+                        ws,
+                        TimeoutError(
+                            "the service did not finish closing the stream in time"
+                        ),
+                        notify=False,
+                    )
 
         with self._stream_lock:
             if not self._stream_session_matches_locked(generation, ws):
                 raise TranscriptionError("Streaming session is not active.")
             text = self._stream_combined_text_locked()
             error = self._stream_error
+            if error is None and self._stream_close_metadata_pending:
+                error = RuntimeError(
+                    "the service closed the stream without sending its final Metadata message"
+                )
             self._reset_stream_state_locked()
         return text, error
 
@@ -1309,6 +1345,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             if not self._stream_session_matches_locked(generation, ws):
                 return
             self._stream_last_message_at = time.monotonic()
+            if payload.get("type") == "Metadata":
+                self._stream_close_metadata_pending = False
             if bool(payload.get("from_finalize", False)):
                 self._stream_finalize_received.set()
             if transcript:

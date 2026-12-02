@@ -35,7 +35,13 @@ from ..config import (
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._http_utils import Redactor, format_ssl_error_message
-from .base import StreamingCallback, StreamingErrorCallback, TranscriptionError
+from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
+from .base import (
+    IncompleteStreamError,
+    StreamingCallback,
+    StreamingErrorCallback,
+    TranscriptionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +73,8 @@ _CONNECT_TIMEOUT_S = 8.0
 _SENDER_DRAIN_TIMEOUT_S = 2.0
 _CONTROL_SEND_TIMEOUT_S = 1.0
 # How long a stop waits for `{"finished": true}` after the end-of-stream frame.
-# Past it the text received so far is returned (never discarded) and the wait
-# is logged: the audio is already with Soniox, and the remaining tokens are the
-# last words of the dictation.
+# When this expires, the last words may still be missing. Report the incomplete
+# stop to the caller with the text received so far.
 _FINISH_WAIT_S = 10.0
 _SOCKET_CLOSE_TIMEOUT_S = 1.0
 # Markers the model puts into the token stream (`<end>` after endpoint
@@ -259,6 +264,7 @@ class SonioxStreamSession:
         that follows `finished` or comes while stopping with a normal code, is
         therefore not a failure; anything else is.
         """
+        scrub_websocket_error(error, self._scrub)
         if not isinstance(error, Exception):
             error = RuntimeError(str(error))
         if not self._own_close:
@@ -312,12 +318,9 @@ class SonioxStreamSession:
             return
         if not isinstance(payload, dict):
             return
+        error = None
         if payload.get("error_code") is not None or payload.get("error_message"):
             error = self._error_from_frame(payload)
-            self._record_error(error, notify=True)
-            with self._lock:
-                self._finished.set()
-            return
         finals: list[str] = []
         provisional: list[str] = []
         tokens = payload.get("tokens")
@@ -326,38 +329,39 @@ class SonioxStreamSession:
             if not isinstance(text, str) or text in _MARKER_TOKENS:
                 continue
             (finals if token.get("is_final") is True else provisional).append(text)
-        ended_early = False
         with self._lock:
             if self._state not in ("connecting", "active", "ending"):
                 return
-            self._finals.extend(finals)
-            self._partial = "".join(provisional)
+            if finals or provisional:
+                self._finals.extend(finals)
+                self._partial = "".join(provisional)
             combined = self._combined_locked()
             emit = bool(combined) and combined != self._last_emitted
             if emit:
                 self._last_emitted = combined
             callback = self._on_partial
             if payload.get("finished") is True:
+                if error is None and self._state in ("connecting", "active"):
+                    error = RuntimeError(
+                        "the service ended the stream before it was stopped"
+                    )
                 self._finished.set()
-                ended_early = self._state == "active"
-        if ended_early:
-            self._record_error(
-                RuntimeError("the service ended the stream before it was stopped"),
-                notify=True,
-            )
-        if not emit or callback is None:
-            return
-        try:
-            callback(combined)
-        except Exception:
-            with self._lock:
-                already = self._callback_failed
-                self._callback_failed = True
-            if not already:
-                logger.exception(
-                    "Soniox streaming partial callback failed; live text is "
-                    "not being delivered. Logged once per session."
-                )
+            if error is not None and self._error is None:
+                self._error = error
+        if emit and callback is not None:
+            try:
+                callback(combined)
+            except Exception:
+                with self._lock:
+                    already = self._callback_failed
+                    self._callback_failed = True
+                if not already:
+                    logger.exception(
+                        "Soniox streaming partial callback failed; live text is "
+                        "not being delivered. Logged once per session."
+                    )
+        if error is not None:
+            self._notify(error)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -366,7 +370,8 @@ class SonioxStreamSession:
         the connection is up. Raises `TranscriptionError` and leaves nothing
         open when it cannot."""
         try:
-            ws = self._websocket.WebSocketApp(
+            ws = fixed_host_websocket_app(
+                self._websocket,
                 self._url,
                 header=[f"Authorization: Bearer {self._api_key}"],
                 on_open=self._handle_open,
@@ -574,12 +579,11 @@ class SonioxStreamSession:
         return errors[0] if errors else None
 
     def _wait_for_finish(self) -> bool:
-        """Whether `finished` (or an error frame) arrived before the bound; a
-        socket that closed without it ends the wait too."""
+        """Whether `finished` arrived before the deadline or connection loss."""
         deadline = time.monotonic() + _FINISH_WAIT_S
         while not self._finished.is_set():
             if self._closed.is_set() or self._error is not None:
-                return True
+                return False
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -618,8 +622,8 @@ class SonioxStreamSession:
     def stop(self) -> str:
         """Flush the audio, end the stream, wait for the last tokens, close.
 
-        Returns the text (finals plus the provisional tail); raises only when
-        there is none and something failed.
+        Returns the text after a confirmed stop. If finalization fails, the
+        error carries any text already received.
         """
         with self._lock:
             connecting = self._state == "connecting"
@@ -637,21 +641,21 @@ class SonioxStreamSession:
             self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
         try:
-            if not self._drain_sender():
+            if self._error is None and not self._drain_sender():
                 self._record_error(
                     RuntimeError("timed out while draining queued streaming audio"),
                     notify=False,
                 )
-            else:
+            elif self._error is None:
                 error = self._send_end_of_stream(ws)
                 if error is not None:
                     self._record_error(error, notify=False)
                 elif not self._wait_for_finish():
-                    logger.warning(
-                        "Soniox streaming: no 'finished' message within %.0f s "
-                        "of the end of the stream; the text received so far is "
-                        "returned.",
-                        _FINISH_WAIT_S,
+                    self._record_error(
+                        RuntimeError(
+                            "the service did not acknowledge the end of the stream with 'finished'"
+                        ),
+                        notify=False,
                     )
         finally:
             if not self._closed.is_set():
@@ -664,14 +668,11 @@ class SonioxStreamSession:
                 text = self._combined_locked()
                 error = self._error
                 self._state = "closed"
-        if error is not None and not text:
-            raise TranscriptionError(self._format_error(error)) from error
         if error is not None:
-            logger.warning(
-                "Soniox streaming failed while stopping (%s); the text received "
-                "is returned, but the last words may be missing.",
-                self._describe(error),
-            )
+            message = self._format_error(error)
+            if text:
+                raise IncompleteStreamError(message, text)
+            raise TranscriptionError(message)
         return text
 
     def abort(self) -> None:
