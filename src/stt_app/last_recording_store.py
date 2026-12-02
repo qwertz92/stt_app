@@ -18,6 +18,7 @@ from .app_paths import (
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
+    StoreUnavailableError,
     atomic_write_bytes,
     atomic_write_json,
     backup_path,
@@ -25,6 +26,7 @@ from .persistence import (
     lock_for_path,
     note_unreadable_store,
     quarantine_corrupt_file,
+    refuse_to_overwrite_unreadable,
     store_unavailable_error,
 )
 
@@ -154,6 +156,11 @@ class LastRecordingStore:
                 return self._orphaned_audio_state()
             if staged is not None:
                 try:
+                    self._require_replaceable_audio()
+                    self._require_audio_readable(self._staged_audio_path)
+                except StoreUnavailableError:
+                    return self._orphaned_audio_state()
+                try:
                     if pending is None:
                         # The WAV reached disk before its metadata. Recover it as
                         # a new dictation with unknown language and keep its audio.
@@ -270,6 +277,18 @@ class LastRecordingStore:
         if self._unavailable_path is not None:
             raise store_unavailable_error(self._unavailable_path)
 
+    def _require_replaceable_audio(self) -> None:
+        self._read_committed_state()
+        self._refuse_when_unreadable()
+        self._require_audio_readable(self._audio_path)
+
+    def _require_audio_readable(self, path: Path) -> None:
+        try:
+            refuse_to_overwrite_unreadable(path)
+        except StoreUnavailableError:
+            self._unavailable_path = path
+            raise
+
     def _new_state(
         self, *, keep_after_success: bool, language_mode: str = ""
     ) -> LastRecordingState:
@@ -305,6 +324,7 @@ class LastRecordingStore:
                         "A recovered recording must be kept before replacing it."
                     )
             self._unavailable_path = None
+            self._require_replaceable_audio()
             state = self._new_state(
                 keep_after_success=keep_after_success, language_mode=language_mode
             )
@@ -313,6 +333,7 @@ class LastRecordingStore:
             # this atomic rename has happened.
             atomic_write_bytes(self._staged_audio_path, bytes(wav_bytes))
             self._write_pending_state(state)
+            self._require_audio_readable(self._staged_audio_path)
             self._staged_audio_path.replace(self._audio_path)
             return self._finish_pending(state)
 
@@ -560,6 +581,7 @@ class LastRecordingStore:
             if self._pending_state_path.exists():
                 return False
             try:
+                refuse_to_overwrite_unreadable(self._audio_path)
                 self._audio_path.unlink(missing_ok=True)
             except OSError:
                 # Preserve the state file so the recording remains discoverable

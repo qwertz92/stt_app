@@ -207,7 +207,53 @@ def test_a_refused_metadata_write_never_rebinds_new_audio_to_an_old_id(
     assert restarted.load() is None
 
 
-def test_unreadable_primary_leaves_pending_audio_and_both_metadata_copies_untouched(
+@pytest.mark.parametrize("blocked_file", ["metadata", "current_wav", "pending_wav"])
+def test_unreadable_recording_files_prevent_installing_pending_audio(
+    tmp_path, monkeypatch, files_no_read_gets_past, blocked_file
+):
+    paths = {
+        "audio_path": tmp_path / "last_recording.wav",
+        "state_path": tmp_path / "last_recording.json",
+    }
+    writer = LastRecordingStore(**paths)
+    previous = writer.save_recording(b"RIFF-previous", keep_after_success=False)
+    staged_audio = paths["audio_path"].with_suffix(".wav.pending")
+    pending_state = paths["state_path"].with_suffix(".json.pending")
+    replace = Path.replace
+
+    def interrupt_install(path, target):
+        if path == staged_audio:
+            raise SystemExit(1)
+        return replace(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "replace", interrupt_install)
+        with pytest.raises(SystemExit):
+            writer.save_recording(b"RIFF-current", keep_after_success=False)
+
+    stored_files = [*paths.values(), persistence.backup_path(paths["state_path"])]
+    stored_files.extend((staged_audio, pending_state))
+    before = {path: path.read_bytes() for path in stored_files}
+    restarted = LastRecordingStore(**paths)
+    blocked_path = {
+        "metadata": paths["state_path"],
+        "current_wav": paths["audio_path"],
+        "pending_wav": staged_audio,
+    }[blocked_file]
+    with files_no_read_gets_past(blocked_path):
+        with pytest.raises(persistence.StoreUnavailableError):
+            restarted.load_for_edit()
+        with pytest.raises(persistence.StoreUnavailableError):
+            restarted.clear(expected_recording_id=previous.recording_id)
+
+    assert {path: path.read_bytes() for path in stored_files} == before
+    recovered = restarted.snapshot_managed_recording(paths["audio_path"])
+    assert recovered is not None
+    assert recovered.audio_bytes == b"RIFF-current"
+    assert recovered.recording_id != previous.recording_id
+
+
+def test_unreadable_primary_blocks_start_of_a_replacement(
     tmp_path, files_no_read_gets_past
 ):
     paths = {
@@ -221,17 +267,15 @@ def test_unreadable_primary_leaves_pending_audio_and_both_metadata_copies_untouc
     old_metadata = (state_path.read_bytes(), backup_path.read_bytes())
 
     with files_no_read_gets_past(state_path):
-        current = writer.save_recording(b"RIFF-current", keep_after_success=False)
+        with pytest.raises(persistence.StoreUnavailableError):
+            writer.save_recording(b"RIFF-current", keep_after_success=False)
         restarted = LastRecordingStore(**paths)
-        assert restarted.load() == current
         with pytest.raises(persistence.StoreUnavailableError):
             restarted.mark_completed(expected_recording_id=previous.recording_id)
-        with pytest.raises(persistence.StoreUnavailableError):
-            restarted.mark_completed(expected_recording_id=current.recording_id)
-        assert paths["audio_path"].read_bytes() == b"RIFF-current"
+        assert paths["audio_path"].read_bytes() == b"RIFF-previous"
 
     assert (state_path.read_bytes(), backup_path.read_bytes()) == old_metadata
-    assert restarted.load() == current
+    assert restarted.load() == previous
 
 
 def test_pending_cleanup_failure_does_not_roll_back_a_committed_status(
