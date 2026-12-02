@@ -212,3 +212,52 @@ jobs:
                   --notes-file $notesPath
               Assert-LastExitCode 'gh release create'
           }
+
+  test-windows-arm64:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-windows-release
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: stt_app-windows-release
+          path: release-artifacts
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: arm64
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Remember the x64 Node executable
+        shell: pwsh
+        run: |
+          $node = (Get-Command node.exe -CommandType Application).Source
+          "STT_CHECK_X64_NODE=$node" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          architecture: arm64
+          package-manager-cache: false
+
+      - name: Install x64 build and check its Node runner on ARM64
+        shell: pwsh
+        run: |
+          $armNode = (Get-Command node.exe -CommandType Application).Source
+          python scripts/check_windows_arm64_bundle.py `
+            --installer release-artifacts/installer/stt_app-win-x64-setup.exe `
+            --node-arm64 "$armNode" --node-x64 "$env:STT_CHECK_X64_NODE"

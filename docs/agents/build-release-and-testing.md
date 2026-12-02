@@ -71,6 +71,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   - Use `main` for the release-candidate dry run. A manual dispatch on a
     tag also creates an artifact only. The publish step on a tag push
     verifies that the remote tag exists.
+  - The manual run also installs that exact artifact on a Windows ARM64
+    runner. It checks the SHA-256 sum and runs the packaged benchmark worker
+    with an explicit ARM64 Node override and with both architectures on PATH.
+    The first must explain the mismatch. The second must select x64 Node
+    and reach a deliberately malformed local model config after importing
+    the bundled runtime. This probe uses neither a cloud key nor a model
+    download. GPU inference is outside the probe's scope.
   - If pushing a signed tag failed, `create_release.py --resume-tag --version`
     verifies its identity and signature and compares it to the actual push
     destination. An installer built with `-SkipBundleBuild` requires the
