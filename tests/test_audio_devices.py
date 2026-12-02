@@ -107,12 +107,8 @@ def test_the_second_of_two_identical_microphones_can_be_selected(monkeypatch):
     assert resolve_input_device("USB Microphone (#2)") == 5
 
 
-@pytest.mark.parametrize("real_device_index", [1, 2])
-def test_a_number_never_reuses_the_name_of_a_real_device(
-    monkeypatch, real_device_index
-):
-    names = ["Mic", "Mic"]
-    names.insert(real_device_index, "Mic (#2)")
+def test_a_persisted_number_does_not_change_devices_on_upgrade(monkeypatch):
+    names = ["Mic", "Mic", "Mic (#2)"]
     fake = _FakeSd(
         hostapis=({"name": "Windows WASAPI"},),
         devices=[
@@ -122,8 +118,8 @@ def test_a_number_never_reuses_the_name_of_a_real_device(
     monkeypatch.setattr(audio_devices, "sd", fake)
 
     assert resolve_input_device("Mic") == 0
-    assert resolve_input_device("Mic (#2)") == real_device_index
-    assert resolve_input_device("Mic (#3)") == 3 - real_device_index
+    assert resolve_input_device("Mic (#2)") == 1
+    assert resolve_input_device("Mic (#2) (#2)") == 2
 
 
 def test_list_falls_back_to_default_host_api_without_wasapi(monkeypatch):

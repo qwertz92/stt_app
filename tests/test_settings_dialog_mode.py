@@ -8,9 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import make_controller
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 import stt_app.settings_dialog as settings_dialog_module
+import stt_app.settings_dialog_import as settings_dialog_import_module
 from stt_app import clipboard_copy
 from stt_app.app_paths import debug_audio_path
 from stt_app.benchmark_history import (
@@ -1309,6 +1311,88 @@ def test_history_retranscribe_prepares_retained_audio_on_import_tab(tmp_path):
     _ = app
 
 
+def test_import_keeps_its_file_when_history_or_the_chooser_selects_another(
+    monkeypatch, tmp_path
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    first = tmp_path / "first.wav"
+    second = tmp_path / "second.wav"
+    first.write_bytes(b"RIFF first")
+    second.write_bytes(b"RIFF second")
+    history = TranscriptHistoryStore(path=tmp_path / "history.json")
+    history.save(
+        [
+            TranscriptHistoryEntry.new(
+                text="Previous transcript",
+                engine="local",
+                model="small",
+                mode="batch",
+                source_audio_path=str(second),
+            )
+        ]
+    )
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        dialog.show()
+        dialog._history_store = history
+        dialog._refresh_history_list()
+        dialog.history_list.item(0).setSelected(True)
+        dialog._set_selected_import_file(str(first))
+        dialog._choose_import_file()
+        chooser = dialog._import_file_dialog
+        assert chooser is not None
+        monkeypatch.setattr(
+            settings_dialog_module.threading.Thread, "start", lambda _: None
+        )
+
+        dialog._transcribe_selected_import_file()
+        chooser.fileSelected.emit(str(second))
+        chooser_was_closed = not chooser.isVisible()
+        dialog.tabs.setCurrentWidget(dialog._history_tab)
+        dialog.history_list.item(0).setSelected(True)
+        dialog._prepare_selected_history_retranscription()
+
+        assert dialog._selected_import_file_path == str(first)
+        assert dialog.tabs.currentWidget() is dialog._history_tab
+        assert "current import" in dialog.history_status_label.text()
+        assert chooser_was_closed
+        dialog._finish_import_transcription(True, "First transcript")
+        assert not dialog.history_status_label.text()
+        assert dialog.import_result_text.toPlainText() == "First transcript"
+        assert dialog._selected_import_file_path == str(first)
+        dialog._prepare_selected_history_retranscription()
+        assert dialog._selected_import_file_path == str(second)
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_closing_settings_dismisses_the_non_modal_audio_chooser():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog.show()
+    dialog._choose_import_file()
+    chooser = dialog._import_file_dialog
+    assert chooser is not None and chooser.isVisible()
+
+    dialog.reject()
+
+    try:
+        assert dialog._import_file_dialog is None
+        assert not chooser.isVisible()
+    finally:
+        chooser.close()
+        app.processEvents()
+
+
 def test_history_show_audio_selects_file_in_explorer(monkeypatch, tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     audio = tmp_path / "retained.wav"
@@ -1469,6 +1553,65 @@ def test_settings_history_import_appends_entries(monkeypatch, tmp_path):
         "old",
     ]
     assert "Imported 1 entry" in dialog.history_status_label.text()
+    _ = app
+
+
+@pytest.mark.parametrize(("committed_limit", "expected_imported"), [(2, 1), (4, 2)])
+def test_settings_history_import_rechecks_the_committed_limit_after_confirmation(
+    monkeypatch, tmp_path, committed_limit, expected_imported
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    history_store.add_entry(_history_entry("old"), max_items=3)
+    import_store = TranscriptHistoryStore(tmp_path / "import.json")
+    import_store.save(
+        [
+            TranscriptHistoryEntry(
+                f"2099-01-0{day}T00:00:00+00:00",
+                f"incoming-{day}",
+                "local",
+                "small",
+                "batch",
+            )
+            for day in (3, 1, 2)
+        ]
+    )
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args: (str(import_store.path), "JSON files (*.json)"),
+    )
+    store = _FakeSettingsStore(AppSettings(history_max_items=3))
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog._history_store = history_store
+    dialog.history_max_spin.setValue(0)
+    prompts = []
+
+    def confirm(*, import_count, free_slots, max_items):
+        prompts.append((import_count, free_slots, max_items))
+        store.save(dataclasses.replace(store.load(), history_max_items=committed_limit))
+        return "free"
+
+    monkeypatch.setattr(dialog, "_prompt_history_import_overflow", confirm)
+
+    dialog._import_history()
+
+    assert prompts == [(3, 2, 3)]
+    expected = ["old", "incoming-3"]
+    if expected_imported == 2:
+        expected.insert(1, "incoming-2")
+    assert [entry.text for entry in history_store.load()] == expected
+    feedback = dialog.history_status_label.text()
+    assert (
+        "Imported 1 of 2" if expected_imported == 1 else "Imported 2 entries"
+    ) in feedback
+    assert store.load().history_max_items == committed_limit
+    assert dialog.history_max_spin.value() == 0
+    dialog.deleteLater()
     _ = app
 
 
@@ -1826,7 +1969,7 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
-        lambda _model_name, _model_dir="": (
+        lambda _model_name, _model_dir="", **_kwargs: (
             calls.__setitem__("delete", calls["delete"] + 1) or 1
         ),
     )
@@ -1864,7 +2007,7 @@ def _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted=None):
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
-        lambda name, _model_dir="": (
+        lambda name, _model_dir="", **_kwargs: (
             (deleted.append(name) if deleted is not None else 0) or 1
         ),
     )
@@ -2012,7 +2155,8 @@ def _delete_confirmation(monkeypatch, tmp_path, scanned, select, *, in_default=(
         "stt_app.settings_dialog._scan_cached_models", lambda _dir="": list(scanned)
     )
     monkeypatch.setattr(
-        "stt_app.settings_dialog.delete_cached_model", lambda _name, _dir="": 1
+        "stt_app.settings_dialog.delete_cached_model",
+        lambda _name, _dir="", **_kwargs: 1,
     )
     monkeypatch.setattr(
         QtWidgets.QMessageBox,
@@ -5126,6 +5270,83 @@ def test_an_import_history_refused_shows_its_transcript_and_no_settings_advice()
     _ = app
 
 
+@pytest.mark.parametrize("selection", ("use_last", "settings_history", "standalone"))
+def test_import_does_not_send_a_replacement_for_the_selected_recording(
+    monkeypatch, tmp_path, selection
+):
+    recording_store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    first = recording_store.save_recording(
+        b"RIFF-first", keep_after_success=True, language_mode="fr"
+    )
+    assert recording_store.mark_completed(expected_recording_id=first.recording_id)
+    entry = dataclasses.replace(
+        _history_entry("first"), source_recording_id=first.recording_id
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([entry])
+    controller, app = make_controller(
+        history_store=history, last_recording_store=recording_store
+    )
+    provider_calls = []
+
+    def transcribe(_audio_source, *_args):
+        provider_calls.append(True)
+        return "transcribed"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    monkeypatch.setattr(
+        "stt_app.transcriber.create_transcriber",
+        lambda *_args, **_kwargs: SimpleNamespace(transcribe_batch=transcribe),
+    )
+    monkeypatch.setattr(
+        settings_dialog_import_module,
+        "threading",
+        SimpleNamespace(Thread=_ImmediateThread),
+    )
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(
+            AppSettings(engine="local", model_size="small")
+        ),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+        controller=None if selection == "standalone" else controller,
+        last_recording_store=recording_store,
+    )
+    dialog._history_store = history
+    try:
+        if selection == "settings_history":
+            dialog._refresh_history_list(force=True)
+            dialog.history_list.item(0).setSelected(True)
+            dialog._prepare_selected_history_retranscription()
+        else:
+            assert dialog._select_last_recording_file()
+        assert dialog._selected_import_file_path == str(recording_store.audio_path)
+        assert dialog.import_start_button.isEnabled()
+
+        assert controller._persist_last_recording_audio(b"RIFF-second", "en")
+        dialog._transcribe_selected_import_file()
+        app.processEvents()
+
+        assert len(provider_calls) == 0
+        assert (
+            "selected recording was replaced or removed"
+            in dialog.import_result_label.text()
+        )
+        assert not dialog.import_start_button.isEnabled()
+        assert (
+            controller._last_persisted_recording_id
+            == recording_store.load().recording_id
+        )
+        assert recording_store.load().status == "captured"
+        assert len(history.load()) == 1
+    finally:
+        dialog.close()
+        controller.shutdown()
+
+
 def test_select_last_recording_sets_selected_file(monkeypatch, tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -5331,6 +5552,66 @@ def test_the_delete_prompt_names_every_folder_it_will_remove(monkeypatch, tmp_pa
         "the shared default-cache copy is deleted too but is not named in the "
         f"prompt: {prompt}"
     )
+    _ = app
+
+
+@pytest.mark.parametrize("download_still_running", [True, False])
+def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
+    monkeypatch, tmp_path, download_still_running
+):
+    from stt_app.model_download_coordinator import model_download_coordinator
+    from stt_app.transcriber import local_faster_whisper
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    model_dir = tmp_path / "models"
+    model_folder = "models--Systran--faster-whisper-small"
+    declared = model_dir / model_folder
+    declared.mkdir(parents=True)
+    newly_discovered = tmp_path / "default" / model_folder
+    monkeypatch.setattr(
+        local_faster_whisper,
+        "default_hf_cache_dir",
+        lambda: str(newly_discovered.parent),
+    )
+    monkeypatch.setattr(
+        "stt_app.settings_dialog._scan_cached_models", lambda _model_dir="": ["small"]
+    )
+    monkeypatch.setattr("stt_app.settings_dialog.threading.Thread", _ImmediateThread)
+    coordinator = model_download_coordinator()
+
+    def confirm(parent, title, prompt, *args, **kwargs):
+        assert str(declared) in prompt
+        assert str(newly_discovered) not in prompt
+        if download_still_running:
+            coordinator.acquire("small", str(model_dir), explicit=False)
+        else:
+            newly_discovered.mkdir(parents=True)
+        return QtWidgets.QMessageBox.Yes
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings(model_dir=str(model_dir))),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        dialog.tabs.setCurrentIndex(dialog._local_tab_index)
+        _wait_for_local_models(dialog, "small", cached=True)
+        _select_local_model_names(dialog, "small")
+
+        dialog._delete_selected_cached_model()
+
+        assert declared.is_dir()
+        feedback = dialog.local_models_action_label.text().lower()
+        if download_still_running:
+            assert "download" in feedback and "try again" in feedback
+        else:
+            assert newly_discovered.is_dir()
+            assert "folders changed" in feedback and "try again" in feedback
+    finally:
+        if download_still_running:
+            coordinator.release("small", str(model_dir), succeeded=False)
+        dialog.deleteLater()
     _ = app
 
 
@@ -5991,6 +6272,31 @@ def test_an_untouched_save_keeps_a_language_the_engine_does_not_offer():
 
     assert store.saved is None or store.saved.language_mode == "yue"
     assert store.load().language_mode == "yue"
+    _ = app
+
+
+def test_repeated_unrelated_saves_keep_the_latest_overlay_language():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store, dialog = _funasr_dialog_with_a_saved_language_it_dropped()
+    assert dialog.language_combo.currentData() == "auto"
+    for index, language in enumerate(("yue", "de", "en")):
+        store._settings = dataclasses.replace(store._settings, language_mode=language)
+        dialog.vad_checkbox.setChecked(not dialog.vad_checkbox.isChecked())
+        dialog._save()
+        assert store.load().language_mode == language, index
+    _ = app
+
+
+def test_activating_the_shown_fallback_is_an_explicit_language_edit():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store, dialog = _funasr_dialog_with_a_saved_language_it_dropped()
+    assert not dialog.has_unsaved_changes()
+
+    dialog.language_combo.activated.emit(dialog.language_combo.currentIndex())
+
+    assert dialog.has_unsaved_changes()
+    dialog._save()
+    assert store.load().language_mode == "auto"
     _ = app
 
 

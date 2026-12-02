@@ -312,7 +312,7 @@ def test_an_aborted_run_whose_inference_raises_does_not_report_an_error(
 ):
     """An aborted run's failure is logged, not reported as a session error.
 
-    The worker's two normal exits already check `run.abort_requested` (a
+    The worker's two normal exits already check `run.cancellation.abort_requested` (a
     `return` before the queue read and another before the flush), because a
     caller that aborted has torn its own session down and no longer owns the
     callback. The `except` arm was the one exit that did not, so a run aborted
@@ -344,7 +344,7 @@ def test_an_aborted_run_whose_inference_raises_does_not_report_an_error(
     assert entered.wait(timeout=1)
 
     transcriber.abort_stream()
-    assert run.abort_requested.is_set()
+    assert run.cancellation.abort_requested.is_set()
     release.set()
     worker_thread.join(timeout=2)
 

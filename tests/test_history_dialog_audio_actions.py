@@ -7,11 +7,13 @@ import weakref
 from pathlib import Path
 
 import pytest
+from conftest import make_controller
 from PySide6 import QtCore, QtWidgets
 
 from stt_app import clipboard_copy
 from stt_app import history_dialog as history_dialog_module
 from stt_app.history_dialog import HistoryDialog
+from stt_app.last_recording_store import LastRecordingStore
 from stt_app.retranscribe_dialog import RetranscribeDialog
 from stt_app.settings_dialog_helpers import (
     LOCAL_MODEL_LABELS,
@@ -93,6 +95,59 @@ def test_audio_actions_are_enabled_for_an_entry_with_retained_audio(tmp_path):
 
     assert dialog._show_audio_button.isEnabled()
     assert dialog._retranscribe_button.isEnabled()
+
+
+def test_history_retranscribe_does_not_send_a_replacement_for_the_selected_recording(
+    monkeypatch, tmp_path
+):
+    recording_store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    first = recording_store.save_recording(b"RIFF-first", keep_after_success=True)
+    assert recording_store.mark_completed(expected_recording_id=first.recording_id)
+    controller, _app = make_controller(last_recording_store=recording_store)
+    dialog = _make_dialog(
+        tmp_path,
+        [_entry(source_recording_id=first.recording_id)],
+        controller=controller,
+    )
+    dialog._last_recording_store = recording_store
+    dialog._on_selection_changed()
+    assert dialog._retranscribe_button.isEnabled()
+    provider_calls = []
+    results = []
+
+    def transcribe(_audio_source, *_args):
+        provider_calls.append(True)
+        return "transcribed"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+
+    def start_after_new_recording(retranscribe):
+        # The hotkey replaces the managed file while the options dialog is open.
+        assert controller._persist_last_recording_audio(b"RIFF-second", "en")
+        results.append(
+            retranscribe._transcribe(
+                str(retranscribe._audio_path), retranscribe.build_settings(), None
+            )
+        )
+        return 0
+
+    monkeypatch.setattr(RetranscribeDialog, "exec", start_after_new_recording)
+    try:
+        dialog._retranscribe_selected()
+        assert len(provider_calls) == 0
+        (result,) = results
+        assert result[0] is False
+        assert "selected recording was replaced or removed" in result[1]
+        assert (
+            controller._last_persisted_recording_id
+            == recording_store.load().recording_id
+        )
+        assert recording_store.load().status == "captured"
+    finally:
+        controller.shutdown()
 
 
 def test_audio_actions_are_disabled_when_the_recording_is_gone(tmp_path):

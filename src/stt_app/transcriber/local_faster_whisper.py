@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -128,7 +129,7 @@ class _StreamingSession:
     on_partial: StreamingCallback | None
     on_error: StreamingErrorCallback | None
     pcm_buffer: bytearray = field(default_factory=bytearray)
-    abort_requested: threading.Event = field(default_factory=threading.Event)
+    done: Future[None] = field(default_factory=Future)
     result: _StreamResult = field(default_factory=_StreamResult)
     cancellation: StreamCancellation = field(default_factory=StreamCancellation)
 
@@ -968,6 +969,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                     "compute_type": self.compute_type,
                 }
                 snapshot = self._coordinated_download_if_missing()
+                self._raise_if_canceled()
                 if default_factory:
                     if snapshot is None:
                         if self._offline_mode:
@@ -1165,9 +1167,15 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             self._stream_active = True
             self._stream_session = session
             self._stream_pcm_buffer = session.pcm_buffer
+
+            def run_until_idle() -> None:
+                try:
+                    self._stream_worker(session)
+                finally:
+                    session.done.set_result(None)
+
             thread = threading.Thread(
-                target=self._stream_worker,
-                args=(session,),
+                target=run_until_idle,
                 name="stt_app_stream_worker",
                 daemon=True,
             )
@@ -1242,13 +1250,13 @@ class LocalFasterWhisperTranscriber(ITranscriber):
             ) from stream_error
         return text.strip()
 
-    def abort_stream(self) -> None:
+    def abort_stream(self) -> Future[None] | None:
         with self._stream_lock:
             session = self._stream_session if self._stream_active else None
             if session is None:
-                return
+                return None
             stream_thread = self._stream_thread
-            session.abort_requested.set()
+            session.cancellation.abort_requested.set()
 
         session.audio_queue.put(_STREAM_SENTINEL)
         if stream_thread is not None:
@@ -1256,6 +1264,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
 
         with self._stream_lock:
             self._reset_stream_fields(session)
+        return session.done
 
     def _reset_stream_fields(self, session: _StreamingSession) -> None:
         """Reset all streaming state. Must be called with ``_stream_lock`` held."""
@@ -1325,7 +1334,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
 
     def _run_stream_worker(self, session: _StreamingSession) -> None:
         while True:
-            if session.abort_requested.is_set():
+            if session.cancellation.abort_requested.is_set():
                 return
             self._raise_if_canceled()
 
@@ -1340,7 +1349,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
 
         # Capture abort flag under lock before it can be reset by
         # abort_stream / _reset_stream_fields on another thread.
-        if session.abort_requested.is_set():
+        if session.cancellation.abort_requested.is_set():
             if session.result.final_text == "":
                 session.result.final_text = session.result.merged_text
             return
@@ -1417,7 +1426,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         if session is None:
             with self._stream_lock:
                 session = self._stream_session
-        if session is None or session.abort_requested.is_set():
+        if session is None or session.cancellation.abort_requested.is_set():
             return
         callback = session.on_partial
         now = time.monotonic()
@@ -1506,14 +1515,14 @@ class LocalFasterWhisperTranscriber(ITranscriber):
         except Exception as exc:
             if isinstance(exc, TranscriptionCanceled) and session.cancellation.observed:
                 raise
-            was_aborted = session.abort_requested.is_set()
+            was_aborted = session.cancellation.abort_requested.is_set()
             session.result.error = exc
-            session.abort_requested.set()
+            session.cancellation.abort_requested.set()
             if not was_aborted:
                 self._notify_stream_error(session, exc)
             return
 
-        if session.abort_requested.is_set():
+        if session.cancellation.abort_requested.is_set():
             return
         previous_text = session.result.merged_text
         if self._window_shares_no_audio_with_the_last(

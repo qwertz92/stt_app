@@ -36,7 +36,7 @@ from .dialog_style import install_selectable_message_text, styled_message_box
 from .gui_thread import GuiThreadReporter
 from .history_dialog import HistoryDialog
 from .hotkey import HotkeyManager, QtHotkeyEventFilter, QtPowerResumeEventFilter
-from .last_recording_store import LastRecordingStore
+from .last_recording_store import RECOVERABLE_RECORDING_STATUSES, LastRecordingStore
 from .local_model_inventory_store import LocalModelInventoryStore
 from .local_model_scan import scan_cached_models_out_of_process
 from .logger import AppLogger, CrashLog, start_crash_reporting
@@ -492,10 +492,18 @@ def _create_tray_icon(
     menu.addSeparator()
 
     quit_action = menu.addAction("Quit")
-    # Asks first when work is pending, and may wait for it; `app.quit` -- and
-    # with it the watchdog armed on `aboutToQuit` -- runs only once the app
-    # really quits.
-    quit_coordinator = QuitCoordinator(controller, app.quit, parent=menu)
+
+    def recovery_work() -> tuple[int, int]:
+        recovery = getattr(tray_icon, "_unfinished_recordings_dialog", None)
+        if recovery is None:
+            return 0, 0
+        return recovery.pending_transcriptions, recovery.failed_transcriptions
+
+    # The watchdog on `aboutToQuit` starts once the user confirms or the
+    # requested wait finishes.
+    quit_coordinator = QuitCoordinator(
+        controller, app.quit, parent=menu, recovery_work=recovery_work
+    )
     quit_action.triggered.connect(quit_coordinator.request)
 
     _active_settings_dialog: SettingsDialog | None = None
@@ -1121,38 +1129,36 @@ def _adopt_recoverable_last_recording(
     The notice then lists it like every other one. The copy comes first; the
     slot is marked completed only once the copy exists, which deletes its
     audio when "Keep last recording after successful transcription" is off.
-    A recording without a state (or with one that cannot be read) gets an id
-    from the file's modification time, so a slot that cannot be marked is
-    not copied a second time at the next start. Returns a problem to show,
-    or "".
+    A snapshot associates the audio bytes, status and ID under the store
+    lock. No copy or completion can proceed based on unreadable metadata.
+    Returns a problem to show, or "".
     """
     if not last_recording_store.has_recoverable_recording():
         return ""
-    state = last_recording_store.load()
-    if _last_recording_already_transcribed(
-        last_recording_store, history_store, state=state
-    ):
-        return ""
     audio_path = last_recording_store.audio_path
     try:
-        audio = audio_path.read_bytes()
-        modified_ns = audio_path.stat().st_mtime_ns
+        snapshot = last_recording_store.snapshot_managed_recording(audio_path)
     except OSError as exc:
         return f"The last recording could not be read ({exc}); it is at {audio_path}."
-    state_id = str(getattr(state, "recording_id", "") or "").strip()
-    recorded_at = _local_time(str(getattr(state, "created_at", "") or ""))
-    if recorded_at is None:
-        recorded_at = (
-            datetime.fromtimestamp(modified_ns / 1e9, UTC)
-            .astimezone()
-            .replace(tzinfo=None)
-        )
+    if snapshot is None or snapshot.status not in RECOVERABLE_RECORDING_STATUSES:
+        return ""
+    if _last_recording_already_transcribed(
+        last_recording_store, history_store, state=snapshot
+    ):
+        return ""
     try:
+        recorded_at = _local_time(snapshot.created_at)
+        if recorded_at is None:
+            recorded_at = (
+                datetime.fromtimestamp(audio_path.stat().st_mtime, UTC)
+                .astimezone()
+                .replace(tzinfo=None)
+            )
         unfinished_store.save(
-            audio,
-            recording_id=state_id or f"orphan-{modified_ns}",
+            snapshot.audio_bytes,
+            recording_id=snapshot.recording_id,
             recorded_at=recorded_at,
-            language_mode=str(getattr(state, "language_mode", "") or ""),
+            language_mode=snapshot.language_mode,
         )
     except (OSError, ValueError) as exc:
         return (
@@ -1160,7 +1166,7 @@ def _adopt_recoverable_last_recording(
             f"at {audio_path}."
         )
     try:
-        last_recording_store.mark_completed(expected_recording_id=state_id or None)
+        last_recording_store.mark_completed(expected_recording_id=snapshot.recording_id)
     except Exception:
         # The copy is kept under the same id, so the next start does not add
         # it twice; the slot stays recoverable until it can be marked.
@@ -1208,7 +1214,7 @@ def _without_transcribed_recordings(
     deleted on a guess.
     """
     try:
-        entries = history_store.load() if history_store is not None else []
+        entries = history_store.load_for_edit() if history_store is not None else []
     except Exception:
         entries = []
     texts_by_id: dict[str, list[str]] = {}
@@ -1270,18 +1276,27 @@ def _last_recording_already_transcribed(
         getattr(current_state, "recording_id", "")
         or getattr(current_state, "created_at", "")
     ).strip()
-    recent_entries = [
+    try:
+        entries = history_store.load_for_edit()
+    except OSError:
+        return False
+    matching = [
         entry
-        for entry in history_store.recent_entries(limit=50)
-        if not _is_partial_transcript(entry)
+        for entry in entries
+        if recording_id
+        and str(getattr(entry, "source_recording_id", "")).strip() == recording_id
+        and not _is_partial_transcript(entry)
     ]
-    if recording_id:
-        for entry in recent_entries:
-            if str(getattr(entry, "source_recording_id", "")).strip() != recording_id:
-                continue
-            _complete_unless_gap(last_recording_store, entry)
-            return True
-    return False
+    if not matching:
+        return False
+    if any(transcript_has_gap(entry.text) for entry in matching):
+        return True
+    if getattr(current_state, "status", "") == "failed":
+        # A failed slot can hold the only audio of a fallback-language
+        # transcript. Only a successful completion may release it.
+        return False
+    _complete_from_history(last_recording_store, matching[-1])
+    return True
 
 
 def _is_partial_transcript(entry) -> bool:
@@ -1298,19 +1313,11 @@ def _is_partial_transcript(entry) -> bool:
     return str(getattr(entry, "mode", "") or "").strip() == "streaming"
 
 
-def _complete_unless_gap(last_recording_store: LastRecordingStore, entry) -> None:
-    """Complete a recording whose transcript is already in history -- unless
-    that transcript carries a gap marker. The controller normally completes
-    such a recording itself, after copying its audio to the recordings folder
-    for the History entry to link (`_keep_audio_of_a_delivery`). One still
-    here is one the controller kept on purpose (marked failed) because no
-    linked copy could be made, or one whose completion a crash cut off:
-    completing it here deletes the audio with `keep_after_success` off, and
-    the marker names a stretch of it the user may still need to listen to."""
-    if transcript_has_gap(str(getattr(entry, "text", "") or "")):
-        return
+def _complete_from_history(last_recording_store: LastRecordingStore, entry) -> None:
     try:
-        last_recording_store.mark_completed()
+        last_recording_store.mark_completed(
+            expected_recording_id=entry.source_recording_id
+        )
     except Exception:
         pass
 

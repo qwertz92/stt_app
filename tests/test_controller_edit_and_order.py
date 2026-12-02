@@ -58,6 +58,7 @@ def _patch_edit_dialog(monkeypatch, get_text):
 def _controller(tmp_path, *, inserter, **settings_overrides):
     history = TranscriptHistoryStore(tmp_path / "history.json")
     overlay = FakeOverlay()
+    focus = FakeWindowFocusHelper()
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         keep_transcript_in_clipboard=False,
@@ -69,10 +70,12 @@ def _controller(tmp_path, *, inserter, **settings_overrides):
         settings_store=FakeSettingsStore(settings),
         overlay=overlay,
         text_inserter=inserter,
-        window_focus_helper=FakeWindowFocusHelper(),
+        window_focus_helper=focus,
         history_store=history,
         logger=logging.getLogger("test.controller.edit_and_order"),
     )
+    # These tests deliver results directly; represent the recording's target.
+    controller._target_window_handle = focus.captured
     return controller, app, overlay, history
 
 

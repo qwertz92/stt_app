@@ -9,6 +9,13 @@ tabs, sizing, save/merge and unsaved-changes logic. Entry order is kept, so
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md` (original AGENTS.md: `df2642a`).
 
+- **Async reports update the inputs that started them** (2026-12-02).
+  Provider test results match the provider configuration and the model
+  discovery callback matches its base URL. A pending import keeps its own
+  chosen file. Microphone choices refresh after the controller's actual
+  re-enumeration and retain an uncommitted selection. A language fallback
+  stands for the saved language until the user explicitly picks another.
+
 - **Owner's clarification of the stability rules (2026-11-24)**: "nothing may
   jump" was never meant strictly. The goal is best-practice UI/UX: prevent
   UNEXPECTED movement; small shifts and movement the user caused are fine;

@@ -203,7 +203,8 @@ def _read_input_devices() -> tuple[list[InputDeviceInfo], bool]:
         devices = sd.query_devices()
     except Exception:
         return [], False
-    inputs: list[InputDeviceInfo] = []
+    seen: set[str] = set()
+    result: list[InputDeviceInfo] = []
     for index, device in enumerate(devices):
         try:
             if int(device.get("hostapi", -1)) != host_api_index:
@@ -213,33 +214,29 @@ def _read_input_devices() -> tuple[list[InputDeviceInfo], bool]:
         except (TypeError, ValueError):
             continue
         name = str(device.get("name", "")).strip()
-        if name:
-            inputs.append(InputDeviceInfo(name=name, index=index))
-
-    reserved = {info.name for info in inputs}
-    seen: set[str] = set()
-    result: list[InputDeviceInfo] = []
-    for info in inputs:
-        name = _distinct_name(info.name, seen, reserved)
+        if not name:
+            continue
+        name = _distinct_name(name, seen)
         seen.add(name)
-        result.append(InputDeviceInfo(name=name, index=info.index))
+        result.append(InputDeviceInfo(name=name, index=index))
     return result, True
 
 
-def _distinct_name(name: str, taken: set[str], reserved: set[str]) -> str:
+def _distinct_name(name: str, taken: set[str]) -> str:
     """`name`, or `name (#2)`, `name (#3)` ... for a later device of that name.
 
     Two identical microphones list under one name, and the persisted
     selection is a name, so the second one could never be chosen. The first
     keeps the plain name -- every existing selection still resolves to it --
     and the others are numbered in PortAudio's enumeration order, the same
-    order every query sees until the next re-enumeration. A number never
-    reuses a name another device really has.
+    order every query sees until the next re-enumeration. Earlier assigned
+    labels keep their meaning on upgrade, including when a later device
+    happens to have one of those labels as its native name.
     """
     if name not in taken:
         return name
     number = 2
-    while (alias := f"{name} (#{number})") in taken or alias in reserved:
+    while (alias := f"{name} (#{number})") in taken:
         number += 1
     return alias
 

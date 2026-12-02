@@ -137,6 +137,8 @@ class _UnsavedChangesMixin:
         values: dict[int | str, object] = {
             id(widget): self._setting_value(widget) for widget in self._unsaved_widgets
         }
+        # The displayed stand-in is settled until the user actually chooses it.
+        values[id(self.language_combo)] = self._language_mode_selected()
         # A remote model chosen for a provider that is not selected now keeps
         # its choice in this map only; Save writes every provider's entry.
         values[id(self._remote_model_values)] = tuple(

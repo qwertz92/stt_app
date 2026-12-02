@@ -740,6 +740,93 @@ def test_import_only_free_slots_keeps_the_newest_entries(monkeypatch, tmp_path):
     _ = app
 
 
+@pytest.mark.parametrize("concurrent_entries", [1, 2])
+def test_import_only_free_slots_preserves_dictations_saved_during_confirmation(
+    monkeypatch, tmp_path, concurrent_entries
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    history_store.add_entry(_entry("already-here"), max_items=3)
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=3))
+    import_store = TranscriptHistoryStore(tmp_path / "import.json")
+    import_store.save(
+        [
+            TranscriptHistoryEntry(
+                f"2099-01-0{day}T00:00:00+00:00",
+                f"incoming-{day}",
+                "local",
+                "small",
+                "batch",
+            )
+            for day in (3, 1, 2)
+        ]
+    )
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args: (str(import_store.path), "JSON files (*.json)"),
+    )
+    dialog = HistoryDialog(history_store, settings_store)
+    shown = _record_message_boxes(monkeypatch, kind="information")
+
+    def confirm(*, import_count, free_slots, max_items):
+        assert (import_count, free_slots, max_items) == (3, 2, 3)
+        dictation_store = TranscriptHistoryStore(history_store.path)
+        for index in range(concurrent_entries):
+            dictation_store.add_entry(_entry(f"dictation-{index}"), max_items=3)
+        return "free"
+
+    monkeypatch.setattr(dialog, "_prompt_import_overflow", confirm)
+
+    dialog._import_history()
+
+    expected_texts = ["already-here"]
+    expected_texts.extend(f"dictation-{i}" for i in range(concurrent_entries))
+    if concurrent_entries == 1:
+        expected_texts.append("incoming-3")
+    assert [entry.text for entry in history_store.load()] == expected_texts
+    assert len(shown) == 1
+    assert f"Imported {2 - concurrent_entries} of 2" in shown[0][1]
+    _ = app
+
+
+def test_history_import_uses_the_committed_limit_when_the_dialog_stays_open(
+    monkeypatch, tmp_path
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    history_store.add_entry(_entry("already-here"), max_items=2)
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=2))
+    dialog = HistoryDialog(history_store, settings_store)
+    settings_store.save(AppSettings(history_max_items=4))
+    import_store = TranscriptHistoryStore(tmp_path / "import.json")
+    import_store.save([_entry("incoming-1"), _entry("incoming-2")])
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args: (str(import_store.path), "JSON files (*.json)"),
+    )
+    shown = _record_message_boxes(monkeypatch, kind="information")
+    prompts = []
+
+    def cancel(*, free_slots, **_kwargs):
+        prompts.append(free_slots)
+        return "cancel"
+
+    monkeypatch.setattr(dialog, "_prompt_import_overflow", cancel)
+
+    dialog._import_history()
+
+    assert prompts == []
+    assert history_store.count() == 3
+    assert dialog._max_items_spin.value() == 4
+    assert dialog._history_count_label.text() == "3 entries stored (limit 4)"
+    assert "Imported 2 entries" in shown[0][1]
+    _ = app
+
+
 # -- A store that refuses reaches the user, not a dead button -----------------
 #
 # `StoreUnavailableError` is raised on the Qt thread by every read-modify-write
@@ -749,8 +836,8 @@ def test_import_only_free_slots_keeps_the_newest_entries(monkeypatch, tmp_path):
 # these drives one call site through the widget the user actually presses.
 
 
-def _record_message_boxes(monkeypatch) -> list[tuple[str, str]]:
-    """Collect `(title, text)` of every warning box instead of showing one.
+def _record_message_boxes(monkeypatch, *, kind="warning") -> list[tuple[str, str]]:
+    """Collect `(title, text)` of each matching message box instead of showing it.
 
     `tests/conftest.py` blocks the `QMessageBox` statics outright -- an
     unstubbed modal hangs a run rather than failing it -- so a test that drives
@@ -762,7 +849,7 @@ def _record_message_boxes(monkeypatch) -> list[tuple[str, str]]:
         shown.append((str(title), str(text)))
         return QtWidgets.QMessageBox.Ok
 
-    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", record)
+    monkeypatch.setattr(QtWidgets.QMessageBox, kind, record)
     return shown
 
 

@@ -102,6 +102,24 @@ def test_a_paste_that_fails_during_the_wait_stops_the_quit_to_say_so(app):
     assert quits == [True]
 
 
+def test_a_file_transcription_failure_during_wait_keeps_the_app_open(app):
+    coordinator, controller, quits = _coordinator(PendingQuitWork(transcribing=1))
+    coordinator.request()
+    dialog = coordinator.dialog
+    try:
+        dialog.wait_button.click()
+        controller.work = PendingQuitWork(failed_file_transcriptions=1)
+        coordinator._poll()
+
+        assert quits == []
+        assert "audio file transcription failed" in dialog.status_label.text()
+        assert dialog.wait_button.text() == "Quit"
+        assert not coordinator._timer.isActive()
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+
+
 def test_dont_quit_calls_the_quit_off_and_lets_dictation_resume(app):
     coordinator, controller, quits = _coordinator(_BUSY)
     coordinator.request()

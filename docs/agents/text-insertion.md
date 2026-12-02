@@ -9,6 +9,15 @@ alternatives and history are in `docs/learning-log.md` and git history.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md` (original AGENTS.md: `df2642a`).
 
+- **Clipboard mutations use the verified sequence under the open clipboard**
+  (2026-12-02). Capture and restore convey a sequence from their own
+  verification. A partly failed mutation conveys its last verified
+  sequence. A fresh value after releasing the clipboard could belong to
+  another app, so it cannot authorize recovery. A zero-event SendInput
+  retry rechecks the clipboard, foreground and modifiers. An unavailable
+  recording window leaves a manual Insert offer. WM_PASTE resolves the
+  focused child after foreground restoration.
+
 - **`GUITHREADINFO` is defined in both modules on purpose** (self-contained).
 - **A paste is a transaction with a deferred, guarded restore** (F01/F02/F07).
   `TextInserter._paste_text_with_options` always logs one `paste_transaction

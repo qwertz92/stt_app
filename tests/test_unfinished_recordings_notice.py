@@ -252,6 +252,47 @@ def test_transcribe_all_reports_each_row_and_keeps_a_failure_actionable(
     dialog.close()
 
 
+def test_recovery_reports_the_whole_batch_to_quit(app, stores, tmp_path, monkeypatch):
+    _last, _history, unfinished = stores
+    _keep(unfinished, "a1")
+    _keep(unfinished, "b2")
+    workers = []
+
+    class DeferredThread:
+        def __init__(self, *, target, **_kwargs):
+            self._target = target
+
+        def start(self):
+            workers.append(self._target)
+
+    monkeypatch.setattr(
+        "stt_app.unfinished_recordings_dialog.threading.Thread", DeferredThread
+    )
+    observed = []
+
+    def transcribe(_recording, _progress):
+        observed.append(dialog.pending_transcriptions)
+        return len(observed) == 1, "transcript or error"
+
+    dialog = _offer(stores, tmp_path, transcribe=transcribe)
+    try:
+        assert dialog.pending_transcriptions == 0
+        dialog.transcribe_all_button.click()
+        assert dialog.pending_transcriptions == 2
+
+        # Closing the window must not untrack its unfinished work.
+        dialog.close()
+        assert dialog.pending_transcriptions == 2
+        workers[0]()
+
+        assert observed == [2, 1]
+        assert dialog.pending_transcriptions == 0
+        assert dialog.failed_transcriptions == 1
+        assert len(unfinished.list_recordings()) == 2
+    finally:
+        dialog.close()
+
+
 def test_a_row_says_which_language_ran_when_the_recorded_one_was_not_offered(
     app, stores, tmp_path
 ):

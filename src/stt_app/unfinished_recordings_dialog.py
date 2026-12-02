@@ -154,6 +154,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._confirm_delete = confirm_delete
         self._states = {item.recording_id: _PENDING for item in self._recordings}
         self._running = False
+        self.failed_transcriptions = 0
 
         self.setWindowTitle("Unfinished recordings")
         self.setWindowIcon(load_app_icon())
@@ -351,6 +352,13 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
     def _transcribe_selected(self) -> None:
         self._start_run(self._actionable(self._selected()))
 
+    @property
+    def pending_transcriptions(self) -> int:
+        """Count the active batch's queued rows as well as its running row."""
+        if not self._running:
+            return 0
+        return sum(state in (_QUEUED, _RUNNING) for state in self._states.values())
+
     def _start_run(self, recordings: list[UnfinishedRecording]) -> None:
         if self._running or not recordings:
             return
@@ -367,34 +375,37 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             # A window closed meanwhile only stops the reports: every
             # transcript still goes to history.
             emit = _emit_background_signal
-            for item in recordings:
-                emit(self, "_row_started", item.recording_id)
+            try:
+                for item in recordings:
+                    emit(self, "_row_started", item.recording_id)
 
-                def _progress(message: str, recording_id=item.recording_id) -> None:
-                    emit(self, "_row_progress", recording_id, str(message))
+                    def _progress(message: str, recording_id=item.recording_id) -> None:
+                        emit(self, "_row_progress", recording_id, str(message))
 
-                # Asked right before the transcription that decides it.
-                ran, not_offered = _language_fallback(language_note, item)
-                try:
-                    ok, text = transcribe(item, _progress)
-                except Exception as exc:
-                    ok, text = False, exception_reason(exc)
-                emit(
-                    self,
-                    "_row_finished",
-                    item.recording_id,
-                    bool(ok),
-                    str(text),
-                    str(ran),
-                    str(not_offered),
-                )
-            emit(self, "_run_finished")
+                    # Asked right before the transcription that decides it.
+                    ran, not_offered = _language_fallback(language_note, item)
+                    try:
+                        ok, text = transcribe(item, _progress)
+                    except Exception as exc:
+                        ok, text = False, exception_reason(exc)
+                    emit(
+                        self,
+                        "_row_finished",
+                        item.recording_id,
+                        bool(ok),
+                        str(text),
+                        str(ran),
+                        str(not_offered),
+                    )
+            finally:
+                emit(self, "_run_finished")
 
         try:
             threading.Thread(
                 target=_run, name="stt_app_unfinished_recordings", daemon=True
             ).start()
         except _THREAD_START_ERRORS as exc:
+            self.failed_transcriptions += len(recordings)
             for item in recordings:
                 self._states[item.recording_id] = _PENDING
                 self._set_status_cell(item.recording_id, "Not transcribed")
@@ -437,12 +448,20 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             else:
                 self._set_status_cell(recording_id, "Transcribed, in History")
         else:
+            self.failed_transcriptions += 1
             self._states[recording_id] = _FAILED
             self._set_status_cell(recording_id, f"Failed: {text}")
         self._update_buttons()
 
     def _on_run_finished(self) -> None:
         self._running = False
+        for recording_id, state in self._states.items():
+            if state in (_QUEUED, _RUNNING):
+                self.failed_transcriptions += 1
+                self._states[recording_id] = _FAILED
+                self._set_status_cell(
+                    recording_id, "Transcription stopped before finishing"
+                )
         failed = sum(1 for state in self._states.values() if state == _FAILED)
         done = sum(1 for state in self._states.values() if state == _DONE)
         if failed:

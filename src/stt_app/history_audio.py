@@ -18,6 +18,8 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui
 
+from .last_recording_store import SelectedAudioFile
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -25,18 +27,24 @@ def resolve_history_audio_path(
     entry: object,
     last_recording_store: object | None = None,
 ) -> Path | None:
-    """Return the retained audio file for ``entry`` when it still exists.
+    """Return the retained audio path for display and file manager actions."""
+    selection = resolve_history_audio(entry, last_recording_store)
+    return selection.path if selection is not None else None
 
-    Entries recorded while "save all recordings" was enabled carry the archive
-    path directly. Otherwise the managed last recording is the only remaining
-    source, and only while it still describes this exact entry.
-    """
+
+def resolve_history_audio(
+    entry: object,
+    last_recording_store: object | None = None,
+) -> SelectedAudioFile | None:
+    """Resolve the retained path and any managed ID needed to transcribe it."""
     stored_path = str(getattr(entry, "source_audio_path", "") or "").strip()
     if stored_path:
         path = Path(stored_path)
-        if path.is_file():
-            return path
+        is_managed = getattr(last_recording_store, "is_managed_audio_path", None)
+        if path.is_file() and not (callable(is_managed) and is_managed(path)):
+            return SelectedAudioFile(path)
 
+    # Without a separate archive the slot must still describe this entry.
     source_id = str(getattr(entry, "source_recording_id", "") or "").strip()
     if not source_id or last_recording_store is None:
         return None
@@ -47,7 +55,7 @@ def resolve_history_audio_path(
     if state is None or str(getattr(state, "recording_id", "")) != source_id:
         return None
     path = Path(str(getattr(state, "audio_path", "") or ""))
-    return path if path.is_file() else None
+    return SelectedAudioFile(path, source_id) if path.is_file() else None
 
 
 def reveal_path_in_file_manager(path: str | Path) -> bool:

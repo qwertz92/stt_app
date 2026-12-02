@@ -8,6 +8,27 @@ to this file; "Known limitations" is `docs/agents/known-limitations.md`.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-history.md` (original AGENTS.md: `df2642a`).
 
+- **Publish last-recording audio and identity together** (2026-12-02).
+  Stage the WAV, publish pending metadata containing its recording ID, then
+  install the WAV. Recovery retains the pending ID until both metadata
+  copies identify the audio. Recovery checks the committed metadata and
+  both WAVs for readability before installing a pending WAV. A fresh save
+  checks the committed files before staging. Startup snapshots bytes,
+  status, language and ID under the slot lock. Completion always matches
+  that ID. A later capture secures unfinished audio already in the slot
+  before replacement.
+- **History imports fill free slots under the history lock.** The overflow
+  dialog sets an upper bound on the import count. Every resident entry
+  stays if a dictation fills a slot during the prompt. Ordinary dictation
+  and audio import read the committed retention when ready to write under
+  that same lock. Unreadable settings let a finished transcript be saved
+  without trimming until the actual limit can be read.
+- **Settings writes require the current readable settings.** Startup may
+  show defaults or a readable backup when current settings are unavailable.
+  Settings, both history surfaces and benchmark device updates require a
+  readable merge base. Overlay setters write only their edited field under
+  the settings lock.
+
 - **`recordings_max_count` 0 means unlimited**
   (`RECORDINGS_MAX_COUNT_UNLIMITED`, ceiling `RECORDINGS_MAX_COUNT_CEILING`,
   default 10); no schema bump, since older `from_dict` clamped to >= 1. A
@@ -188,9 +209,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   folder that exists but cannot be listed raises instead of answering
   empty. The startup notice (`main._offer_unfinished_recordings`) first
   adopts a recoverable managed last recording not yet in history: copy,
-  then `mark_completed` keyed by its id (a slot without a readable state
-  gets `orphan-<mtime_ns>`, so a slot that cannot be marked is not copied
-  twice). Only an import's history entry (mode "import") says a kept
+  then `mark_completed` keyed by its id. A readable orphan is assigned an
+  ID based on its newly stored metadata. Temporarily inaccessible metadata
+  prevents adoption until it can be read. Only an import's history entry
+  (mode "import") says a kept
   recording was transcribed, and the slot check ignores mode "streaming"
   entries (`main._is_partial_transcript`): a dying stream writes its partial
   text under the recording's id and keeps the whole audio for Retry, and
@@ -201,10 +223,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   links to that very file (`source_audio_path`; kept, the only audio); an
   unreadable history offers everything and deletes nothing.
   `transcribe_unfinished_recording` keeps the file as the recording settings
-  keep a dictation's audio (owner's request 2026-10-09; it was always
-  deleted): with "Archive every recording" it is moved into the archive as
-  `recording_<recorded stamp>_<NNNNNN>.wav`, its mtime set to now so the
-  retention count (`_prune_recordings`, run right after) counts it as the
+  keep a dictation's audio (owner's request 2026-10-09): with "Archive every
+  recording" it copies to the archive as
+  `recording_<recorded stamp>_<NNNNNN>.wav` before the History append and
+  retains the original until the append succeeds. The retention count
+  (`_prune_recordings`, run after a successful append) counts it as the
   newest file and does not delete it under its new entry; with only "Keep
   last recording after successful transcription" it is moved to the
   recordings folder as a kept copy, `kept_<stamp>_<id>[.<language>].wav`

@@ -990,7 +990,9 @@ def test_a_doubtful_joined_re_paste_keeps_each_results_entry(monkeypatch, tmp_pa
     controller, app, _overlay, inserter, _beeps = _make(
         monkeypatch, tmp_path, check, inserter=inserter
     )
+    controller._target_window_handle = 987
     controller._on_transcription_ready("alpha.")
+    controller._target_window_handle = 987
     controller._on_transcription_ready("beta.")
     assert [row.text for row in controller._undelivered_inserts] == ["alpha.", "beta."]
     inserter.should_fail = False

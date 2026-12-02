@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -37,15 +38,15 @@ _QUIT_NOW_TEXT = "Quit now"
 _DONT_QUIT_TEXT = "Don't quit"
 
 _EXPLANATION = (
-    "Wait and insert finishes the transcriptions, inserts them as usual and "
-    "then quits. Quit now quits at once: unfinished recordings are kept, and "
-    "the next start offers to transcribe them. Every finished transcript is "
-    "in History either way."
+    "Wait and insert finishes all transcriptions, inserts dictation as usual "
+    "and then quits. Quit now keeps unfinished dictation recordings for the "
+    "next start. Transcripts already saved are in History."
 )
 # The longest status line, so its reserved height holds every one of them.
 _LONGEST_STATUS = (
     "Done waiting. 99 transcripts could not be inserted; they are in History. "
-    "99 transcriptions failed; their recordings are offered at the next start."
+    "99 transcriptions failed; their recordings are offered at the next start. "
+    "99 audio file transcriptions failed. See the transcription window for details."
 )
 _STATUS_LINES = 3
 
@@ -192,7 +193,7 @@ class QuitDialog(QtWidgets.QDialog):
         self.wait_button.setEnabled(False)
         self.quit_now_button.setEnabled(True)
         self.status_label.setText(
-            f"Waiting... {elapsed_s} s. The app quits once everything is inserted."
+            f"Waiting... {elapsed_s} s. The app quits once the work finishes."
         )
 
     def show_problems(self, work: PendingQuitWork, message: str) -> None:
@@ -244,10 +245,13 @@ class QuitCoordinator(QtCore.QObject):
         controller,
         quit_app: Callable[[], None],
         parent: QtCore.QObject | None = None,
+        *,
+        recovery_work: Callable[[], tuple[int, int]] | None = None,
     ) -> None:
         super().__init__(parent)
         self._controller = controller
         self._quit_app = quit_app
+        self._recovery_work = recovery_work
         self._dialog: QuitDialog | None = None
         self._waiting = False
         self._wait_started = 0.0
@@ -266,11 +270,22 @@ class QuitCoordinator(QtCore.QObject):
     def dialog(self) -> QuitDialog | None:
         return self._dialog
 
+    def _pending_work(self) -> PendingQuitWork:
+        work = self._controller.quit_pending_work()
+        if self._recovery_work is not None:
+            pending, failed = self._recovery_work()
+            work = replace(
+                work,
+                transcribing=work.transcribing + pending,
+                failed_file_transcriptions=work.failed_file_transcriptions + failed,
+            )
+        return work
+
     def request(self) -> None:
         if self._dialog is not None:
             self._present(self._dialog)
             return
-        work = self._controller.quit_pending_work()
+        work = self._pending_work()
         if not work.asks_before_quit:
             self._quit()
             return
@@ -290,7 +305,7 @@ class QuitCoordinator(QtCore.QObject):
         dialog.activateWindow()
 
     def _start_waiting(self) -> None:
-        self._baseline = self._controller.quit_pending_work()
+        self._baseline = self._pending_work()
         self._waiting = True
         self._wait_started = time.monotonic()
         self._poll()
@@ -301,13 +316,13 @@ class QuitCoordinator(QtCore.QObject):
             self._timer.stop()
             return
         if not self._waiting:
-            dialog.show_question(self._controller.quit_pending_work())
+            dialog.show_question(self._pending_work())
             return
         # Every poll: a capture that finished opening after the last one is
         # stopped too. A new recording calls the quit off instead
         # (`_on_quit_canceled_by_recording` closes the window first).
         self._controller.hold_for_quit()
-        work = self._controller.quit_pending_work()
+        work = self._pending_work()
         if work.can_wait:
             dialog.show_waiting(work, int(time.monotonic() - self._wait_started))
             return
@@ -320,8 +335,15 @@ class QuitCoordinator(QtCore.QObject):
         dialog.show_problems(work, message)
 
     def _problems_since_wait_started(self, work: PendingQuitWork) -> str:
-        not_inserted = work.not_inserted - self._baseline.not_inserted
+        not_inserted = (
+            work.not_inserted
+            - work.recovered_not_inserted
+            - (self._baseline.not_inserted - self._baseline.recovered_not_inserted)
+        )
         failed = work.failed - self._baseline.failed
+        failed_files = (
+            work.failed_file_transcriptions - self._baseline.failed_file_transcriptions
+        )
         parts = []
         if not_inserted > 0:
             parts.append(
@@ -336,6 +358,15 @@ class QuitCoordinator(QtCore.QObject):
                 + " failed; "
                 + ("its recording is" if failed == 1 else "their recordings are")
                 + " offered at the next start."
+            )
+        if failed_files > 0:
+            parts.append(
+                _plural(
+                    failed_files,
+                    "audio file transcription failed.",
+                    "audio file transcriptions failed.",
+                )
+                + " See the transcription window for details."
             )
         return " ".join(["Done waiting.", *parts]) if parts else ""
 

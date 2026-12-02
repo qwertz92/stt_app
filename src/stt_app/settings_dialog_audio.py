@@ -94,13 +94,6 @@ class _AudioTabMixin:
         )
         # Dialog-owned so the delayed repopulate dies with the dialog instead
         # of firing into deleted Qt objects.
-        self._microphone_repopulate_timer = QtCore.QTimer(self)
-        self._microphone_repopulate_timer.setSingleShot(True)
-        self._microphone_repopulate_timer.setInterval(1200)
-        self._microphone_repopulate_timer.timeout.connect(
-            self._on_microphone_repopulate_timeout
-        )
-
         self.keep_microphone_warm_checkbox = QtWidgets.QCheckBox(
             "Keep microphone warm for instant recording start"
         )
@@ -409,13 +402,10 @@ class _AudioTabMixin:
         del blocker
 
     def _on_microphone_refresh_clicked(self) -> None:
-        current = str(self.microphone_combo.currentData() or "")
-        # Ask the controller to re-enumerate PortAudio (it owns the streams
-        # that must be idle for that); show the current list immediately and
-        # again after the off-thread re-enumeration had time to finish.
         self.audio_device_refresh_requested.emit()
-        self._populate_microphone_combo(current)
-        self._microphone_repopulate_timer.start()
+        if self._controller is None:
+            self.refresh_microphone_options()
 
-    def _on_microphone_repopulate_timeout(self) -> None:
+    @QtCore.Slot()
+    def refresh_microphone_options(self) -> None:
         self._populate_microphone_combo(str(self.microphone_combo.currentData() or ""))

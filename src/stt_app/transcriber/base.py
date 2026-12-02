@@ -7,6 +7,7 @@ import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -165,13 +166,16 @@ _STREAM_CANCEL_SCOPE: ContextVar[tuple[object, StreamCancellation] | None] = Con
 
 
 class StreamCancellation:
-    """The finalize job's cancel check for one local stream generation."""
+    """Cancellation of one local stream, including before finalization starts."""
 
     def __init__(self) -> None:
         self.check: Callable[[], bool] | None = None
+        self.abort_requested = threading.Event()
         self.observed = False
 
     def requested(self) -> bool:
+        if self.abort_requested.is_set():
+            self.observed = True
         check = self.check
         if not self.observed and check is not None and check():
             self.observed = True
@@ -289,7 +293,8 @@ class ITranscriber(ABC):
         """Finalize the stream. An IncompleteStreamError also carries the received text."""
         raise NotImplementedError("Streaming is not supported by this engine.")
 
-    def abort_stream(self) -> None:
+    def abort_stream(self) -> Future[None] | None:
+        """Abort the stream, returning a completion future if its worker can outlive the call."""
         raise NotImplementedError("Streaming is not supported by this engine.")
 
 

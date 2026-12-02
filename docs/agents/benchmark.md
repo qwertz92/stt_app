@@ -9,6 +9,14 @@ kept, so "the entry above/below" refers to this file; "Known limitations" is
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (original AGENTS.md: `df2642a`).
 
+- **Benchmark choices and reports describe the execution** (2026-12-02).
+  CLI model downloads require `y` or `yes` and take the shared download
+  slot. Nemotron follows the CLI device choice. Granite uses real automatic
+  language detection. Cases measured across devices are labeled mixed and
+  cannot choose the automatic device for later dictation. Exports keep
+  unavailable values empty (JSON `null`) and confirm an existing path
+  when the selected format changes the filename.
+
 - **The Results view is one widget, `BenchmarkResultsPanel`**, in the tab and
   in pop-outs: results table, `_BenchmarkDetailsView`, splitter, row height,
   stylesheet, headers. The tab's `benchmark_results_table`,

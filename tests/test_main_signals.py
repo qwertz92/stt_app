@@ -3,6 +3,7 @@ import signal
 import threading
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -290,6 +291,51 @@ def test_startup_local_model_inventory_refresh_saves_scan(monkeypatch):
 
     assert calls == ["/tmp/models"]
     assert inventory_store.saved == [("/tmp/models", ["small"])]
+
+
+def test_tray_quit_waits_between_recovered_recordings(monkeypatch):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    quits = []
+    monkeypatch.setattr(
+        QtWidgets.QApplication, "quit", staticmethod(lambda: quits.append(True))
+    )
+    controller = FakeController()
+    tray = _create_tray_icon(
+        app=app,
+        controller=controller,
+        overlay=FakeOverlay(),
+        settings_store=FakeSettingsStore(),
+        secret_store=FakeSecretStore(),
+        app_logger=FakeAppLogger(),
+        last_recording_store=FakeLastRecordingStore(),
+        open_history_dialog=lambda: None,
+    )
+    recovery = SimpleNamespace(pending_transcriptions=2, failed_transcriptions=0)
+    tray._unfinished_recordings_dialog = recovery
+    coordinator = tray._quit_coordinator
+    try:
+        coordinator.request()
+        assert quits == []
+        dialog = coordinator.dialog
+        assert dialog is not None
+        assert dialog.transcribing_value.text() == "2"
+
+        dialog.wait_button.click()
+        recovery.pending_transcriptions = 1
+        coordinator._poll()
+
+        assert quits == []
+        assert dialog.transcribing_value.text() == "1"
+        recovery.pending_transcriptions = 0
+        controller.pending_quit_work = PendingQuitWork(
+            not_inserted=2, recovered_not_inserted=2
+        )
+        coordinator._poll()
+        assert quits == [True]
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+        tray.hide()
 
 
 def test_create_tray_icon_has_expected_menu_actions():
@@ -984,6 +1030,80 @@ def test_restore_after_system_resume_refreshes_hotkeys_and_overlay():
     assert controller.resume_calls == 1
     assert controller.hotkey_refresh_calls == 1
     assert overlay.restore_visibility_calls == 1
+
+
+def test_unreadable_pending_recording_metadata_cannot_delete_newer_audio(
+    monkeypatch, tmp_path
+):
+    store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    store.save_recording(b"previous", keep_after_success=False)
+    replace_path = Path.replace
+
+    def interrupt_publish(path, target):
+        if path.name == "last_recording.wav.pending":
+            raise OSError("interrupted WAV publish")
+        return replace_path(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_publish)
+        with pytest.raises(OSError, match="interrupted WAV publish"):
+            store.save_recording(b"newer", keep_after_success=False)
+
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+    read_text = Path.read_text
+    deny = True
+
+    def read_pending(path, *args, **kwargs):
+        if deny and path.name == "last_recording.json.pending":
+            raise PermissionError("locked pending metadata")
+        return read_text(path, *args, **kwargs)
+
+    save = unfinished.save
+
+    def unlock_after_copy(*args, **kwargs):
+        nonlocal deny
+        deny = False
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_pending)
+    monkeypatch.setattr(unfinished, "save", unlock_after_copy)
+    problem = main_module._adopt_recoverable_last_recording(store, None, unfinished)
+
+    assert "could not be read" in problem
+    assert unfinished.list_recordings() == []
+    deny = False
+    assert store.snapshot_managed_recording(store.audio_path).audio_bytes == b"newer"
+
+
+def test_failed_fallback_recording_is_kept_despite_a_matching_history_entry(tmp_path):
+    store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    saved = store.save_recording(b"original", keep_after_success=False)
+    store.mark_failed("The fallback language transcript has no linked recording.")
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.add_entry(
+        TranscriptHistoryEntry.new(
+            text="A fallback result",
+            engine="local",
+            model="small",
+            mode="batch",
+            source_recording_id=saved.recording_id,
+        ),
+        max_items=100,
+    )
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+
+    assert (
+        main_module._adopt_recoverable_last_recording(store, history, unfinished) == ""
+    )
+    [recording] = unfinished.list_recordings()
+    assert recording.recording_id == saved.recording_id
+    assert recording.path.read_bytes() == b"original"
 
 
 def test_a_last_recording_already_in_history_is_completed_not_offered(

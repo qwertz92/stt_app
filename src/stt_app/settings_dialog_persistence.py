@@ -218,6 +218,10 @@ class _PersistenceMixin:
             )
             del blocker
         if hasattr(self, "custom_endpoint_edit"):
+            endpoint = custom_endpoint_identity(settings.custom_endpoint)
+            if endpoint != getattr(self, "_custom_models_endpoint_shown", ""):
+                self._model_list_notes.pop("custom", None)
+            self._custom_models_endpoint_shown = endpoint
             for field, value in (
                 (self.custom_endpoint_edit, settings.custom_endpoint),
                 (self.custom_key_command_edit, settings.custom_key_command),
@@ -480,7 +484,20 @@ class _PersistenceMixin:
             self.key_storage_status_label.setStyleSheet("color: #555;")
             self.key_storage_status_label.setText("No API key changes to save.")
 
+    def _load_settings_for_edit(self) -> AppSettings:
+        load = getattr(self._settings_store, "load_for_edit", self._settings_store.load)
+        return load()
+
     def _save_api_keys_only(self) -> None:
+        try:
+            stored_settings = self._load_settings_for_edit()
+        except OSError as exc:
+            self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
+            self.key_storage_status_label.setText(
+                f"Could not save provider settings: {exc}"
+            )
+            return
+
         key_states, key_storage_errors, changed = self._persist_provider_key_changes()
         if changed:
             # Report the credential change before any settings signal below, so
@@ -536,27 +553,7 @@ class _PersistenceMixin:
             speechmatics_region=self._region_shown("speechmatics"),
             soniox_region=self._region_shown("soniox"),
         )
-        updated = replace(
-            widget_settings,
-            # `_populated_settings` is what the widgets were filled from, so
-            # without this an overlay change made while the dialog was open is
-            # written back to its old value by a key save.
-            **self._overlay_owned_settings(),
-            # Saving API keys says nothing about the language, so an overlay
-            # pick made while the dialog was open must survive it. This path
-            # reverted one with no dialog edit at all.
-            language_mode=self._stored_language_mode() or widget_settings.language_mode,
-        )
-        # What is on disk, not `_loaded_settings` -- that is the dialog-open
-        # snapshot, and the three fields above were just read back from the
-        # store precisely because the overlay may have moved them since. A key
-        # save that changes no metadata used to rewrite the file with its own
-        # contents and emit `settings_changed`, which costs four global hotkey
-        # re-registrations. The merge is what keeps every *other* field this
-        # path never touches -- `history_max_items` above all -- at whatever
-        # another window has since written.
-        stored_settings = self._settings_store.load()
-        updated = self._dialog_edits_over_stored(updated, stored_settings)
+        updated = self._dialog_edits_over_stored(widget_settings, stored_settings)
         settings_changed = updated != stored_settings
         if settings_changed:
             try:
@@ -570,6 +567,7 @@ class _PersistenceMixin:
                 if changed:
                     self.settings_changed.emit()
                 return
+            self._clear_changed_provider_connection_tests(stored_settings, updated)
         self._loaded_settings = updated
         self._advance_populated_settings(widget_settings)
         self._refresh_secret_store_options_ui()
@@ -609,18 +607,16 @@ class _PersistenceMixin:
     def _advance_populated_settings(self, widget_settings: AppSettings) -> None:
         """Re-record the edit baseline from the values a save just read out.
 
-        The baseline has to keep describing the widgets, and a save is the
-        other moment at which what they show becomes settled -- not because
-        anything moved, but because those values are now on disk. Leaving it
-        at the dialog-open snapshot instead makes an edit permanent for the
+        A save settles the selections the widgets represent. For language
+        this is the choice the combo remembers, including when it displays a
+        fallback for the current engine. Leaving the baseline at the
+        dialog-open snapshot makes an edit permanent for the
         session: set a checkbox, save, change your mind, set it back, and the
         second save sees the box agreeing with the baseline again, calls it no
         edit, and writes nothing. Measured on `tray_middle_click_toggle`.
 
         ``widget_settings`` must be the pre-merge object and must describe the
-        widgets: their own values rather than the ones the merge kept, since
-        the widgets were not updated by the merge, and no value read from disk
-        for a field that has a widget.
+        widget selections, since the merge does not update the widgets.
         """
         self._populated_settings = widget_settings
 
@@ -628,58 +624,14 @@ class _PersistenceMixin:
         """The combo's own value, with no deference to what is on disk."""
         return str(self.language_combo.currentData() or DEFAULT_LANGUAGE_MODE)
 
-    def _language_mode_for_save(self, override: str | None) -> str:
-        """The combo's value, unless the user never touched it.
-
-        An untouched combo is not a choice, it is the dialog-open snapshot
-        being rendered -- and the overlay's Lang button writes the same field
-        straight to the store. Saving the combo unconditionally therefore
-        reverted a language the user had just picked on the overlay, on any
-        Settings save at all. Deferring only while the combo still equals the
-        snapshot means a combo showing anything other than the value it
-        held when the dialog opened wins.
-
-        Against `_populated_settings`, i.e. what the combo was actually filled
-        with, because that is what the question means. Reading `_loaded_settings`
-        here is *not* independently observable today and the mutation reverting
-        it survives the suite: `_dialog_edits_over_stored` compares this
-        method's answer against the same baseline afterwards, so an untouched
-        combo produces no edit whichever snapshot is consulted, and the only
-        caller that bypasses that merge -- the Import tab, through
-        `_build_current_settings` -- always passes an override, which returns
-        above. The change is here so the two readers cannot drift, not because
-        a defect was measured through this one.
-        """
-        if override:
-            return str(override)
-        combo = self._language_mode_shown()
+    def _language_mode_selected(self) -> str:
+        """The language choice before an engine-specific fallback is displayed."""
+        shown = self._language_mode_shown()
         fallback = self._language_fallback
-        if fallback is not None and combo == fallback[0]:
-            # The combo shows the engine's stand-in for a saved language it
-            # does not offer (Fun-ASR dropped yue, for one); writing the
-            # stand-in back would lose the language for every other engine.
-            return fallback[1]
-        snapshot = str(getattr(self._populated_settings, "language_mode", "") or "")
-        if snapshot and combo == snapshot:
-            return self._stored_language_mode() or combo
-        return combo
+        return fallback[1] if fallback is not None and shown == fallback[0] else shown
 
-    def _overlay_owned_settings(self) -> dict[str, object]:
-        stored = self._settings_store.load()
-        return {name: getattr(stored, name) for name in self._OVERLAY_OWNED_FIELDS}
-
-    def _stored_language_mode(self) -> str:
-        """The language currently on disk, which the overlay also writes.
-
-        `language_mode` is a fourth field written from outside this dialog --
-        `controller.set_language_mode`, from the overlay's Lang button -- but
-        unlike the three above it *has* a widget here, so it cannot simply
-        join `_OVERLAY_OWNED_FIELDS` (the construction would then pass it
-        twice). The two save paths handle it differently on purpose: the key
-        save expresses no intent about the language at all and must preserve
-        it, while a language combo the user actually changed must win.
-        """
-        return str(getattr(self._settings_store.load(), "language_mode", "") or "")
+    def _overlay_owned_settings(self, settings: AppSettings) -> dict[str, object]:
+        return {name: getattr(settings, name) for name in self._OVERLAY_OWNED_FIELDS}
 
     def _construct_settings_from_widgets(
         self,
@@ -693,6 +645,7 @@ class _PersistenceMixin:
         model_size: str | None = None,
         engine: str | None = None,
         language_mode: str | None = None,
+        stored_settings: AppSettings | None = None,
     ) -> AppSettings:
         """Construct an ``AppSettings`` from current widget state.
 
@@ -704,7 +657,11 @@ class _PersistenceMixin:
 
         Must be called on the GUI thread.
         """
-        overlay_owned = self._overlay_owned_settings()
+        overlay_owned = self._overlay_owned_settings(
+            stored_settings
+            if stored_settings is not None
+            else self._settings_store.load()
+        )
         selected_concurrent_mode = str(
             self.concurrent_mode_combo.currentData()
             or DEFAULT_CONCURRENT_TRANSCRIPTION_MODE
@@ -786,7 +743,7 @@ class _PersistenceMixin:
                     self.model_combo.currentData() or self._loaded_settings.model_size
                 )
             ),
-            language_mode=self._language_mode_for_save(language_mode),
+            language_mode=language_mode or self._language_mode_selected(),
             custom_vocabulary=self.custom_vocabulary_edit.toPlainText(),
             vad_enabled=self.vad_checkbox.isChecked(),
             input_device_name=str(self.microphone_combo.currentData() or ""),
@@ -1035,6 +992,13 @@ class _PersistenceMixin:
             if answer != QtWidgets.QMessageBox.Yes:
                 return
 
+        try:
+            stored_settings = self._load_settings_for_edit()
+        except OSError as exc:
+            self._set_bottom_status(f"Failed to save settings: {exc}")
+            self._save_status_timer.start()
+            return
+
         key_states, key_storage_errors, key_storage_changed = (
             self._persist_provider_key_changes()
         )
@@ -1055,35 +1019,23 @@ class _PersistenceMixin:
             history_limit=requested_history_limit,
             key_states=key_states,
             model_size=str(self.model_combo.currentData()),
+            stored_settings=stored_settings,
         )
 
-        stored_settings = self._settings_store.load()
         settings = self._dialog_edits_over_stored(widget_settings, stored_settings)
         settings_changed = not self._settings_match_stored_values(
             settings, stored_settings
-        )
-        # `language_mode` is put back to what the combo shows, because it is
-        # the one field `_construct_settings_from_widgets` fills from disk
-        # while a widget for it exists: `_language_mode_for_save` defers an
-        # untouched combo to whatever the overlay's Lang button has since
-        # written. Recording that deferred value would make the combo differ
-        # from the baseline on the next save, turning the same untouched combo
-        # into a deliberate choice and reverting the overlay after all. The
-        # key-save path needs no such correction -- it never reads the combo.
-        shown_settings = replace(
-            widget_settings, language_mode=self._language_mode_shown()
         )
         if not settings_changed and not key_storage_changed:
             if not key_storage_errors:
                 self._set_bottom_status("No settings changes")
                 self._save_status_timer.start()
-                # The widgets agree with the file, so there is nothing left
-                # to save -- say so rather than keep offering Save. What they
-                # show is settled as much as after a write: left at the old
-                # baseline, a value typed here to match another window's write
+                # No edits need a write, so settle the same inputs as after
+                # a write. Left at the old baseline, a value typed here to
+                # match another window's write
                 # counted as an edit on the next save and was written back over
                 # whatever that window wrote in between.
-                self._advance_populated_settings(shown_settings)
+                self._advance_populated_settings(widget_settings)
                 self._mark_unsaved_changes_clean()
             return
 
@@ -1099,14 +1051,14 @@ class _PersistenceMixin:
                 if key_storage_changed:
                     self.settings_changed.emit()
                 return
+            self._clear_changed_provider_connection_tests(stored_settings, settings)
             self._loaded_settings = settings
             self._refresh_secret_store_options_ui()
             # The bar's "Active" half reads `_loaded_settings`; what was
             # pending until now is what runs.
             self._update_engine_indicator()
-        # Written or already equal, what the widgets show is on disk now; a
-        # save that changed only keys reaches this line too.
-        self._advance_populated_settings(shown_settings)
+        # Both a settings write and a key-only change settle these inputs.
+        self._advance_populated_settings(widget_settings)
         # Trim to the limit that was actually saved, not to the spin box, so
         # the write and the trim read one baseline instead of two that can
         # drift -- which is how the revert above went unnoticed. When this was

@@ -9,6 +9,13 @@ kept, so "above/below" refers to this file; "Known limitations" is
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (original AGENTS.md: `df2642a`).
 
+- **A provider can finish with only part of the recording transcribed**
+  (2026-12-02). `IncompleteStreamError` carries the known text separately
+  from the failure. The controller saves the text, keeps the full recording
+  and reports the incomplete result. A local finalizer's cancellation is
+  scoped to its session. It stops before the next decode operation and
+  keeps the runtime leased until that worker returns.
+
 - **No streaming road loses transcribed text**; all read the one reader
   `_current_streaming_partial_text()` before `_reset_streaming_state()`
   wipes it. Abort (`_abort_streaming_session`): history, last transcript for
@@ -334,7 +341,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   `_finalize_stream_worker` joins it first. Only abort and capture failure
   (`_teardown_pending_stream_connect`) retire the handshake (bump
   `_stream_connect_generation`, clear the buffer). A stale flush refuses to
-  push without clearing the buffer.
+  push without clearing the buffer. A live or queued teardown retains the
+  runtime lease through any handshake or buffer push already in progress
+  and through the provider's abort completion. A new dictation can use
+  another runtime while it waits.
 - **A normal stop hands the handshake to the finalize, which reports its
   failure** (F03): the stop leaves generation and buffer alone (retiring
   them sent 0 of 20 chunks and deleted the recording as "No speech");

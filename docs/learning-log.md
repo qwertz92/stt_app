@@ -3,11 +3,23 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-02: whole-application review
+
+- Check recovery decisions against readable authoritative metadata. An
+  older backup can be useful for display while failing to establish that
+  it is safe to remove a recording. File and transcript identities need
+  to travel through every delayed callback and selection.
+- Test file replacement and asynchronous callbacks at boundaries where
+  another writer or a new dictation can intervene. Tests that inject the
+  failure before the first call miss changes between two successful reads.
+- The [review report](full-application-review-2026-12-02.md) records the
+  observed defects, product opportunities and remaining limits.
+
 ## 2026-12-02: audio callback and device-inventory findings
 
 - Device inventory reads share a nonblocking PortAudio guard with
   re-enumeration. A failed initialization can be retried after a successful
-  termination, and real device names take precedence over generated aliases.
+  termination. Existing numbered labels keep their meaning on upgrade.
 - Warm capture rejects blocks from a retired stream and snapshots callback
   timing as it attaches. In the forced backlog regression the old path
   kept 1.00 of 5.00 seconds. The corrected test requires 4.9 to 5.1 seconds.

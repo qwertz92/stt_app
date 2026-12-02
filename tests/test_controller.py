@@ -406,6 +406,7 @@ def test_controller_records_history_when_insert_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(clipboard_copy, "_writer", fake_clipboard.setText)
 
     controller._last_transcribe_settings = settings
+    controller._target_window_handle = 987
     controller._on_transcription_ready("saved despite paste failure")
 
     entries = history_store.load()
@@ -629,6 +630,7 @@ def test_controller_edits_last_transcript_history_entry(monkeypatch, tmp_path):
         lambda _parent, _text: "corrected text",
     )
 
+    controller._target_window_handle = 987
     controller._on_transcription_ready("original text")
     edited = controller.edit_last_transcript()
 
@@ -808,6 +810,11 @@ def test_controller_prefers_caret_handle_for_insertion_target():
 
     controller._target_window_handle = 555
     controller._target_focus_signature = (555, 556, 557)
+    focus_helper.current, focus_helper.current_focus, focus_helper.current_caret = (
+        555,
+        556,
+        557,
+    )
     controller._on_transcription_ready("hello world")
 
     assert focus_helper.restore_calls == [555]
@@ -1075,6 +1082,8 @@ def test_streaming_finalize_appends_without_copying_revision(monkeypatch):
     )
     overlay = FakeOverlay()
     inserter = FakeTextInserter()
+    focus = FakeWindowFocusHelper()
+    focus.current, focus.current_focus, focus.current_caret = 555, 556, 557
     controller = DictationController(
         settings_store=FakeSettingsStore(settings),
         hotkey_manager=FakeHotkeyManager(),
@@ -1082,7 +1091,7 @@ def test_streaming_finalize_appends_without_copying_revision(monkeypatch):
         overlay=overlay,
         text_inserter=inserter,
         logger=logging.getLogger("test.controller"),
-        window_focus_helper=FakeWindowFocusHelper(),
+        window_focus_helper=focus,
     )
     fake_clipboard = FakeClipboard()
     monkeypatch.setattr(clipboard_copy, "_writer", fake_clipboard.setText)
@@ -3131,11 +3140,13 @@ def test_an_edit_saved_while_a_newer_result_arrived_lands_on_the_offered_entry(
 
     def get_text(parent, text):
         offered.append(text)
+        controller._target_window_handle = 987
         controller._on_transcription_ready("transcript B.")
         return "Edited transcript A"
 
     _patch_edit_dialog(monkeypatch, get_text)
     try:
+        controller._target_window_handle = 987
         controller._on_transcription_ready("transcript A.")
 
         assert controller.edit_last_transcript() is True
@@ -3150,6 +3161,33 @@ def test_an_edit_saved_while_a_newer_result_arrived_lands_on_the_offered_entry(
         assert controller._last_transcript == "transcript B."
         assert controller._last_history_entry.text == "transcript B."
         assert overlay.states[-1] == ("Done", "transcript B.")
+    finally:
+        controller.shutdown()
+
+
+def test_a_refused_history_append_cannot_edit_the_previous_transcript(
+    monkeypatch, tmp_path
+):
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, _app = make_controller(history_store=history)
+    offered = []
+    _patch_edit_dialog(
+        monkeypatch, lambda _parent, text: offered.append(text) or "Edited B"
+    )
+
+    def refuse_write(*_args):
+        raise OSError("history is temporarily read-only")
+
+    try:
+        controller._on_transcription_ready("Transcript A")
+        with monkeypatch.context() as patch:
+            patch.setattr(history, "add_entry", refuse_write)
+            controller._on_transcription_ready("Transcript B")
+
+        assert controller._last_transcript == "Transcript B"
+        assert controller.edit_last_transcript() is False
+        assert offered == []
+        assert [entry.text for entry in history.load()] == ["Transcript A"]
     finally:
         controller.shutdown()
 
@@ -3240,7 +3278,7 @@ def test_a_coalesced_insert_failure_offers_no_single_entry_to_edit(
         # The first job of the flush brings its own entry; the joined text is
         # still not that entry's text.
         job.history_entry = controller._append_transcript_history(
-            "queued B", job.settings, "batch", track_for_edit=False
+            "queued B", job.settings, "batch"
         )
         assert job.history_entry is not None
 

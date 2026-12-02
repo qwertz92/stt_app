@@ -69,6 +69,7 @@ _BENCHMARK_SURFACE_BORDER = "#b8c2d2"
 _BENCHMARK_SURFACE_GRID = "#e3e8ef"
 _BENCHMARK_SURFACE_HEADER_BG = "#f2f5f9"
 _BENCHMARK_SURFACE_HEADER_FG = "#33415c"
+_BENCHMARK_NO_TRANSCRIPT_TEXT = "No transcript text is available for this run."
 
 # Every rule is scoped to a widget type on purpose. An unscoped property block
 # is inherited by *all* children, so a bare `border: 1px; border-radius: 4px`
@@ -590,7 +591,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             ("Language", options.language),
             ("Warmup", "Enabled" if options.warmup else "Disabled"),
             ("Beam size", options.beam_size),
-            ("VAD filter", "Enabled" if options.vad_filter else "Disabled"),
+            ("VAD requested", "Yes" if options.vad_filter else "No"),
             ("Standard device", options.device),
             ("ONNX targets", ", ".join(options.webgpu_devices) or "-"),
         ]
@@ -652,7 +653,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             )
             for run in case.runs:
                 if not run.transcript:
-                    consistency = "Not stored (legacy)"
+                    consistency = "No text"
                 elif run.run_index == case.runs[0].run_index:
                     consistency = (
                         "Reference · all identical"
@@ -697,7 +698,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 str(run.run_index),
                 consistency,
                 str(run.transcript_words),
-                preview or "Transcript not available in this older result.",
+                preview or _BENCHMARK_NO_TRANSCRIPT_TEXT,
             ]
             for column, value in enumerate(values):
                 item = QtWidgets.QTableWidgetItem(value)
@@ -715,7 +716,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 if column == 3:
                     if consistency.startswith("Differs"):
                         item.setBackground(QtGui.QColor("#fff4cc"))
-                    elif consistency.startswith("Not stored"):
+                    elif not transcript:
                         item.setForeground(QtGui.QColor("#6b7280"))
                     else:
                         item.setBackground(QtGui.QColor("#e8f5e9"))
@@ -768,8 +769,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             self.transcript_text.setPlainText(f"{label}\n\n{transcript}")
         else:
             self.transcript_text.setPlainText(
-                f"{label}\n\nThis benchmark predates transcript capture. "
-                "Run it again to compare recognition quality."
+                f"{label}\n\n{_BENCHMARK_NO_TRANSCRIPT_TEXT}"
             )
 
 
@@ -1367,8 +1367,8 @@ class _BenchmarkMixin:
         self.benchmark_audio_status_label.setMinimumWidth(1)
         audio_layout.addWidget(self.benchmark_audio_status_label)
         audio_help = QtWidgets.QLabel(
-            "Use a representative sample. The benchmark measures model speed and runtime factor on this file. "
-            "The Cohere and Granite models can only read WAV files."
+            "Use a representative sample. The benchmark measures model speed "
+            "and runtime factor on this file."
         )
         audio_help.setWordWrap(True)
         self._style_note_label(audio_help)
@@ -1557,10 +1557,11 @@ class _BenchmarkMixin:
         self.benchmark_language_combo.addItem("German", "de")
         self.benchmark_language_combo.addItem("English", "en")
         self.benchmark_language_combo.setToolTip(
-            "Use Auto for unknown or mixed audio. A fixed language removes one source of model guesswork."
+            "Use Auto for supported models on unknown or mixed audio. "
+            "Cohere uses German with Auto. Auto-only models ignore a fixed hint."
         )
         language_note = QtWidgets.QLabel(
-            "Language hint for decoding. Auto detects language; fixed values can be more consistent on known input."
+            "Language hint for decoding. Auto uses the model's default."
         )
         language_note.setWordWrap(True)
         self._style_note_label(language_note)
@@ -1589,13 +1590,15 @@ class _BenchmarkMixin:
         )
 
         self.benchmark_vad_checkbox = QtWidgets.QCheckBox(
-            "Enable faster-whisper VAD filter"
+            "Enable VAD filtering where supported"
         )
         self.benchmark_vad_checkbox.setToolTip(
-            "Filters silence before transcription. This can improve speed on pause-heavy audio, but also changes the workload."
+            "Voice activity detection skips audio without speech where supported, "
+            "changing the benchmark workload."
         )
         vad_note = QtWidgets.QLabel(
-            "Silence filtering. Can speed up long recordings with pauses, but changes the benchmark scenario."
+            "Supported by faster-whisper and Nemotron. Filtering can speed up "
+            "recordings with pauses."
         )
         vad_note.setWordWrap(True)
         self._style_note_label(vad_note)
@@ -2849,18 +2852,14 @@ class _BenchmarkMixin:
         # read the settings file.
         if not measured_fastest_devices(cases):
             return unchanged_note
-        stored = self._settings_store.load()
-        current = dict(getattr(stored, "onnx_auto_preferred_devices", {}) or {})
-        # With the stored map, because the device `auto` starts with today is
-        # what this run has to beat -- see `measured_fastest_devices`.
-        updates = measured_fastest_devices(cases, current)
-        merged = {**current, **updates}
-        if merged == current:
-            # Re-running a benchmark to confirm a result is normal, and an
-            # unchanged map must not rewrite the file or make the controller
-            # close and reload a multi-gigabyte model for nothing.
-            return unchanged_note
         try:
+            stored = self._load_settings_for_edit()
+            current = dict(getattr(stored, "onnx_auto_preferred_devices", {}) or {})
+            updates = measured_fastest_devices(cases, current)
+            merged = {**current, **updates}
+            if merged == current:
+                # A confirming run does not rewrite settings or reload a model.
+                return unchanged_note
             self._settings_store.save(
                 replace(stored, onnx_auto_preferred_devices=merged)
             )
@@ -2876,10 +2875,7 @@ class _BenchmarkMixin:
             self._populated_settings, onnx_auto_preferred_devices=merged
         )
         self._update_local_onnx_device_row()
-        # Emitted for every write, also one that reorders nothing: the
-        # controller's own setters (overlay opacity, pin, language) save their
-        # whole snapshot, so a controller that never reloaded would write the
-        # map back as it was before this run.
+        # A successful write takes effect for the controller's next job.
         self.settings_changed.emit()
 
         # A stored device that already leads the model's chain reorders
@@ -3224,7 +3220,8 @@ class _BenchmarkMixin:
         )
         if not path:
             return
-        output_path = Path(path)
+        selected_path = Path(path)
+        output_path = selected_path
         if output_path.suffix.lower() not in {".csv", ".xlsx", ".md", ".markdown"}:
             if "xlsx" in selected_filter.lower():
                 suffix = ".xlsx"
@@ -3237,6 +3234,19 @@ class _BenchmarkMixin:
                 suffix = ".csv"
             output_path = output_path.with_suffix(suffix)
         try:
+            # The file dialog only confirms overwriting the path it returned.
+            if output_path != selected_path and (
+                output_path.exists() or output_path.is_symlink()
+            ):
+                answer = QtWidgets.QMessageBox.question(
+                    self,
+                    "Replace existing benchmark export?",
+                    f"The export will be written to:\n{output_path}\n\nReplace this file?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No,
+                )
+                if answer != QtWidgets.QMessageBox.Yes:
+                    return
             export_benchmark_entry(output_path, entry)
         except Exception as exc:
             # The status line as well: it went on naming the previous

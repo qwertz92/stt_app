@@ -23,6 +23,7 @@ from .config import (
     supports_streaming,
 )
 from .dialog_style import make_label_selectable
+from .file_lock import FileLockUnavailable
 from .local_model_download import (
     model_download_process_error,
     model_download_process_progress,
@@ -30,6 +31,7 @@ from .local_model_download import (
 )
 from .model_download_coordinator import (
     ACQUIRE_JOINED,
+    ModelCacheBusy,
     ModelDownloadCanceled,
     model_download_coordinator,
 )
@@ -2167,14 +2169,25 @@ class _LocalModelsMixin:
         from .transcriber.local_faster_whisper import cached_model_paths
 
         model_dir = self.model_dir_edit.text().strip()
-        doomed: list[str] = []
-        for model_name in names:
-            try:
-                doomed.extend(
-                    str(path) for path in cached_model_paths(model_name, model_dir)
+
+        def find_folders() -> dict[str, tuple[Path, ...]]:
+            return {
+                name: tuple(
+                    path.absolute() for path in cached_model_paths(name, model_dir)
                 )
-            except Exception:  # pragma: no cover - listing must never block
-                _logger.exception("Failed to list the cache folders for %s", model_name)
+                for name in names
+            }
+
+        try:
+            confirmed = find_folders()
+        except OSError:
+            _logger.exception("Failed to list the cache folders")
+            self._set_local_models_action_text(
+                "Could not read the model folders. Check access and try again.",
+                "#b71c1c",
+            )
+            return
+        doomed = [str(path) for paths in confirmed.values() for path in paths]
         folders = _describe_doomed_folders(doomed)
         # The default Hugging Face cache is shared: another program that uses
         # the same models (the same faster-whisper sizes, say) finds them gone.
@@ -2206,22 +2219,42 @@ class _LocalModelsMixin:
 
         total_removed = 0
         errors: list[str] = []
-        for model_name in names:
-            try:
-                removed = _facade().delete_cached_model(
-                    model_name,
-                    self.model_dir_edit.text().strip(),
-                )
-                total_removed += removed
-                # Forget the "downloaded this session" marker with it. It is
-                # name-keyed and otherwise only ever shrunk against the scan, so
-                # a delete left the row reading "Downloaded" and made every
-                # re-download attempt answer "already downloaded or queued"
-                # until the app restarted.
-                with self._local_model_download_lock:
-                    self._local_model_download_completed_names.discard(model_name)
-            except Exception as exc:
-                errors.append(f"'{local_model_short_label(model_name)}': {exc}")
+        deleted: list[str] = []
+        try:
+            with model_download_coordinator().lock_caches_for_deletion(model_dir):
+                if self.model_dir_edit.text().strip() != model_dir or (
+                    find_folders() != confirmed
+                ):
+                    self._set_local_models_action_text(
+                        "Model folders changed. Try again to review the current folders.",
+                        "#b26a00",
+                    )
+                    return
+                for model_name, paths in confirmed.items():
+                    try:
+                        total_removed += _facade().delete_cached_model(
+                            model_name, model_dir, confirmed_paths=paths
+                        )
+                        deleted.append(model_name)
+                    except Exception as exc:
+                        errors.append(f"'{local_model_short_label(model_name)}': {exc}")
+        except ModelCacheBusy:
+            self._set_local_models_action_text(
+                "A model download is running. Try again after it finishes.",
+                "#b26a00",
+            )
+            return
+        except (FileLockUnavailable, OSError):
+            _logger.exception("Could not prepare model folders for deletion")
+            self._set_local_models_action_text(
+                "Could not access the model folders. Check access and try again.",
+                "#b71c1c",
+            )
+            return
+        # Forget the "downloaded this session" markers outside the download
+        # coordinator's condition. The queue also uses this lock.
+        with self._local_model_download_lock:
+            self._local_model_download_completed_names.difference_update(deleted)
 
         if errors:
             self.local_models_action_label.setStyleSheet("color: #b71c1c;")

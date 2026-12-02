@@ -372,6 +372,9 @@ class SettingsDialog(
         self.benchmark_finished.connect(self._on_benchmark_finished)
         phase_started_at = time.perf_counter()
         self._build_ui()
+        devices_refreshed = getattr(self._controller, "audio_devices_refreshed", None)
+        if devices_refreshed is not None:
+            devices_refreshed.connect(self.refresh_microphone_options)
         self._let_wrapped_labels_narrow()
         self._log_settings_timing("build_ui", phase_started_at)
         self.tabs.currentChanged.connect(self._on_settings_tab_changed)
@@ -1043,6 +1046,7 @@ class SettingsDialog(
             self._benchmark_cancel_event.set()
 
         self._hide_benchmark_window()
+        self._close_import_file_dialog()
 
         # The cancellation paths above terminate the model-download process
         # directly and make the benchmark runner terminate its process tree on
@@ -1183,6 +1187,7 @@ class SettingsDialog(
         # back with the restore; hidden here, nothing brought them back.
         if not (self.isMinimized() and self.isVisible()):
             self._hide_benchmark_window()
+            self._close_import_file_dialog()
         super().hideEvent(event)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
@@ -1193,6 +1198,7 @@ class SettingsDialog(
             event.ignore()
             return
         self._hide_benchmark_window()
+        self._close_import_file_dialog()
         super().closeEvent(event)
 
     def _on_settings_tab_changed(self, _index: int) -> None:

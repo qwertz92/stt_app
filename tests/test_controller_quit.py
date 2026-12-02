@@ -6,6 +6,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import os
+import threading
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -120,6 +121,51 @@ def test_queued_and_open_recordings_are_reported_as_pending(monkeypatch, tmp_pat
     assert pending.transcribing == 2
     assert pending.can_wait and pending.asks_before_quit
     controller.shutdown()
+    _ = app
+
+
+def test_quit_waits_for_a_file_transcription_through_history_commit(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, _unfinished, history = _controller(monkeypatch, tmp_path)
+    controller._executor = _DoneExecutor()
+    source = tmp_path / "import.wav"
+    source.write_bytes(b"RIFF original audio")
+    save_started = threading.Event()
+    release_save = threading.Event()
+    append = controller._append_transcript_history
+
+    def append_later(*args, **kwargs):
+        save_started.set()
+        if not release_save.wait(5):
+            raise TimeoutError("test never released the history write")
+        return append(*args, **kwargs)
+
+    monkeypatch.setattr(controller, "_append_transcript_history", append_later)
+    monkeypatch.setattr(
+        controller, "_transcribe_import_worker", lambda *_: "transcript"
+    )
+    result = []
+    worker = threading.Thread(
+        target=lambda: result.append(controller.transcribe_audio_file(str(source))),
+        daemon=True,
+    )
+    worker.start()
+    try:
+        assert save_started.wait(5)
+        pending = controller.quit_pending_work()
+        assert pending.transcribing == 1
+        assert pending.can_wait and pending.asks_before_quit
+    finally:
+        release_save.set()
+        worker.join(timeout=5)
+        controller.shutdown()
+
+    assert not worker.is_alive()
+    assert result == [(True, "transcript")]
+    assert controller.quit_pending_work().transcribing == 0
+    assert history.load()[0].text == "transcript"
+    assert source.read_bytes() == b"RIFF original audio"
     _ = app
 
 
@@ -683,6 +729,46 @@ def test_a_transcribed_unfinished_recording_is_archived_like_any_recording(
     _ = app
 
 
+@pytest.mark.parametrize("interrupt", [False, True], ids=["refused", "interrupted"])
+def test_recovery_keeps_original_and_archive_until_history_commits(
+    monkeypatch, tmp_path, interrupt
+):
+    archive = tmp_path / "recordings"
+    controller, app, _overlay, unfinished, _history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    controller._executor = _DoneExecutor()
+    monkeypatch.setattr(controller, "_transcribe_import_worker", lambda *_a: "hello")
+    archive.mkdir()
+    existing = archive / "recording_20260101_010000_000000.wav"
+    existing.write_bytes(b"RIFF-existing")
+    then = time.time() - 300
+    os.utime(existing, (then, then))
+    recording = _kept_recording(unfinished)
+
+    def _no_commit(*_args, **_kwargs):
+        if interrupt:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(controller, "_append_transcript_history", _no_commit)
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            controller.transcribe_unfinished_recording(recording)
+    else:
+        ok, message = controller.transcribe_unfinished_recording(recording)
+        assert not ok and "hello" in message
+        assert list(archive.iterdir()) == [existing]
+
+    assert recording.path.read_bytes() == b"RIFF-kept"
+    assert existing.read_bytes() == b"RIFF-existing"
+    controller.shutdown()
+    _ = app
+
+
 def test_keep_last_recording_keeps_a_transcribed_unfinished_recording(
     monkeypatch, tmp_path
 ):
@@ -710,15 +796,8 @@ def test_keep_last_recording_keeps_a_transcribed_unfinished_recording(
     _ = app
 
 
-@pytest.mark.parametrize("failing_step", ["utime", "prune"])
-def test_a_failure_after_the_archive_move_still_saves_the_transcript(
-    monkeypatch, tmp_path, failing_step
-):
-    """Owner's rule: a transcript is never lost. Once the file is in the
-    archive, the notice no longer offers it, so a step after the move --
-    another archive file vanishing under the prune's age sort, a refused
-    mtime update -- must not stop the history write, and the entry points
-    at where the file really is."""
+def test_a_failed_archive_prune_still_saves_the_transcript(monkeypatch, tmp_path):
+    """A refused prune never loses the transcript or its archived audio."""
     archive = tmp_path / "recordings"
     controller, app, _overlay, unfinished, history = _controller(
         monkeypatch, tmp_path, save_all_recordings=True, recordings_dir=str(archive)
@@ -729,10 +808,7 @@ def test_a_failure_after_the_archive_move_still_saves_the_transcript(
     def _vanished(*_args, **_kwargs):
         raise FileNotFoundError("gone")
 
-    if failing_step == "utime":
-        monkeypatch.setattr("stt_app.controller.os.utime", _vanished)
-    else:
-        monkeypatch.setattr(controller, "_prune_recordings", _vanished)
+    monkeypatch.setattr(controller, "_prune_recordings", _vanished)
     recording = _kept_recording(unfinished)
 
     ok, _text = controller.transcribe_unfinished_recording(recording)
@@ -800,7 +876,7 @@ def test_the_prune_skips_an_archive_file_that_vanishes_meanwhile(monkeypatch, tm
     _ = app
 
 
-def test_an_archive_move_that_fails_keeps_the_file_and_links_it(monkeypatch, tmp_path):
+def test_an_archive_copy_that_fails_keeps_the_file_and_links_it(monkeypatch, tmp_path):
     archive = tmp_path / "recordings"
     controller, app, _overlay, unfinished, history = _controller(
         monkeypatch, tmp_path, save_all_recordings=True, recordings_dir=str(archive)
@@ -811,13 +887,13 @@ def test_an_archive_move_that_fails_keeps_the_file_and_links_it(monkeypatch, tmp
     def _refuse(*_args, **_kwargs):
         raise OSError("locked")
 
-    monkeypatch.setattr("stt_app.controller.shutil.move", _refuse)
+    monkeypatch.setattr("stt_app.controller.atomic_write_bytes", _refuse)
     recording = _kept_recording(unfinished)
 
     ok, _text = controller.transcribe_unfinished_recording(recording)
 
     assert ok is True
-    assert recording.path.is_file(), "a failed move deleted the recording"
+    assert recording.path.is_file(), "a failed copy deleted the recording"
     assert history.load()[0].source_audio_path == os.path.abspath(recording.path)
     controller.shutdown()
     _ = app

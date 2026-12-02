@@ -32,6 +32,7 @@ from .settings_dialog_helpers import (
     _WheelPassthroughComboBox,
     exception_reason,
 )
+from .settings_store import _REMOTE_REGION_FIELDS, AppSettings
 
 # The key field's minimum on the Providers tab. Every other column is sized
 # by its caption, so this decides the page's minimum width with them.
@@ -49,7 +50,7 @@ _PROVIDER_ROW_TOOLTIPS: dict[str, str] = {
     ),
 }
 # Engines whose import takes WAV files only (the picker offers more formats).
-_WAV_ONLY_IMPORT_ENGINES = ("meta",)
+_WAV_ONLY_IMPORT_ENGINES = ("funasr", "meta")
 _TEST_OK_MARK = "✓"
 _TEST_FAILED_MARK = "✗"
 _TEST_OK_COLOR = "#1b5e20"
@@ -57,6 +58,19 @@ _TEST_OK_COLOR = "#1b5e20"
 # disabled" holds one it does not hand out while the fallback is off.
 _USABLE_KEY_SOURCES = frozenset({"keyring", "legacy-keyring", "insecure"})
 _TEST_FAILED_COLOR = "#b71c1c"
+
+# The non-key inputs that determine which provider connection is tested.
+_PROVIDER_TEST_SETTINGS_FIELDS = {
+    **{
+        provider: {"region": field} for provider, field in _REMOTE_REGION_FIELDS.items()
+    },
+    "azure": {"azure_endpoint": "azure_endpoint"},
+    "custom": {
+        "custom_endpoint": "custom_endpoint",
+        "custom_api_mode": "custom_api_mode",
+        "custom_key_command": "custom_key_command",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -248,6 +262,7 @@ class _RemoteProvidersMixin:
         the default text size; the result now lives in the mark's tooltip and
         in the one line under the groups.
         """
+        self._connection_test_snapshots: dict[str, _ConnectionTestSnapshot] = {}
         tab, content = self._create_scroll_tab()
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -297,7 +312,7 @@ class _RemoteProvidersMixin:
                     "region must support LLM Speech."
                 )
                 self.azure_endpoint_edit.textChanged.connect(
-                    lambda _text: self._update_remote_model_note()
+                    lambda _text: self._on_provider_configuration_changed("azure")
                 )
                 self._add_provider_sub_row(
                     cloud_grid,
@@ -440,7 +455,7 @@ class _RemoteProvidersMixin:
         key_field.setEchoMode(QtWidgets.QLineEdit.Password)
         key_field.setMinimumWidth(_PROVIDER_KEY_FIELD_MIN_WIDTH_PX)
         key_field.textChanged.connect(
-            lambda _text, p=provider: self._on_provider_key_changed(p)
+            lambda _text, p=provider: self._on_provider_configuration_changed(p)
         )
         test_button = QtWidgets.QPushButton("Test")
         test_button.setToolTip(
@@ -551,6 +566,9 @@ class _RemoteProvidersMixin:
         # a screen reader, and every entry says "region" on screen.
         combo.setAccessibleName(f"{_remote_provider_label(provider)} region")
         self._provider_region_combos[provider] = combo
+        combo.currentIndexChanged.connect(
+            lambda _index: self._on_provider_configuration_changed(provider)
+        )
         return combo
 
     def _equalize_region_combo_widths(self) -> None:
@@ -595,6 +613,9 @@ class _RemoteProvidersMixin:
             "http://localhost:8000/v1."
         )
         self.custom_endpoint_edit.textChanged.connect(self._on_custom_endpoint_changed)
+        self.custom_endpoint_edit.textChanged.connect(
+            lambda _text: self._on_provider_configuration_changed("custom")
+        )
         self.custom_key_command_edit = QtWidgets.QLineEdit()
         self.custom_key_command_edit.setPlaceholderText(
             "Optional, e.g. token-helper --print"
@@ -607,7 +628,7 @@ class _RemoteProvidersMixin:
         )
         # A command alone makes the endpoint testable and runnable.
         self.custom_key_command_edit.textChanged.connect(
-            lambda _text: self._on_provider_key_changed("custom")
+            lambda _text: self._on_provider_configuration_changed("custom")
         )
         self.custom_api_mode_combo = _WheelPassthroughComboBox()
         self.custom_api_mode_combo.addItem(
@@ -629,6 +650,9 @@ class _RemoteProvidersMixin:
             "A gateway that routes audio only to a multimodal LLM needs the "
             "chat style, whose transcript is less deterministic and may "
             "paraphrase."
+        )
+        self.custom_api_mode_combo.currentIndexChanged.connect(
+            lambda _index: self._on_provider_configuration_changed("custom")
         )
         grid = self._new_provider_grid(label_width)
         for row, (text, field) in enumerate(
@@ -659,10 +683,11 @@ class _RemoteProvidersMixin:
         box_layout.addLayout(grid)
         return box
 
-    def _on_provider_key_changed(self, provider: str) -> None:
+    def _on_provider_configuration_changed(self, provider: str) -> None:
         key_field = self._provider_key_edits.get(provider)
         if key_field is not None and key_field.text().strip():
             self._provider_pending_clear.discard(provider)
+        self._hide_provider_connection_test(provider)
         self._refresh_provider_key_status(provider)
         self._update_import_engine_note()
 
@@ -911,6 +936,7 @@ class _RemoteProvidersMixin:
             return
         key_field.clear()
         self._provider_pending_clear.add(provider)
+        self._hide_provider_connection_test(provider)
         self._refresh_provider_key_status(provider)
         self._update_import_engine_note()
         # A pending removal is an unsaved change that no widget value shows
@@ -949,8 +975,8 @@ class _RemoteProvidersMixin:
     def _import_file_issue(self, engine: str) -> str | None:
         """Why the selected file cannot go to this engine, known before Start.
 
-        Meta takes WAV only (`_wav_for_meta` refuses anything else, but only
-        once the job has started); the file picker offers more formats.
+        Meta and Fun-ASR require WAV input, while the picker also offers
+        formats other providers accept.
         """
         path = getattr(self, "_selected_import_file_path", "")
         if engine not in _WAV_ONLY_IMPORT_ENGINES or not path:
@@ -1052,6 +1078,7 @@ class _RemoteProvidersMixin:
 
         self._connection_test_id += 1
         test_id = self._connection_test_id
+        self._connection_test_snapshots = snapshots
         self.test_conn_button.setEnabled(False)
         for button in self._provider_test_buttons.values():
             button.setEnabled(False)
@@ -1119,7 +1146,7 @@ class _RemoteProvidersMixin:
                 self.language_combo.currentData() or DEFAULT_LANGUAGE_MODE
             ),
             azure_endpoint=(
-                self._resolve_azure_endpoint() if provider == "azure" else ""
+                self.azure_endpoint_edit.text().strip() if provider == "azure" else ""
             ),
             region=(
                 self._region_shown(provider)
@@ -1150,6 +1177,11 @@ class _RemoteProvidersMixin:
         api_key = key_field.text().strip()
         if api_key:
             return api_key
+        if provider in self._provider_pending_clear:
+            return ""
+        return self._stored_api_key(provider)
+
+    def _stored_api_key(self, provider: str) -> str:
         key_getter = getattr(self._secret_store, "get_api_key", None)
         if not callable(key_getter):
             return ""
@@ -1157,13 +1189,6 @@ class _RemoteProvidersMixin:
             return str(key_getter(provider) or "")
         except Exception:
             return ""
-
-    def _resolve_azure_endpoint(self) -> str:
-        """Return the typed Azure endpoint, or the stored one as fallback."""
-        typed = self.azure_endpoint_edit.text().strip()
-        if typed:
-            return typed
-        return str(getattr(self._loaded_settings, "azure_endpoint", "") or "").strip()
 
     def _run_connection_test_worker(
         self,
@@ -1211,6 +1236,7 @@ class _RemoteProvidersMixin:
     def _end_connection_test(self) -> None:
         """No test runs any more: the Test buttons follow their rows again."""
         self._active_connection_test_thread = None
+        self._connection_test_snapshots = {}
         self.test_conn_button.setEnabled(True)
         self._refresh_provider_key_statuses()
 
@@ -1219,16 +1245,46 @@ class _RemoteProvidersMixin:
         details = self._connection_test_details.pop(test_id, {})
         if test_id != self._connection_test_id:
             return
+        snapshots = self._connection_test_snapshots
         self._end_connection_test()
+        outdated = False
+        stored_settings = None
+        if snapshots:
+            try:
+                stored_settings = self._load_settings_for_edit()
+            except OSError:
+                # The result can still be shown for the current widget values.
+                pass
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ005 (shown to the user in their own time zone)
         for provider, (provider_ok, provider_msg) in details.items():
+            snapshot = snapshots.get(provider)
+            if snapshot is not None:
+                current = self._connection_test_snapshot(
+                    provider, self._provider_key_edits[provider]
+                )
+                if current != snapshot:
+                    outdated = True
+                    continue
             self._remember_provider_connection_test(
                 provider,
                 ok=provider_ok,
                 message=provider_msg,
                 timestamp=timestamp,
+                persist=snapshot is None
+                or (
+                    stored_settings is not None
+                    and self._connection_test_matches_saved_settings(
+                        provider, snapshot, stored_settings
+                    )
+                ),
             )
 
+        if outdated:
+            self._set_test_connection_feedback(
+                "Settings changed during testing. Test the changed providers again.",
+                "#b26a00",
+            )
+            return
         if len(details) > 1:
             # Only the failures are named, by their short row titles: every
             # row carries its own mark, and "Name: Fail | ..." under the long
@@ -1255,6 +1311,25 @@ class _RemoteProvidersMixin:
                 f"{_TEST_FAILED_MARK} {msg}", _TEST_FAILED_COLOR
             )
 
+    def _connection_test_matches_saved_settings(
+        self, provider: str, snapshot: _ConnectionTestSnapshot, settings: AppSettings
+    ) -> bool:
+        fields = _PROVIDER_TEST_SETTINGS_FIELDS.get(provider, {})
+        return snapshot.api_key == self._stored_api_key(provider) and all(
+            getattr(snapshot, test_field) == getattr(settings, settings_field)
+            for test_field, settings_field in fields.items()
+        )
+
+    def _clear_changed_provider_connection_tests(
+        self, before: AppSettings, after: AppSettings
+    ) -> None:
+        for provider, fields in _PROVIDER_TEST_SETTINGS_FIELDS.items():
+            if any(
+                getattr(before, field) != getattr(after, field)
+                for field in fields.values()
+            ):
+                self._clear_provider_connection_test(provider)
+
     def _set_test_connection_feedback(self, text: str, color: str) -> None:
         self.test_conn_result.setText(text)
         self.test_conn_result.setStyleSheet(f"color: {color};")
@@ -1266,8 +1341,12 @@ class _RemoteProvidersMixin:
         ok: bool,
         message: str,
         timestamp: str,
+        persist: bool = True,
     ) -> None:
         self._provider_test_history[provider] = (bool(ok), str(message), timestamp)
+        self._apply_provider_connection_test_mark(provider)
+        if not persist:
+            return
         try:
             self._provider_connection_test_store.save_result(
                 provider,
@@ -1279,19 +1358,20 @@ class _RemoteProvidersMixin:
             self._settings_perf_logger.exception(
                 "Failed to persist %s connection test result", provider
             )
-        self._apply_provider_connection_test_mark(provider)
+
+    def _hide_provider_connection_test(self, provider: str) -> None:
+        if self._provider_test_history.pop(provider, None) is not None:
+            self._apply_provider_connection_test_mark(provider)
+            self._show_latest_connection_test()
 
     def _clear_provider_connection_test(self, provider: str) -> None:
-        self._provider_test_history.pop(provider, None)
+        self._hide_provider_connection_test(provider)
         try:
             self._provider_connection_test_store.clear_result(provider)
         except Exception:
             self._settings_perf_logger.exception(
                 "Failed to clear %s connection test result", provider
             )
-        self._apply_provider_connection_test_mark(provider)
-        # The shared line may describe the key just replaced or removed.
-        self._show_latest_connection_test()
 
     def _restore_provider_connection_test_labels(self) -> None:
         try:
@@ -1301,6 +1381,7 @@ class _RemoteProvidersMixin:
                 "Failed to load provider connection test results"
             )
             results = {}
+        self._provider_test_history.clear()
         for provider, result in results.items():
             self._provider_test_history[provider] = (
                 result.ok,
@@ -1326,7 +1407,7 @@ class _RemoteProvidersMixin:
         result = self._provider_test_history.get(provider)
         if result is None:
             mark.setText("")
-            mark.setToolTip("Not tested since the key was last saved.")
+            mark.setToolTip("The current provider settings have not been tested.")
             return
         ok = result[0]
         mark.setText(_TEST_OK_MARK if ok else _TEST_FAILED_MARK)

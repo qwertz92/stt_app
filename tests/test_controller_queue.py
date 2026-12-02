@@ -46,6 +46,7 @@ from stt_app.config import (
     CLIPBOARD_RESTORE_DELAY_S,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     FALLBACK_HOTKEY,
+    OVERLAY_ERROR_ACTION_INSERT,
     QUEUE_ROW_KIND_TRANSCRIPTION,
     QUEUE_ROW_KIND_UNDELIVERED,
     SILENCE_GATE_THRESHOLD_MIN,
@@ -54,6 +55,7 @@ from stt_app.controller import _join_transcripts, _TranscriptionJob
 from stt_app.history_audio import resolve_history_audio_path
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
+from stt_app.transcriber.base import IncompleteStreamError
 from stt_app.transcript_history import TranscriptHistoryStore
 from stt_app.vad import measure_peak_windowed_rms
 
@@ -1412,6 +1414,124 @@ def test_insert_target_current_window_pastes_at_focus_at_insert_time(
     _ = app
 
 
+def test_missing_recording_window_preserves_text_until_manual_insert(
+    monkeypatch, tmp_path
+):
+    controller, app, overlay, inserter, focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    focus.captured = focus.captured_focus = focus.captured_caret = None
+    focus.current = focus.current_focus = focus.current_caret = None
+    token = _record_and_stop(controller)
+    focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+
+    controller._on_transcription_ready("kept transcript", request_token=token)
+
+    assert inserter.calls == []
+    assert [entry.text for entry in history.load()] == ["kept transcript"]
+    assert overlay.states[-1][0] == "Error"
+    assert "No window was captured" in overlay.states[-1][1]
+    assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+    # The user moves into the desired field and presses Insert.
+    controller.insert_failed_text()
+
+    assert inserter.calls == [("kept transcript", 333, "auto")]
+    assert overlay.queue_kinds[-1] == []
+    controller.shutdown()
+    _ = app
+
+
+def test_current_window_mode_pastes_when_no_recording_window_was_captured(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, focus, _history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", insert_target="current_window"
+    )
+    focus.captured = focus.captured_focus = focus.captured_caret = None
+    focus.current = focus.current_focus = focus.current_caret = None
+    token = _record_and_stop(controller)
+    focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+
+    controller._on_transcription_ready("current window", request_token=token)
+
+    assert inserter.calls == [("current window", 333, "auto")]
+    controller.shutdown()
+    _ = app
+
+
+def test_stream_without_a_recording_window_keeps_live_text_for_finalize(
+    monkeypatch, tmp_path
+):
+    controller, app, overlay, inserter, focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    controller._settings = replace(controller._settings, mode="streaming")
+    focus.captured = focus.captured_focus = focus.captured_caret = None
+    focus.current = focus.current_focus = focus.current_caret = None
+    controller.start_recording()
+    focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+
+    for partial in ("one two", "one two three", "one two three four"):
+        controller._on_transcription_partial(partial)
+
+    assert inserter.calls == []
+    assert controller._stream_insert_failures == 0
+    assert overlay.states[-1] == ("Listening", "Live: one two three four")
+    controller.stop_recording()
+    controller._on_transcription_ready(
+        "one two three four", request_token=controller._active_request_token
+    )
+
+    assert inserter.calls == []
+    assert [entry.text for entry in history.load()] == ["one two three four"]
+    assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+    controller.shutdown()
+    _ = app
+
+
+def test_retry_without_a_recording_window_captures_the_window_when_chosen(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, focus, _history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    controller._last_failed_wav_bytes = b"retry this recording"
+    assert controller.retry_last_transcription()
+    focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+
+    controller._on_transcription_ready(
+        "retry result", request_token=controller._active_request_token
+    )
+
+    assert focus.restore_calls == [987]
+    assert inserter.calls == [("retry result", 321, "auto")]
+    controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("paste_mode", ["wm_paste", "auto"])
+def test_paste_uses_the_caret_of_the_restored_window(monkeypatch, tmp_path, paste_mode):
+    controller, app, _overlay, inserter, focus, _history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", paste_mode=paste_mode
+    )
+    token = _record_and_stop(controller)
+    focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+
+    def restore_window(hwnd):
+        assert hwnd == 987
+        focus.current, focus.current_focus, focus.current_caret = hwnd, 444, 555
+        return True
+
+    monkeypatch.setattr(focus, "restore_target_window", restore_window)
+
+    controller._on_transcription_ready("new field", request_token=token)
+
+    assert inserter.calls == [("new field", 555, paste_mode)]
+    controller.shutdown()
+    _ = app
+
+
 def test_deferred_inserts_coalesce_into_one_paste_per_target(
     monkeypatch,
     tmp_path,
@@ -2265,6 +2385,64 @@ def test_a_waiting_insert_row_reaches_the_overlay_as_its_own_kind(
     finally:
         controller.shutdown()
     _ = app
+
+
+def test_a_late_partial_from_a_retired_stream_cannot_reach_a_new_stream(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, _inserter, _focus, _history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    controller._settings = replace(controller._settings, mode="streaming")
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=2)
+        first_callback = controller._active_stream_transcriber.on_partial
+        assert first_callback is not None
+        worker = threading.Thread(target=first_callback, args=("first recording",))
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+
+        controller.cancel_current_action()
+        controller.start_recording()
+        assert controller._audio_capture is not None
+        app.processEvents()
+        assert controller._current_streaming_partial_text() == ""
+    finally:
+        controller.shutdown()
+
+
+def test_incomplete_stream_keeps_the_partial_and_the_full_audio(monkeypatch, tmp_path):
+    recordings = tmp_path / "recordings"
+    controller, _app, overlay, _inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", recordings_dir=str(recordings)
+    )
+    controller._settings = replace(controller._settings, mode="streaming")
+    warnings = []
+    controller.busy_overlay_error.connect(warnings.append)
+    try:
+        token = _record_and_stop(controller)
+        job = controller._jobs[token]
+        audio, _settings = controller._request_audio_by_token[token]
+        provider = FakeStreamingTranscriber(
+            stop_raises=IncompleteStreamError(
+                "Final audio was not acknowledged.", "The start"
+            )
+        )
+        controller._finalize_stream_worker(token, provider, job)
+
+        [entry] = history.load()
+        assert entry.text == "The start"
+        assert Path(entry.source_audio_path).read_bytes() == audio
+        assert overlay.states[-1] == (
+            "Error",
+            "Streaming stopped early. Partial transcript: The start",
+        )
+        assert len(warnings) == 1
+        assert "Final audio was not acknowledged." in warnings[0]
+    finally:
+        controller.shutdown()
 
 
 def test_cancel_during_pending_stream_finalize_unblocks_recording(

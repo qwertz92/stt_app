@@ -333,6 +333,9 @@ class FakeWindowFocusHelper:
         self.current_focus = 654
         self.current_caret = 321
         self.restore_calls = []
+        self._captured_children = {
+            self.captured: (self.captured_focus, self.captured_caret)
+        }
 
     def capture_target_window(self):
         return self.captured
@@ -340,6 +343,8 @@ class FakeWindowFocusHelper:
     def capture_target_signature(self):
         focus = self.captured_focus or self.captured
         caret = self.captured_caret or focus
+        if self.captured is not None:
+            self._captured_children[self.captured] = (focus, caret)
         return (self.captured, focus, caret)
 
     def get_foreground_window(self):
@@ -352,13 +357,17 @@ class FakeWindowFocusHelper:
 
     def restore_target_window(self, hwnd):
         self.restore_calls.append(hwnd)
+        # Raising the current window leaves the user's actual field focused.
+        if self.current == hwnd:
+            return True
         self.current = hwnd
         if hwnd == self.captured:
             self.current_focus = self.captured_focus
             self.current_caret = self.captured_caret
         else:
-            self.current_focus = hwnd
-            self.current_caret = hwnd
+            self.current_focus, self.current_caret = self._captured_children.get(
+                hwnd, (hwnd, hwnd)
+            )
         return True
 
 

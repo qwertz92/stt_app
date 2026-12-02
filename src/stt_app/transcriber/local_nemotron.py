@@ -5,6 +5,7 @@ import logging
 import queue
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -69,7 +70,7 @@ class _StreamRun:
     audio_queue: queue.Queue[bytes | object]
     on_partial: StreamingCallback | None
     on_error: StreamingErrorCallback | None
-    abort_requested: threading.Event = dataclass_field(default_factory=threading.Event)
+    done: Future[None] = dataclass_field(default_factory=Future)
     result: _StreamResult = dataclass_field(default_factory=_StreamResult)
     cancellation: StreamCancellation = dataclass_field(
         default_factory=StreamCancellation
@@ -228,7 +229,10 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
                         f"Loading Nemotron INT4 with {provider.upper()}."
                     )
                     config = self._create_config(runtime, snapshot, provider)
+                    self._raise_if_canceled()
                     model = runtime.Model(config)
+                except TranscriptionCanceled:
+                    raise
                 except Exception as exc:
                     failures.append(f"{provider}: {exc}")
                     continue
@@ -267,6 +271,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         if runtime is None:
             raise TranscriptionError("Nemotron ORT GenAI runtime is unavailable.")
         processor = runtime.StreamingProcessor(model)
+        self._raise_if_canceled()
         if self.use_runtime_vad:
             try:
                 processor.set_option("use_vad", "true")
@@ -276,6 +281,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             processor.set_option("use_vad", "false")
         tokenizer = runtime.Tokenizer(model)
         params = runtime.GeneratorParams(model)
+        self._raise_if_canceled()
         generator = runtime.Generator(model, params)
         generator.set_runtime_option("lang_id", str(self._language_id()))
         return _InferenceSession(
@@ -388,9 +394,15 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             self._stream_active = True
             self._stream_run = run
             self._close_requested = False
+
+            def run_until_idle() -> None:
+                try:
+                    self._stream_worker(run)
+                finally:
+                    run.done.set_result(None)
+
             thread = threading.Thread(
-                target=self._stream_worker,
-                args=(run,),
+                target=run_until_idle,
                 name="stt_app_nemotron_stream",
                 daemon=True,
             )
@@ -452,18 +464,19 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             raise TranscriptionError(f"Nemotron streaming failed: {error}") from error
         return text.strip()
 
-    def abort_stream(self) -> None:
+    def abort_stream(self) -> Future[None] | None:
         with self._stream_lock:
             run = self._stream_run if self._stream_active else None
             if run is None:
-                return
+                return None
             thread = self._stream_thread
-            run.abort_requested.set()
+            run.cancellation.abort_requested.set()
         run.audio_queue.put(_STREAM_SENTINEL)
         if thread is not None:
             thread.join(timeout=STREAMING_ABORT_JOIN_TIMEOUT_S)
         with self._stream_lock:
             self._reset_stream_fields(run)
+        return run.done
 
     def close(self) -> None:
         self.abort_stream()
@@ -494,7 +507,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
                     session = self._create_session()
                     chunk_bytes = self._chunk_samples * 2
                     while True:
-                        if run.abort_requested.is_set():
+                        if run.cancellation.abort_requested.is_set():
                             return
                         self._raise_if_canceled()
                         item = run.audio_queue.get()
@@ -502,13 +515,13 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
                             break
                         pcm_buffer.extend(item)
                         while len(pcm_buffer) >= chunk_bytes:
-                            if run.abort_requested.is_set():
+                            if run.cancellation.abort_requested.is_set():
                                 return
                             payload = bytes(pcm_buffer[:chunk_bytes])
                             del pcm_buffer[:chunk_bytes]
                             self._process_stream_pcm(session, payload, run)
 
-                    if run.abort_requested.is_set():
+                    if run.cancellation.abort_requested.is_set():
                         return
                     if pcm_buffer:
                         self._process_stream_pcm(session, bytes(pcm_buffer), run)
@@ -519,7 +532,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
             if isinstance(exc, TranscriptionCanceled) and run.cancellation.observed:
                 return
             callback = run.on_error
-            if run.abort_requested.is_set():
+            if run.cancellation.abort_requested.is_set():
                 # The two exits above already return silently for an aborted
                 # run; this arm was the one that did not. A caller that
                 # aborted has torn its own session down and no longer owns the
@@ -558,7 +571,7 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         )
         piece = self._process_samples(session, samples)
         self._raise_if_canceled()
-        if not piece or run.abort_requested.is_set():
+        if not piece or run.cancellation.abort_requested.is_set():
             return
         callback = run.on_partial
         text = session.text.strip()

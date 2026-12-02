@@ -21,7 +21,6 @@ from .transcript_history import (
     TranscriptHistoryEntry,
     TranscriptHistoryStore,
     edited_entry,
-    select_newest_entries,
 )
 
 # One name for the stored-entries limit on both History surfaces.
@@ -173,11 +172,11 @@ def run_history_import(
     history_store: TranscriptHistoryStore,
     *,
     dialog_dir: str,
-    current_limit: int,
+    load_limit: Callable[[], int],
     prompt_overflow: Callable[..., str],
     persist_limit: Callable[[int], bool],
     set_limit_widget: Callable[[int], None],
-    on_imported: Callable[[int, int], None],
+    on_imported: Callable[[str, int], None],
 ) -> None:
     """Prompt for a file and import transcript history entries from it.
 
@@ -186,9 +185,9 @@ def run_history_import(
     return ``"free"``, ``"unlimited"`` or ``"cancel"``. ``persist_limit`` persists a
     new history limit (used only when the user switches to unlimited) and returns
     whether the persist succeeded. ``set_limit_widget`` updates the caller's limit
-    spin box without re-triggering its own change handler. ``on_imported`` receives
-    the number of entries actually appended and the active limit used for the append,
-    and is responsible for reloading the list and presenting success feedback.
+    spin box without re-triggering its own change handler. ``load_limit`` reads
+    the committed limit even while a dialog holds unsaved or stale settings.
+    ``on_imported`` receives the result message and the limit used for the append.
     """
     path, _filter = QtWidgets.QFileDialog.getOpenFileName(
         parent,
@@ -213,56 +212,47 @@ def run_history_import(
         )
         return
 
-    active_limit = current_limit
-    current_count = history_store.count()
-    entries_to_append = imported_entries
-
-    if active_limit > 0:
-        free_slots = max(0, active_limit - current_count)
-        if len(imported_entries) > free_slots:
-            decision = prompt_overflow(
-                import_count=len(imported_entries),
-                free_slots=free_slots,
-                max_items=active_limit,
-            )
-            if decision == "cancel":
-                return
-            if decision == "free":
-                if free_slots <= 0:
-                    QtWidgets.QMessageBox.information(
-                        parent,
-                        "No free slots",
-                        "History is already full. Increase the limit or use unlimited mode.",
-                    )
-                    return
-                # The newest that fit, not the front of the file. An
-                # export is written oldest-first, so slicing the front
-                # kept the oldest N and dropped the newest -- the
-                # opposite of what a limit means everywhere else, and
-                # the entries the next trim would delete first.
-                entries_to_append = select_newest_entries(
-                    imported_entries, max_items=free_slots
-                )
-            else:
-                if not persist_limit(0):
-                    return
-                active_limit = 0
-                set_limit_widget(0)
-
+    confirmed_count = len(imported_entries)
     try:
-        imported_count = history_store.append_entries(
-            entries_to_append,
+        active_limit = load_limit()
+        if active_limit > 0:
+            free_slots = max(0, active_limit - history_store.count())
+            if confirmed_count > free_slots:
+                decision = prompt_overflow(
+                    import_count=confirmed_count,
+                    free_slots=free_slots,
+                    max_items=active_limit,
+                )
+                if decision == "free":
+                    confirmed_count = free_slots
+                elif decision == "unlimited":
+                    if not persist_limit(0):
+                        return
+                    set_limit_widget(0)
+                else:
+                    return
+                active_limit = load_limit()
+
+        imported_count = history_store.append_import_entries(
+            imported_entries,
             max_items=active_limit,
+            confirmed_count=confirmed_count,
         )
     except Exception as exc:
-        # The one site where the old behaviour destroyed data rather than only
-        # misreporting: the append read a history it could not open as empty
-        # and wrote the imported entries over the intact file. The store
-        # refuses now (`persistence.StoreUnavailableError`), and the refusal is
-        # reported in the same box as an unreadable import file above.
         QtWidgets.QMessageBox.warning(parent, "Import failed", str(exc))
         return
-    on_imported(imported_count, active_limit)
+
+    if imported_count < confirmed_count:
+        message = (
+            f"Imported {imported_count} of {confirmed_count} requested "
+            f"entr{'y' if confirmed_count == 1 else 'ies'}. "
+            "History has no more room under the current limit."
+        )
+    else:
+        message = (
+            f"Imported {imported_count} entr{'y' if imported_count == 1 else 'ies'}."
+        )
+    on_imported(message, active_limit)
 
 
 def run_history_clear(

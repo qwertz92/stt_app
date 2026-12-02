@@ -9,6 +9,19 @@ order is kept, so "above/below" refers to this file; "Known limitations" is
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-jobs.md` (original AGENTS.md: `df2642a`).
 
+- **Associate queued microphone and transcription events with their owner**
+  (2026-12-02). VAD stops carry the capture object and streaming partials
+  carry their session token. The Qt receiver checks that identity. A failed
+  history append presents the result without an Edit target.
+- **Keep audio until a durable transcript exists.** Quiet captured audio
+  and a managed file import can outlive the last-recording slot. The
+  unfinished store holds them until a successful result is saved. Startup
+  recovery keeps the original until the history append succeeds. The
+  archive can temporarily exceed its quota while an older file is in use.
+- **File jobs count towards Quit.** An audio import or retranscription
+  stays pending through the history save. The startup notice accounts for
+  its entire selected recovery batch, including gaps between rows.
+
 - **Empty model text after the silence gate is a failure, not "no speech"**:
   Error, keep the WAV for Retry, leave `_last_transcript`, log `chars=0
   outcome=empty_transcript`. Parakeet TDT returns blank on some 1-2 s clips

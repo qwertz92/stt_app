@@ -18,6 +18,7 @@ from .config import (
     VALID_ENGINES,
 )
 from .dialog_style import styled_message_box
+from .last_recording_store import SELECTED_RECORDING_UNAVAILABLE
 from .settings_dialog_helpers import (
     _THREAD_START_ERRORS,
     _emit_background_signal,
@@ -32,6 +33,10 @@ from .ui_feedback import set_button_feedback_state
 
 
 class _ImportTabMixin:
+    _HISTORY_IMPORT_BUSY_TEXT = (
+        "Wait for the current import to finish before loading another recording."
+    )
+
     def _build_import_tab(self) -> None:
         tab, content = self._create_scroll_tab()
         self._import_tab = tab
@@ -170,6 +175,7 @@ class _ImportTabMixin:
         import_layout.addWidget(self.import_splitter, 1)
 
         self._selected_import_file_path = ""
+        self._selected_import_recording_id: str | None = None
         self._import_file_dialog: QtWidgets.QFileDialog | None = None
 
         layout.addWidget(import_box, 1)
@@ -265,9 +271,14 @@ class _ImportTabMixin:
         self.import_copy_button.setText("Copy result")
         set_button_feedback_state(self.import_copy_button, None)
 
-    def _set_selected_import_file(self, path: str) -> None:
+    def _set_selected_import_file(
+        self, path: str, *, expected_recording_id: str | None = None
+    ) -> None:
+        if self._import_progress_started_at is not None:
+            return
         selected = str(path or "").strip()
         self._selected_import_file_path = selected
+        self._selected_import_recording_id = expected_recording_id
         # A path wider than the page is cut off at the label's edge (see
         # `_let_wrapped_labels_narrow`), and its end is the file name.
         self.import_selected_file_label.setToolTip(selected)
@@ -287,6 +298,8 @@ class _ImportTabMixin:
         self._update_import_engine_note()
 
     def _choose_import_file(self) -> None:
+        if self._import_progress_started_at is not None:
+            return
         if (
             self._import_file_dialog is not None
             and self._import_file_dialog.isVisible()
@@ -325,21 +338,35 @@ class _ImportTabMixin:
             self._import_file_dialog.deleteLater()
             self._import_file_dialog = None
 
+    def _close_import_file_dialog(self) -> None:
+        if self._import_file_dialog is not None:
+            self._import_file_dialog.reject()
+
     def _select_last_recording_file(self) -> bool:
-        path = self._last_recording_store.selectable_path(
-            self._archived_recordings_dir_for_selection()
-        )
-        if path is None:
-            self.import_result_label.setText(
-                "No last recording is currently available."
+        if self._import_progress_started_at is not None:
+            return False
+        error = "No last recording is currently available."
+        try:
+            selection = self._last_recording_store.selectable_recording(
+                self._archived_recordings_dir_for_selection()
             )
+        except OSError as exc:
+            error = f"The last recording could not be read: {exc}"
+            selection = None
+        if selection is None:
+            self.import_result_label.setText(error)
             self.import_result_label.setStyleSheet("color: #b71c1c;")
             self.import_result_text.clear()
             self.import_copy_button.setEnabled(False)
             self._reset_import_copy_feedback()
             return False
-        self._set_selected_import_file(str(path))
-        language_note = self._preselect_recorded_import_language(str(path))
+        self._close_import_file_dialog()
+        self._set_selected_import_file(
+            str(selection.path), expected_recording_id=selection.recording_id
+        )
+        language_note = self._preselect_recorded_import_language(
+            selection.language_mode
+        )
         self.import_result_label.setText(
             " ".join(
                 part
@@ -354,7 +381,7 @@ class _ImportTabMixin:
         self.import_result_label.setStyleSheet("color: #555;")
         return True
 
-    def _preselect_recorded_import_language(self, path: str) -> str:
+    def _preselect_recorded_import_language(self, recorded: str) -> str:
         """Start the Import language from the one the last recording was made
         in (owner decision 2026-10-17), so that correcting a wrong language is
         "open Import, change the language, transcribe".
@@ -365,13 +392,7 @@ class _ImportTabMixin:
         was populated. Returns the sentence the status line adds, "" when
         there is nothing to say.
         """
-        if self._import_language_chosen:
-            return ""
-        if not self._last_recording_store.is_managed_audio_path(path):
-            return ""
-        state = self._last_recording_store.load()
-        recorded = str(getattr(state, "language_mode", "") or "")
-        if not recorded:
+        if self._import_language_chosen or not recorded:
             return ""
         label = LANGUAGE_MODE_LABELS.get(recorded, recorded)
         _key, offered = self._import_language_scope()
@@ -389,19 +410,27 @@ class _ImportTabMixin:
             self.import_result_label.setText("Select a file first.")
             self.import_result_label.setStyleSheet("color: #b71c1c;")
             return
-        if not Path(path).is_file():
+        expected_recording_id = self._selected_import_recording_id
+        if expected_recording_id is None and not Path(path).is_file():
             self.import_result_label.setText(f"Selected file no longer exists: {path}")
             self.import_result_label.setStyleSheet("color: #b71c1c;")
             self._refresh_import_start_button()
             return
-        self._start_import_transcription(path)
+        self._start_import_transcription(
+            path, expected_recording_id=expected_recording_id
+        )
 
-    def _start_import_transcription(self, path: str) -> None:
+    def _start_import_transcription(
+        self, path: str, *, expected_recording_id: str | None = None
+    ) -> None:
+        if self._import_progress_started_at is not None:
+            return
         # A monotonic clock, not the wall clock: this measures how long the
         # transcription has been running, and a DST change or an NTP correction
         # in the middle of a long import would otherwise jump the counter or
         # make it negative.
         self._import_progress_started_at = time.monotonic()
+        self._close_import_file_dialog()
         self._set_import_progress("Preparing transcription...")
         self.import_result_label.setStyleSheet("color: #555;")
         self.import_result_text.clear()
@@ -461,11 +490,15 @@ class _ImportTabMixin:
                 )
 
             try:
-                _progress(f"Sending audio to {self._provider_label(import_engine)}...")
+                if expected_recording_id is None:
+                    _progress(
+                        f"Sending audio to {self._provider_label(import_engine)}..."
+                    )
                 ok, text = self._transcribe_import_file(
                     path,
                     settings,
                     progress_callback=_progress,
+                    expected_recording_id=expected_recording_id,
                 )
             except Exception as exc:
                 ok, text = False, str(exc)
@@ -516,26 +549,34 @@ class _ImportTabMixin:
         path: str,
         settings: AppSettings,
         progress_callback: Callable[[str], None] | None = None,
+        *,
+        expected_recording_id: str | None = None,
     ) -> tuple[bool, str]:
         from .transcriber import create_transcriber
 
         if self._controller is not None:
+            options = {}
             if progress_callback is not None:
-                return self._controller.transcribe_audio_file(
-                    path,
-                    settings_override=settings,
-                    progress_callback=progress_callback,
-                )
+                options["progress_callback"] = progress_callback
+            if expected_recording_id is not None:
+                options["expected_recording_id"] = expected_recording_id
             return self._controller.transcribe_audio_file(
-                path,
-                settings_override=settings,
+                path, settings_override=settings, **options
             )
 
+        audio_source: str | bytes = path
+        if expected_recording_id is not None:
+            snapshot = self._last_recording_store.snapshot_managed_recording(
+                path, expected_recording_id=expected_recording_id
+            )
+            if snapshot is None:
+                return False, SELECTED_RECORDING_UNAVAILABLE
+            audio_source = snapshot.audio_bytes
         transcriber = create_transcriber(settings, secret_store=self._secret_store)
         try:
             if progress_callback is not None:
                 _set_transcriber_progress_callback(transcriber, progress_callback)
-            text = transcriber.transcribe_batch(path)
+            text = transcriber.transcribe_batch(audio_source)
         finally:
             if hasattr(transcriber, "close"):
                 try:
@@ -552,12 +593,20 @@ class _ImportTabMixin:
         self._import_progress_timer.stop()
         self._import_progress_message = ""
         self._import_progress_started_at = None
+        if self.history_status_label.text() == self._HISTORY_IMPORT_BUSY_TEXT:
+            self._set_history_status("")
         self.import_file_button.setEnabled(True)
         self.import_last_recording_button.setEnabled(True)
         # Redraws the selected-file line, the engine note and Start together: a
         # file that vanished during the import turns Start off, and the line
         # beside it then says why ("Selected file does not exist").
-        self._set_selected_import_file(self._selected_import_file_path)
+        if not ok and text == SELECTED_RECORDING_UNAVAILABLE:
+            self._set_selected_import_file("")
+        else:
+            self._set_selected_import_file(
+                self._selected_import_file_path,
+                expected_recording_id=self._selected_import_recording_id,
+            )
         self.import_engine_combo.setEnabled(True)
         self.import_model_combo.setEnabled(True)
         self.import_language_combo.setEnabled(self.import_language_combo.count() > 1)

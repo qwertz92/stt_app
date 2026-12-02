@@ -91,14 +91,29 @@ def test_benchmark_details_renders_all_runs_and_marks_variation():
     assert "hello worlds" in view.transcript_text.toPlainText()
 
 
-def test_benchmark_details_explains_missing_legacy_transcript():
+def test_benchmark_details_shows_when_a_fresh_run_produces_no_text():
     _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     view = _BenchmarkDetailsView()
+    empty = _entry([_run(1, "")])
 
-    view.set_entry(_entry([_run(1, "")]))
+    view.set_live_results("Run in progress", empty.cases)
 
-    assert view.transcripts_table.item(0, 3).text() == "Not stored (legacy)"
-    assert "predates transcript capture" in view.transcript_text.toPlainText()
+    assert view.transcripts_table.item(0, 3).text() == "No text"
+    assert "No transcript text is available for this run." in (
+        view.transcript_text.toPlainText()
+    )
+
+
+def test_benchmark_details_shows_a_legacy_run_without_a_stored_transcript():
+    _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    view = _BenchmarkDetailsView()
+    raw = _entry([_run(1, "some text")]).to_dict()
+    del raw["cases"][0]["runs"][0]["transcript"]
+
+    view.set_entry(BenchmarkHistoryEntry.from_dict(raw))
+
+    assert view.transcripts_table.item(0, 3).text() == "No text"
+    assert view.transcripts_table.item(0, 4).text() == "2"
 
 
 def test_benchmark_history_table_keeps_existing_list_compatibility():

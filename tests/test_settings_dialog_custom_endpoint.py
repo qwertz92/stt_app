@@ -360,6 +360,36 @@ def _settings_with_a_list_from_a() -> AppSettings:
         dialog.deleteLater()
 
 
+@pytest.mark.parametrize("reply", [("a-model",), (), "A is unavailable"])
+def test_a_delayed_refresh_does_not_change_the_new_endpoint(reply):
+    dialog, _store = _dialog(
+        AppSettings(
+            engine="custom",
+            custom_endpoint=_ENDPOINT_A,
+            custom_key_command="print-token",
+        )
+    )
+    try:
+        dialog._models_fetch_endpoint = _ENDPOINT_A
+        dialog._set_model_list_note("custom", "Fetching the endpoint's models...")
+        dialog.custom_endpoint_edit.setText(_ENDPOINT_B)
+        note = dialog.remote_model_note_label.text()
+        assert "Fetching" not in note
+
+        dialog._on_models_fetched(
+            dialog._models_fetch_id, isinstance(reply, tuple), reply
+        )
+
+        assert _listed_models(dialog) == []
+        assert dialog.remote_model_combo.currentText() == ""
+        assert dialog.remote_model_note_label.text() == note
+        if reply == ("a-model",):
+            dialog.custom_endpoint_edit.setText(_ENDPOINT_A)
+            assert "a-model" in _listed_models(dialog)
+    finally:
+        dialog.deleteLater()
+
+
 def test_a_new_base_url_does_not_offer_the_old_endpoints_models():
     """The list describes the endpoint it was refreshed against. Changed to
     B and saved, the reopened dialog still offered A's models and said "2

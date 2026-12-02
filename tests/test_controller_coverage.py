@@ -56,9 +56,15 @@ from stt_app.config import (
     STREAMING_PRECONNECT_FLUSH_PUT_TIMEOUT_S,
 )
 from stt_app.last_recording_store import LastRecordingStore
-from stt_app.settings_store import AppSettings
+from stt_app.settings_store import AppSettings, SettingsStore
+from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
-from stt_app.transcript_history import TranscriptHistoryStore, failure_reason
+from stt_app.transcript_history import (
+    TranscriptHistoryEntry,
+    TranscriptHistoryStore,
+    failure_reason,
+)
+from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
 
 class _NotAnException(BaseException):
@@ -1542,6 +1548,7 @@ def test_a_streaming_stop_without_any_audio_is_an_error_not_no_speech(monkeypatc
         controller, "_submit_stream_finalize", lambda **kw: submitted.append(kw)
     )
     controller.start_recording()
+    connect_thread = controller._stream_connect_thread
     FakeCapture.instances[-1]._wav_bytes = b""
 
     controller.stop_recording()
@@ -1549,6 +1556,8 @@ def test_a_streaming_stop_without_any_audio_is_an_error_not_no_speech(monkeypatc
     assert submitted == []
     assert overlay.states[-1][0] == "Error"
     assert "no audio" in overlay.states[-1][1].lower()
+    connect_thread.join(timeout=3)
+    assert not connect_thread.is_alive()
     assert transcriber.aborted is True
     controller.shutdown()
     _ = app
@@ -1903,10 +1912,13 @@ def test_audio_callback_watchdog_aborts_streaming_capture(monkeypatch, caplog):
     )
     with caplog.at_level(logging.ERROR, logger="test.controller"):
         controller.start_recording()
+        connect_thread = controller._stream_connect_thread
         capture = FakeCapture.instances[-1]
         _expire_first_callback_watchdog(controller)
 
     assert capture.stopped is True
+    connect_thread.join(timeout=3)
+    assert not connect_thread.is_alive()
     assert transcriber.aborted is True
     assert controller._audio_capture is None
     assert overlay.states[-1][0] == "Error"
@@ -2542,7 +2554,9 @@ def test_vad_auto_stop_marshals_stop_recording_to_qt_thread():
 
     capture = _ThreadTrackingCapture()
     controller._audio_capture = capture
-    worker = threading.Thread(target=controller._auto_stop_from_vad)
+    worker = threading.Thread(
+        target=controller.vad_auto_stop_requested.emit, args=(capture,)
+    )
 
     worker.start()
     worker.join(timeout=2)
@@ -2555,6 +2569,26 @@ def test_vad_auto_stop_marshals_stop_recording_to_qt_thread():
     assert controller._audio_capture is None
     controller.shutdown()
     _ = app
+
+
+def test_a_queued_vad_stop_cannot_stop_a_newer_capture(monkeypatch):
+    controller, app = _make_controller()
+    stopped = []
+    monkeypatch.setattr(controller, "stop_recording", lambda: stopped.append(True))
+    try:
+        first = controller._build_audio_capture()
+        second = controller._build_audio_capture()
+        controller._audio_capture = first
+        worker = threading.Thread(target=first.auto_stop_callback)
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        controller._audio_capture = second
+        app.processEvents()
+        assert stopped == []
+        assert controller._audio_capture is second
+    finally:
+        controller.shutdown()
 
 
 def test_cancel_current_action_stops_active_batch_recording():
@@ -3873,11 +3907,12 @@ def test_a_silence_gated_recording_names_the_recording_its_persist_wrote(
     assert store.transcribing_ids == []
     if persisted:
         assert store.canceled_ids == ["saved-1"]
-        assert "the recording is kept" in overlay.detail
     else:
         assert store.canceled_ids == []
-        assert "the recording is kept" not in overlay.detail
-        assert "could not be kept as the last recording" in overlay.detail
+    [kept] = controller._unfinished_recording_store.list_recordings()
+    if persisted:
+        assert kept.recording_id == "saved-1"
+    assert "The recording is kept" in overlay.detail
     controller.shutdown()
     _ = app
 
@@ -4038,6 +4073,82 @@ def test_transcribe_audio_file_marks_managed_last_recording_failed(
     _ = app
 
 
+def test_import_audio_cannot_apply_an_unsaved_history_limit(monkeypatch, tmp_path):
+    path = tmp_path / "recording.wav"
+    path.write_bytes(b"RIFF")
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, _app = _make_controller(history_store=history)
+
+    class Transcriber:
+        def transcribe_batch(self, _path):
+            return "import result"
+
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_args, **_kwargs: Transcriber()
+    )
+    try:
+        for text in ("First dictation", "Second dictation"):
+            controller._on_transcription_ready(text)
+        override = replace(controller._settings, history_max_items=1)
+        assert controller.transcribe_audio_file(
+            str(path), settings_override=override
+        ) == (
+            True,
+            "import result",
+        )
+        assert [entry.text for entry in history.load()] == [
+            "First dictation",
+            "Second dictation",
+            "import result",
+        ]
+    finally:
+        controller.shutdown()
+
+
+def test_a_background_history_write_reads_retention_after_waiting_for_the_lock(
+    monkeypatch, tmp_path
+):
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=2))
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, _app = _make_controller(
+        settings_store=settings_store, history_store=history
+    )
+    started = threading.Event()
+    add_entry = history.add_entry
+
+    def signal_entry(*args, **kwargs):
+        started.set()
+        return add_entry(*args, **kwargs)
+
+    try:
+        controller._on_transcription_ready("First")
+        controller._on_transcription_ready("Second")
+        monkeypatch.setattr(history, "add_entry", signal_entry)
+        worker = threading.Thread(
+            target=controller._append_transcript_history,
+            args=("Audio import", controller._settings, "import"),
+        )
+        with history._lock:
+            worker.start()
+            assert started.wait(timeout=2)
+            settings_store.update_fields(history_max_items=0)
+            imported = TranscriptHistoryEntry.new(
+                text="JSON import", engine="local", model="small", mode="import"
+            )
+            history.append_import_entries([imported], max_items=0, confirmed_count=1)
+        worker.join(timeout=3)
+        assert not worker.is_alive()
+        assert {entry.text for entry in history.load()} == {
+            "First",
+            "Second",
+            "Audio import",
+            "JSON import",
+        }
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_a_transcribed_file_history_refused_is_a_failure_that_keeps_the_text(
     monkeypatch, tmp_path, managed
@@ -4164,6 +4275,33 @@ def test_transcribe_audio_file_waits_for_controller_transcription_lane(
     _ = app
 
 
+def test_an_unreadable_unfinished_wav_cannot_be_replaced(monkeypatch, tmp_path):
+    store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    saved = store.save_recording(b"previous", keep_after_success=False)
+    controller, _app = _make_controller(last_recording_store=store)
+    read_bytes = Path.read_bytes
+
+    def refuse_read(path):
+        if path == store.audio_path:
+            raise PermissionError("locked audio file")
+        return read_bytes(path)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", refuse_read)
+            assert not controller._persist_last_recording_audio(b"new", "de")
+            ok, reason = controller.transcribe_audio_file(str(store.audio_path))
+            assert not ok
+            assert "locked audio file" in reason
+        assert store.load().recording_id == saved.recording_id
+        assert store.audio_path.read_bytes() == b"previous"
+    finally:
+        controller.shutdown()
+
+
 def test_managed_import_snapshot_cannot_complete_a_newer_recording(
     monkeypatch,
     tmp_path,
@@ -4216,6 +4354,39 @@ def test_managed_import_snapshot_cannot_complete_a_newer_recording(
     entries = history.load()
     assert [entry.source_recording_id for entry in entries] == [first.recording_id]
     assert [entry.source_audio_path for entry in entries] == [""]
+    controller.shutdown()
+    _ = app
+
+
+def test_a_failed_managed_import_keeps_audio_after_the_slot_is_replaced(
+    monkeypatch, tmp_path
+):
+    last_store = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    first = last_store.save_recording(b"RIFF-first", keep_after_success=False)
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+    controller, app = _make_controller(
+        last_recording_store=last_store,
+        unfinished_recording_store=unfinished,
+    )
+
+    def _failed_worker(*_args):
+        last_store.save_recording(b"RIFF-second", keep_after_success=False)
+        raise OSError("provider offline")
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", _failed_worker)
+
+    assert controller.transcribe_audio_file(str(last_store.audio_path)) == (
+        False,
+        "provider offline",
+    )
+    assert last_store.audio_path.read_bytes() == b"RIFF-second"
+    assert last_store.load().status == "captured"
+    [kept] = unfinished.list_recordings()
+    assert kept.recording_id == first.recording_id
+    assert kept.path.read_bytes() == b"RIFF-first"
     controller.shutdown()
     _ = app
 
@@ -5941,6 +6112,9 @@ def test_a_flush_the_finalize_outlives_ends_in_a_reported_failure(monkeypatch):
         assert delivered == [], "the short transcript was delivered as Done"
         assert background == []
         assert transcriber.aborted is True, "the stalled session was left open"
+        assert controller._transcriber_runtime_lock.locked(), (
+            "the stalled flush still calls the shared provider"
+        )
         assert len(recordings.failed) == 1 and recordings.failed[0].startswith(
             "The speech service was still"
         ), recordings.failed
@@ -5957,11 +6131,105 @@ def test_a_flush_the_finalize_outlives_ends_in_a_reported_failure(monkeypatch):
         assert transcriber.pushed == [b"\x01" * 8], (
             "the retired flush went on pushing into the aborted session"
         )
+        assert not controller._transcriber_runtime_lock.locked()
     finally:
         release_connect.set()
         hold_first_push.set()
         controller.shutdown()
     _ = app
+
+
+def test_cancel_a_queued_finalize_keeps_its_provider_until_the_flush_returns(
+    monkeypatch,
+):
+    hold_first_push = threading.Event()
+    controller, app, _, _, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(
+            monkeypatch, hold_first_push=hold_first_push
+        )
+    )
+    release_worker = threading.Event()
+    worker_started = threading.Event()
+
+    def hold_worker():
+        worker_started.set()
+        assert release_worker.wait(5)
+
+    worker = controller._executor.submit(hold_worker)
+    connect_thread = controller._stream_connect_thread
+    try:
+        assert worker_started.wait(3)
+        release_connect.set()
+        assert _pump_until(app, lambda: len(transcriber.pushed) == 1)
+        controller.stop_recording()
+        token = controller._active_request_token
+        job = controller._jobs[token]
+        controller.cancel_queued_transcription(token)
+
+        assert job.future.cancelled()
+        assert token not in controller._jobs
+        assert controller._transcriber_runtime_lock.locked()
+        assert not transcriber.aborted, "abort raced the older provider call"
+
+        hold_first_push.set()
+        connect_thread.join(timeout=3)
+        assert not connect_thread.is_alive()
+        assert transcriber.aborted
+        assert transcriber.pushed == [b"\x01" * 8]
+        assert not controller._transcriber_runtime_lock.locked()
+    finally:
+        release_worker.set()
+        release_connect.set()
+        hold_first_push.set()
+        connect_thread.join(timeout=3)
+        worker.result(timeout=3)
+        controller.shutdown()
+
+
+def test_a_failed_post_stop_flush_saves_its_partial_and_full_audio(
+    monkeypatch, tmp_path
+):
+    controller, app, overlay, recordings, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(monkeypatch)
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller._history_store = history
+    recordings_dir = tmp_path / "recordings"
+    controller._settings = replace(
+        controller._settings, recordings_dir=str(recordings_dir)
+    )
+    full_wav = pcm16_wav_bytes(b"\x01\x00" * 640, 16_000)
+    controller._audio_capture._wav_bytes = full_wav
+    partial = "Text received during the buffered audio flush"
+
+    def push_then_fail(_chunk, *, block_timeout_s=None):
+        transcriber.on_partial(partial)
+        controller.transcription_partial.emit(object(), "Text from an obsolete stream")
+        raise TranscriptionError("The service refused the buffered audio.")
+
+    monkeypatch.setattr(transcriber, "push_audio_chunk", push_then_fail)
+    connect_thread = controller._stream_connect_thread
+    try:
+        monkeypatch.setattr("stt_app.controller.STREAMING_LIVE_INSERT_ENABLED", False)
+        controller._on_transcription_partial("Older partial text")
+        controller.stop_recording()
+        release_connect.set()
+        assert _pump_until(app, lambda: not controller._jobs)
+
+        assert overlay.state == "Error"
+        assert overlay.detail.startswith(
+            "Streaming chunk push failed: The service refused the buffered audio."
+        )
+        entries = history.load()
+        assert [entry.text for entry in entries] == [partial]
+        kept_audio = Path(entries[0].source_audio_path)
+        assert kept_audio.parent == recordings_dir
+        assert kept_audio.read_bytes() == recordings.saved[-1][0] == full_wav
+        assert controller._text_inserter.calls == []
+    finally:
+        release_connect.set()
+        connect_thread.join(timeout=3)
+        controller.shutdown()
 
 
 def test_a_handshake_the_finalize_outlives_ends_in_a_reported_failure(monkeypatch):
@@ -6633,8 +6901,10 @@ def test_a_vad_auto_stop_is_logged(caplog):
     """
     controller, app = _make_controller()
     try:
+        capture = FakeCapture()
+        controller._audio_capture = capture
         with caplog.at_level(logging.INFO):
-            controller._auto_stop_from_vad()
+            controller.vad_auto_stop_requested.emit(capture)
         assert any(
             "recording_auto_stopped_by_vad" in record.getMessage()
             for record in caplog.records
@@ -7009,8 +7279,8 @@ def test_a_foreground_post_paste_failure_also_offers_no_action(monkeypatch):
         overlay=overlay, text_inserter=_PastedThenFailed()
     )
     try:
-        assert controller._insert_text_at_target("hallo welt", restore_focus=False) is (
-            False
+        assert not controller._insert_text_at_target(
+            "hallo welt", restore_focus=False, target_handle=987
         )
         assert overlay.states[-1][0] == "Error"
         assert overlay.state_kwargs[-1].get("error_action") == (
@@ -7073,6 +7343,97 @@ def test_a_slow_handshake_is_still_aborted_when_the_microphone_fails(monkeypatch
         )
     finally:
         released.set()
+        controller.shutdown()
+    _ = app
+
+
+def test_retry_after_microphone_start_failure_uses_a_separate_provider(monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    aborted = threading.Event()
+
+    class _ConnectingProvider(FakeStreamingTranscriber):
+        def start_stream(self, on_partial=None, on_error=None):
+            if entered.is_set():
+                raise TranscriptionError("Streaming session already active.")
+            entered.set()
+            assert release.wait(timeout=5.0)
+            super().start_stream(on_partial=on_partial, on_error=on_error)
+
+        def abort_stream(self):
+            super().abort_stream()
+            aborted.set()
+
+    class _FailingCapture(FakeCapture):
+        def start(self):
+            assert entered.wait(timeout=2.0)
+            raise AudioCaptureError("no mic")
+
+    first = _ConnectingProvider()
+    second = FakeStreamingTranscriber()
+    transcribers = iter((first, second))
+    captures = iter((_FailingCapture(), FakeCapture()))
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_kw: next(transcribers)
+    )
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(engine="deepgram", mode="streaming", hotkey=FALLBACK_HOTKEY)
+        )
+    )
+    monkeypatch.setattr(
+        controller, "_build_audio_capture", lambda **_kw: next(captures)
+    )
+    try:
+        controller.start_recording()
+        assert controller._overlay.state == "Error"
+        assert not first.started
+
+        controller.start_recording()
+        assert _pump_until(app, lambda: second.started, timeout=2.0)
+        assert controller._active_stream_transcriber is second
+        assert controller._overlay.state == "Listening"
+
+        release.set()
+        assert aborted.wait(timeout=2.0)
+        assert first.started
+        assert not second.aborted
+        assert _pump_until(
+            app, lambda: not controller._transcriber_runtime_lock.locked(), timeout=2.0
+        )
+    finally:
+        release.set()
+        controller.shutdown()
+        assert _pump_until(app, lambda: not controller._transcription_runtime_active())
+
+
+def test_a_failed_connect_thread_start_releases_the_shared_runtime(monkeypatch):
+    provider = FakeStreamingTranscriber()
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_kw: provider
+    )
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(engine="deepgram", mode="streaming", hotkey=FALLBACK_HOTKEY)
+        )
+    )
+    start = threading.Thread.start
+
+    def refuse_connect_thread(thread):
+        if thread.name == "stt-stream-connect":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse_connect_thread)
+    try:
+        controller.start_recording()
+        assert controller._overlay.state == "Error"
+        assert controller._stream_connect_thread is None
+        assert controller._stream_session_token is None
+        assert not provider.started
+        assert not controller._transcription_runtime_active()
+        assert not controller._transcriber_runtime_lock.locked()
+    finally:
         controller.shutdown()
     _ = app
 
@@ -7927,7 +8288,7 @@ def test_a_base_exception_starting_the_stream_tears_down_the_handshake(monkeypat
     monkeypatch.setattr(
         controller,
         "_teardown_pending_stream_connect",
-        lambda transcriber: torn_down.append(transcriber),
+        lambda transcriber, **_kwargs: torn_down.append(transcriber),
     )
 
     with pytest.raises(BaseException, match="the handshake died"):

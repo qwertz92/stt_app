@@ -869,7 +869,7 @@ each model/device case with its first measured run:
 - **Identical to run 1** means the text matches exactly.
 - **Differs from run 1** means at least one character differs; review the two
   rows to decide whether the variation is meaningful.
-- **Not stored (legacy)** identifies history saved by an older app version.
+- **No text** indicates that this run has no stored transcript.
 
 Click a column header in the results table to sort by that column: the first
 click sorts ascending, the second descending, and the third restores the run

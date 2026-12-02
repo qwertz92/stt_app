@@ -15,6 +15,7 @@ from .config import DEFAULT_HISTORY_MAX_ITEMS, HISTORY_MAX_ITEMS_MAX
 from .gui_thread import GuiThreadReporter
 from .history_audio import (
     open_directory,
+    resolve_history_audio,
     resolve_history_audio_path,
     reveal_path_in_file_manager,
 )
@@ -33,7 +34,7 @@ from .history_ui_actions import (
 )
 from .retranscribe_dialog import RetranscribeDialog
 from .settings_dialog_helpers import exception_reason
-from .settings_store import SettingsStore
+from .settings_store import AppSettings, SettingsStore
 from .transcript_edit_dialog import TranscriptEditDialog
 from .transcript_history import (
     HistoryStorageSignature,
@@ -532,18 +533,19 @@ class HistoryDialog(QtWidgets.QDialog):
         if len(entries) != 1 or self._controller is None:
             return
         entry = entries[0]
-        audio_path = self._entry_audio_path(entry)
-        if audio_path is None:
+        selection = resolve_history_audio(entry, self._last_recording_store)
+        if selection is None:
             self._report_missing_audio()
             return
         dialog = RetranscribeDialog(
             entry=entry,
-            audio_path=audio_path,
+            audio_path=selection.path,
             base_settings=self._controller.settings,
             transcribe=functools.partial(
                 _retranscribe_and_report,
                 self._controller,
                 GuiThreadReporter(self._run_end_receiver or self),
+                expected_recording_id=selection.recording_id,
             ),
             on_unseen_failure=functools.partial(
                 _report_unseen_retranscription_failure, self._controller
@@ -831,11 +833,15 @@ class HistoryDialog(QtWidgets.QDialog):
         if next_visible != current_visible:
             self.reload(force=True)
 
+    def _load_settings_for_edit(self) -> AppSettings:
+        load = getattr(self._settings_store, "load_for_edit", self._settings_store.load)
+        return load()
+
     def _persist_limit(self, limit: int) -> bool:
-        settings = self._settings_store.load()
-        updated = replace(settings, history_max_items=limit)
         try:
-            self._settings_store.save(updated)
+            self._settings_store.save(
+                replace(self._load_settings_for_edit(), history_max_items=limit)
+            )
         except Exception as exc:
             QtWidgets.QMessageBox.warning(
                 self,
@@ -859,19 +865,20 @@ class HistoryDialog(QtWidgets.QDialog):
         run_history_export(self, self._history_store, on_exported=_on_exported)
 
     def _import_history(self) -> None:
-        def _on_imported(imported_count: int, _active_limit: int) -> None:
+        def _on_imported(message: str, active_limit: int) -> None:
+            if active_limit != self._history_limit:
+                self._history_limit = active_limit
+                self._set_max_items_spin_value(active_limit)
             self.reload(force=True)
-            QtWidgets.QMessageBox.information(
-                self,
-                "Import complete",
-                f"Imported {imported_count} entr{'y' if imported_count == 1 else 'ies'}.",
-            )
+            QtWidgets.QMessageBox.information(self, "History import", message)
 
         run_history_import(
             self,
             self._history_store,
             dialog_dir=self._import_dialog_dir(),
-            current_limit=self._history_limit,
+            load_limit=lambda: _normalize_history_limit(
+                self._load_settings_for_edit().history_max_items
+            ),
             prompt_overflow=self._prompt_import_overflow,
             persist_limit=self._persist_limit,
             set_limit_widget=self._set_max_items_spin_value,
@@ -920,6 +927,8 @@ def _retranscribe_and_report(
     path,
     settings,
     progress_callback,
+    *,
+    expected_recording_id: str | None = None,
 ):
     """Run one retranscription on the worker thread, then refresh History.
 
@@ -938,11 +947,17 @@ def _retranscribe_and_report(
         settings.language_mode,
         Path(str(path)).name,
     )
+    selection = (
+        {"expected_recording_id": expected_recording_id}
+        if expected_recording_id is not None
+        else {}
+    )
     try:
         ok, text = controller.transcribe_audio_file(
             path,
             settings_override=settings,
             progress_callback=progress_callback,
+            **selection,
         )
     except Exception as exc:
         _LOGGER.warning(

@@ -941,6 +941,54 @@ def test_the_history_list_rates_a_run_by_its_measured_cases(tmp_path):
     _ = app
 
 
+@pytest.mark.parametrize(
+    ("selected_name", "overwrite"),
+    [
+        ("report.txt", QtWidgets.QMessageBox.No),
+        ("report.txt", QtWidgets.QMessageBox.Yes),
+        ("report.csv", None),
+    ],
+    ids=["decline-changed-name", "confirm-changed-name", "confirmed-in-file-dialog"],
+)
+def test_export_requires_agreement_for_the_file_it_actually_replaces(
+    selected_name, overwrite, monkeypatch, tmp_path
+):
+    dialog, app = _dialog()
+    entry = _stored_entry("exported transcript")
+    target = tmp_path / "report.csv"
+    original = b"existing,unrelated,data\n"
+    target.write_bytes(original)
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getSaveFileName",
+        staticmethod(
+            lambda *_args: (str(tmp_path / selected_name), "CSV files (*.csv)")
+        ),
+    )
+    prompts = []
+
+    def _answer(_parent, _title, message, buttons, default_button):
+        assert overwrite is not None, "the file dialog already confirmed this path"
+        prompts.append(message)
+        assert buttons == (QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        assert default_button == QtWidgets.QMessageBox.No
+        return overwrite
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(_answer))
+
+    dialog._export_benchmark_entry(entry)
+
+    if overwrite == QtWidgets.QMessageBox.No:
+        assert target.read_bytes() == original
+    else:
+        assert b"exported transcript" in target.read_bytes()
+    if overwrite is not None:
+        assert len(prompts) == 1
+        assert str(target) in prompts[0]
+        assert not (tmp_path / selected_name).exists()
+    _ = app
+
+
 def test_a_failed_export_replaces_the_previous_exports_status(monkeypatch, tmp_path):
     """The `except` arm showed the warning box and returned, so after
     dismissing "Export failed" the tab still read "Benchmark exported to

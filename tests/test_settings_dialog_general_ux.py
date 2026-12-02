@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import threading
+
 import pytest
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from stt_app import clipboard_copy
+from stt_app.audio_devices import InputDeviceChoices
 from stt_app.config import (
     DEFAULT_RECORDINGS_MAX_COUNT,
     ENGINE_LANGUAGE_MODES,
@@ -1146,20 +1149,50 @@ def test_inline_field_buttons_match_their_field_height(
     dialog.benchmark_window.hide()
 
 
-def test_microphone_refresh_requests_controller_reenumeration(
-    dialog: SettingsDialog,
+def test_microphone_refresh_uses_completion_and_keeps_unsaved_selection(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr("stt_app.audio_devices.query_input_devices", lambda: ([], True))
-    requests: list[bool] = []
-    dialog.audio_device_refresh_requested.connect(lambda: requests.append(True))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
-    dialog._on_microphone_refresh_clicked()
+    class Controller(QtCore.QObject):
+        audio_devices_refreshed = QtCore.Signal()
 
-    assert requests == [True]
-    # The delayed repopulate is armed so the list updates again after the
-    # controller's off-thread re-enumeration finished.
-    assert dialog._microphone_repopulate_timer.isActive()
+    controller = Controller()
+    devices = [("Old microphone", ""), ("Keep this microphone", "Keep this microphone")]
+    monkeypatch.setattr(
+        "stt_app.audio_devices.input_device_choices",
+        lambda *_: InputDeviceChoices("", tuple(devices)),
+    )
+    dialog = SettingsDialog(
+        settings_store=_SettingsStore(),
+        secret_store=_SecretStore(),
+        app_logger=_Logger(),
+        controller=controller,
+    )
+    try:
+        dialog.microphone_combo.setCurrentIndex(1)
+        requests = []
+        dialog.audio_device_refresh_requested.connect(lambda: requests.append(True))
+
+        dialog.microphone_refresh_button.click()
+
+        assert requests == [True]
+        assert dialog.microphone_combo.findText("New microphone") == -1
+        devices = [
+            ("New microphone", "New microphone"),
+            ("Keep this microphone", "Keep this microphone"),
+        ]
+        worker = threading.Thread(target=controller.audio_devices_refreshed.emit)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert dialog.microphone_combo.findText("New microphone") == -1
+        app.processEvents()
+
+        assert dialog.microphone_combo.findText("New microphone") >= 0
+        assert dialog.microphone_combo.currentData() == "Keep this microphone"
+    finally:
+        dialog.close()
 
 
 @pytest.mark.pixel_exact

@@ -13,7 +13,7 @@ from stt_app.config import OPENAI_MODELS
 from stt_app.provider_connection_test_store import ProviderConnectionTestStore
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_persistence import _PersistenceMixin
-from stt_app.settings_store import AppSettings
+from stt_app.settings_store import AppSettings, SettingsStore
 
 
 class _FakeSettingsStore:
@@ -254,6 +254,159 @@ def test_stale_connection_result_is_ignored():
     dialog._on_connection_test_finished(1, True, "stale")
 
     assert dialog.test_conn_result.text() == "Testing..."
+    _ = app
+
+
+@pytest.mark.parametrize("change", ["key", "remove", "endpoint", "region"])
+def test_changed_connection_configuration_rejects_a_running_test(
+    monkeypatch, tmp_path, change
+):
+    from stt_app import settings_dialog_remote
+
+    class DelayedThread(_ImmediateThread):
+        def start(self):
+            pass
+
+    provider = "azure" if change == "endpoint" else "deepgram"
+    connection_store = ProviderConnectionTestStore(tmp_path / "test-results.json")
+    dialog, app, _secrets = _make_dialog(
+        AppSettings(azure_endpoint="https://azure.example"),
+        {provider: "original-key"},
+        connection_store,
+    )
+    dialog._remember_provider_connection_test(
+        provider, ok=True, message="Previous OK", timestamp="2026-06-19 17:30:00"
+    )
+    monkeypatch.setattr(settings_dialog_module.threading, "Thread", DelayedThread)
+    monkeypatch.setattr(
+        settings_dialog_remote,
+        "_build_connection_tester",
+        lambda _provider, _snapshot: (lambda: (True, "Original OK"), None),
+    )
+    dialog._provider_test_buttons[provider].click()
+    worker = dialog._active_connection_test_thread
+    assert worker is not None
+
+    if change == "key":
+        dialog.deepgram_key_edit.setText("replacement-key")
+    elif change == "remove":
+        dialog._provider_remove_buttons[provider].click()
+    elif change == "endpoint":
+        dialog.azure_endpoint_edit.setText("https://another.example")
+    else:
+        combo = dialog._provider_region_combos[provider]
+        combo.setCurrentIndex(combo.findData("eu"))
+    _ImmediateThread.start(worker)
+
+    assert dialog._provider_test_marks[provider].text() == ""
+    assert "Original OK" not in dialog.test_conn_result.text()
+    assert connection_store.load_all()[provider].message == "Previous OK"
+    dialog._save_api_keys_only()
+    assert connection_store.load_all() == {}
+    _ = app
+
+
+@pytest.mark.parametrize("change", ["saved", "key", "region"])
+def test_only_a_test_of_the_saved_configuration_is_persisted(
+    monkeypatch, tmp_path, change
+):
+    from stt_app import settings_dialog_remote
+
+    connection_store = ProviderConnectionTestStore(tmp_path / "test-results.json")
+    dialog, app, _secrets = _make_dialog(
+        AppSettings(), {"deepgram": "saved-key"}, connection_store
+    )
+    monkeypatch.setattr(settings_dialog_module.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(
+        settings_dialog_remote,
+        "_build_connection_tester",
+        lambda _provider, _snapshot: (lambda: (True, "Connection OK"), None),
+    )
+    if change == "key":
+        dialog.deepgram_key_edit.setText("replacement-key")
+    elif change == "region":
+        combo = dialog._provider_region_combos["deepgram"]
+        combo.setCurrentIndex(combo.findData("eu"))
+
+    dialog._provider_test_buttons["deepgram"].click()
+
+    assert dialog._provider_test_marks["deepgram"].text() == "✓"
+    assert ("deepgram" in connection_store.load_all()) == (change == "saved")
+    _ = app
+
+
+def test_clearing_azure_endpoint_prevents_using_the_saved_endpoint(
+    monkeypatch, tmp_path
+):
+    import stt_app.transcriber.azure_provider as azure_provider
+
+    calls = []
+
+    class UnexpectedAzureTranscriber:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def test_connection(self):
+            return True, "Previous endpoint worked"
+
+    dialog, app, _secrets = _make_dialog(
+        AppSettings(azure_endpoint="https://azure.example"),
+        {"azure": "stored-key"},
+        ProviderConnectionTestStore(tmp_path / "results.json"),
+    )
+    monkeypatch.setattr(settings_dialog_module.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(
+        azure_provider, "AzureLlmSpeechTranscriber", UnexpectedAzureTranscriber
+    )
+    dialog.azure_endpoint_edit.clear()
+    dialog._provider_test_buttons["azure"].click()
+
+    assert calls == []
+    assert "No Azure endpoint entered" in dialog.test_conn_result.text()
+    _ = app
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_settings_edit_refuses_a_read_that_only_recovers_after_the_merge(
+    monkeypatch, tmp_path, save_method
+):
+    from stt_app import settings_store
+    from stt_app.persistence import SOURCE_UNREADABLE
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(AppSettings())
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    store.save(replace(store.load(), overlay_opacity_percent=73))
+    dialog.azure_endpoint_edit.setText("https://new.example")
+    actual_load = settings_store.load_json_with_backup
+    reads = 0
+
+    def temporarily_unreadable(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads <= 3:
+            return None, SOURCE_UNREADABLE
+        return actual_load(*args, **kwargs)
+
+    monkeypatch.setattr(settings_store, "load_json_with_backup", temporarily_unreadable)
+    getattr(dialog, save_method)()
+
+    label = (
+        dialog.key_storage_status_label
+        if save_method == "_save_api_keys_only"
+        else dialog._save_status_label
+    )
+    assert "could not be read" in label.text()
+    assert reads == 1
+    assert (
+        actual_load(store.path, expected_type=dict)[0]["overlay_opacity_percent"] == 73
+    )
+    assert actual_load(store.path, expected_type=dict)[0]["azure_endpoint"] == ""
     _ = app
 
 

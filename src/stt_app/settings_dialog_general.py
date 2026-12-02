@@ -918,7 +918,10 @@ class _GeneralTabMixin:
         return ""
 
     def _forget_language_fallback(self, *_args: object) -> None:
-        self._language_fallback = None
+        if self._language_fallback is not None:
+            self._language_fallback = None
+            self._update_language_note()
+            self._schedule_unsaved_changes_refresh()
 
     def _update_language_availability(self, preferred_mode: str | None = None) -> None:
         supported_modes = self._language_modes_for_current_selection()
@@ -951,7 +954,10 @@ class _GeneralTabMixin:
             if selected_mode in supported_modes
             else (self._language_mode_shown(), selected_mode)
         )
+        self.language_combo.setEnabled(len(supported_modes) > 1)
+        self._update_language_note()
 
+    def _update_language_note(self) -> None:
         note = self._language_constraint_note()
         default_note = (
             "Auto lets the selected engine detect the language; choosing one "
@@ -959,7 +965,6 @@ class _GeneralTabMixin:
             "selected engine and model."
         )
         self.language_note_label.setText(note or default_note)
-        self.language_combo.setEnabled(len(supported_modes) > 1)
         self.language_combo.setToolTip(note or default_note)
 
     def _on_local_onnx_device_changed(self, _index: int) -> None:
@@ -1570,12 +1575,19 @@ class _GeneralTabMixin:
         subject = "OpenRouter" if engine == "openrouter" else "The endpoint"
         self._active_models_fetch_thread = None
         self.fetch_models_button.setEnabled(True)
+        models = tuple(result) if ok and isinstance(result, tuple) else ()
+        if engine == "custom":
+            endpoint = custom_endpoint_identity(self._models_fetch_endpoint)
+            if models:
+                self._custom_models_by_endpoint[endpoint] = models
+            if endpoint != self._custom_models_endpoint_shown:
+                return
+            self._custom_fetched_models = self._custom_models_for_shown_endpoint()
         if not ok:
             self._set_model_list_note(
                 engine, f"Could not fetch models: {result}", error=True
             )
             return
-        models = tuple(result) if isinstance(result, tuple) else ()
         if not models:
             # An outage or a key without rights answers like this too; the
             # list from the last good answer stays rather than going with
@@ -1590,11 +1602,6 @@ class _GeneralTabMixin:
             return
         if engine == "openrouter":
             self._openrouter_fetched_models = models
-        else:
-            self._custom_models_by_endpoint[
-                custom_endpoint_identity(self._models_fetch_endpoint)
-            ] = models
-            self._custom_fetched_models = self._custom_models_for_shown_endpoint()
         chosen = self._remote_model_value_for_provider(engine)
         if chosen and chosen not in models:
             text = (
@@ -1624,15 +1631,14 @@ class _GeneralTabMixin:
         kept per URL for the session, so correcting a typo back to A brings
         A's list back without a new Refresh.
         """
-        models = self._custom_models_for_shown_endpoint()
-        if models != self._custom_fetched_models:
-            self._custom_fetched_models = models
-            # A Refresh note described the previous endpoint.
-            self._model_list_notes.pop("custom", None)
-            self._update_remote_model_selector()
-            self._update_import_model_selector()
-        else:
-            self._update_remote_model_note()
+        endpoint = custom_endpoint_identity(self.custom_endpoint_edit.text())
+        if endpoint == self._custom_models_endpoint_shown:
+            return
+        self._custom_models_endpoint_shown = endpoint
+        self._custom_fetched_models = self._custom_models_for_shown_endpoint()
+        self._model_list_notes.pop("custom", None)
+        self._update_remote_model_selector()
+        self._update_import_model_selector()
 
     def _set_model_list_note(
         self, engine: str, text: str, *, error: bool = False

@@ -2,7 +2,7 @@
 
 D1: a recording without any signal is not archived. D2: the recordings count
 never prunes a file a queued or running transcription still needs. D3: kept
-copies count toward the same limit as archived recordings. D4: a recording
+copies are outside the archive count. D4: a recording
 without a transcript is in a durable file before the managed slot is
 overwritten, and that file goes once the transcript is in History.
 """
@@ -122,6 +122,68 @@ def test_a_quiet_recording_the_gate_rejects_is_still_archived(monkeypatch, tmp_p
     _ = app
 
 
+def test_a_quiet_gated_recording_survives_the_next_stop(monkeypatch, tmp_path):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, language_mode="de"
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.001))
+
+    _record(controller, quiet)
+    first = controller._last_recording_store.load()
+    _record(controller, _SPEECH_LIKE)
+
+    assert controller._last_recording_store.load().recording_id != first.recording_id
+    recovered = unfinished.find(first.recording_id)
+    assert recovered is not None
+    assert recovered.path.read_bytes() == quiet
+    assert recovered.language_mode == "de"
+    controller.shutdown()
+    _ = app
+
+
+def test_a_quiet_recording_whose_first_copy_fails_is_saved_on_the_next_stop(
+    monkeypatch, tmp_path
+):
+    controller, app, unfinished = _controller(
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.001))
+
+    with monkeypatch.context() as patch:
+
+        def _refuse(*_args, **_kwargs):
+            raise PermissionError("unfinished folder temporarily locked")
+
+        patch.setattr(unfinished, "save", _refuse)
+        _record(controller, quiet)
+    first = controller._last_recording_store.load()
+    assert "could not be saved" in controller._overlay.detail
+
+    _record(controller, _SPEECH_LIKE)
+
+    recovered = unfinished.find(first.recording_id)
+    assert recovered is not None
+    assert recovered.path.read_bytes() == quiet
+    controller.shutdown()
+    _ = app
+
+
+def test_a_gated_recording_without_signal_is_not_recovered(monkeypatch, tmp_path):
+    controller, app, unfinished = _controller(
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+    )
+    _record(controller, wav_bytes(np.zeros(32000, dtype=np.int16)))
+
+    assert not controller._last_recording_store.has_recoverable_recording()
+    assert unfinished.list_recordings() == []
+    controller.shutdown()
+    _ = app
+
+
 # --- D2 / D3 -----------------------------------------------------------------
 
 
@@ -154,7 +216,7 @@ def test_the_prune_skips_a_file_a_waiting_transcription_will_read(
         controller._prune_recordings(str(folder), 2)
 
     assert oldest.exists(), "History's Retranscribe is about to read it"
-    assert not middle.exists(), "the next oldest goes instead"
+    assert middle.exists(), "the newest two files always stay"
     assert newest.exists()
     # Released, it is pruned like any other file.
     controller._prune_recordings(str(folder), 1)
@@ -202,7 +264,9 @@ def test_a_queued_retranscription_keeps_its_archived_file(monkeypatch, tmp_path)
     assert (ok, text) == (True, "transcript")
     assert controller._executor.read_paths == [True]
     assert oldest.exists()
-    assert not newest.exists()
+    assert newest.exists(), "the new recording remains available"
+    controller._prune_recordings(str(folder), 1)
+    assert not oldest.exists() and newest.exists()
     controller.shutdown()
     _ = app
 
@@ -547,7 +611,7 @@ def test_a_locked_archive_file_does_not_stop_the_prune(monkeypatch, tmp_path, ca
     controller._prune_recordings(str(folder), 2)
 
     assert locked.exists()
-    assert not middle.exists(), "the next file goes instead"
+    assert middle.exists(), "a locked older file never costs a kept newer recording"
     assert newest.exists()
     assert caplog.text.count("recording_prune_failed") == 1
     controller.shutdown()

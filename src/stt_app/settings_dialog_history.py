@@ -15,7 +15,11 @@ from .config import (
     VALID_DISPLAY_TIMEZONES,
 )
 from .dialog_style import make_label_selectable
-from .history_audio import resolve_history_audio_path, reveal_path_in_file_manager
+from .history_audio import (
+    resolve_history_audio,
+    resolve_history_audio_path,
+    reveal_path_in_file_manager,
+)
 from .history_ui_actions import (
     HISTORY_EMPTY_TEXT,
     HISTORY_LIMIT_LABEL,
@@ -257,7 +261,7 @@ class _HistoryTabMixin:
             self,
             self._history_store,
             dialog_dir=history_import_dialog_dir(self._history_store),
-            current_limit=int(self.history_max_spin.value()),
+            load_limit=lambda: self._load_settings_for_edit().history_max_items,
             prompt_overflow=self._prompt_history_import_overflow,
             persist_limit=self._persist_history_limit_now,
             set_limit_widget=self._set_history_max_spin_value,
@@ -285,9 +289,8 @@ class _HistoryTabMixin:
         # and set unlimited" wrote back a stale overlay opacity, pin state and
         # language -- undoing, by importing history, whatever the user had
         # changed on the overlay while Settings was open.
-        stored = self._settings_store.load()
-        updated = replace(stored, history_max_items=limit)
         try:
+            updated = replace(self._load_settings_for_edit(), history_max_items=limit)
             self._settings_store.save(updated)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(
@@ -304,8 +307,7 @@ class _HistoryTabMixin:
         # that snapshot -- not the file -- that `add_entry` trims to. Measured:
         # 400 entries, "import all and set unlimited" with 500 more, disk limit
         # 0, controller limit still 500, and the next dictation destroyed 401
-        # of them. The controller also saves its whole snapshot on an overlay
-        # opacity drag, so the stale limit went back into the file too.
+        # of them.
         #
         # It is deliberately after the write and not beside it: told first, the
         # controller would trim to a limit that never reached disk, and the
@@ -332,10 +334,8 @@ class _HistoryTabMixin:
         # And the unsaved-changes fingerprint, for the same reason.
         self._mark_widgets_clean((self.history_max_spin,))
 
-    def _on_history_imported(self, imported_count: int, _active_limit: int) -> None:
-        self._set_history_status(
-            f"Imported {imported_count} entr{'y' if imported_count == 1 else 'ies'}."
-        )
+    def _on_history_imported(self, message: str, _active_limit: int) -> None:
+        self._set_history_status(message)
         self._refresh_history_list(force=True)
 
     def _clear_history(self) -> None:
@@ -614,12 +614,15 @@ class _HistoryTabMixin:
         return resolve_history_audio_path(entry, self._last_recording_store)
 
     def _prepare_selected_history_retranscription(self) -> None:
+        if self._import_progress_started_at is not None:
+            self._set_history_status(self._HISTORY_IMPORT_BUSY_TEXT, error=True)
+            return
         entries = self._selected_history_entries()
         if len(entries) != 1:
             return
         entry = entries[0]
-        audio_path = self._history_audio_path(entry)
-        if audio_path is None:
+        selection = resolve_history_audio(entry, self._last_recording_store)
+        if selection is None:
             self._set_history_status(
                 "The audio for this history entry is no longer available.",
                 error=True,
@@ -627,13 +630,16 @@ class _HistoryTabMixin:
             self._on_history_item_selected()
             return
 
+        self._close_import_file_dialog()
         engine_index = self.import_engine_combo.findData(entry.engine)
         if engine_index >= 0:
             self.import_engine_combo.setCurrentIndex(engine_index)
         model_index = self.import_model_combo.findData(entry.model)
         if model_index >= 0:
             self.import_model_combo.setCurrentIndex(model_index)
-        self._set_selected_import_file(str(audio_path))
+        self._set_selected_import_file(
+            str(selection.path), expected_recording_id=selection.recording_id
+        )
         self.import_result_label.setText(
             "History audio loaded. Choose the engine and model, then start "
             "transcription. The new result will be saved as a separate entry."
