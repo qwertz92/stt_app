@@ -572,6 +572,8 @@ def join_recent_entries_for_clipboard(
 def recent_entries_change_plan(
     previous_newest_first: Iterable[TranscriptHistoryEntry],
     current_newest_first: Iterable[TranscriptHistoryEntry],
+    *,
+    allow_text_updates: bool = True,
 ) -> list[HistoryEntryListChange]:
     previous = list(previous_newest_first)
     current = list(current_newest_first)
@@ -593,7 +595,8 @@ def recent_entries_change_plan(
             continue
         kind = str(tag)
         if (
-            tag == "replace"
+            allow_text_updates
+            and tag == "replace"
             and previous_stop - previous_start == current_stop - current_start
             and [
                 _history_entry_identity_key(entry)
@@ -651,27 +654,21 @@ def _map_recent_entry_row(
 
 def _history_entry_identity_key(
     entry: TranscriptHistoryEntry,
-) -> tuple[str, str, str, str, str]:
+) -> tuple[str, str, str, str, str, str]:
     return (
         entry.created_at,
         entry.engine,
         entry.model,
         entry.mode,
         entry.source_recording_id,
+        entry.source_audio_path,
     )
 
 
 def _history_entry_full_key(
     entry: TranscriptHistoryEntry,
-) -> tuple[str, str, str, str, str, str]:
-    return (
-        entry.created_at,
-        entry.text,
-        entry.engine,
-        entry.model,
-        entry.mode,
-        entry.source_recording_id,
-    )
+) -> tuple[str, str, str, str, str, str, str]:
+    return (*_history_entry_identity_key(entry), entry.text)
 
 
 def format_history_timestamp(value: str, display_timezone: str = "local") -> str:

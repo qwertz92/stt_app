@@ -68,7 +68,9 @@ class EmptyListNotice(QtCore.QObject):
         self._label.hide()
         self._viewport.installEventFilter(self)
 
-    def set_empty(self, empty: bool) -> None:
+    def set_empty(self, empty: bool, *, text: str | None = None) -> None:
+        if text is not None:
+            self._label.setText(text)
         self._label.setVisible(empty)
         self._place()
 

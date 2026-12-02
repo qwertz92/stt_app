@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -341,6 +342,25 @@ def test_recent_entries_change_plan_replaces_identity_changes():
         (change.kind, change.previous_start, change.current_start) for change in plan
     ] == [("replace", 0, 0)]
     assert map_recent_entry_rows(plan, [0, 1]) == [1]
+
+
+def test_filtered_history_changes_cannot_carry_selection_to_a_replacement():
+    entry = TranscriptHistoryEntry.new(
+        text="First imported transcript",
+        engine="local",
+        model="small",
+        mode="import",
+        source_audio_path="first.wav",
+    )
+    replacing_text = replace(entry, text="Different text in the same second")
+    replacing_audio = replace(entry, source_audio_path="second.wav")
+
+    for replacement in (replacing_text, replacing_audio):
+        plan = recent_entries_change_plan(
+            [entry], [replacement], allow_text_updates=False
+        )
+        assert [change.kind for change in plan] == ["replace"]
+        assert map_recent_entry_rows(plan, [0]) == []
 
 
 def test_load_ignores_invalid_payload(tmp_path):

@@ -12,8 +12,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from unicodedata import normalize
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .config import ENGINE_LABELS
 from .settings_dialog_helpers import local_model_short_label
@@ -28,6 +29,7 @@ HISTORY_LIMIT_LABEL = "History limit"
 
 # Shown over the empty transcript list on both History surfaces.
 HISTORY_EMPTY_TEXT = "No transcripts yet. They appear here after your first dictation."
+HISTORY_NO_MATCH_TEXT = "No matching transcripts. Clear the search to see history."
 
 _LOCAL_ENGINE = "local"
 
@@ -62,10 +64,53 @@ def notify_history_edit(
         notify(entry, edited_entry(entry, text))
 
 
-def format_history_count_label(total: int, limit: int) -> str:
-    """Render the "N entries stored (...)" summary text for a history limit."""
+class _HistorySearchEdit(QtWidgets.QLineEdit):
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        super().keyPressEvent(event)
+        if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            # Keep Enter in the live filter so the dialog's default button stays idle.
+            event.accept()
+
+
+def add_history_search(layout: QtWidgets.QVBoxLayout) -> QtWidgets.QLineEdit:
+    """Add the same labeled filter above each transcript list."""
+    search = _HistorySearchEdit()
+    search.setPlaceholderText("Word or phrase")
+    search.setClearButtonEnabled(True)
+    label = QtWidgets.QLabel("Search transcripts")
+    label.setBuddy(search)
+    search.setAccessibleName(label.text())
+    row = QtWidgets.QHBoxLayout()
+    row.addWidget(label)
+    row.addWidget(search, 1)
+    layout.addLayout(row)
+    return search
+
+
+def _searchable_history_text(text: str) -> str:
+    folded = normalize("NFC", text).casefold()
+    return " ".join(normalize("NFC", folded).split())
+
+
+def visible_history_entries(
+    entries: list[TranscriptHistoryEntry], limit: int, search: str
+) -> list[TranscriptHistoryEntry]:
+    """Filter full transcripts in existing order, independent of the display limit."""
+    query = _searchable_history_text(search)
+    if not query:
+        return entries[:limit] if limit else entries
+    return [entry for entry in entries if query in _searchable_history_text(entry.text)]
+
+
+def format_history_count_label(
+    total: int, limit: int, *, matches: int | None = None
+) -> str:
+    """Summarize the stored entries or the current search results."""
     count = int(total)
     noun = "entry" if count == 1 else "entries"
+    if matches is not None:
+        match_noun = "match" if matches == 1 else "matches"
+        return f"{matches} {match_noun} · {count} stored {noun}"
     if limit == 0:
         return f"{count} {noun} stored (no limit)"
     if count <= limit:
@@ -147,7 +192,7 @@ def run_history_export(
     )
     path, _filter = QtWidgets.QFileDialog.getSaveFileName(
         parent,
-        "Export transcript history",
+        "Export full transcript history",
         str(suggested),
         "JSON files (*.json);;All files (*)",
     )
@@ -274,8 +319,8 @@ def run_history_clear(
         parent,
         "Clear history",
         (
-            f"This will permanently delete {count} "
-            f"entr{'y' if count == 1 else 'ies'}.\n\nContinue?"
+            "This will permanently clear your entire transcript history "
+            f"({count} entr{'y' if count == 1 else 'ies'}).\n\nContinue?"
         ),
         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         QtWidgets.QMessageBox.No,

@@ -878,6 +878,7 @@ def test_an_edit_is_refused_when_the_history_cannot_be_read(
         history_store=history_store,
         settings_store=settings_store,
     )
+    dialog._search_edit.setText("alpha")
     dialog._table.selectRow(0)
     shown = _record_message_boxes(monkeypatch)
 
@@ -1059,3 +1060,94 @@ def test_an_empty_history_says_so_and_a_filled_one_does_not(tmp_path):
     # The pickers' names, not the stored ids.
     assert dialog._table.item(0, 1).text() == "Local"
     dialog.close()
+
+
+def test_history_search_finds_full_text_and_keeps_actions_on_visible_entries(
+    monkeypatch, tmp_path
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    target = _entry("Initial transcript. " * 20 + "Straße\nCafe\u0301")
+    other = _entry("An unrelated dictation")
+    other.created_at = target.created_at
+    history.save([target, other])
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.save(AppSettings(history_max_items=1))
+    dialog = HistoryDialog(history, settings)
+    dialog.show()
+    app.processEvents()
+    assert dialog._table.rowCount() == 1
+    assert dialog._detail.toPlainText() == other.text
+
+    with monkeypatch.context() as patch:
+
+        def unexpected_read(*_args, **_kwargs):
+            pytest.fail("Typing should use the snapshot already loaded by History.")
+
+        patch.setattr(history, "recent_entries_with_count", unexpected_read)
+        dialog._search_edit.setText("  STRASSE  CAFÉ  ")
+
+    assert dialog._table.rowCount() == 1
+    assert "Straße" not in dialog._table.item(0, 3).text()
+    assert dialog._history_count_label.text() == "1 match · 2 stored entries"
+    assert not dialog._delete_button.isEnabled()
+    dialog._table.selectRow(0)
+
+    new_match = _entry("Straße Café, mentioned again")
+    new_match.created_at = target.created_at
+    history.save([target, other, new_match])
+    dialog.reload(force=True)
+
+    assert dialog._table.rowCount() == 2
+    assert dialog._selected_entries() == [target]
+    assert dialog._detail.toPlainText() == target.text
+
+    clipboard = _FakeClipboard()
+    monkeypatch.setattr(clipboard_copy, "_writer", clipboard.setText)
+    dialog._copy_button.click()
+    assert clipboard.text() == target.text
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "question", lambda *args: QtWidgets.QMessageBox.Yes
+    )
+    dialog._delete_button.click()
+    assert history.load() == [other, new_match]
+    assert not dialog._delete_button.isEnabled()
+
+    def cancel_clear(_parent, _title, text, *_args):
+        assert "entire transcript history (2 entries)" in text
+        return QtWidgets.QMessageBox.No
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", cancel_clear)
+    dialog._clear_button.click()
+    assert history.load() == [other, new_match]
+
+    dialog._search_edit.setText("no such transcript")
+    assert dialog._table.rowCount() == 0
+    assert dialog._empty_notice._label.isVisible()
+    assert "No matching transcripts" in dialog._empty_notice._label.text()
+    clear_search = dialog._search_edit.findChild(QtWidgets.QToolButton)
+    assert clear_search.isVisible()
+    clear_search.click()
+    assert dialog._table.rowCount() == 1
+    assert dialog._detail.toPlainText() == new_match.text
+    assert not dialog._empty_notice._label.isVisible()
+
+
+def test_pressing_enter_in_history_search_does_not_open_the_recordings_folder(tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_entry("alpha")])
+    dialog = HistoryDialog(history, SettingsStore(tmp_path / "settings.json"))
+    dialog.show()
+    app.processEvents()
+    dialog._search_edit.setFocus()
+    dialog._search_edit.setText("alpha")
+    dialog._open_recordings_button.clicked.disconnect()
+    clicked = QtTest.QSignalSpy(dialog._open_recordings_button.clicked)
+
+    QtTest.QTest.keyClick(dialog._search_edit, QtCore.Qt.Key_Return)
+    QtTest.QTest.keyClick(dialog._search_edit, QtCore.Qt.Key_Enter)
+
+    assert clicked.count() == 0
+    assert dialog._search_edit.text() == "alpha"
+    assert dialog.isVisible()

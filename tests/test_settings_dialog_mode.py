@@ -1311,6 +1311,61 @@ def test_history_retranscribe_prepares_retained_audio_on_import_tab(tmp_path):
     _ = app
 
 
+def test_settings_history_search_reloads_and_retranscribes_the_filtered_entry(
+    tmp_path,
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    recordings = LastRecordingStore(
+        audio_path=tmp_path / "last_recording.wav",
+        state_path=tmp_path / "last_recording.json",
+    )
+    recording = recordings.save_recording(
+        b"RIFF retained audio", keep_after_success=True
+    )
+    assert recordings.mark_completed(expected_recording_id=recording.recording_id)
+    target = TranscriptHistoryEntry.new(
+        text="Beginning of the transcript. " * 12 + "Nur im Volltext",
+        engine="local",
+        model="small",
+        mode="batch",
+        source_recording_id=recording.recording_id,
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([target, _history_entry("An unrelated dictation")])
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings(history_max_items=1)),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+        last_recording_store=recordings,
+    )
+    dialog._history_store = history
+    dialog.tabs.setCurrentWidget(dialog._history_tab)
+    dialog._refresh_history_list()
+    assert dialog.history_list.count() == 1
+
+    dialog.history_search_edit.setText("nur IM volltext")
+    assert not dialog.has_unsaved_changes()
+    item = dialog.history_list.item(0)
+    assert dialog.history_list.count() == 1
+    assert "Volltext" not in item.text()
+    dialog.history_list.setCurrentItem(item)
+    assert dialog.history_detail.toPlainText() == target.text
+
+    history.add_entry(_history_entry("auch nur im Volltext"), max_items=0)
+    dialog._refresh_history_list(force=True)
+    assert dialog.history_list.count() == 2
+    assert dialog.history_list.currentItem() is item
+    assert dialog.history_list.selectedItems() == [item]
+    assert dialog.history_search_edit.text() == "nur IM volltext"
+    assert dialog.history_count_label.text() == "2 matches · 3 stored entries"
+
+    dialog.history_retranscribe_button.click()
+    assert dialog.tabs.currentWidget() is dialog._import_tab
+    assert dialog._selected_import_file_path == str(recordings.audio_path)
+    assert dialog._selected_import_recording_id == recording.recording_id
+    _ = app
+
+
 def test_import_keeps_its_file_when_history_or_the_chooser_selects_another(
     monkeypatch, tmp_path
 ):

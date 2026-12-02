@@ -22,6 +22,8 @@ from .history_audio import (
 from .history_ui_actions import (
     HISTORY_EMPTY_TEXT,
     HISTORY_LIMIT_LABEL,
+    HISTORY_NO_MATCH_TEXT,
+    add_history_search,
     format_history_count_label,
     history_engine_label,
     history_import_dialog_dir,
@@ -31,6 +33,7 @@ from .history_ui_actions import (
     run_history_clear,
     run_history_export,
     run_history_import,
+    visible_history_entries,
 )
 from .retranscribe_dialog import RetranscribeDialog
 from .settings_dialog_helpers import exception_reason
@@ -86,6 +89,7 @@ class HistoryDialog(QtWidgets.QDialog):
         # entry: a run can outlive this dialog and a reopened one.
         self._run_end_receiver = run_end_receiver
         self._entries: list[TranscriptHistoryEntry] = []
+        self._history_snapshot: list[TranscriptHistoryEntry] = []
         self._history_reload_signature: tuple[HistoryStorageSignature, int] | None = (
             None
         )
@@ -258,6 +262,10 @@ class HistoryDialog(QtWidgets.QDialog):
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
         root.addLayout(controls)
+        self._search_edit = add_history_search(root)
+        self._search_edit.textChanged.connect(
+            lambda _text: self._render_history_entries(query_changed=True)
+        )
         root.addWidget(self._splitter, 1)
         root.addLayout(buttons)
         reserve_button_width_for_texts(
@@ -281,21 +289,28 @@ class HistoryDialog(QtWidgets.QDialog):
             and signature == self._history_reload_signature
         ):
             return
+        self._history_snapshot, self._last_total_entries = (
+            self._history_store.recent_entries_with_count(limit=0)
+        )
+        self._render_history_entries()
+        self._history_reload_signature = signature
+
+    def _render_history_entries(self, *, query_changed: bool = False) -> None:
         previous_selected_rows = self._selected_rows()
         previous_selected_entries = self._selected_entries()
         previous_scroll_value = self._table.verticalScrollBar().value()
         previous_entries = list(self._entries)
-        entries, total = self._history_store.recent_entries_with_count(
-            limit=self._history_limit
+        query = self._search_edit.text()
+        entries = visible_history_entries(
+            self._history_snapshot, self._history_limit, query
         )
         if self._apply_reconciled_reload(
             previous_entries=previous_entries,
             entries=entries,
-            total=total,
+            allow_text_updates=not (query_changed or query.strip()),
             previous_selected_rows=previous_selected_rows,
             previous_scroll_value=previous_scroll_value,
         ):
-            self._history_reload_signature = signature
             return
 
         self._entries = entries
@@ -314,12 +329,10 @@ class HistoryDialog(QtWidgets.QDialog):
             self._table.setUpdatesEnabled(True)
 
         self._finish_reload(
-            total=total,
             restored_selected_rows=restored_selected_rows,
             previous_selected_rows=previous_selected_rows,
             previous_scroll_value=previous_scroll_value,
         )
-        self._history_reload_signature = signature
 
     def _current_history_reload_signature(
         self,
@@ -356,15 +369,16 @@ class HistoryDialog(QtWidgets.QDialog):
         *,
         previous_entries: list[TranscriptHistoryEntry],
         entries: list[TranscriptHistoryEntry],
-        total: int,
+        allow_text_updates: bool,
         previous_selected_rows: list[int],
         previous_scroll_value: int,
     ) -> bool:
-        changes = recent_entries_change_plan(previous_entries, entries)
+        changes = recent_entries_change_plan(
+            previous_entries, entries, allow_text_updates=allow_text_updates
+        )
         if not changes:
             self._entries = entries
             self._finish_reload(
-                total=total,
                 restored_selected_rows=[
                     row
                     for row in map_recent_entry_rows(changes, previous_selected_rows)
@@ -416,7 +430,6 @@ class HistoryDialog(QtWidgets.QDialog):
             if 0 <= row < len(entries)
         ]
         self._finish_reload(
-            total=total,
             restored_selected_rows=restored_selected_rows,
             previous_selected_rows=previous_selected_rows,
             previous_scroll_value=previous_scroll_value,
@@ -440,21 +453,27 @@ class HistoryDialog(QtWidgets.QDialog):
     def _finish_reload(
         self,
         *,
-        total: int,
         restored_selected_rows: list[int],
         previous_selected_rows: list[int],
         previous_scroll_value: int,
     ) -> None:
-        self._last_total_entries = total
-        self._update_history_count_label(total)
-        self._empty_notice.set_empty(not self._entries)
+        searching = bool(self._search_edit.text().strip())
+        self._update_history_count_label()
+        self._empty_notice.set_empty(
+            not self._entries,
+            text=(
+                HISTORY_NO_MATCH_TEXT
+                if searching and self._last_total_entries
+                else HISTORY_EMPTY_TEXT
+            ),
+        )
         if self._entries:
-            fallback_row = previous_selected_rows[0] if previous_selected_rows else 0
-            rows_to_select = (
-                restored_selected_rows
-                if restored_selected_rows
-                else [min(fallback_row, len(self._entries) - 1)]
-            )
+            rows_to_select = restored_selected_rows
+            if not rows_to_select and not searching:
+                fallback_row = (
+                    previous_selected_rows[0] if previous_selected_rows else 0
+                )
+                rows_to_select = [min(fallback_row, len(self._entries) - 1)]
             self._select_rows(rows_to_select)
             restore_vertical_scrollbar(self._table, previous_scroll_value)
             self._on_selection_changed()
@@ -895,8 +914,9 @@ class HistoryDialog(QtWidgets.QDialog):
 
     def _update_history_count_label(self, total: int | None = None) -> None:
         count = self._last_total_entries if total is None else int(total)
+        matches = len(self._entries) if self._search_edit.text().strip() else None
         self._history_count_label.setText(
-            format_history_count_label(count, self._history_limit)
+            format_history_count_label(count, self._history_limit, matches=matches)
         )
 
     def _prompt_import_overflow(

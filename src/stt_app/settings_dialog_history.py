@@ -23,6 +23,8 @@ from .history_audio import (
 from .history_ui_actions import (
     HISTORY_EMPTY_TEXT,
     HISTORY_LIMIT_LABEL,
+    HISTORY_NO_MATCH_TEXT,
+    add_history_search,
     format_history_count_label,
     history_engine_label,
     history_import_dialog_dir,
@@ -32,6 +34,7 @@ from .history_ui_actions import (
     run_history_clear,
     run_history_export,
     run_history_import,
+    visible_history_entries,
 )
 from .settings_dialog_helpers import (
     _HISTORY_TIMEZONE_LABELS,
@@ -127,6 +130,12 @@ class _HistoryTabMixin:
         history_layout = QtWidgets.QVBoxLayout(history_box)
         history_layout.setContentsMargins(10, 10, 10, 10)
         history_layout.setSpacing(6)
+        self._history_snapshot: list[TranscriptHistoryEntry] = []
+        self._history_snapshot_total = 0
+        self.history_search_edit = add_history_search(history_layout)
+        self.history_search_edit.textChanged.connect(
+            lambda _text: self._render_history_entries(query_changed=True)
+        )
 
         self.history_list = QtWidgets.QListWidget()
         history_font = QtGui.QFont(self.font())
@@ -243,9 +252,11 @@ class _HistoryTabMixin:
         )
         self.history_status_label.setToolTip(text)
 
-    def _update_history_count_label(self, total: int) -> None:
+    def _update_history_count_label(self, total: int, matches: int | None) -> None:
         self.history_count_label.setText(
-            format_history_count_label(total, self.history_max_spin.value())
+            format_history_count_label(
+                total, self.history_max_spin.value(), matches=matches
+            )
         )
 
     def _export_history(self) -> None:
@@ -353,6 +364,13 @@ class _HistoryTabMixin:
             and signature == self._history_reload_signature
         ):
             return
+        self._history_snapshot, self._history_snapshot_total = (
+            self._history_store.recent_entries_with_count(0)
+        )
+        self._render_history_entries()
+        self._history_reload_signature = signature
+
+    def _render_history_entries(self, *, query_changed: bool = False) -> None:
         selected_rows = [
             row
             for row in (
@@ -366,17 +384,17 @@ class _HistoryTabMixin:
             self.history_list.row(current_item) if current_item is not None else None
         )
         scroll_value = self.history_list.verticalScrollBar().value()
-        entries, total = self._history_store.recent_entries_with_count(
-            self.history_max_spin.value()
+        query = self.history_search_edit.text()
+        entries = visible_history_entries(
+            self._history_snapshot, self.history_max_spin.value(), query
         )
         if self._apply_reconciled_history_refresh(
             entries=entries,
-            total=total,
+            allow_text_updates=not (query_changed or query.strip()),
             selected_rows=selected_rows,
             current_row=current_row,
             scroll_value=scroll_value,
         ):
-            self._history_reload_signature = signature
             return
 
         self.history_list.setUpdatesEnabled(False)
@@ -390,10 +408,8 @@ class _HistoryTabMixin:
             self.history_list.setUpdatesEnabled(True)
 
         self._history_entries = entries
-        self._history_reload_signature = signature
         self._finish_history_refresh(
             entries=entries,
-            total=total,
             selected_rows=selected_rows,
             current_row=current_row,
             scroll_value=scroll_value,
@@ -433,17 +449,18 @@ class _HistoryTabMixin:
         self,
         *,
         entries: list[TranscriptHistoryEntry],
-        total: int,
+        allow_text_updates: bool,
         selected_rows: list[int],
         current_row: int | None,
         scroll_value: int,
     ) -> bool:
-        changes = recent_entries_change_plan(self._history_entries, entries)
+        changes = recent_entries_change_plan(
+            self._history_entries, entries, allow_text_updates=allow_text_updates
+        )
         if not changes:
             self._history_entries = entries
             self._finish_history_refresh(
                 entries=entries,
-                total=total,
                 selected_rows=selected_rows,
                 current_row=current_row,
                 scroll_value=scroll_value,
@@ -499,7 +516,6 @@ class _HistoryTabMixin:
         )
         self._finish_history_refresh(
             entries=entries,
-            total=total,
             selected_rows=map_recent_entry_rows(changes, selected_rows),
             current_row=mapped_current_rows[0] if mapped_current_rows else None,
             scroll_value=scroll_value,
@@ -532,13 +548,22 @@ class _HistoryTabMixin:
         self,
         *,
         entries: list[TranscriptHistoryEntry],
-        total: int,
         selected_rows: list[int],
         current_row: int | None,
         scroll_value: int,
     ) -> None:
-        self._update_history_count_label(total)
-        self._history_empty_notice.set_empty(not entries)
+        searching = bool(self.history_search_edit.text().strip())
+        self._update_history_count_label(
+            self._history_snapshot_total, len(entries) if searching else None
+        )
+        self._history_empty_notice.set_empty(
+            not entries,
+            text=(
+                HISTORY_NO_MATCH_TEXT
+                if searching and self._history_snapshot_total
+                else HISTORY_EMPTY_TEXT
+            ),
+        )
         selected_row_set = {row for row in selected_rows if 0 <= row < len(entries)}
         restored_selection = False
         for row, entry in enumerate(entries):

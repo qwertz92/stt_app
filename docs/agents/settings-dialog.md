@@ -142,6 +142,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   limit" on both History surfaces (`HISTORY_LIMIT_LABEL`); an empty list shows
   `HISTORY_EMPTY_TEXT` through `ui_feedback.EmptyListNotice`, a label on the
   view's viewport, not a row or span the refresh logic must know about.
+- **Search both History views against all stored transcript text.** Use
+  the loaded history snapshot and compare case-insensitively with Unicode
+  normalization. Filtering uses exact entry identity for visible actions,
+  including the audio path. Export and Clear history explicitly address the
+  full store.
 - **Mode is the first row of "Engine && Mode" and filters Engine and Model**
   (2026-11-24): in Streaming, engines and local models that cannot stream
   are hidden (`QListView.setRowHidden`) and disabled (a hidden row is still

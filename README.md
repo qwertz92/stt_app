@@ -90,6 +90,9 @@ In **Transcription → Personal corrections**, add a rule such as
 `Splonk => Splunk` and save Settings. Exact, case-sensitive word or phrase
 replacements run locally after new batch dictations and audio imports.
 
+Use **Search transcripts** in either History view to find a word or phrase
+anywhere in stored text. Clearing the search restores the normal list.
+
 ## Model recommendations
 
 There are five local families. **GPU-accelerated ONNX models** (Cohere, IBM
