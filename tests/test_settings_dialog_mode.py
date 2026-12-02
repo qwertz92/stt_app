@@ -4026,15 +4026,14 @@ def test_benchmark_controls_explain_their_options():
         "Beam size controls decoding breadth"
         in dialog.benchmark_beam_size_spin.toolTip()
     )
-    assert (
-        "fixed language removes one source of model guesswork"
-        in dialog.benchmark_language_combo.toolTip()
-    )
+    language_tooltip = dialog.benchmark_language_combo.toolTip()
+    assert "unknown or mixed audio" in language_tooltip
+    assert "Cohere uses German with Auto" in language_tooltip
+    assert "Auto-only models ignore a fixed hint" in language_tooltip
     assert "first-run caches" in dialog.benchmark_warmup_checkbox.toolTip()
-    assert (
-        "Filters silence before transcription"
-        in dialog.benchmark_vad_checkbox.toolTip()
-    )
+    vad_tooltip = dialog.benchmark_vad_checkbox.toolTip()
+    assert "skips audio without speech where supported" in vad_tooltip
+    assert "changing the benchmark workload" in vad_tooltip
     _ = app
 
 

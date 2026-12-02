@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from _rest_fakes import json_response
 
 from stt_app.config import MODEL_REPO_MAP
 from stt_app.ssl_utils import (
@@ -1109,24 +1110,37 @@ class TestAssemblyAISSLDetection:
 
 
 class TestAssemblyAITestConnection:
-    def test_successful_connection(self):
-        from unittest.mock import MagicMock
+    @pytest.fixture(autouse=True)
+    def supported_sdk(self, monkeypatch):
+        # These tests cover the HTTP checks. The SDK version check has its own tests.
+        monkeypatch.setattr(
+            "stt_app.transcriber.assemblyai_provider.sdk_version_problem", lambda: None
+        )
 
+    def test_successful_connection(self):
         from stt_app.transcriber.assemblyai_provider import AssemblyAITranscriber
 
         t = AssemblyAITranscriber(api_key="test-key")
 
-        mock_resp = MagicMock()
-        mock_resp.status = 200
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
+        response = json_response(
+            {
+                "page_details": {
+                    "limit": 1,
+                    "result_count": 0,
+                    "current_url": "https://api.assemblyai.com/v2/transcript?limit=1",
+                    "prev_url": None,
+                    "next_url": None,
+                },
+                "transcripts": [],
+            }
+        )
 
         with patch(
             "stt_app.transcriber.assemblyai_provider.open_request",
-            return_value=mock_resp,
+            return_value=response,
         ):
             ok, msg = t.test_connection()
-        assert ok is True
+        assert ok is True, msg
         assert "OK" in msg
 
     def test_auth_failure(self):

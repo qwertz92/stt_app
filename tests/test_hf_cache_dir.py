@@ -132,9 +132,13 @@ def test_the_download_lock_identity_is_that_same_directory():
     cache directory rather than on the model, so a lock identity derived from a
     second resolution of that default would let two writers into one blob tree.
     """
-    expected = os.path.normcase(
-        os.path.abspath(os.path.normpath(default_hf_cache_dir()))
-    )
+    cache = Path(default_hf_cache_dir())
+    cache.mkdir(parents=True, exist_ok=True)
+    resource = model_download_coordinator._cache_lock_resource("")
 
-    assert model_download_coordinator._cache_lock_resource("") == expected
-    assert model_download_coordinator._cache_lock_resource("   ") == expected
+    # Windows may spell the pytest temp directory with an 8.3 alias while
+    # the lock resolves its long name. Compare the actual directory and
+    # verify that both the default and explicit forms produce one lock key.
+    assert cache.samefile(resource)
+    assert model_download_coordinator._cache_lock_resource("   ") == resource
+    assert model_download_coordinator._cache_lock_resource(str(cache)) == resource

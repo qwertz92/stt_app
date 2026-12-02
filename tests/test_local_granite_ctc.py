@@ -252,8 +252,9 @@ def _model_root(tmp_path: Path, preprocessor: dict | None = None) -> str:
     root = tmp_path / "models"
     folder = root / "granite-speech-5.0-470m-turboctc-multilingual-onnx"
     (folder / "onnx").mkdir(parents=True, exist_ok=True)
-    # Never opened: the test replaces `onnxruntime.InferenceSession`.
-    (folder / "onnx" / "model_int8.onnx").write_bytes(b"")
+    # Cache validation needs a nonempty file. The fake InferenceSession
+    # does not parse the graph.
+    (folder / "onnx" / "model_int8.onnx").write_bytes(b"stub graph")
     (folder / "config.json").write_text(
         json.dumps({"pad_token_id": 0}), encoding="utf-8"
     )

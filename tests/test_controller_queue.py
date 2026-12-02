@@ -1385,7 +1385,8 @@ def test_a_speech_check_skip_marks_the_recording_its_persist_wrote(
     assert store.canceled_ids == [controller._last_persisted_recording_id]
     assert controller._last_persisted_recording_id
     assert "speech check" in store.canceled[-1]
-    assert "the recording is kept" in overlay.states[-1][1]
+    assert "The recording is kept" in overlay.states[-1][1]
+    assert "Unfinished recordings" in overlay.states[-1][1]
     controller.shutdown()
     _ = app
 

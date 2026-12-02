@@ -662,12 +662,9 @@ def test_background_and_import_history_do_not_replace_edit_target(
         window_focus_helper=FakeWindowFocusHelper(),
         history_store=history_store,
     )
-    controller._last_transcript = "foreground transcript"
-    foreground_entry = controller._append_transcript_history(
-        "foreground transcript",
-        settings,
-        "batch",
-    )
+    controller._target_window_handle = 987
+    controller._on_transcription_ready("foreground transcript")
+    foreground_entry = controller._last_history_entry
     assert foreground_entry is not None
 
     background_job = controller._register_transcription_job(77, settings, "batch")
