@@ -135,6 +135,18 @@ def _request_remaining(deadline: SocketDeadline) -> float:
     return deadline.remaining()
 
 
+def _close_websocket(ws) -> None:
+    try:
+        if transcription_shutdown_requested():
+            # A socket that just connected may not yet be under the watchdog.
+            # During quit, do not wait for the service's closing handshake.
+            ws.shutdown()
+        else:
+            ws.close()
+    except Exception:
+        pass
+
+
 # Consecutive frames that are not events (binary, non-JSON, non-object)
 # before the receive loop gives up. A real socket blocks in `recv`, so
 # the loop cannot spin on its own; a peer that floods unusable frames
@@ -553,10 +565,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                     f"Fun-ASR transcription failed: {exc}"
                 ) from exc
             finally:
-                try:
-                    ws.close()
-                except Exception:
-                    pass
+                _close_websocket(ws)
 
     def _collect_transcript(self, ws, deadline: SocketDeadline) -> str:
         finalized: list[str] = []
@@ -721,10 +730,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                     return False, format_ssl_error_message("Fun-ASR")
                 return False, self._scrub(f"Connection failed: {exc}")
             finally:
-                try:
-                    ws.close()
-                except Exception:
-                    pass
+                _close_websocket(ws)
 
     # -- Streaming stubs --------------------------------------------------------
     # Fun-ASR's API is realtime, but this app wires it up for batch mode only.

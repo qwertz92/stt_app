@@ -90,6 +90,8 @@ class FakeWS:
     def close(self):
         self.closed = True
 
+    shutdown = close
+
 
 def test_slow_websocket_frame_respects_deadline_and_retains_partial_text(monkeypatch):
     import websocket
@@ -194,6 +196,43 @@ def test_shutdown_interrupts_a_websocket_receiving_ping_and_keeps_partial(monkey
         thread.join(timeout=3)
         reset_transcription_shutdown_for_tests()
     assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("connection_test", [False, True])
+def test_shutdown_skips_the_close_handshake_after_connect(monkeypatch, connection_test):
+    import websocket
+
+    from stt_app.transcriber.base import (
+        request_transcription_shutdown,
+        reset_transcription_shutdown_for_tests,
+    )
+
+    client, server = socket.socketpair()
+    with client, server:
+        ws = websocket.WebSocket()
+        ws.sock = client
+        ws.connected = True
+
+        def finish_upgrade(*_args):
+            request_transcription_shutdown()
+            return ws
+
+        monkeypatch.setattr(FunAsrTranscriber, "_connect", finish_upgrade)
+        transcriber = FunAsrTranscriber(api_key="test-key")
+        try:
+            start = time.monotonic()
+            if connection_test:
+                assert transcriber.test_connection() == (
+                    False,
+                    "The application is shutting down.",
+                )
+            else:
+                with pytest.raises(TranscriptionError, match="shutting down"):
+                    transcriber.transcribe_batch(_wav_bytes())
+            assert time.monotonic() - start < 1.5
+            assert ws.sock is None
+        finally:
+            reset_transcription_shutdown_for_tests()
 
 
 class TestFunAsrInit:
