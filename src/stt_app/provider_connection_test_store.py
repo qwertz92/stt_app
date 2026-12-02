@@ -12,7 +12,6 @@ from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
     atomic_write_json,
-    backup_path,
     load_json_with_backup,
     lock_for_path,
     note_unreadable_store,
@@ -86,6 +85,7 @@ class ProviderConnectionTestStore:
             payload, source = load_json_with_backup(
                 self._path,
                 expected_type=dict,
+                is_usable=lambda candidate: isinstance(candidate.get("results"), dict),
             )
             # The backup answered and the primary is there, unopened. Its content
             # is unknown, so the recovery below must not run: the quarantine would
@@ -115,26 +115,8 @@ class ProviderConnectionTestStore:
                 quarantine_corrupt_file(self._path, include_backup=True)
                 return {}
 
-            raw_results = payload.get("results", {})
-            if not isinstance(raw_results, dict):
-                # Only the file this payload actually came from. Reaching here
-                # means the other one was never read, and `include_backup`
-                # threw it away regardless: a primary damaged externally in a
-                # way that still parses as JSON destroyed a perfectly good
-                # backup, and both loads afterwards returned nothing. The two
-                # history stores already quarantine just the file at fault; the
-                # source is what tells them apart when the backup is the one
-                # that parsed. Asked as "did this come from the primary",
-                # so a payload the backup supplied while the primary could not
-                # be opened moves the backup aside as well -- an unreadable
-                # primary is the one file that may never be renamed here.
-                quarantine_corrupt_file(
-                    self._path if source == "primary" else backup_path(self._path)
-                )
-                return {}
-
             results: dict[str, ProviderConnectionTestResult] = {}
-            for provider, raw_result in raw_results.items():
+            for provider, raw_result in payload["results"].items():
                 normalized_provider = _normalize_provider(str(provider))
                 if not normalized_provider or not isinstance(raw_result, dict):
                     continue
@@ -142,6 +124,7 @@ class ProviderConnectionTestStore:
                 if result.checked_at:
                     results[normalized_provider] = result
             if source == "backup":
+                quarantine_corrupt_file(self._path)
                 # Republish, like every other store that recovers: until
                 # something writes again the data lives only in the `.bak`, so
                 # a second loss takes it for good.

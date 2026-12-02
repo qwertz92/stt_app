@@ -8,6 +8,15 @@ to this file; "Known limitations" is `docs/agents/known-limitations.md`.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-history.md` (original AGENTS.md: `df2642a`).
 
+- **Connection marks recover only valid snapshots.** A usable provider
+  status document contains a `results` object, which can be empty. An
+  invalid primary does not supersede a usable backup.
+- **Legacy credential migration is ordered with edits in the same profile.**
+  Reading and migrating a legacy key completes under the same process lock
+  as saving or deleting a key. The app's single-instance guard protects
+  regular app sessions. Separately launched keyring consumers have their
+  own lifecycle.
+
 - **Publish last-recording audio and identity together** (2026-12-02).
   Stage the WAV, publish pending metadata containing its recording ID, then
   install the WAV. Recovery retains the pending ID until both metadata

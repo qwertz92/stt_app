@@ -49,7 +49,9 @@ class KeyringSecretStore:
         )
         self._insecure_fallback_enabled = False
         self._insecure_path: Path = insecure_keys_path()
-        self._insecure_lock = lock_for_path(self._insecure_path)
+        # Share the lock across stores for this profile. A legacy read can
+        # write a key, so it must finish before a concurrent save or delete.
+        self._lock = lock_for_path(self._insecure_path)
         self._reported_damaged_insecure_store = False
 
     def set_insecure_fallback_enabled(self, enabled: bool) -> None:
@@ -63,7 +65,7 @@ class KeyringSecretStore:
         the same empty mapping is what let one save rebuild the file from it
         and discard every other provider it still carried.
         """
-        with self._insecure_lock:
+        with self._lock:
             try:
                 raw = self._insecure_path.read_text(encoding="utf-8")
             except FileNotFoundError:
@@ -104,7 +106,7 @@ class KeyringSecretStore:
         )
 
     def _set_insecure_api_key(self, provider: str, api_key: str) -> None:
-        with self._insecure_lock:
+        with self._lock:
             payload, damaged = self._load_insecure_payload()
             if damaged:
                 raise RuntimeError(
@@ -133,7 +135,7 @@ class KeyringSecretStore:
         future save over a leftover file the user never knew about would cost
         more than the stale copy does.
         """
-        with self._insecure_lock:
+        with self._lock:
             payload, damaged = self._load_insecure_payload()
             if damaged:
                 if strict:
@@ -205,95 +207,99 @@ class KeyringSecretStore:
         ) from cause
 
     def set_api_key(self, provider: str, api_key: str) -> None:
-        try:
-            self._keyring.set_password(self._service_name, provider, api_key)
-            for legacy_name in self._legacy_service_names:
+        with self._lock:
+            try:
+                self._keyring.set_password(self._service_name, provider, api_key)
+                for legacy_name in self._legacy_service_names:
+                    try:
+                        self._keyring.delete_password(legacy_name, provider)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                if not self._insecure_fallback_enabled:
+                    raise
+                self._refuse_a_fallback_the_keyring_would_shadow(provider, api_key, exc)
+            else:
+                # Keyring write succeeded: remove stale insecure fallback copy.
+                # A failure here must NOT fall through to the insecure write below;
+                # the key is safely in the keyring and we just failed to clean up
+                # the old plaintext copy, which will be retried on the next write.
                 try:
+                    self._delete_insecure_api_key(provider)
+                except Exception as exc:
+                    raise RuntimeError(
+                        "The API key was stored securely, but its stale insecure "
+                        "fallback copy could not be removed."
+                    ) from exc
+                return
+            self._set_insecure_api_key(provider, api_key)
+
+    def get_api_key(self, provider: str) -> str | None:
+        with self._lock:
+            value = self._get_keyring_value(self._service_name, provider)
+            if value is not None:
+                return value
+            for legacy_name in self._legacy_service_names:
+                legacy_value = self._get_keyring_value(legacy_name, provider)
+                if legacy_value is None:
+                    continue
+                try:
+                    self._keyring.set_password(
+                        self._service_name,
+                        provider,
+                        legacy_value,
+                    )
                     self._keyring.delete_password(legacy_name, provider)
                 except Exception:
                     pass
-        except Exception as exc:
-            if not self._insecure_fallback_enabled:
-                raise
-            self._refuse_a_fallback_the_keyring_would_shadow(provider, api_key, exc)
-        else:
-            # Keyring write succeeded: remove stale insecure fallback copy.
-            # A failure here must NOT fall through to the insecure write below;
-            # the key is safely in the keyring and we just failed to clean up
-            # the old plaintext copy, which will be retried on the next write.
-            try:
-                self._delete_insecure_api_key(provider)
-            except Exception as exc:
-                raise RuntimeError(
-                    "The API key was stored securely, but its stale insecure "
-                    "fallback copy could not be removed."
-                ) from exc
-            return
-        self._set_insecure_api_key(provider, api_key)
-
-    def get_api_key(self, provider: str) -> str | None:
-        value = self._get_keyring_value(self._service_name, provider)
-        if value is not None:
-            return value
-        for legacy_name in self._legacy_service_names:
-            legacy_value = self._get_keyring_value(legacy_name, provider)
-            if legacy_value is None:
-                continue
-            try:
-                self._keyring.set_password(
-                    self._service_name,
-                    provider,
-                    legacy_value,
-                )
-                self._keyring.delete_password(legacy_name, provider)
-            except Exception:
-                pass
-            return legacy_value
-        if self._insecure_fallback_enabled:
-            return self._get_insecure_api_key(provider)
-        return None
+                return legacy_value
+            if self._insecure_fallback_enabled:
+                return self._get_insecure_api_key(provider)
+            return None
 
     def get_api_key_source(self, provider: str) -> str:
-        value = self._get_keyring_value(self._service_name, provider)
-        if value is not None:
-            return "keyring"
+        with self._lock:
+            value = self._get_keyring_value(self._service_name, provider)
+            if value is not None:
+                return "keyring"
 
-        for legacy_name in self._legacy_service_names:
-            legacy_value = self._get_keyring_value(legacy_name, provider)
-            if legacy_value is not None:
-                return "legacy-keyring"
+            for legacy_name in self._legacy_service_names:
+                legacy_value = self._get_keyring_value(legacy_name, provider)
+                if legacy_value is not None:
+                    return "legacy-keyring"
 
-        insecure_value = self._get_insecure_api_key(provider)
-        if insecure_value is not None:
-            if self._insecure_fallback_enabled:
-                return "insecure"
-            return "insecure-disabled"
+            insecure_value = self._get_insecure_api_key(provider)
+            if insecure_value is not None:
+                if self._insecure_fallback_enabled:
+                    return "insecure"
+                return "insecure-disabled"
 
-        return "none"
+            return "none"
 
     def delete_api_key(self, provider: str) -> None:
-        errors: list[str] = []
-        for service_name in (self._service_name, *self._legacy_service_names):
+        with self._lock:
+            errors: list[str] = []
+            for service_name in (self._service_name, *self._legacy_service_names):
+                try:
+                    existing = self._keyring.get_password(service_name, provider)
+                except Exception as exc:
+                    errors.append(f"{service_name}: {exc}")
+                    continue
+                if existing is None:
+                    continue
+                try:
+                    self._keyring.delete_password(service_name, provider)
+                except Exception as exc:
+                    errors.append(f"{service_name}: {exc}")
             try:
-                existing = self._keyring.get_password(service_name, provider)
+                self._delete_insecure_api_key(provider, strict=True)
             except Exception as exc:
-                errors.append(f"{service_name}: {exc}")
-                continue
-            if existing is None:
-                continue
-            try:
-                self._keyring.delete_password(service_name, provider)
-            except Exception as exc:
-                errors.append(f"{service_name}: {exc}")
-        try:
-            self._delete_insecure_api_key(provider, strict=True)
-        except Exception as exc:
-            errors.append(f"insecure fallback: {exc}")
-        if errors:
-            raise RuntimeError(
-                "Could not confirm deletion from all credential stores: "
-                + " | ".join(errors)
-            )
+                errors.append(f"insecure fallback: {exc}")
+            if errors:
+                raise RuntimeError(
+                    "Could not confirm deletion from all credential stores: "
+                    + " | ".join(errors)
+                )
 
     def has_api_key(self, provider: str) -> bool:
         return self.get_api_key(provider) is not None

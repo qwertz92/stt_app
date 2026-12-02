@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from stt_app.persistence import backup_path
 from stt_app.provider_connection_test_store import ProviderConnectionTestStore
 
 
@@ -69,3 +72,31 @@ def test_provider_connection_string_false_is_not_truthy(tmp_path):
     )
 
     assert ProviderConnectionTestStore(path).load_all()["openai"].ok is False
+
+
+@pytest.mark.parametrize("damaged_primary", ["{}", '{"results": []}'])
+def test_saving_a_result_recovers_existing_results_from_backup(
+    tmp_path, damaged_primary
+):
+    path = tmp_path / "provider_connection_tests.json"
+    store = ProviderConnectionTestStore(path)
+    store.save_result("openai", ok=True, message="OpenAI OK")
+    path.write_text(damaged_primary, encoding="utf-8")
+
+    store.save_result("groq", ok=False, message="Groq unavailable")
+
+    for copy in (path, backup_path(path)):
+        results = json.loads(copy.read_text(encoding="utf-8"))["results"]
+        assert {name: result["ok"] for name, result in results.items()} == {
+            "openai": True,
+            "groq": False,
+        }
+
+
+def test_valid_empty_primary_takes_precedence_over_backup(tmp_path):
+    path = tmp_path / "provider_connection_tests.json"
+    store = ProviderConnectionTestStore(path)
+    store.save_result("openai", ok=True, message="OpenAI OK")
+    path.write_text('{"schema_version": 1, "results": {}}', encoding="utf-8")
+
+    assert store.load_all() == {}

@@ -1,5 +1,6 @@
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import pytest
 
@@ -96,6 +97,58 @@ def test_keyring_secret_store_reads_legacy_service_and_migrates():
 
     assert store.get_api_key("openai") == "legacy-key"
     assert backend.get_password("stt-app-test", "openai") == "legacy-key"
+    assert backend.get_password("tts-app-test", "openai") is None
+
+
+@pytest.mark.parametrize("replacement", [None, "replacement-key"])
+def test_keyring_mutation_takes_precedence_over_a_pending_migration(
+    tmp_path, monkeypatch, replacement
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    backend = FakeKeyringBackend()
+    backend.set_password("tts-app-test", "openai", "legacy-key")
+    reader, writer = [
+        KeyringSecretStore(
+            keyring_backend=backend,
+            service_name="stt-app-test",
+            legacy_service_names=("tts-app-test",),
+        )
+        for _ in range(2)
+    ]
+    legacy_read = threading.Event()
+    mutation_started = threading.Event()
+    allow_migration = threading.Event()
+    original_get = reader._get_keyring_value
+
+    def pause_after_legacy_read(service_name, provider):
+        value = original_get(service_name, provider)
+        if service_name == "tts-app-test" and value is not None:
+            legacy_read.set()
+            assert allow_migration.wait(timeout=2)
+        return value
+
+    def change_key():
+        mutation_started.set()
+        if replacement is None:
+            writer.delete_api_key("openai")
+        else:
+            writer.set_api_key("openai", replacement)
+
+    monkeypatch.setattr(reader, "_get_keyring_value", pause_after_legacy_read)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        reading = threads.submit(reader.get_api_key, "openai")
+        try:
+            assert legacy_read.wait(timeout=2)
+            changing = threads.submit(change_key)
+            assert mutation_started.wait(timeout=2)
+            # Give an unserialized mutation time to finish before migration.
+            wait([changing], timeout=0.1)
+        finally:
+            allow_migration.set()
+        assert reading.result(timeout=2) == "legacy-key"
+        changing.result(timeout=2)
+
+    assert writer.get_api_key("openai") == replacement
     assert backend.get_password("tts-app-test", "openai") is None
 
 
