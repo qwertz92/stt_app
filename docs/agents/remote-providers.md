@@ -24,6 +24,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Custom-endpoint limits still bound the response bytes read. Fun-ASR
   applies its existing batch navigation deadline to the connected
   WebSocket, including a TLS connection and an incomplete incoming frame.
+  The same socket guard wakes an established Fun-ASR session on application
+  shutdown, including while the SDK is answering WebSocket pings. An
+  interrupted result carries the text already received.
   The initial Fun-ASR WebSocket upgrade uses the SDK's own socket timeout.
   AssemblyAI batch and Groq use the shared HTTPX SDK transport, which
   independently bounds each exchange and keeps normal proxy and TLS

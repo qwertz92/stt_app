@@ -6,20 +6,30 @@ import contextlib
 import socket
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future
 
 # The OS resolver can outlive a canceled wait. Bound the number of such
 # workers made by the app so repeated requests cannot accumulate indefinitely.
 _CONNECT_SLOTS = threading.BoundedSemaphore(16)
+_STOP_POLL_INTERVAL_S = 0.05
 
 
 class SocketDeadline:
-    def __init__(self, timeout_s: float, timeout_message: str) -> None:
+    def __init__(
+        self,
+        timeout_s: float,
+        timeout_message: str,
+        *,
+        stop_requested: Callable[[], bool] | None = None,
+    ) -> None:
         self.ends_at = time.monotonic() + timeout_s
         self._message = timeout_message
         self._lock = threading.Lock()
         self._socket: socket.socket | None = None
-        self._watchdog: threading.Timer | None = None
+        self._watchdog: threading.Thread | None = None
+        self._finished = threading.Event()
+        self._stop_requested = stop_requested
 
     def remaining(self) -> float:
         remaining = self.ends_at - time.monotonic()
@@ -85,11 +95,22 @@ class SocketDeadline:
                 self._socket.close()
             self._socket = owned_socket
             if self._watchdog is None:
-                self._watchdog = threading.Timer(
-                    max(0, self.ends_at - time.monotonic()), self._interrupt
+                self._watchdog = threading.Thread(
+                    target=self._watch, name="stt_app_socket_deadline", daemon=True
                 )
-                self._watchdog.daemon = True
                 self._watchdog.start()
+
+    def _watch(self) -> None:
+        while not self._finished.is_set():
+            remaining = self.ends_at - time.monotonic()
+            if remaining <= 0 or (
+                self._stop_requested is not None and self._stop_requested()
+            ):
+                self._interrupt()
+                return
+            if self._stop_requested is not None:
+                remaining = min(remaining, _STOP_POLL_INTERVAL_S)
+            self._finished.wait(remaining)
 
     def _interrupt(self) -> None:
         with self._lock:
@@ -101,8 +122,7 @@ class SocketDeadline:
         return self
 
     def __exit__(self, *_exc_info: object) -> None:
-        if self._watchdog is not None:
-            self._watchdog.cancel()
+        self._finished.set()
         with self._lock:
             if self._socket is not None:
                 self._socket.close()

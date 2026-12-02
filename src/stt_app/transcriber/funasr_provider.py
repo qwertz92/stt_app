@@ -126,6 +126,15 @@ class _FunAsrInterrupted(Exception):
     """
 
 
+_SHUTDOWN_MESSAGE = "The application is shutting down."
+
+
+def _request_remaining(deadline: SocketDeadline) -> float:
+    if transcription_shutdown_requested():
+        raise _FunAsrInterrupted(_SHUTDOWN_MESSAGE)
+    return deadline.remaining()
+
+
 # Consecutive frames that are not events (binary, non-JSON, non-object)
 # before the receive loop gives up. A real socket blocks in `recv`, so
 # the loop cannot spin on its own; a peer that floods unusable frames
@@ -334,21 +343,15 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
     ) -> dict:
         """Receive one JSON object, skipping frames that cannot be one.
 
-        A socket timeout limits inactivity. The deadline also interrupts a
-        single receive that keeps making progress on a WebSocket frame, or
-        keeps answering PINGs inside websocket-client without returning.
+        The watchdog can interrupt a receive at shutdown or at the deadline
+        even when websocket-client keeps answering PINGs without returning.
         """
         while True:
-            if transcription_shutdown_requested():
-                # Bounded by the socket timeout below, not by the budget: the
-                # executor's exit-handler join otherwise kept the process alive for
-                # the rest of the thirty minutes after the user quit.
-                raise _FunAsrInterrupted("The application is shutting down.")
-            ws.settimeout(min(deadline.remaining(), self._request_timeout_s))
+            ws.settimeout(min(_request_remaining(deadline), self._request_timeout_s))
             try:
                 message = ws.recv()
             except Exception:
-                deadline.remaining()
+                _request_remaining(deadline)
                 raise
             deadline.remaining()
             budget.received()
@@ -356,6 +359,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 budget.spend()
                 continue
             if not message:
+                _request_remaining(deadline)
                 # `websocket-client` returns "" for every opcode that is
                 # neither TEXT nor BINARY, and PING/PONG never reach here
                 # because `recv_data_frame` answers them itself -- so this is
@@ -504,8 +508,13 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
             "Fun-ASR did not finish the transcription within "
             f"{FUNASR_BATCH_MAX_WAIT_S:g} seconds."
         )
-        with SocketDeadline(FUNASR_BATCH_MAX_WAIT_S, timeout_message) as deadline:
+        with SocketDeadline(
+            FUNASR_BATCH_MAX_WAIT_S,
+            timeout_message,
+            stop_requested=transcription_shutdown_requested,
+        ) as deadline:
             try:
+                _request_remaining(deadline)
                 if transport := getattr(ws, "sock", None):
                     deadline.track(transport)
                 ws.send(self._run_task_message(task_id, sample_rate))
@@ -523,9 +532,10 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 # up the socket buffers (the streaming path would need a sender
                 # thread, as Deepgram does).
                 for offset in range(0, len(pcm), _AUDIO_CHUNK_BYTES):
-                    deadline.remaining()
+                    _request_remaining(deadline)
                     ws.send_binary(pcm[offset : offset + _AUDIO_CHUNK_BYTES])
 
+                _request_remaining(deadline)
                 ws.send(self._finish_task_message(task_id))
                 return self._collect_transcript(ws, deadline)
             except TranscriptionError:
@@ -533,6 +543,8 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
             except (_FunAsrInterrupted, TimeoutError) as exc:
                 raise TranscriptionError(str(exc)) from exc
             except Exception as exc:
+                if transcription_shutdown_requested():
+                    raise TranscriptionError(_SHUTDOWN_MESSAGE) from exc
                 if _is_ssl_error(exc):
                     raise TranscriptionError(
                         format_ssl_error_message("Fun-ASR")
@@ -682,12 +694,15 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
         timeout_message = (
             f"Fun-ASR connection test timed out after {timeout:g} seconds."
         )
-        with SocketDeadline(timeout, timeout_message) as deadline:
+        with SocketDeadline(
+            timeout, timeout_message, stop_requested=transcription_shutdown_requested
+        ) as deadline:
             try:
                 ws = self._connect(deadline.remaining())
             except Exception as exc:
                 return False, self._scrub(str(self._connect_error(exc)))
             try:
+                _request_remaining(deadline)
                 if transport := getattr(ws, "sock", None):
                     deadline.track(transport)
                 task_id = uuid.uuid4().hex
@@ -700,6 +715,8 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                     return False, self._scrub(self._fail_message(message))
                 return False, f"Unexpected response from Fun-ASR ('{event or 'none'}')."
             except Exception as exc:
+                if transcription_shutdown_requested():
+                    return False, _SHUTDOWN_MESSAGE
                 if _is_ssl_error(exc):
                     return False, format_ssl_error_message("Fun-ASR")
                 return False, self._scrub(f"Connection failed: {exc}")

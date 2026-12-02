@@ -51,6 +51,12 @@ def _event(
     return json.dumps({"header": header, "payload": payload})
 
 
+def _server_frame(websocket, opcode, data: str) -> bytes:
+    response = websocket.ABNF.create_frame(data, opcode)
+    response.mask_value = 0  # Frames from the service are unmasked.
+    return response.format()
+
+
 class FakeWS:
     """A scripted stand-in for a `websocket-client` connection.
 
@@ -97,11 +103,9 @@ def test_slow_websocket_frame_respects_deadline_and_retains_partial_text(monkeyp
     ws.connected = True
 
     def frame(event, sentence=None):
-        response = websocket.ABNF.create_frame(
-            _event(event, sentence), websocket.ABNF.OPCODE_TEXT
+        return _server_frame(
+            websocket, websocket.ABNF.OPCODE_TEXT, _event(event, sentence)
         )
-        response.mask_value = 0  # Frames from the service are unmasked.
-        return response.format()
 
     def respond():
         with server:
@@ -128,6 +132,68 @@ def test_slow_websocket_frame_respects_deadline_and_retains_partial_text(monkeyp
     finally:
         client.close()
         thread.join(timeout=3)
+
+
+def test_shutdown_interrupts_a_websocket_receiving_ping_and_keeps_partial(monkeypatch):
+    import websocket
+
+    from stt_app.transcriber import funasr_provider as provider
+    from stt_app.transcriber.base import (
+        request_transcription_shutdown,
+        reset_transcription_shutdown_for_tests,
+    )
+
+    client, server = socket.socketpair()
+    server.settimeout(2)
+    ws = websocket.WebSocket()
+    ws.sock = client
+    ws.connected = True
+    peer = websocket.WebSocket()
+    peer.sock = server
+    ping = _server_frame(websocket, websocket.ABNF.OPCODE_PING, "keepalive")
+    quit_at = []
+
+    def respond():
+        with server:
+            try:
+                for event in (
+                    _event("task-started"),
+                    _event("result-generated", "A partial transcript"),
+                ):
+                    server.sendall(
+                        _server_frame(websocket, websocket.ABNF.OPCODE_TEXT, event)
+                    )
+                server.sendall(ping)
+                while peer.recv_frame().opcode != websocket.ABNF.OPCODE_PONG:
+                    pass
+                # The PONG proves the client received the partial and is now
+                # inside websocket-client's control-frame receive loop.
+                quit_at.append(time.monotonic())
+                request_transcription_shutdown()
+                for _ in range(65):
+                    server.sendall(ping)
+                    time.sleep(0.03)
+            except (OSError, websocket.WebSocketException):
+                pass  # The client closes its connection during shutdown.
+
+    monkeypatch.setattr(provider, "FUNASR_BATCH_MAX_WAIT_S", 1.55)
+    monkeypatch.setattr(FunAsrTranscriber, "_connect", lambda *_args: ws)
+    transcriber = FunAsrTranscriber(api_key="test-key")
+    transcriber._request_timeout_s = 0.2
+    thread = threading.Thread(target=respond, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(TranscriptionError) as error:
+            transcriber.transcribe_batch(_wav_bytes())
+        assert quit_at, "the peer never received the app's PONG"
+        assert "The application is shutting down." in str(error.value)
+        assert "A partial transcript" in str(error.value)
+        assert time.monotonic() - quit_at[0] < 0.7
+    finally:
+        client.close()
+        thread.join(timeout=3)
+        reset_transcription_shutdown_for_tests()
+    assert not thread.is_alive()
 
 
 class TestFunAsrInit:
