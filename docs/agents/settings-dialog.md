@@ -265,9 +265,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     (0.9 s once), during which a hotkey press, a finished transcription and
     its paste wait. Since 2026-11-24 the prebuild waits, 2.5 s at a time,
     while `controller.has_active_session()` (a recording or its foreground
-    transcription); opening Settings meanwhile still builds at once. Not
-    done: building the tabs over several event-loop turns, which would
-    remove the window entirely (~3-4 h, every tab mixin's build order).
+    transcription). Opening Settings meanwhile still builds at once. The
+    tray owns that timer and stops it when Settings shuts down. Building
+    tabs over several event-loop turns would remove the pause altogether
+    (~3-4 h, every tab mixin's build order).
 - **No settings-dialog stylesheet sets `font-size`** (ignores Windows' "Text
   size"); hints use `settings_dialog_helpers.hint_font()` (0.92 of the app
   font).

@@ -48,6 +48,7 @@ transcripts, clipboard content, settings, or an existing file.
 | P3 | Soniox progress messages could erase the latest interim transcript. A failed clipboard-owner write could count as a successful read receipt. | Retain interim text on progress-only messages, and count a clipboard read only after the write succeeds. |
 | P3 | Older benchmark records with nonfinite times could block exports. A fresh empty result looked like a legacy entry. | Statistics ignore unavailable values, and the transcript view describes that it has no text. |
 | P3 | A locked rotated log could stop diagnostics copy even when the current log was readable. | The diagnostics contain every readable part and identify the file that could not be opened. |
+| P4 | The background Settings prebuild could survive its tray's shutdown and create a dialog on the next Qt event-loop turn. | The tray owns and cancels its timer. The regression retires one tray and keeps a second active on the same event loop. |
 
 ## Remaining work and limits
 

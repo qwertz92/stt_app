@@ -39,13 +39,18 @@ def _no_real_tray_icon(monkeypatch):
     about the wiring around it (menu actions, activation handling), so they use
     the QSystemTrayIcon fallback instead of littering the tray.
     """
-    monkeypatch.setattr(
-        main_module,
-        "create_tray_icon",
-        lambda parent, icon, tooltip=None, logger=None: QtWidgets.QSystemTrayIcon(
-            icon, parent
-        ),
-    )
+    trays = []
+
+    def create_fake_tray(parent, icon, tooltip=None, logger=None):
+        tray = QtWidgets.QSystemTrayIcon(icon, parent)
+        trays.append(tray)
+        return tray
+
+    monkeypatch.setattr(main_module, "create_tray_icon", create_fake_tray)
+    yield
+    for tray in trays:
+        tray._shutdown_settings_dialog()
+        tray.deleteLater()
 
 
 def test_install_signal_handlers_registers_int_and_term(monkeypatch):
@@ -904,11 +909,7 @@ def test_tray_prepares_settings_dialog_without_showing(monkeypatch):
             return None
 
     monkeypatch.setattr(main_module, "SettingsDialog", FakeSettingsDialog)
-    monkeypatch.setattr(
-        main_module.QtCore.QTimer,
-        "singleShot",
-        lambda _delay_ms, callback: callback(),
-    )
+    monkeypatch.setattr(main_module, "_SETTINGS_PREBUILD_DELAY_MS", 0)
 
     tray = _create_tray_icon(
         app=app,
@@ -921,7 +922,7 @@ def test_tray_prepares_settings_dialog_without_showing(monkeypatch):
         open_history_dialog=lambda: None,
     )
 
-    assert len(instances) == 1
+    assert _wait_for_the_event_loop(lambda: len(instances) == 1)
     assert instances[0].prepare_calls == 1
     assert instances[0].show_calls == 0
 
@@ -1597,16 +1598,24 @@ def test_the_settings_prebuild_waits_while_a_dictation_runs(monkeypatch):
         return controller.session_active
 
     controller.has_active_session = has_active_session
-    tray = _create_tray_icon(
-        app=app,
-        controller=controller,
-        overlay=FakeOverlay(),
-        settings_store=FakeSettingsStore(),
-        secret_store=FakeSecretStore(),
-        app_logger=FakeAppLogger(),
-        last_recording_store=FakeLastRecordingStore(),
-        open_history_dialog=lambda: None,
-    )
+
+    def make_tray(tray_controller):
+        return _create_tray_icon(
+            app=app,
+            controller=tray_controller,
+            overlay=FakeOverlay(),
+            settings_store=FakeSettingsStore(),
+            secret_store=FakeSecretStore(),
+            app_logger=FakeAppLogger(),
+            last_recording_store=FakeLastRecordingStore(),
+            open_history_dialog=lambda: None,
+        )
+
+    # A previous tray may still have its prebuild queued when another tray
+    # uses the same Qt loop. Shutting it down must cancel that prebuild.
+    retired_tray = make_tray(FakeController())
+    retired_tray._shutdown_settings_dialog()
+    tray = make_tray(controller)
 
     # Not a fixed wait against the 10 ms timer: wait until the build step has
     # run and put itself off three times (a loaded machine delays timers, so a

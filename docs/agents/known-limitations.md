@@ -721,9 +721,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/known-limitations.
 - **Three P4s from the same review**, recorded only: `windows_started_since`
   (boot time = now minus `GetTickCount64`) is wrong after a large clock
   correction; the "already reported" check in `dictation.log` is fooled only
-  by another session with the same start second, pid and version; the
-  Settings prebuild's single-shot (`main.py`) is context-less and may build
-  the dialog during a "Wait and insert" quit.
+  by another session with the same start second, pid and version. The
+  Settings prebuild may run during "Wait and insert" before shutdown starts.
 - **Deepgram keyterm budget for CJK text (hypothesis, 2026-11-25).** `deepgram_provider.fit_keyterms` estimates one token per three characters of a word plus one per term; Deepgram's tokenizer is not public, and Chinese, Japanese or Korean terms (no spaces, often about one token per character) may cost more than estimated, so a long CJK vocabulary could still pass the 400-token budget and reach the 500-token limit. Unmeasured; a Deepgram error would then name the keyterm limit.
 - **Streaming insertion never edits punctuation that is already in the
   document** (2026-11-25, P4, by the append-only rule in

@@ -507,6 +507,9 @@ def _create_tray_icon(
     quit_action.triggered.connect(quit_coordinator.request)
 
     _active_settings_dialog: SettingsDialog | None = None
+    settings_prebuild_timer = QtCore.QTimer(tray_icon)
+    settings_prebuild_timer.setSingleShot(True)
+    settings_prebuild_timer.setInterval(_SETTINGS_PREBUILD_DELAY_MS)
 
     def present_settings_dialog(dialog: SettingsDialog) -> None:
         _present_dialog(dialog)
@@ -547,9 +550,7 @@ def _create_tray_icon(
         # while a dictation runs, whose stop press, result and paste would
         # wait behind it. Opening Settings meanwhile still builds at once.
         if _active_settings_dialog is None and controller.has_active_session():
-            QtCore.QTimer.singleShot(
-                _SETTINGS_PREBUILD_DELAY_MS, prepare_settings_dialog
-            )
+            settings_prebuild_timer.start()
             return
         if _active_settings_dialog is None:
             _active_settings_dialog = create_settings_dialog()
@@ -568,6 +569,7 @@ def _create_tray_icon(
         return _active_settings_dialog
 
     def shutdown_settings_dialog() -> None:
+        settings_prebuild_timer.stop()
         if _active_settings_dialog is None:
             return
         shutdown = getattr(_active_settings_dialog, "shutdown", None)
@@ -657,7 +659,8 @@ def _create_tray_icon(
     tray_icon._open_settings_dialog = open_settings_dialog
     tray_icon._shutdown_settings_dialog = shutdown_settings_dialog
     tray_icon._quit_coordinator = quit_coordinator
-    QtCore.QTimer.singleShot(_SETTINGS_PREBUILD_DELAY_MS, prepare_settings_dialog)
+    settings_prebuild_timer.timeout.connect(prepare_settings_dialog)
+    settings_prebuild_timer.start()
     return tray_icon
 
 
