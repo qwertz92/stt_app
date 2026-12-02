@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import socket
+import threading
+import time
 import wave
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -80,6 +83,51 @@ class FakeWS:
 
     def close(self):
         self.closed = True
+
+
+def test_slow_websocket_frame_respects_deadline_and_retains_partial_text(monkeypatch):
+    import websocket
+
+    from stt_app.transcriber import funasr_provider as provider
+
+    client, server = socket.socketpair()
+    server.settimeout(2)
+    ws = websocket.WebSocket()
+    ws.sock = client
+    ws.connected = True
+
+    def frame(event, sentence=None):
+        response = websocket.ABNF.create_frame(
+            _event(event, sentence), websocket.ABNF.OPCODE_TEXT
+        )
+        response.mask_value = 0  # Frames from the service are unmasked.
+        return response.format()
+
+    def respond():
+        with server:
+            try:
+                server.sendall(frame("task-started"))
+                server.sendall(frame("result-generated", "A partial transcript"))
+                for byte in frame("task-finished"):
+                    server.sendall(bytes([byte]))
+                    time.sleep(0.035)
+            except OSError:
+                pass  # The client closes its connection at the deadline.
+
+    monkeypatch.setattr(provider, "FUNASR_BATCH_MAX_WAIT_S", 0.4)
+    monkeypatch.setattr(FunAsrTranscriber, "_connect", lambda *_args: ws)
+    thread = threading.Thread(target=respond, daemon=True)
+    thread.start()
+    start = time.monotonic()
+    try:
+        with pytest.raises(
+            TranscriptionError, match=r"did not finish.*A partial transcript"
+        ):
+            FunAsrTranscriber(api_key="test-key").transcribe_batch(_wav_bytes())
+        assert time.monotonic() - start < 1.3
+    finally:
+        client.close()
+        thread.join(timeout=3)
 
 
 class TestFunAsrInit:
@@ -380,7 +428,7 @@ class TestFunAsrTotalBudget:
 
         monkeypatch.setattr(provider, "FUNASR_BATCH_MAX_WAIT_S", 30.0)
         now = [0.0]
-        monkeypatch.setattr(provider.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
         class _PingingWS(FakeWS):
             """Never sends an event; each receive costs a little wall clock."""
@@ -415,7 +463,7 @@ class TestFunAsrTotalBudget:
 
         monkeypatch.setattr(provider, "FUNASR_BATCH_MAX_WAIT_S", 4.0)
         now = [0.0]
-        monkeypatch.setattr(provider.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
         ws = FakeWS([_event("task-started"), _event("task-finished")])
         t = FunAsrTranscriber(api_key="sk", request_timeout_s=30)
@@ -1082,7 +1130,7 @@ class TestFunAsrUnusableFrames:
             now[0] += 1.0
             return now[0]
 
-        monkeypatch.setattr(provider.time, "monotonic", _monotonic)
+        monkeypatch.setattr(time, "monotonic", _monotonic)
         monkeypatch.setattr(provider, "FUNASR_BATCH_MAX_WAIT_S", 5.0)
         ws = FakeWS(
             [

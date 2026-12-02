@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import contextlib
 import html
+import http.client
+import io
 import json
 import re
 import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..config import DOC_SSL_PROXY_PATH
 from ..ssl_utils import create_ssl_context
+from ._socket_deadline import SocketDeadline
 from .base import TranscriptionError
 
 _AUDIO_CONTENT_TYPE_BY_SUFFIX = {
@@ -362,9 +366,9 @@ def recovered_text_suffix(finalized: list[str], current: str) -> str:
 
 # What is read off the socket, as opposed to what survives into the message.
 # The 300-character cap below is applied to the extracted text and says
-# nothing about how much reached memory first: `exc.read()` is unbounded, and
-# `urlopen(timeout=...)` bounds each socket read rather than the total, so a
-# 50,000,000-byte error body was pulled off in full to produce a 300-character
+# nothing about how much reached memory first: `exc.read()` without a cap
+# reads the whole body. A 50,000,000-byte error body was pulled off in full
+# to produce a 300-character
 # detail (measured with a counting body behind a real HTTPError). 64 KiB is
 # far more than any provider's JSON error object and small enough to be
 # uninteresting; a body that overruns it stops parsing as JSON and falls
@@ -599,18 +603,68 @@ class RedirectGuard(urllib.request.HTTPRedirectHandler):
         raise TranscriptionError(refusal)
 
 
+def _deadline_connection(connection_type, deadline, host, **kwargs):
+    kwargs["timeout"] = deadline.remaining()
+    connection = connection_type(host, **kwargs)
+
+    def connect_tcp(address, _timeout, source_address):
+        sock = deadline.connect_tcp(address, source_address)
+        try:
+            deadline.track(sock)
+            sock.settimeout(deadline.remaining())
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+
+    # http.client uses this per-connection hook before proxy CONNECT and TLS.
+    # urllib drops its reference to the socket before handing back a response.
+    connection._create_connection = connect_tcp
+    return connection
+
+
+class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline):
+        super().__init__()
+        self._deadline = deadline
+
+    def http_open(self, request):
+        return self.do_open(self._connection, request)
+
+    def _connection(self, host, **kwargs):
+        return _deadline_connection(
+            http.client.HTTPConnection, self._deadline, host, **kwargs
+        )
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, deadline, *, context):
+        super().__init__(context=context)
+        self._deadline = deadline
+
+    def https_open(self, request):
+        return self.do_open(self._connection, request, context=self._context)
+
+    def _connection(self, host, **kwargs):
+        return _deadline_connection(
+            http.client.HTTPSConnection, self._deadline, host, **kwargs
+        )
+
+
 def open_request(
     request: urllib.request.Request,
     *,
     timeout: float,
     provider_name: str,
     redirect_hint: str = DEFAULT_REDIRECT_HINT,
+    max_response_bytes: int | None = None,
 ):
-    """The one way a REST provider opens a request that carries a key.
+    """Return a fully read REST response with one budget for headers and body.
 
     Uses the system trust store and `RedirectGuard`, and refuses a header value
     that cannot be sent (a key pasted with a line break or a non-ASCII
-    character) before anything goes out, without printing it.
+    character) before anything goes out, without printing it. Responses and
+    HTTP errors own no live connection when returned to the provider.
     """
     for _name, value in request.header_items():
         if header_value_unsafe(str(value)):
@@ -620,8 +674,37 @@ def open_request(
                 "non-breaking space or a typographic quote). Remove it and "
                 "paste the key again."
             )
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=create_ssl_context()),
-        RedirectGuard(provider_name, redirect_hint),
-    )
-    return opener.open(request, timeout=timeout)
+    timeout_message = f"{provider_name} request timed out after {timeout:g} seconds."
+    with SocketDeadline(timeout, timeout_message) as deadline:
+        opener = urllib.request.build_opener(
+            _DeadlineHTTPHandler(deadline),
+            _DeadlineHTTPSHandler(deadline, context=create_ssl_context()),
+            RedirectGuard(provider_name, redirect_hint),
+        )
+        try:
+            with opener.open(request, timeout=deadline.remaining()) as response:
+                payload = response.read(max_response_bytes)
+                deadline.remaining()
+                return urllib.response.addinfourl(
+                    io.BytesIO(payload), response.headers, response.url, response.code
+                )
+        except urllib.error.HTTPError as error:
+            with error:
+                # Status remains useful when the server does not finish its
+                # error body. Drop partial bytes just as for other read errors.
+                try:
+                    payload = error.read(_MAX_ERROR_BODY_BYTES)
+                    deadline.remaining()
+                except (OSError, http.client.HTTPException):
+                    payload = b""
+                raise urllib.error.HTTPError(
+                    error.url,
+                    error.code,
+                    error.reason,
+                    error.headers,
+                    io.BytesIO(payload),
+                ) from None
+        except (OSError, http.client.HTTPException):
+            # An interrupted socket can signal EOF, not a TimeoutError.
+            deadline.remaining()
+            raise

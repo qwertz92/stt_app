@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import io
 import json
-import time
 import uuid
 import wave
 from pathlib import Path
@@ -47,6 +46,7 @@ from ._http_utils import (
     normalize_transcript_text,
     recovered_text_suffix,
 )
+from ._socket_deadline import SocketDeadline
 from ._websocket_client import require_websocket_upgrade
 from .base import (
     AudioInput,
@@ -329,18 +329,14 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
 
     # -- Event handling ---------------------------------------------------------
 
-    def _recv_event(self, ws, deadline: float, budget: _UnusableFrameBudget) -> dict:
+    def _recv_event(
+        self, ws, deadline: SocketDeadline, budget: _UnusableFrameBudget
+    ) -> dict:
         """Receive one JSON object, skipping frames that cannot be one.
 
-        Bounded in total, and the socket timeout is tightened to whatever is
-        left of that budget. `websocket-client` answers a server PING inside
-        `recv_data_frame` without ever returning to its caller, and each
-        arriving frame restarts the socket timeout, so a service that pings
-        but never sends `task-finished` parked this loop forever -- holding
-        the app's single `max_workers=1` transcription worker and, through
-        that executor's exit-handler join, stopping the process from exiting.
-        Measured against a connection that never finishes: 198 receive calls
-        in 4 s with no exit in sight.
+        A socket timeout limits inactivity. The deadline also interrupts a
+        single receive that keeps making progress on a WebSocket frame, or
+        keeps answering PINGs inside websocket-client without returning.
         """
         while True:
             if transcription_shutdown_requested():
@@ -348,14 +344,13 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 # executor's exit-handler join otherwise kept the process alive for
                 # the rest of the thirty minutes after the user quit.
                 raise _FunAsrInterrupted("The application is shutting down.")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise _FunAsrInterrupted(
-                    "Fun-ASR did not finish the transcription within "
-                    f"{int(FUNASR_BATCH_MAX_WAIT_S / 60)} minutes."
-                )
-            ws.settimeout(min(remaining, self._request_timeout_s))
-            message = ws.recv()
+            ws.settimeout(min(deadline.remaining(), self._request_timeout_s))
+            try:
+                message = ws.recv()
+            except Exception:
+                deadline.remaining()
+                raise
+            deadline.remaining()
             budget.received()
             if isinstance(message, (bytes, bytearray)):
                 budget.spend()
@@ -505,42 +500,53 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
         except Exception as exc:
             raise self._connect_error(exc) from exc
 
-        deadline = time.monotonic() + FUNASR_BATCH_MAX_WAIT_S
-        try:
-            ws.send(self._run_task_message(task_id, sample_rate))
-            started = self._recv_event(ws, deadline, _UnusableFrameBudget())
-            event = self._event_name(started)
-            if event == "task-failed":
-                raise TranscriptionError(self._fail_message(started))
-            if event != "task-started":
-                raise TranscriptionError(
-                    f"Fun-ASR: unexpected first event '{event or 'none'}'."
-                )
-
-            # Stream the whole recording, then read results. This is sized for
-            # dictation-length clips; a multi-minute file could in theory back
-            # up the socket buffers (the streaming path would need a sender
-            # thread, as Deepgram does).
-            for offset in range(0, len(pcm), _AUDIO_CHUNK_BYTES):
-                ws.send_binary(pcm[offset : offset + _AUDIO_CHUNK_BYTES])
-
-            ws.send(self._finish_task_message(task_id))
-            return self._collect_transcript(ws, deadline)
-        except TranscriptionError:
-            raise
-        except _FunAsrInterrupted as exc:
-            raise TranscriptionError(str(exc)) from exc
-        except Exception as exc:
-            if _is_ssl_error(exc):
-                raise TranscriptionError(format_ssl_error_message("Fun-ASR")) from exc
-            raise TranscriptionError(f"Fun-ASR transcription failed: {exc}") from exc
-        finally:
+        timeout_message = (
+            "Fun-ASR did not finish the transcription within "
+            f"{FUNASR_BATCH_MAX_WAIT_S:g} seconds."
+        )
+        with SocketDeadline(FUNASR_BATCH_MAX_WAIT_S, timeout_message) as deadline:
             try:
-                ws.close()
-            except Exception:
-                pass
+                if transport := getattr(ws, "sock", None):
+                    deadline.track(transport)
+                ws.send(self._run_task_message(task_id, sample_rate))
+                started = self._recv_event(ws, deadline, _UnusableFrameBudget())
+                event = self._event_name(started)
+                if event == "task-failed":
+                    raise TranscriptionError(self._fail_message(started))
+                if event != "task-started":
+                    raise TranscriptionError(
+                        f"Fun-ASR: unexpected first event '{event or 'none'}'."
+                    )
 
-    def _collect_transcript(self, ws, deadline: float) -> str:
+                # Stream the whole recording, then read results. This is sized for
+                # dictation-length clips; a multi-minute file could in theory back
+                # up the socket buffers (the streaming path would need a sender
+                # thread, as Deepgram does).
+                for offset in range(0, len(pcm), _AUDIO_CHUNK_BYTES):
+                    deadline.remaining()
+                    ws.send_binary(pcm[offset : offset + _AUDIO_CHUNK_BYTES])
+
+                ws.send(self._finish_task_message(task_id))
+                return self._collect_transcript(ws, deadline)
+            except TranscriptionError:
+                raise
+            except (_FunAsrInterrupted, TimeoutError) as exc:
+                raise TranscriptionError(str(exc)) from exc
+            except Exception as exc:
+                if _is_ssl_error(exc):
+                    raise TranscriptionError(
+                        format_ssl_error_message("Fun-ASR")
+                    ) from exc
+                raise TranscriptionError(
+                    f"Fun-ASR transcription failed: {exc}"
+                ) from exc
+            finally:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+    def _collect_transcript(self, ws, deadline: SocketDeadline) -> str:
         finalized: list[str] = []
         # Kept as a running total rather than summed per frame: summing the
         # list on every sentence is quadratic in the number of sentences,
@@ -635,7 +641,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                     budget.spend()
         except TranscriptionError:
             raise
-        except _FunAsrInterrupted as exc:
+        except (_FunAsrInterrupted, TimeoutError) as exc:
             raise TranscriptionError(
                 f"{exc}{recovered_text_suffix(finalized, current)}"
             ) from exc
@@ -672,33 +678,36 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
 
     def test_connection(self) -> tuple[bool, str]:
         """Validate the key by opening a task and waiting for ``task-started``."""
-        try:
-            ws = self._connect(min(self._request_timeout_s, 15))
-        except Exception as exc:
-            return False, self._scrub(str(self._connect_error(exc)))
-        try:
-            task_id = uuid.uuid4().hex
-            ws.send(self._run_task_message(task_id, AUDIO_SAMPLE_RATE))
-            message = self._recv_event(
-                ws,
-                time.monotonic() + min(self._request_timeout_s, 15),
-                _UnusableFrameBudget(),
-            )
-            event = self._event_name(message)
-            if event == "task-started":
-                return True, "Connection OK — API key is valid."
-            if event == "task-failed":
-                return False, self._scrub(self._fail_message(message))
-            return False, f"Unexpected response from Fun-ASR ('{event or 'none'}')."
-        except Exception as exc:
-            if _is_ssl_error(exc):
-                return False, format_ssl_error_message("Fun-ASR")
-            return False, self._scrub(f"Connection failed: {exc}")
-        finally:
+        timeout = min(self._request_timeout_s, 15)
+        timeout_message = (
+            f"Fun-ASR connection test timed out after {timeout:g} seconds."
+        )
+        with SocketDeadline(timeout, timeout_message) as deadline:
             try:
-                ws.close()
-            except Exception:
-                pass
+                ws = self._connect(deadline.remaining())
+            except Exception as exc:
+                return False, self._scrub(str(self._connect_error(exc)))
+            try:
+                if transport := getattr(ws, "sock", None):
+                    deadline.track(transport)
+                task_id = uuid.uuid4().hex
+                ws.send(self._run_task_message(task_id, AUDIO_SAMPLE_RATE))
+                message = self._recv_event(ws, deadline, _UnusableFrameBudget())
+                event = self._event_name(message)
+                if event == "task-started":
+                    return True, "Connection OK — API key is valid."
+                if event == "task-failed":
+                    return False, self._scrub(self._fail_message(message))
+                return False, f"Unexpected response from Fun-ASR ('{event or 'none'}')."
+            except Exception as exc:
+                if _is_ssl_error(exc):
+                    return False, format_ssl_error_message("Fun-ASR")
+                return False, self._scrub(f"Connection failed: {exc}")
+            finally:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
 
     # -- Streaming stubs --------------------------------------------------------
     # Fun-ASR's API is realtime, but this app wires it up for batch mode only.

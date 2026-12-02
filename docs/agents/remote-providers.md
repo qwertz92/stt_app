@@ -16,6 +16,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Fun-ASR, Deepgram, ElevenLabs and Soniox refuse WebSocket redirects.
   AssemblyAI verifies the connected origin before audio is sent or text
   delivered.
+- **Bound a REST request by elapsed time.** One monotonic deadline covers
+  setup, upload, TLS, redirects and response reads. A timed-out operating
+  system resolver can finish only in a bounded pool of background threads
+  that have no request data. The socket guard interrupts the request's own
+  connection. HTTP errors retain their status and normal redaction path.
+  Custom-endpoint limits still bound the response bytes read. Fun-ASR
+  applies its existing batch navigation deadline to the connected
+  WebSocket, including a TLS connection and an incomplete incoming frame.
 
 - **A vendor's superseded model is removed, and a saved choice of it is moved
   once with a notice (2026-11-24, owner's rule).** The app offers a vendor's

@@ -962,39 +962,35 @@ def test_the_connection_test_uses_an_ssl_context_like_every_other_provider(
     dictation with that same key worked -- and its advice named only
     REQUESTS_CA_BUNDLE, which could not fix what had just failed.
     """
+    import urllib.request
+    import urllib.response
+
     from stt_app.transcriber import _http_utils
     from stt_app.transcriber import assemblyai_provider as provider
 
     seen: dict[str, object] = {}
     sentinel = object()
 
-    class _Resp:
-        status = 200
-
-        def read(self):
-            return b'{"page_details": {"result_count": 0}, "transcripts": []}'
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
     class _Opener:
         def open(self, req, timeout=None):
             seen["timeout"] = timeout
-            return _Resp()
+            return urllib.response.addinfourl(
+                io.BytesIO(b'{"page_details": {"result_count": 0}, "transcripts": []}'),
+                {},
+                req.full_url,
+                200,
+            )
 
     def _fake_build_opener(*handlers):
-        seen["handlers"] = handlers
+        tls_handler = next(
+            handler
+            for handler in handlers
+            if isinstance(handler, urllib.request.HTTPSHandler)
+        )
+        seen["context"] = tls_handler._context
         return _Opener()
 
-    class _FakeHTTPS:
-        def __init__(self, context=None):
-            seen["context"] = context
-
     monkeypatch.setattr(_http_utils, "create_ssl_context", lambda: sentinel)
-    monkeypatch.setattr(_http_utils.urllib.request, "HTTPSHandler", _FakeHTTPS)
     monkeypatch.setattr(_http_utils.urllib.request, "build_opener", _fake_build_opener)
     assert provider.open_request is _http_utils.open_request
 

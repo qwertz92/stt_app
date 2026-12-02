@@ -549,6 +549,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             timeout=timeout,
             provider_name=self._name,
             redirect_hint=self._redirect_hint,
+            max_response_bytes=max_bytes + 1,
         ) as resp:
             payload = resp.read(max_bytes + 1)
         if len(payload) > max_bytes:
