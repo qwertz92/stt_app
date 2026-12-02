@@ -245,7 +245,8 @@ jobs:
       - name: Remember the x64 Node executable
         shell: pwsh
         run: |
-          $node = (Get-Command node.exe -CommandType Application).Source
+          $node = Get-Command node.exe -CommandType Application |
+            Select-Object -First 1 -ExpandProperty Source
           "STT_CHECK_X64_NODE=$node" >> $env:GITHUB_ENV
 
       - uses: actions/setup-node@v6
@@ -257,7 +258,8 @@ jobs:
       - name: Install x64 build and check its Node runner on ARM64
         shell: pwsh
         run: |
-          $armNode = (Get-Command node.exe -CommandType Application).Source
+          $armNode = Get-Command node.exe -CommandType Application |
+            Select-Object -First 1 -ExpandProperty Source
           python -S scripts/check_windows_arm64_bundle.py `
             --installer release-artifacts/installer/stt_app-win-x64-setup.exe `
             --node-arm64 "$armNode" --node-x64 "$env:STT_CHECK_X64_NODE"
