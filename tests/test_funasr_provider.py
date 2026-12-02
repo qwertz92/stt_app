@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import socket
 import threading
 import time
 import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -55,6 +58,162 @@ def _server_frame(websocket, opcode, data: str) -> bytes:
     response = websocket.ABNF.create_frame(data, opcode)
     response.mask_value = 0  # Frames from the service are unmasked.
     return response.format()
+
+
+@pytest.fixture
+def upgrade_service(monkeypatch):
+    """A local WebSocket server that prepares a normal, slowly sent upgrade."""
+    import websocket
+
+    requests = []
+    tasks = []
+    handler_done = threading.Event()
+
+    class Service(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.headers["Authorization"])
+            key = self.headers["Sec-WebSocket-Key"]
+            accept = base64.b64encode(
+                hashlib.sha1(
+                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii"),
+                    usedforsecurity=False,
+                ).digest()
+            )
+            response = (
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+            )
+            self.connection.settimeout(2)
+            try:
+                # The gaps are shorter than the socket's inactivity timeout.
+                for offset in range(0, len(response), 4):
+                    self.wfile.write(response[offset : offset + 4])
+                    time.sleep(0.035)
+                peer = websocket.WebSocket()
+                peer.sock = self.connection
+                message = peer.recv()
+                if not message:
+                    return
+                tasks.append(json.loads(message))
+                self.wfile.write(
+                    _server_frame(
+                        websocket, websocket.ABNF.OPCODE_TEXT, _event("task-started")
+                    )
+                )
+            except (OSError, websocket.WebSocketException):
+                pass  # The client closes its socket when its total budget expires.
+            finally:
+                handler_done.set()
+
+        def log_message(self, *_args):
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,funasr-test.invalid")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,funasr-test.invalid")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Service) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, requests, tasks, handler_done
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("quit_during_dns", [False, True])
+def test_stalled_open_returns_before_dns_and_sends_no_late_upgrade(
+    upgrade_service, monkeypatch, quit_during_dns
+):
+    import websocket
+
+    from stt_app.transcriber.base import (
+        request_transcription_shutdown,
+        reset_transcription_shutdown_for_tests,
+    )
+
+    port, requests, tasks, _handler_done = upgrade_service
+    address = f"ws://funasr-test.invalid:{port}/"
+    initial_resolve = socket.getaddrinfo
+    initial_create = websocket.create_connection
+    resolving = threading.Event()
+    release = threading.Event()
+    sdk_done = threading.Event()
+    app_done = threading.Event()
+    results = []
+
+    def resolve(host, port, *args, **kwargs):
+        assert host == "funasr-test.invalid"
+        resolving.set()
+        if not release.wait(3):
+            raise RuntimeError("The test did not release its DNS lookup.")
+        return initial_resolve("127.0.0.1", port, *args, **kwargs)
+
+    def create(*args, **kwargs):
+        try:
+            return initial_create(*args, **kwargs)
+        finally:
+            sdk_done.set()
+
+    def run():
+        try:
+            results.append(transcriber.test_connection())
+        finally:
+            app_done.set()
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(websocket, "create_connection", create)
+    transcriber = FunAsrTranscriber(api_key="local-test-key", ws_url=address)
+    transcriber._request_timeout_s = 2 if quit_during_dns else 0.2
+    app_thread = threading.Thread(target=run, daemon=True)
+    app_thread.start()
+    try:
+        assert resolving.wait(2)
+        expected = "timed out"
+        if quit_during_dns:
+            request_transcription_shutdown()
+            expected = "shutting down"
+        assert app_done.wait(0.75), "the caller is still waiting for the OS resolver"
+        assert not sdk_done.is_set()
+        [(ok, message)] = results
+        assert not ok
+        assert expected in message
+    finally:
+        release.set()
+        app_thread.join(timeout=3)
+        reset_transcription_shutdown_for_tests()
+    assert sdk_done.wait(2)
+    assert not app_thread.is_alive()
+    assert not requests
+    assert not tasks
+
+
+@pytest.mark.parametrize("budget", [0.25, 2.5])
+def test_ordinary_upgrade_uses_one_total_budget_and_only_then_sends_task(
+    upgrade_service, budget
+):
+    port, requests, tasks, handler_done = upgrade_service
+    transcriber = FunAsrTranscriber(
+        api_key="local-test-key", ws_url=f"ws://127.0.0.1:{port}/"
+    )
+    transcriber._request_timeout_s = budget
+
+    start = time.monotonic()
+    ok, message = transcriber.test_connection()
+    elapsed = time.monotonic() - start
+
+    assert handler_done.wait(0.55 if budget < 1 else 2), (
+        "the opening socket stayed open"
+    )
+    assert requests == ["bearer local-test-key"]
+    if budget < 1:
+        assert not ok
+        assert "timed out" in message
+        assert not tasks
+        assert elapsed < 0.8
+    else:
+        assert ok, message
+        assert [task["header"]["action"] for task in tasks] == ["run-task"]
 
 
 class FakeWS:

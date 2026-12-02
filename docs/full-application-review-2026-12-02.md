@@ -56,6 +56,7 @@ transcripts, clipboard content, settings, or an existing file.
 |---|---|---|
 | P2 | Periodic bytes could keep an HTTP transcription call waiting past its nominal timeout. | The REST and SDK transports bound the elapsed time for one request. Loopback tests hold connection setup, TLS, upload and response reads at different stages, preserve HTTP errors and confirm that the SDKs send audio once. The existing Fun-ASR batch deadline now applies to incomplete frames after the WebSocket connects. |
 | P2 | A Fun-ASR server sending WebSocket pings could keep the app process alive after Quit. The SDK answered them internally while the app waited for the next transcript frame. | The socket guard interrupts the established connection on shutdown and reports the partial transcript. With a 1.55-second batch deadline, a real WebSocket regression had waited the full deadline. It now requires exit within 0.7 seconds of the shutdown request while the pings continue. |
+| P2 | The Fun-ASR worker could keep waiting during DNS or the HTTP Upgrade after Quit. The SDK's initial timeout measured socket inactivity. | Start the deadline before the SDK opens a connection. Regressions with the pinned SDK hold the resolver and send a slow Upgrade response, then check the elapsed time and ensure a late connection sends no authorization or task. Up to four daemon workers can still wait for the OS without holding application exit. |
 | P2 | An x64 Windows bundle could start ARM64 Node when it needed to load an x64 native add-on. | Runtime selection checks the executable architecture, searches for compatible Node and explains an incompatible explicit override. A native x64 test imports the installed Node modules. The release dry run includes installation and a packaged worker probe on the Windows ARM64 runner. |
 | P2 | An audio import could apply personal correction rules before the user saved them, or stop applying saved rules after an unsaved deletion. | Import takes the saved correction rules and keeps the selected import engine, model and language. The regression starts a real import from Settings with a stub recognizer and checks the result and History before and after Save. |
 | P3 | A queue refresh could destroy the Cancel or Dismiss button between pressing and releasing it. | Update the existing button when unrelated queue rows change. The Qt regression delivers a press and a release on either side of a queue refresh. |
@@ -68,13 +69,15 @@ transcripts, clipboard content, settings, or an existing file.
 
 - **Provider verification.** The HomeBase live check used a 7.29-second
   public LibriSpeech fixture. AssemblyAI completed one batch call and one
-  streaming session. Groq completed one batch call. The other ten providers
+  streaming session. Groq completed one batch call. The other eleven providers
   lacked a key in Windows Credential Manager. The fixture contains two exact
   copies of its spoken passages. AssemblyAI returned both copies in both
   modes, and Groq returned one. The probe checks completion and non-empty
-  text. It does not measure recognition accuracy. Fun-ASR's initial
-  WebSocket upgrade still uses the SDK's own socket timeout. OS certificate
-  checks and synchronous local upload reads can delay timeout reporting.
+  text. It does not measure recognition accuracy. An abandoned Fun-ASR
+  opening worker can still wait for the SDK's operating system setup and
+  closes any late socket before Upgrade. OS certificate checks and
+  synchronous local upload reads in HTTP transports can delay timeout
+  reporting.
 - **P3, application focus and clipboard timing.** Win32 foreground checks,
   keystroke delivery and reading the clipboard are separate operations.
   An app can change focus or content during that final interval. A

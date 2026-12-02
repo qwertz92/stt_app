@@ -27,7 +27,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   The same socket guard wakes an established Fun-ASR session on application
   shutdown, including while the SDK is answering WebSocket pings. An
   interrupted result carries the text already received.
-  The initial Fun-ASR WebSocket upgrade uses the SDK's own socket timeout.
+  Fun-ASR also applies an elapsed deadline and the shutdown signal while
+  opening a connection. Up to four daemon workers can run the SDK's
+  DNS, proxy, TLS and Upgrade path. The waiter can return before the OS
+  does. The SDK publishes the opened socket before sending Upgrade
+  headers, which lets the guard interrupt it or reject a late socket
+  before authorization. Only the waiting caller can send a task or audio.
   AssemblyAI batch and Groq use the shared HTTPX SDK transport, which
   independently bounds each exchange and keeps normal proxy and TLS
   handling. The transport makes no request retries. Synchronous operating

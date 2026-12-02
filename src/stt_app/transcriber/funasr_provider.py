@@ -20,10 +20,13 @@ Docs: https://www.alibabacloud.com/help/en/model-studio/real-time-speech-recogni
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import threading
 import uuid
 import wave
+from concurrent.futures import Future, wait
 from pathlib import Path
 
 from ..config import (
@@ -127,6 +130,10 @@ class _FunAsrInterrupted(Exception):
 
 
 _SHUTDOWN_MESSAGE = "The application is shutting down."
+# The OS resolver can outlive a canceled caller. Bound concurrent openings
+# and keep those workers daemonized so that a stalled resolver cannot hold exit.
+_OPEN_SLOTS = threading.BoundedSemaphore(4)
+_OPEN_POLL_S = 0.05
 
 
 def _request_remaining(deadline: SocketDeadline) -> float:
@@ -249,19 +256,76 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
 
     def _connect(self, timeout_s: float):
         websocket = self._get_websocket_module()
-        sslopt = None
-        ssl_ctx = create_ssl_context()
-        if ssl_ctx is not None:
-            sslopt = {"context": ssl_ctx}
-        socket = websocket.create_connection(
-            self._ws_url,
-            header=[f"Authorization: bearer {self._api_key}"],
-            timeout=timeout_s,
-            sslopt=sslopt,
-            redirect_limit=0,
-        )
-        require_websocket_upgrade(socket)
-        return socket
+        with SocketDeadline(
+            timeout_s,
+            "Fun-ASR timed out while opening the WebSocket.",
+            stop_requested=transcription_shutdown_requested,
+        ) as deadline:
+
+            class OpeningWebSocket(websocket.WebSocket):
+                @property
+                def sock(self):
+                    return self._transport
+
+                @sock.setter
+                def sock(self, transport):
+                    # The pinned SDK assigns sock after its DNS, TCP, proxy,
+                    # and TLS setup, just before sending the Upgrade headers.
+                    if transport is not None:
+                        try:
+                            _request_remaining(deadline)
+                            deadline.track(transport)
+                        except BaseException:
+                            with contextlib.suppress(OSError):
+                                transport.close()
+                            raise
+                    self._transport = transport
+
+            pending: Future = Future()
+
+            def open_websocket() -> None:
+                try:
+                    ssl_ctx = create_ssl_context()
+                    ws = websocket.create_connection(
+                        self._ws_url,
+                        class_=OpeningWebSocket,
+                        header=[f"Authorization: bearer {self._api_key}"],
+                        timeout=_request_remaining(deadline),
+                        sslopt={"context": ssl_ctx} if ssl_ctx is not None else None,
+                        redirect_limit=0,
+                    )
+                    require_websocket_upgrade(ws)
+                    pending.set_result(ws)
+                except BaseException as exc:
+                    pending.set_exception(exc)
+                finally:
+                    _OPEN_SLOTS.release()
+
+            def close_late_connection(result: Future) -> None:
+                with contextlib.suppress(Exception):
+                    result.result().shutdown()
+
+            while not _OPEN_SLOTS.acquire(
+                timeout=min(_request_remaining(deadline), _OPEN_POLL_S)
+            ):
+                pass
+            try:
+                threading.Thread(
+                    target=open_websocket, name="stt_app_funasr_open", daemon=True
+                ).start()
+            except BaseException:
+                _OPEN_SLOTS.release()
+                raise
+            try:
+                while True:
+                    interval = min(_request_remaining(deadline), _OPEN_POLL_S)
+                    if wait((pending,), timeout=interval).done:
+                        _request_remaining(deadline)
+                        return pending.result()
+            except BaseException:
+                deadline.abort()
+                pending.add_done_callback(close_late_connection)
+                raise
 
     # -- Request building -------------------------------------------------------
 
@@ -680,6 +744,8 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
     # -- Error mapping ----------------------------------------------------------
 
     def _connect_error(self, exc: Exception) -> TranscriptionError:
+        if isinstance(exc, _FunAsrInterrupted):
+            return TranscriptionError(str(exc))
         status = getattr(exc, "status_code", None)
         if status in (401, 403):
             return TranscriptionError(

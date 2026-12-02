@@ -78,6 +78,8 @@ class SocketDeadline:
     def track(self, connection: socket.socket) -> None:
         """Track the TCP connection even if TLS or a response takes it over."""
         with self._lock:
+            if self._finished.is_set():
+                raise TimeoutError(self._message)
             self.remaining()
             # Duplicate the raw socket handle, including for SSLSocket, which
             # refuses .dup(). The duplicate can shut down the TCP connection
@@ -106,14 +108,18 @@ class SocketDeadline:
             if remaining <= 0 or (
                 self._stop_requested is not None and self._stop_requested()
             ):
-                self._interrupt()
+                self.abort()
                 return
             if self._stop_requested is not None:
                 remaining = min(remaining, _STOP_POLL_INTERVAL_S)
             self._finished.wait(remaining)
 
-    def _interrupt(self) -> None:
+    def abort(self) -> None:
+        """Stop the owned connection and refuse any later registration."""
         with self._lock:
+            if self._finished.is_set():
+                return
+            self._finished.set()
             if self._socket is not None:
                 with contextlib.suppress(OSError):
                     self._socket.shutdown(socket.SHUT_RDWR)
@@ -122,8 +128,8 @@ class SocketDeadline:
         return self
 
     def __exit__(self, *_exc_info: object) -> None:
-        self._finished.set()
         with self._lock:
+            self._finished.set()
             if self._socket is not None:
                 self._socket.close()
                 self._socket = None

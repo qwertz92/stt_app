@@ -42,7 +42,9 @@ def test_funasr_passes_zero_redirects_to_the_socket():
     socket = SimpleNamespace(getstatus=lambda: 101)
     connect = Mock(return_value=socket)
     transcriber = FunAsrTranscriber(api_key="placeholder")
-    transcriber._ws_module = SimpleNamespace(create_connection=connect)
+    transcriber._ws_module = SimpleNamespace(
+        create_connection=connect, WebSocket=websocket.WebSocket
+    )
 
     assert transcriber._connect(timeout_s=1) is socket
     assert connect.call_args.kwargs["redirect_limit"] == 0
