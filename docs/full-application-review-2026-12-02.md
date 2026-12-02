@@ -78,6 +78,11 @@ transcripts, clipboard content, settings, or an existing file.
   closes any late socket before Upgrade. OS certificate checks and
   synchronous local upload reads in HTTP transports can delay timeout
   reporting.
+- **P3, Fun-ASR proxy setup.** The SDK reads an HTTP proxy's CONNECT reply
+  before handing over the socket. Four outstanding setup workers can
+  temporarily exhaust the opening slots while that proxy or the OS is still
+  holding them. Each caller can time out or quit. Recovering the slots
+  without waiting would require taking over the SDK's connection setup.
 - **P3, application focus and clipboard timing.** Win32 foreground checks,
   keystroke delivery and reading the clipboard are separate operations.
   An app can change focus or content during that final interval. A
