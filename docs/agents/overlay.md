@@ -377,6 +377,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/overlay.md` (origi
   `QUEUE_ROW_KIND_UNDELIVERED` (Dismiss, a transcript that was not
   inserted). Every row button is fitted for both captions
   (`_QUEUE_ROW_BUTTON_CAPTIONS`), so kinds never differ in button width;
+  surviving rows keep their buttons by token and kind through a queue
+  refresh. Update their label and tooltip in place to preserve a mouse
+  press over a row that still occupies the same position.
   every row label is one line (`ElidingLabel`, the whole label in its
   tooltip), and the controller puts each row's status ("Pending insert",
   "Not inserted", "Not in a text field", "Possibly inserted, check the

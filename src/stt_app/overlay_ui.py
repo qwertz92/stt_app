@@ -4,6 +4,7 @@ import contextlib
 import functools
 import logging
 import sys
+from collections import defaultdict, deque
 from collections.abc import Callable
 from time import monotonic
 
@@ -2571,16 +2572,7 @@ class OverlayUI(QtWidgets.QWidget):
         self._queue_widget.setVisible(False)
         self._queue_entries: list[tuple[int, str, str]] = []
 
-    def _clear_queue_rows(self) -> None:
-        while self._queue_rows_layout.count():
-            item = self._queue_rows_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-
-    def _build_queue_row(self, token: int, label: str, kind: str) -> QtWidgets.QWidget:
+    def _insert_queue_row(self, index: int, token: int, label: str, kind: str) -> None:
         row = QtWidgets.QWidget()
         row_layout = QtWidgets.QHBoxLayout(row)
         row_layout.setContentsMargins(0, 0, 0, 0)
@@ -2609,7 +2601,47 @@ class OverlayUI(QtWidgets.QWidget):
         )
         row_layout.addWidget(text_label, 1)
         row_layout.addWidget(cancel_button, 0, QtCore.Qt.AlignRight)
-        return row
+        self._queue_rows_layout.insertWidget(index, row)
+        # Show now so the synchronous geometry pass sees the row. Otherwise a
+        # newly added hidden widget measures as empty until the next event.
+        row.show()
+        # Fit after attaching to the overlay, when its stylesheet sets the
+        # button's padding. Detached size hints are wider than needed.
+        _fit_button(
+            cancel_button,
+            _QUEUE_CANCEL_BUTTON_WIDTH,
+            _QUEUE_CANCEL_BUTTON_HEIGHT,
+            *_QUEUE_ROW_BUTTON_CAPTIONS,
+        )
+
+    def _reconcile_queue_rows(self, entries: list[tuple[int, str, str]]) -> None:
+        layout = self._queue_rows_layout
+        previous_rows: defaultdict[tuple[int, str], deque[QtWidgets.QWidget]] = (
+            defaultdict(deque)
+        )
+        for index, (token, _label, kind) in enumerate(self._queue_entries):
+            previous_rows[token, kind].append(layout.itemAt(index).widget())
+
+        for index, (token, label, kind) in enumerate(entries):
+            matches = previous_rows.get((token, kind))
+            if not matches:
+                self._insert_queue_row(index, token, label, kind)
+                continue
+            row = matches.popleft()
+            # Keep the widget and its button alive through a rank or status
+            # update, including when a mouse press is still in progress.
+            if layout.itemAt(index).widget() is not row:
+                layout.insertItem(index, layout.takeAt(layout.indexOf(row)))
+            text = row.findChild(ElidingLabel)
+            if text.text() != label:
+                text.setText(label)
+
+        for remaining in previous_rows.values():
+            for row in remaining:
+                layout.removeWidget(row)
+                row.hide()
+                row.setParent(None)
+                row.deleteLater()
 
     def set_transcription_queue(self, items) -> None:
         """Render the in-flight transcription queue with per-item cancel.
@@ -2623,50 +2655,13 @@ class OverlayUI(QtWidgets.QWidget):
         """
         entries = [_queue_entry(item) for item in (items or [])]
         if entries == self._queue_entries:
-            # Nothing about the queue changed, and a rebuild is not free: it
-            # deletes every row widget, so the panel scrolls back to the top
-            # and a Cancel press whose release lands after the rebuild hits a
-            # button that no longer exists. The geometry already matches these
-            # rows, because the call that rendered them computed it.
             return
-        self._queue_entries = entries
         scroll_bar = self._queue_scroll.verticalScrollBar()
         previous_scroll = scroll_bar.value() if self._queue_visible else 0
-        self._clear_queue_rows()
+        self._reconcile_queue_rows(entries)
+        self._queue_entries = entries
         if entries:
             self._sync_queue_title()
-            for token, label, kind in entries:
-                row = self._build_queue_row(token, label, kind)
-                self._queue_rows_layout.addWidget(row)
-                # Qt shows a widget added to a visible parent only once the
-                # event loop delivers its ShowToParent event, and a hidden
-                # widget's layout item reports itself empty. So without this
-                # every measurement below saw a rows layout of height 0 --
-                # measured: 0 synchronously against 42 and 64 px afterwards --
-                # and the whole geometry pass ran for an empty queue. Inside
-                # `batched_update` that is worse than a stale number, because
-                # the batch repaints synchronously: the user got a real frame
-                # with the rows area collapsed, then a second resize one turn
-                # later. Only the *first* render escaped it, because
-                # `setVisible(True)` on the panel shows its children with it.
-                row.show()
-                # Grown only now, and this is the one moment it can be done.
-                # Measured detached the same button reports 81x26 at 9 pt
-                # against its real 54x18: outside the container it carries the
-                # platform's default padding instead of the overlay
-                # stylesheet's, so sizing it in `_build_queue_row` would pin a
-                # number 23 px too wide at the default font. Attached it is
-                # accurate, and it needs to grow: 62x22 at 11.25 pt and 89x34
-                # at 18 pt against the pinned 58x20, on the one control that
-                # cancels a runaway transcription.
-                cancel_button = row.findChild(QtWidgets.QPushButton)
-                if cancel_button is not None:
-                    _fit_button(
-                        cancel_button,
-                        _QUEUE_CANCEL_BUTTON_WIDTH,
-                        _QUEUE_CANCEL_BUTTON_HEIGHT,
-                        *_QUEUE_ROW_BUTTON_CAPTIONS,
-                    )
             self._queue_visible = True
             self._queue_widget.setVisible(True)
         else:

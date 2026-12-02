@@ -2763,10 +2763,12 @@ def test_a_changed_queue_keeps_the_place_the_user_scrolled_to():
         app.processEvents()
         parked = scroll_bar.value()
         assert parked > 0, "the queue did not scroll, so this proves nothing"
+        before = _queue_rows(overlay)
 
         overlay.set_transcription_queue([(i, f"#{i}/39 job {i}") for i in range(1, 40)])
         app.processEvents()
 
+        assert _queue_rows(overlay) == before[1:]
         assert scroll_bar.value() > 0, (
             f"the panel jumped back to the top ({scroll_bar.value()} of "
             f"{scroll_bar.maximum()}); it was parked at {parked}"
@@ -3506,6 +3508,78 @@ def _queue_row_parts(overlay):
             (row, row.findChild(QtWidgets.QLabel), row.findChild(QtWidgets.QPushButton))
         )
     return rows
+
+
+@pytest.mark.parametrize(
+    ("token", "kind", "original", "updated"),
+    [
+        (7, QUEUE_ROW_KIND_TRANSCRIPTION, "#1/2 Oldest · local", "#1 · local"),
+        (
+            -1,
+            QUEUE_ROW_KIND_UNDELIVERED,
+            "Not inserted · hello",
+            "Not in a text field · hello",
+        ),
+    ],
+)
+def test_queue_row_click_survives_another_rows_removal(token, kind, original, updated):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    overlay = OverlayUI()
+    overlay.move_to_corner("top-left")
+    requested: list[int] = []
+    overlay.queue_cancel_requested.connect(requested.append)
+    overlay.set_transcription_queue([(token, original, kind), (8, "Another job", kind)])
+    overlay.show()
+    app.processEvents()
+
+    (_row, _label, button), *_ = _queue_row_parts(overlay)
+    center = button.mapTo(overlay, button.rect().center())
+    QtTest.QTest.mousePress(overlay.windowHandle(), QtCore.Qt.LeftButton, pos=center)
+    assert button.isDown()
+
+    overlay.set_transcription_queue([(token, updated, kind)])
+    app.processEvents()
+    [(_row, label, current_button)] = _queue_row_parts(overlay)
+    assert label.text() == label.toolTip() == updated
+    assert current_button.mapTo(overlay, current_button.rect().center()) == center
+    QtTest.QTest.mouseRelease(overlay.windowHandle(), QtCore.Qt.LeftButton, pos=center)
+    assert requested == [token]
+
+
+@pytest.mark.parametrize(
+    ("token", "kind", "caption"),
+    [
+        (8, QUEUE_ROW_KIND_TRANSCRIPTION, "Cancel"),
+        (7, QUEUE_ROW_KIND_UNDELIVERED, "Dismiss"),
+    ],
+)
+def test_replacing_a_pressed_queue_row_does_not_activate_the_replacement(
+    token, kind, caption
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    overlay = OverlayUI()
+    overlay.move_to_corner("top-left")
+    requested: list[int] = []
+    overlay.queue_cancel_requested.connect(requested.append)
+    overlay.set_transcription_queue([(7, "#1 · local")])
+    overlay.show()
+    app.processEvents()
+
+    [(_row, _label, button)] = _queue_row_parts(overlay)
+    center = button.mapTo(overlay, button.rect().center())
+    QtTest.QTest.mousePress(overlay.windowHandle(), QtCore.Qt.LeftButton, pos=center)
+    assert button.isDown()
+
+    # Even with the same token and position, a different kind offers a
+    # different action. Release before the removed row's deferred deletion.
+    overlay.set_transcription_queue([(token, "Replacement row", kind)])
+    [(_row, _label, replacement)] = _queue_row_parts(overlay)
+    assert replacement.text() == caption
+    assert replacement.rect().contains(replacement.mapFrom(overlay, center))
+    QtTest.QTest.mouseRelease(overlay.windowHandle(), QtCore.Qt.LeftButton, pos=center)
+    assert requested == []
+    QtTest.QTest.mouseClick(overlay.windowHandle(), QtCore.Qt.LeftButton, pos=center)
+    assert requested == [token]
 
 
 def test_a_waiting_insert_row_offers_dismiss_and_reads_as_not_inserted():
