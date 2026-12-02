@@ -141,6 +141,7 @@ from .paste_target_check import (
     PasteTargetCheck,
 )
 from .persistence import atomic_write_bytes
+from .personal_corrections import apply_personal_corrections
 from .settings_store import _REMOTE_MODEL_FIELDS as _ENGINE_MODEL_FIELDS
 from .settings_store import _REMOTE_REGION_FIELDS as _ENGINE_REGION_FIELDS
 from .settings_store import AppSettings, SettingsStore, preferred_onnx_device
@@ -7622,6 +7623,14 @@ class DictationController(QtCore.QObject):
 
     # -- Transcription workers ------------------------------------------------
 
+    @staticmethod
+    def _correct_completed_batch(text: str, settings: AppSettings) -> str:
+        # Gap markers describe missing audio and govern recording retention.
+        if not settings.personal_corrections or transcript_has_gap(text):
+            return text
+        corrected = apply_personal_corrections(text, settings.personal_corrections)
+        return text if transcript_has_gap(corrected) else corrected
+
     def _transcribe_worker(
         self,
         request_token: int,
@@ -7689,7 +7698,11 @@ class DictationController(QtCore.QObject):
             else:
                 outcome = "success"
                 terminal_kind = "ready"
-                terminal_payload = text
+                terminal_payload = (
+                    self._correct_completed_batch(text, settings)
+                    if job is None or job.mode != "streaming"
+                    else text
+                )
         except TranscriptionCanceled:
             outcome = "canceled"
             terminal_kind = "canceled"
@@ -12041,7 +12054,8 @@ class DictationController(QtCore.QObject):
                     transcriber,
                     progress_callback,
                 )
-            return str(transcriber.transcribe_batch(audio_source) or "")
+            text = str(transcriber.transcribe_batch(audio_source) or "")
+            return self._correct_completed_batch(text, settings)
         finally:
             try:
                 if transcriber is not None:

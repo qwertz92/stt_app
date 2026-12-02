@@ -21,6 +21,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **File jobs count towards Quit.** An audio import or retranscription
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
+- **Personal corrections run before a completed batch result is delivered.**
+  Use the job's settings snapshot for dictation, retry, and audio import.
+  Store and insert the same resulting text. Preserve gap markers and
+  streaming output because they determine recovery and append-only delivery.
 
 - **Empty model text after the silence gate is a failure, not "no speech"**:
   Error, keep the WAV for Retry, leave `_last_transcript`, log `chars=0

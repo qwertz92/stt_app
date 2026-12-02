@@ -187,6 +187,7 @@ class _PersistenceMixin:
         self.custom_vocabulary_edit.setPlainText(
             str(getattr(settings, "custom_vocabulary", DEFAULT_CUSTOM_VOCABULARY))
         )
+        self._personal_corrections = settings.personal_corrections
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()
         self._update_custom_vocabulary_note()
@@ -745,6 +746,7 @@ class _PersistenceMixin:
             ),
             language_mode=language_mode or self._language_mode_selected(),
             custom_vocabulary=self.custom_vocabulary_edit.toPlainText(),
+            personal_corrections=self._personal_corrections,
             vad_enabled=self.vad_checkbox.isChecked(),
             input_device_name=str(self.microphone_combo.currentData() or ""),
             keep_microphone_warm=(self.keep_microphone_warm_checkbox.isChecked()),

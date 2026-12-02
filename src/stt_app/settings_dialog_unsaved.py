@@ -132,7 +132,7 @@ class _UnsavedChangesMixin:
     _OPENROUTER_MODELS_KEY = "openrouter_models"
 
     def _unsaved_state_values(self) -> dict[int | str, object]:
-        """The fingerprint: every watched widget, plus three pending states
+        """The fingerprint: every watched widget, plus pending states
         that no widget shows as a value."""
         values: dict[int | str, object] = {
             id(widget): self._setting_value(widget) for widget in self._unsaved_widgets
@@ -153,6 +153,7 @@ class _UnsavedChangesMixin:
         # A Refresh that changed the list is written by Save.
         values[self._CUSTOM_MODELS_KEY] = self._custom_fetched_models
         values[self._OPENROUTER_MODELS_KEY] = self._openrouter_fetched_models
+        values["personal_corrections"] = self._personal_corrections
         return values
 
     def has_unsaved_changes(self) -> bool:

@@ -151,6 +151,7 @@ DEFAULTS = {
     "model_size": DEFAULT_MODEL_SIZE,
     "language_mode": DEFAULT_LANGUAGE_MODE,
     "custom_vocabulary": DEFAULT_CUSTOM_VOCABULARY,
+    "personal_corrections": "",
     "vad_enabled": DEFAULT_VAD_ENABLED,
     "input_device_name": DEFAULT_INPUT_DEVICE_NAME,
     "keep_microphone_warm": DEFAULT_KEEP_MICROPHONE_WARM,
@@ -404,6 +405,7 @@ class AppSettings:
     model_size: str = DEFAULT_MODEL_SIZE
     language_mode: str = DEFAULT_LANGUAGE_MODE
     custom_vocabulary: str = DEFAULT_CUSTOM_VOCABULARY
+    personal_corrections: str = ""
     vad_enabled: bool = DEFAULT_VAD_ENABLED
     input_device_name: str = DEFAULT_INPUT_DEVICE_NAME
     keep_microphone_warm: bool = DEFAULT_KEEP_MICROPHONE_WARM
@@ -513,6 +515,7 @@ class AppSettings:
     def from_dict(cls, raw: dict[str, Any]) -> AppSettings:
         merged: dict[str, Any] = dict(DEFAULTS)
         merged.update(raw)
+        personal_corrections = merged["personal_corrections"]
         raw_schema_version = _int_or_none(raw.get("schema_version")) or 0
 
         language_mode = str(merged.get("language_mode", DEFAULT_LANGUAGE_MODE)).lower()
@@ -820,6 +823,9 @@ class AppSettings:
             language_mode=language_mode,
             custom_vocabulary=str(
                 merged.get("custom_vocabulary", DEFAULT_CUSTOM_VOCABULARY)
+            ),
+            personal_corrections=(
+                personal_corrections if isinstance(personal_corrections, str) else ""
             ),
             vad_enabled=parse_json_bool(
                 merged.get("vad_enabled"), default=DEFAULT_VAD_ENABLED

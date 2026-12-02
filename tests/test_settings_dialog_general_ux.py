@@ -103,6 +103,30 @@ def test_vocabulary_hint_explains_parsing_only(dialog: SettingsDialog) -> None:
         assert name not in hint, name
 
 
+def test_personal_corrections_validate_and_save_as_a_settings_edit(
+    dialog: SettingsDialog, monkeypatch
+) -> None:
+    edits = iter([("Splonk", True), ("Splonk => Splunk", True)])
+    warnings = []
+    monkeypatch.setattr(
+        QtWidgets.QInputDialog,
+        "getMultiLineText",
+        lambda *_args: next(edits),
+    )
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "warning", lambda *_args: warnings.append(_args[-1])
+    )
+    dialog.personal_corrections_button.click()
+    assert warnings == ["Line 1: use text => replacement."]
+    assert dialog.has_unsaved_changes()
+    assert dialog._settings_store.load().personal_corrections == ""
+
+    dialog._save_button.click()
+
+    assert dialog._settings_store.load().personal_corrections == "Splonk => Splunk"
+    assert not dialog.has_unsaved_changes()
+
+
 def test_the_vocabulary_note_says_whether_the_selected_model_uses_the_terms(
     dialog: SettingsDialog,
 ) -> None:

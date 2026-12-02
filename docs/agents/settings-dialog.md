@@ -112,6 +112,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   pinned by a test that it equals "the constructor received
   `custom_vocabulary`" for every engine and local model. The note is reserved
   (42 px), amber when ignored; the field stays editable.
+- **Personal corrections run after completed batch recognition.** The
+  Transcription tab edits a draft in its own dialog. Rules are applied
+  after Settings Save. The vocabulary sent to supporting providers and
+  the words delivered during streaming have their own behavior.
 - **`_configure_combo_popups` runs after the root layout is built** (before,
   `findChildren` missed most combos). Every combo gets `maxVisibleItems(12)`
   and `ScrollPerPixel`; with defaults a separator left a blank strip of up to

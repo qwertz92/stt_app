@@ -86,6 +86,10 @@ Right-click the **system tray icon** → **Settings**.
 | Paste mode | How text is inserted (Auto, WM_PASTE, SendInput) | Auto |
 | Offline mode | Prevent any network access for model loading | Off |
 
+In **Transcription → Personal corrections**, add a rule such as
+`Splonk => Splunk` and save Settings. Exact, case-sensitive word or phrase
+replacements run locally after new batch dictations and audio imports.
+
 ## Model recommendations
 
 There are five local families. **GPU-accelerated ONNX models** (Cohere, IBM

@@ -43,6 +43,7 @@ from .config import (
     supports_custom_vocabulary,
     supports_streaming,
 )
+from .personal_corrections import parse_corrections
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_UI_CHOICES,
     _INLINE_FIELD_BUTTON_SPACING_PX,
@@ -374,6 +375,16 @@ class _GeneralTabMixin:
                 self.vocabulary_support_label,
             ),
         )
+        self._personal_corrections = ""
+        self.personal_corrections_button = QtWidgets.QPushButton("Edit replacements…")
+        self.personal_corrections_button.setToolTip(
+            "Apply exact word or phrase replacements after a batch transcription. "
+            "Works with any model."
+        )
+        self.personal_corrections_button.clicked.connect(
+            self._edit_personal_corrections
+        )
+        engine_form.addRow("Personal corrections", self.personal_corrections_button)
 
         self.streaming_full_final_check = QtWidgets.QCheckBox(
             "Re-transcribe the whole recording after streaming (faster-whisper)"
@@ -516,6 +527,28 @@ class _GeneralTabMixin:
             self._remote_model_value_for_provider(engine),
             *self._fetched_models_for(engine),
         )
+
+    def _edit_personal_corrections(self) -> None:
+        draft = self._personal_corrections
+        while True:
+            draft, accepted = QtWidgets.QInputDialog.getMultiLineText(
+                self,
+                "Personal corrections",
+                "Enter one case-sensitive replacement per line, such as Splonk => Splunk.\n"
+                "Applies to new batch dictations and audio imports after recognition.\n"
+                "Clear the list to turn it off. Use Save in Settings to apply changes.",
+                draft,
+            )
+            if not accepted:
+                return
+            try:
+                parse_corrections(draft)
+            except ValueError as exc:
+                QtWidgets.QMessageBox.warning(self, "Invalid replacement", str(exc))
+                continue
+            self._personal_corrections = draft
+            self._refresh_unsaved_changes_ui()
+            return
 
     def _import_model_choices(
         self,
