@@ -7,6 +7,7 @@ contract: what a child that exits while a descendant holds its pipes returns.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -89,6 +90,37 @@ def test_a_token_later_than_the_silent_exit_grace_is_not_waited_for():
 
     assert completed.stdout == ""
     assert time.monotonic() - started < 6
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+def test_finished_parent_does_not_leave_a_descendant_that_ignores_sigterm(tmp_path):
+    child = (
+        "import pathlib, signal, sys, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "pathlib.Path(sys.argv[1]).touch(); "
+        "time.sleep(1.5); "
+        "pathlib.Path(sys.argv[2]).touch()"
+    )
+    parent = """
+import pathlib, subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", *sys.argv[1:]])
+deadline = time.monotonic() + 5
+while not pathlib.Path(sys.argv[2]).is_file() and time.monotonic() < deadline:
+    time.sleep(0.01)
+if not pathlib.Path(sys.argv[2]).is_file():
+    raise SystemExit("child never became ready")
+print("token", flush=True)
+"""
+    marker = tmp_path / "descendant-survived"
+    completed = run_bounded(
+        [sys.executable, "-c", parent, child, str(tmp_path / "ready"), str(marker)],
+        timeout=10,
+        text=True,
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout.strip() == "token"
+    assert not marker.exists()
 
 
 def test_a_finished_wrapper_with_output_does_not_wait_for_its_descendant(

@@ -77,16 +77,13 @@ def kill_process_tree(process: subprocess.Popen) -> None:
             pass
     else:
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            # The direct child's exit does not establish that the group
+            # stopped. This is the forced-cleanup path for our own session.
+            os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=3.0)
             return
         except Exception:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=3.0)
-                return
-            except Exception:
-                pass
+            pass
     try:
         process.terminate()
         process.wait(timeout=3.0)
