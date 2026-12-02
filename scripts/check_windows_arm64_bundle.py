@@ -14,15 +14,24 @@ from release_check_frozen_bundle import benchmark_options, parse_benchmark_event
 
 common.add_src_to_sys_path()
 
-from stt_app.transcriber.local_webgpu_asr import (  # noqa: E402
-    _REQUIRED_FILES,
-    _windows_executable_arch,
-    webgpu_download_destination,
-)
+from stt_app.config import MODEL_REPO_MAP  # noqa: E402
 from stt_app.update_installer import _expected_sha256  # noqa: E402
 
 MODEL = "cohere-transcribe-03-2026"
 INVALID_CONFIG = "STT_ARM_CHECK"
+# Input fixture matching the layout of a complete Cohere snapshot. Keep the
+# runner's Python independent of the app's dependencies, which the installer
+# provides to the frozen worker.
+COHERE_FIXTURE_FILES = (
+    "config.json",
+    "preprocessor_config.json",
+    "processor_config.json",
+    "tokenizer.json",
+    "onnx/encoder_model_q4.onnx",
+    "onnx/encoder_model_q4.onnx_data",
+    "onnx/decoder_model_merged_q4.onnx",
+    "onnx/decoder_model_merged_q4.onnx_data",
+)
 
 
 def install_bundle(installer: Path, sandbox: Path, env: dict[str, str]) -> Path:
@@ -50,28 +59,26 @@ def install_bundle(installer: Path, sandbox: Path, env: dict[str, str]) -> Path:
         timeout_s=300,
     )
     exe = install_dir / "stt_app.exe"
-    exe_arch = _windows_executable_arch(exe)
-    if result.returncode or exe_arch != "x64":
+    executable_exists = exe.is_file()
+    if result.returncode or not executable_exists:
         log = (
             setup_log.read_text(encoding="utf-8-sig", errors="replace")
             if setup_log.is_file()
             else result.stderr
         )
         raise RuntimeError(
-            f"Setup exited {result.returncode}, installed executable architecture "
-            f"is {exe_arch}:\n{log[-4000:]}"
+            f"Setup exited {result.returncode}, installed executable present: "
+            f"{executable_exists}.\n{log[-4000:]}"
         )
     return exe
 
 
 def probe_options(sandbox: Path) -> Path:
     model_dir = sandbox / "models"
-    snapshot = webgpu_download_destination(MODEL, str(model_dir))
-    if snapshot is None:
-        raise RuntimeError(f"{MODEL} is missing from the Node model roster")
+    snapshot = model_dir / Path(MODEL_REPO_MAP[MODEL]).name
     # Satisfy the cache inventory. A distinctive invalid config makes the
     # actual runner stop after importing its real native packages.
-    for relative in _REQUIRED_FILES[MODEL]:
+    for relative in COHERE_FIXTURE_FILES:
         path = snapshot / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(INVALID_CONFIG, encoding="ascii")
@@ -142,7 +149,7 @@ def main() -> int:
             return checks.finish()
 
     exe = install_bundle(args.installer.resolve(), sandbox, env)
-    checks.passed("verified installer produced an x64 executable", exe)
+    checks.passed("verified installer produced the app executable", exe)
     options_path = probe_options(sandbox)
     env["PATH"] = os.pathsep.join((str(arm64.parent), str(x64.parent), env["PATH"]))
     check_worker(
