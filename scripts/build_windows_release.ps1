@@ -35,9 +35,27 @@ Write-Host "==> Syncing project environment"
 uv sync --group dev --locked
 Assert-LastExitCode "uv sync"
 
+Write-Host "==> Checking x64 build tools"
+$pythonPlatform = uv run --no-sync python -c "import sysconfig; print(sysconfig.get_platform())"
+Assert-LastExitCode "Python platform check"
+if ($pythonPlatform -ne "win-amd64") {
+    throw "The Windows x64 bundle requires Windows x64 Python. Use x64 Python for the project environment."
+}
+$nodePlatform = node -p "process.platform + '-' + process.arch"
+Assert-LastExitCode "Node.js platform check"
+if ($nodePlatform -ne "win32-x64") {
+    throw "The Windows x64 bundle requires Windows x64 Node.js on PATH."
+}
+
 Write-Host "==> Installing locked JavaScript runtime dependencies"
 npm ci --omit=dev
 Assert-LastExitCode "npm ci"
+
+Write-Host "==> Checking the JavaScript runtime for the x64 bundle"
+# npm can exit successfully even when a native optional package was skipped.
+# Exercise the same import the runner needs before copying the tree.
+node --input-type=module -e "await import('@huggingface/transformers')"
+Assert-LastExitCode "x64 JavaScript runtime import"
 
 Write-Host "==> Cleaning old build outputs"
 # Not -ErrorAction SilentlyContinue: a delete refused because a previous

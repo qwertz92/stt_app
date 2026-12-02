@@ -51,7 +51,10 @@ build, so the faster-whisper models (`small` to `distil-large-v3.5`) show as
 `[unavailable]` and are never downloaded. The default model (Granite
 TurboCTC), Parakeet, Fluid Speech Pro, Nemotron and every cloud engine need
 nothing that lacks an ARM64 build. Cohere and Granite also need [Node.js](https://nodejs.org/en/download)
-22 or newer; an ARM64 `.msi` exists, and an x64 Node runs under emulation too.
+22 or newer. The x64 installer and portable bundle need **x64 Node.js** for
+these two models, including on an ARM64 PC. A native ARM64 source checkout
+can use ARM64 Node.js. Set `STT_APP_NODE_PATH` to an explicit `node.exe`
+when both architectures are installed.
 
 ## End-user Windows download
 

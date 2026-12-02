@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import queue
 import re
 import shutil
 import struct
 import subprocess
 import sys
+import sysconfig
 import time
 import wave
 from collections import deque
@@ -1944,7 +1946,103 @@ def test_the_stdout_reader_finishes_even_when_nobody_drains_it():
     )
 
 
-def _started_command(monkeypatch, tmp_path, **kwargs) -> list[str]:
+def _write_node_exe(directory: Path, machine: int) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    executable = directory / "node.exe"
+    dos_header = bytearray(64)
+    dos_header[:2] = b"MZ"
+    struct.pack_into("<I", dos_header, 60, 128)
+    executable.write_bytes(
+        dos_header + bytes(64) + b"PE\x00\x00" + struct.pack("<H", machine)
+    )
+    return executable
+
+
+@pytest.fixture
+def windows_node_discovery(monkeypatch, tmp_path):
+    arm64 = _write_node_exe(tmp_path / "ARM64" / "nodejs", 0xAA64)
+    x64 = _write_node_exe(tmp_path / "x64" / "nodejs", 0x8664)
+    monkeypatch.setattr(
+        local_webgpu_asr, "sys", SimpleNamespace(platform="win32", frozen=True)
+    )
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.delenv("STT_APP_NODE_PATH", raising=False)
+    monkeypatch.setenv("PATH", str(arm64.parent))
+    monkeypatch.setenv("PROGRAMFILES", str(arm64.parent.parent))
+    monkeypatch.setenv("PROGRAMW6432", str(arm64.parent.parent))
+    monkeypatch.setattr(local_webgpu_asr.shutil, "which", lambda name: str(arm64))
+    return arm64, x64
+
+
+@pytest.mark.parametrize("location", ["PATH", "PROGRAMW6432"])
+def test_frozen_windows_runner_selects_x64_node(
+    monkeypatch, tmp_path, windows_node_discovery, location
+):
+    arm64, x64 = windows_node_discovery
+    if location == "PATH":
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join([str(arm64.parent), str(x64.parent)])
+        )
+    else:
+        monkeypatch.setenv(location, str(x64.parent.parent))
+
+    command = _started_command(monkeypatch, tmp_path, node_path=None)
+
+    assert Path(command[0]) == x64
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_frozen_windows_runner_reports_missing_x64_node_before_start(
+    monkeypatch, windows_node_discovery, override
+):
+    arm64, x64 = windows_node_discovery
+    if override:
+        # A conflicting explicit choice takes precedence over automatic discovery.
+        monkeypatch.setenv("STT_APP_NODE_PATH", f'"{arm64}"')
+        monkeypatch.setenv("PROGRAMW6432", str(x64.parent.parent))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A mismatched Node installation must be caught before model setup")
+
+    monkeypatch.setattr(LocalOnnxWebGpuTranscriber, "_ensure_snapshot", unexpected)
+    monkeypatch.setattr(local_webgpu_asr.subprocess, "Popen", unexpected)
+
+    with pytest.raises(TranscriptionError, match=r"x64.*STT_APP_NODE_PATH"):
+        LocalOnnxWebGpuTranscriber(model_size="granite-speech-5.0-2b").preload_model()
+
+
+def test_frozen_windows_runner_honors_quoted_x64_override(
+    monkeypatch, tmp_path, windows_node_discovery
+):
+    _, x64 = windows_node_discovery
+    monkeypatch.setenv("STT_APP_NODE_PATH", f'"{x64}"')
+
+    assert Path(_started_command(monkeypatch, tmp_path, node_path=None)[0]) == x64
+
+
+def test_windows_source_runner_accepts_native_arm64_node(
+    monkeypatch, tmp_path, windows_node_discovery
+):
+    arm64, _ = windows_node_discovery
+    monkeypatch.setattr(local_webgpu_asr.sys, "frozen", False)
+
+    assert Path(_started_command(monkeypatch, tmp_path, node_path=None)[0]) == arm64
+
+
+def test_npm_is_taken_from_the_selected_node_installation(
+    monkeypatch, windows_node_discovery
+):
+    arm64, x64 = windows_node_discovery
+    npm = arm64.with_name("npm.cmd")
+    npm.touch()
+    monkeypatch.setattr(
+        local_webgpu_asr.shutil, "which", lambda name: str(x64.with_name("npm.cmd"))
+    )
+
+    assert local_webgpu_asr._npm_executable(str(arm64)) == str(npm)
+
+
+def _started_command(monkeypatch, tmp_path, *, node_path="node", **kwargs) -> list[str]:
     """The Node command line one `preload_model()` produces, with no real child."""
     runner = tmp_path / "runner.mjs"
     runner.write_text("", encoding="utf-8")
@@ -1974,7 +2072,7 @@ def _started_command(monkeypatch, tmp_path, **kwargs) -> list[str]:
     )
     transcriber = LocalOnnxWebGpuTranscriber(
         model_size="granite-speech-5.0-2b",
-        node_path="node",
+        node_path=node_path,
         runner_path=runner,
         **kwargs,
     )

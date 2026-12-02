@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -751,11 +752,83 @@ def _default_runner_path() -> Path:
     return Path(__file__).resolve().parents[1] / "webgpu_asr_runner.mjs"
 
 
-def _default_node_path() -> str | None:
+def _windows_executable_arch(executable: Path) -> str | None:
+    """Read the PE machine field without starting the executable."""
+    try:
+        with executable.open("rb") as stream:
+            dos_header = stream.read(64)
+            if len(dos_header) != 64 or dos_header[:2] != b"MZ":
+                return None
+            pe_offset = int.from_bytes(dos_header[60:64], "little")
+            if pe_offset < 64:
+                return None
+            stream.seek(pe_offset)
+            pe_header = stream.read(6)
+    except OSError:
+        return None
+    if len(pe_header) != 6 or pe_header[:4] != b"PE\x00\x00":
+        return None
+    return {0x8664: "x64", 0xAA64: "ARM64", 0x014C: "x86"}.get(
+        int.from_bytes(pe_header[4:], "little")
+    )
+
+
+def _windows_x64_node_path(configured: str) -> str:
+    if configured:
+        path = Path(configured)
+        if path.name == configured:
+            path = Path(shutil.which(configured) or configured)
+        candidates = [path]
+    else:
+        # A native ARM64 Node may be ahead of x64 Node on PATH. Windows x64
+        # releases ship npm's x64 native add-ons and can only load them in
+        # x64 Node, including when both processes run under emulation.
+        install_roots = (
+            os.environ.get("PROGRAMFILES") or r"C:\Program Files",
+            os.environ.get("PROGRAMW6432", ""),
+        )
+        candidates = [
+            Path(directory.strip('"')) / "node.exe"
+            for directory in os.get_exec_path()
+            if directory.strip('"')
+        ]
+        candidates.extend(
+            Path(root) / "nodejs" / "node.exe" for root in install_roots if root
+        )
+
+    discovered_arch = None
+    for candidate in dict.fromkeys(candidates):
+        arch = _windows_executable_arch(candidate)
+        if arch == "x64":
+            # The import probe starts in the runner's folder.
+            return str(candidate.absolute())
+        discovered_arch = discovered_arch or arch
+
+    detail = (
+        f"Found Windows {discovered_arch} Node.js."
+        if discovered_arch
+        else "No compatible Node.js executable was found."
+    )
+    raise TranscriptionError(
+        f"Cohere/Granite in this app require Windows x64 Node.js. {detail} "
+        "Set STT_APP_NODE_PATH to the Windows x64 node.exe after installing "
+        "Node.js 22+ for Windows x64 if needed, then restart the app."
+    )
+
+
+def _default_node_path(node_path: str | None = None) -> str | None:
     # Strip surrounding quotes: a value set via `setx STT_APP_NODE_PATH "..."`
     # can store the literal quotes, which then make subprocess fail with
     # WinError 2 (the quoted string is not a real file path).
-    configured = os.environ.get("STT_APP_NODE_PATH", "").strip().strip('"')
+    configured = (
+        (node_path or os.environ.get("STT_APP_NODE_PATH", "")).strip().strip('"')
+    )
+    if (
+        sys.platform == "win32"
+        and getattr(sys, "frozen", False)
+        and sysconfig.get_platform() == "win-amd64"
+    ):
+        return _windows_x64_node_path(configured)
     if configured:
         return configured
 
@@ -774,23 +847,27 @@ def _default_node_path() -> str | None:
 def _npm_beside_node(node_path: str | None) -> str | None:
     """Locate npm next to the resolved node executable.
 
-    A portable/unzipped Node.js install (used when the machine-wide MSI is
-    blocked by policy and the app is pointed at it via STT_APP_NODE_PATH) ships
-    npm in the same directory as node but is not on PATH, so shutil.which finds
-    neither. Deriving npm from the node location keeps the auto-install working.
+    A portable Node.js install ships npm in the same directory as node. Its
+    npm.cmd uses that node.exe, so it stages packages for the runner's
+    architecture even when PATH leads to a different Node.js installation.
     """
     if not node_path:
         return None
-    node_dir = Path(node_path).parent
+    node = Path(node_path)
+    if node.name == node_path:
+        resolved = shutil.which(node_path)
+        if resolved is None:
+            return None
+        node = Path(resolved)
     for name in ("npm.cmd", "npm"):
-        candidate = node_dir / name
+        candidate = node.parent / name
         if candidate.is_file():
             return str(candidate)
     return None
 
 
 def _npm_executable(node_path: str | None) -> str | None:
-    return shutil.which("npm") or shutil.which("npm.cmd") or _npm_beside_node(node_path)
+    return _npm_beside_node(node_path) or shutil.which("npm") or shutil.which("npm.cmd")
 
 
 def _find_source_package_root(runner: Path) -> Path | None:
@@ -1263,7 +1340,7 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         )
 
     def _node_executable(self) -> str:
-        node_path = self.node_path or _default_node_path()
+        node_path = _default_node_path(self.node_path)
         if not node_path:
             raise TranscriptionError(
                 "Node.js is required for Cohere/Granite ONNX/WebGPU local models. "
@@ -1376,9 +1453,9 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
 
     def _start_process(self) -> None:
         started_at = time.monotonic()
-        snapshot = self._ensure_snapshot()
         node_path = self._node_executable()
         runner = self._runner_file()
+        snapshot = self._ensure_snapshot()
         presence = _ensure_js_runtime_available(
             node_path, runner, progress=self._emit_progress
         )

@@ -15,6 +15,12 @@ and git history. Entry order is kept ("above/below" refers to this file);
   directory aliases. Interrupted CLI downloads clean their own target
   under the same lock. Local ONNX file import keeps native PCM support
   and decodes the other offered formats in bounded PyAV blocks.
+- **Match Node architecture to the frozen bundle.** The Windows x64 bundle
+  carries npm add-ons installed with x64 Node. It checks executable PE
+  headers before choosing Node from PATH, the installation directory, or
+  `STT_APP_NODE_PATH`. Building the bundle checks the tool architectures
+  and exercises the Transformers.js import after npm install. Source
+  checkouts can use native ARM64 and prefer npm beside their selected Node.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-downloads.md` (original AGENTS.md: `df2642a`).
 
