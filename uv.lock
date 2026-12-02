@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [manifest]
@@ -916,6 +916,7 @@ dependencies = [
     { name = "comtypes", marker = "sys_platform == 'win32'" },
     { name = "faster-whisper" },
     { name = "groq" },
+    { name = "httpx" },
     { name = "keyring" },
     { name = "numpy" },
     { name = "onnx-asr", extra = ["cpu", "hub"] },
@@ -943,6 +944,7 @@ requires-dist = [
     { name = "comtypes", marker = "sys_platform == 'win32'", specifier = "==1.4.17" },
     { name = "faster-whisper", specifier = "==1.2.1" },
     { name = "groq", specifier = "==1.7.0" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "keyring", specifier = "==25.7.0" },
     { name = "numpy", specifier = "==2.5.3" },
     { name = "onnx-asr", extras = ["cpu", "hub"], specifier = "==0.12.0" },

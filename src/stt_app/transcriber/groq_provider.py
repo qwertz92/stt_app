@@ -117,10 +117,15 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
         cls = self._get_groq_class()
         from groq import DefaultHttpxClient
 
-        # Keep the SDK's timeout and connection pool. A configured CA bundle
-        # also works when set through REQUESTS_CA_BUNDLE, which HTTPX ignores.
+        from ._sdk_http_deadline import SDKDeadlineTransport
+
+        # Keep the SDK's per-operation timeouts. Its read timeout also limits
+        # the whole request. Apply REQUESTS_CA_BUNDLE through our CA helper.
+        verify = create_ssl_context() or True
         http_client = DefaultHttpxClient(
-            follow_redirects=False, verify=create_ssl_context() or True
+            follow_redirects=False,
+            verify=verify,
+            transport=SDKDeadlineTransport("Groq", verify=verify, default_timeout=60),
         )
         # A failed response can arrive after the service accepted the audio.
         return cls(

@@ -24,6 +24,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Custom-endpoint limits still bound the response bytes read. Fun-ASR
   applies its existing batch navigation deadline to the connected
   WebSocket, including a TLS connection and an incomplete incoming frame.
+  The initial Fun-ASR WebSocket upgrade uses the SDK's own socket timeout.
+  AssemblyAI batch and Groq use the shared HTTPX SDK transport, which
+  independently bounds each exchange and keeps normal proxy and TLS
+  handling. The transport makes no request retries. Synchronous operating
+  system certificate checks and local upload file reads can delay reporting
+  the elapsed deadline until they return.
 
 - **A vendor's superseded model is removed, and a saved choice of it is moved
   once with a notice (2026-11-24, owner's rule).** The app offers a vendor's
@@ -96,8 +102,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   id)` + `Transcript.from_response`; `_wait_for_transcript` loops against
   `ASSEMBLYAI_BATCH_MAX_WAIT_S`. Terminal status is the *positive* test; a
   submit without id fails at once; the poll ignores the cancel check (a
-  finished transcription is never discarded). Each request is bounded by the
-  SDK's `settings.http_timeout` (30 s). Tests pin the shape (installed SDK
+  finished transcription is never discarded). Each request uses the app's
+  bounded SDK transport from the same batch client. Tests pin the shape (installed SDK
   with a stub raising on a second poll; a fake poisoning `get_by_id`).
 - **Fun-ASR receive loop** (`funasr_provider.py`):
   - **An empty-text final ends the sentence with the pending partial**

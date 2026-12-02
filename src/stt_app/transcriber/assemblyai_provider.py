@@ -193,6 +193,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         self.set_language_mode(language_mode)
         self._model = (model or DEFAULT_ASSEMBLYAI_MODEL).strip().lower()
         self._aai = aai_module  # None → lazy import on first use
+        self._injected_aai = aai_module is not None
         self._streaming_client_factory = streaming_client_factory
         self._word_boost = parse_custom_vocabulary(custom_vocabulary)
         self._stream_lock = threading.Lock()
@@ -213,18 +214,49 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         return self._aai
 
     def _configure(self):
-        """Set the API key and the region's host on the SDK's settings.
-
-        Both are process-global in the SDK, and `Client.get_default()`
-        rebuilds its client whenever they differ from the ones it was
-        built with, so setting them before every call is what keeps a US
-        transcriber created after an EU one (or the reverse) on its own
-        host. The base URL is set in the default region too, for exactly
-        that reason.
-        """
+        """Set the key and region on an injected SDK module's default client."""
         aai = self._get_aai()
         aai.settings.api_key = self._api_key
         aai.settings.base_url = ASSEMBLYAI_API_BASE_URLS[self._region]
+
+    def _new_batch_client(self, aai):
+        import httpx
+
+        from ..ssl_utils import create_ssl_context
+        from ._sdk_http_deadline import SDKDeadlineTransport
+
+        settings = aai.settings.copy()
+        settings.base_url = ASSEMBLYAI_API_BASE_URLS[self._region]
+        verify = create_ssl_context() or True
+
+        class BatchClient(aai.Client):
+            def __init__(self, *, api_key) -> None:
+                super().__init__(settings=settings, api_key=api_key)
+                sdk_http = super().http_client
+                self._bounded_http = httpx.Client(
+                    base_url=sdk_http.base_url,
+                    headers=sdk_http.headers,
+                    timeout=sdk_http.timeout,
+                    event_hooks=sdk_http.event_hooks,
+                    follow_redirects=False,
+                    transport=SDKDeadlineTransport(
+                        "AssemblyAI",
+                        verify=verify,
+                        default_timeout=settings.http_timeout,
+                    ),
+                )
+
+            @property
+            def http_client(self) -> httpx.Client:
+                return self._bounded_http
+
+            def close(self) -> None:
+                try:
+                    self._bounded_http.close()
+                finally:
+                    super().close()
+
+        return BatchClient(api_key=self._api_key)
 
     def _stream_language_codes(self) -> list[str] | None:
         """The chosen language as the realtime model's `language_codes` steering.
@@ -294,7 +326,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         )
 
     @staticmethod
-    def _fetch_transcript(aai, transcript_id):
+    def _fetch_transcript(aai, transcript_id, client=None):
         """Fetch one transcript's current state without waiting for it.
 
         `Transcript.get_by_id` reads like a status fetch and is not. It is
@@ -309,12 +341,13 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         `api.get_transcript` is the single call each of that loop's
         iterations makes, so this is its body without its loop.
         """
-        client = aai.Client.get_default()
+        if client is None:
+            client = aai.Client.get_default()
         response = aai.api.get_transcript(client.http_client, transcript_id)
         return aai.Transcript.from_response(client=client, response=response)
 
     @classmethod
-    def _wait_for_transcript(cls, aai, transcript):
+    def _wait_for_transcript(cls, aai, transcript, client=None):
         """Poll until the job is terminal, bounded in total.
 
         The SDK's `wait_for_completion` is `while True:` around a status
@@ -333,9 +366,8 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         rest of the thirty minutes. The loop therefore also reads the
         app-wide shutdown flag -- at the top, and between the
         `ASSEMBLYAI_SHUTDOWN_POLL_S` slices its sleep is cut into -- and
-        gives up naming the transcript id. The true bound of one poll is the
-        budget plus one `settings.http_timeout` (30 s in the installed SDK),
-        because a fetch in flight cannot be interrupted.
+        gives up naming the transcript id. A fetch in progress can add up to
+        one `settings.http_timeout` (30 s in the installed SDK) to the job budget.
 
         Terminal is the positive test rather than `queued`/`processing`,
         so a status this SDK version does not know is waited out instead
@@ -360,12 +392,13 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                 "AssemblyAI accepted the audio but returned no transcript id "
                 f"(status: {transcript.status})."
             )
-        interval = float(
-            getattr(getattr(aai, "settings", None), "polling_interval", 3.0) or 3.0
+        settings = (
+            client.settings if client is not None else getattr(aai, "settings", None)
         )
+        interval = float(getattr(settings, "polling_interval", 3.0) or 3.0)
         interval = min(max(interval, 0.5), 10.0)
         return poll_job(
-            lambda: cls._fetch_transcript(aai, transcript_id),
+            lambda: cls._fetch_transcript(aai, transcript_id, client),
             # The SDK's statuses are a `str` enum; its value is what reads
             # as "queued" in a message. An answer without a status raises
             # here, which `poll_job` counts as a failed fetch.
@@ -389,12 +422,16 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
             return self._transcribe_batch(audio_source)
 
     def _transcribe_batch(self, audio_source: AudioInput) -> str:
+        client = None
         temp_path: Path | None = None
         try:
             # Inside the try like everything else: these two ran before it,
             # so an SDK that lacks what they touch escaped unwrapped.
-            self._configure()
             aai = self._get_aai()
+            if self._injected_aai:
+                self._configure()
+            else:
+                client = self._new_batch_client(aai)
             if isinstance(audio_source, bytes):
                 # Write WAV bytes to a temp file for the SDK.
                 with tempfile.NamedTemporaryFile(
@@ -414,7 +451,11 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                 file_path = str(audio_source)
 
             config = self._build_config()
-            transcriber = aai.Transcriber()
+            transcriber = (
+                aai.Transcriber(client=client)
+                if client is not None
+                else aai.Transcriber()
+            )
             if self._progress_callback is not None:
                 self._emit_progress("Uploading audio to AssemblyAI...")
                 audio_url = transcriber.upload_file(file_path)
@@ -425,7 +466,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                 self._emit_progress("AssemblyAI is transcribing audio...")
             else:
                 transcript = transcriber.submit(file_path, config=config)
-            transcript = self._wait_for_transcript(aai, transcript)
+            transcript = self._wait_for_transcript(aai, transcript, client)
 
             if transcript.status == aai.TranscriptStatus.error:
                 raise TranscriptionError(
@@ -450,6 +491,13 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                 ) from exc
             raise TranscriptionError(f"AssemblyAI transcription failed: {exc}") from exc
         finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    logger.debug(
+                        "Could not close the AssemblyAI batch client.", exc_info=True
+                    )
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)

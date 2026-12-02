@@ -352,12 +352,12 @@ def shutdown_case(
     poll_started_or_finished = threading.Event()
     fetch = type(transcriber)._fetch_transcript
 
-    def observe_fetch(aai, transcript_id):
+    def observe_fetch(aai, transcript_id, *client_args):
         # Entering the status fetch proves submission succeeded and the job
         # was pending when the real poll started.
         poll_started.set()
         poll_started_or_finished.set()
-        return fetch(aai, transcript_id)
+        return fetch(aai, transcript_id, *client_args)
 
     def run() -> None:
         started = time.perf_counter()

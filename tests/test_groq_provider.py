@@ -764,6 +764,8 @@ class TestGroqTransport:
 
         from groq import DefaultHttpxClient
 
+        from stt_app.transcriber._sdk_http_deadline import SDKDeadlineTransport
+
         ssl_context = ssl.create_default_context() if has_ca_bundle else None
         monkeypatch.setattr(
             "stt_app.transcriber.groq_provider.create_ssl_context",
@@ -776,6 +778,8 @@ class TestGroqTransport:
                 assert client.base_url.host == "api.groq.com"
                 assert client.max_retries == 0
                 assert client._client.follow_redirects is False
-            http_client.assert_called_once_with(
-                follow_redirects=False, verify=ssl_context or True
-            )
+            http_client.assert_called_once()
+            kwargs = http_client.call_args.kwargs
+            assert kwargs["follow_redirects"] is False
+            assert kwargs["verify"] is (ssl_context or True)
+            assert isinstance(kwargs["transport"], SDKDeadlineTransport)

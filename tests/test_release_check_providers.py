@@ -36,13 +36,16 @@ def script(monkeypatch, tmp_path):
 
 
 class PollingTranscriber:
+    _client = object()
+
     @staticmethod
-    def _fetch_transcript(_sdk, _transcript_id):
+    def _fetch_transcript(_sdk, _transcript_id, client):
+        assert client is PollingTranscriber._client
         return "processing"
 
     def transcribe_batch(self, _audio):
         return poll_job(
-            lambda: self._fetch_transcript(None, "test-job"),
+            lambda: self._fetch_transcript(None, "test-job", self._client),
             status_of=str,
             terminal={"completed"},
             provider="AssemblyAI",
@@ -96,7 +99,7 @@ def test_shutdown_probe_distinguishes_a_failed_fetch_from_a_completed_job(
 ):
     class FinishingTranscriber(PollingTranscriber):
         @staticmethod
-        def _fetch_transcript(_sdk, _transcript_id):
+        def _fetch_transcript(_sdk, _transcript_id, _client):
             if fetch_error:
                 raise TranscriptionError(fetch_error)
             return "completed"
