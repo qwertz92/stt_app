@@ -7,6 +7,11 @@ in `docs/learning-log.md` and git history. Record a new one here, not in
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/known-limitations.md` (original AGENTS.md: `df2642a`).
 
+The December whole-application review records the current follow-up limits
+for Windows paste timing, device identity, existing export targets,
+History layout and native runtime cleanup in its
+[remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
+
 - **A signal between "resource held" and "flag set" can strand it.**
   `incremented = True` in `_acquire_transcriber_runtime`, `acquired = True` in
   `_download_local_model_in_subprocess`, and the `try:` after

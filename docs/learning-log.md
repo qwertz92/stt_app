@@ -3,6 +3,18 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-02: release follow-up verification
+
+- Test an elapsed network deadline with actual loopback TLS, incomplete
+  reads and the pinned SDKs. A guard that works on a plain socket can still
+  fail because `SSLSocket.dup()` is unsupported.
+- When a sorted or filtered History row starts an action, resolve the exact
+  selected entry and associated audio. A table row number is a position and
+  can change when a search narrows the list.
+- Live speech probes check completion and non-empty text. Before treating
+  repeated text as a regression, check whether the input repeats the same
+  PCM samples. Real recognition accuracy needs an annotated fixture.
+
 ## 2026-12-02: whole-application review
 
 - Check recovery decisions against readable authoritative metadata. An

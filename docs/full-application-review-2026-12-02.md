@@ -50,17 +50,30 @@ transcripts, clipboard content, settings, or an existing file.
 | P3 | A locked rotated log could stop diagnostics copy even when the current log was readable. | The diagnostics contain every readable part and identify the file that could not be opened. |
 | P4 | The background Settings prebuild could survive its tray's shutdown and create a dialog on the next Qt event-loop turn. | The tray owns and cancels its timer. The regression retires one tray and keeps a second active on the same event loop. |
 
-## Remaining work and limits
+## Findings from the follow-up
 
-- **P2, provider timeouts.** Several REST reads still use socket inactivity
-  deadlines. Continuously arriving data can extend the overall wait.
-  A shared streaming reader would need to preserve response limits,
-  provider-specific error parsing and shutdown behavior. This is a
-  separate transport change. Live conditions were not reproduced.
-- **P2, Windows ARM64 bundle.** An x64 bundle launched with native ARM64
-  Node can select an incompatible bundled native module. The code and
-  installed x64 package structure show the mismatch. Actual installation
-  on ARM64 and the supported distribution choice need device testing.
+| Priority | Observed failure | Correction and regression evidence |
+|---|---|---|
+| P2 | Periodic bytes could keep an HTTP transcription call waiting past its nominal timeout. | The REST and SDK transports bound the elapsed time for one request. Loopback tests hold connection setup, TLS, upload and response reads at different stages, preserve HTTP errors and confirm that the SDKs send audio once. The existing Fun-ASR batch deadline now applies to incomplete frames after the WebSocket connects. |
+| P2 | An x64 Windows bundle could start ARM64 Node when it needed to load an x64 native add-on. | Runtime selection checks the executable architecture, searches for compatible Node and explains an incompatible explicit override. A native x64 test imports the installed Node modules. The release dry run includes installation and a packaged worker probe on the Windows ARM64 runner. |
+| P2 | An audio import could apply personal correction rules before the user saved them, or stop applying saved rules after an unsaved deletion. | Import takes the saved correction rules and keeps the selected import engine, model and language. The regression starts a real import from Settings with a stub recognizer and checks the result and History before and after Save. |
+| P3 | A queue refresh could destroy the Cancel or Dismiss button between pressing and releasing it. | Update the existing button when unrelated queue rows change. The Qt regression delivers a press and a release on either side of a queue refresh. |
+| P3 | Benchmark export could replace an existing file after its path changed or during confirmation. | Confirm against the actual destination path and check changes to an authorized target. Publish newly created destinations with an atomic no-overwrite operation. |
+| P3 | A process on POSIX that ignored termination could remain after its parent and process group were stopped. | Cleanup forces the group to exit and bounds the subprocess wait. A real child that ignores the first signal exercises the failure. |
+| P3 | A provider-test status file could lose its valid backup. A legacy credential read could revive a removed key. | Read a valid fallback before writing status. Serialize legacy key migration with removal and updates, and let diagnostics read without migration. |
+| P4 | The live diagnostic could report poll interruption after an earlier upload failure. An offline bundled smoke test could trigger a startup update check. | Verify that polling started and actually reported interruption. The diagnostic can skip its extra paid job, and an explicit flag makes the offline startup probe skip the update check. |
+
+## Remaining limits
+
+- **Provider verification.** The HomeBase live check used a 7.29-second
+  public LibriSpeech fixture. AssemblyAI completed one batch call and one
+  streaming session. Groq completed one batch call. The other ten providers
+  lacked a key in Windows Credential Manager. The fixture contains two exact
+  copies of its spoken passages. AssemblyAI returned both copies in both
+  modes, and Groq returned one. The probe checks completion and non-empty
+  text. It does not measure recognition accuracy. Fun-ASR's initial
+  WebSocket upgrade still uses the SDK's own socket timeout. OS certificate
+  checks and synchronous local upload reads can delay timeout reporting.
 - **P3, application focus and clipboard timing.** Win32 foreground checks,
   keystroke delivery and reading the clipboard are separate operations.
   An app can change focus or content during that final interval. A
@@ -68,25 +81,15 @@ transcripts, clipboard content, settings, or an existing file.
 - **P3, microphone identity.** Windows can reorder same-name devices. An
   existing label must not be reassigned to fix a collision with a real
   name. A stable identity would require an explicit settings migration.
-- **P3, export destination timing.** A separate process can create an
-  export path after user confirmation and before the atomic replacement.
-  An exclusive publication operation needs Windows filesystem coverage.
+- **P3, overwriting an existing export.** The application compares the
+  destination's file metadata after confirmation. Another writer can still
+  change an existing file between the comparison and its replacement.
 - **P3, existing UI friction.** History can reset detail scroll on
-  activation. Long model IDs can dominate the History columns. A queue
-  redraw can cancel a click in progress. These were observed in Qt with an
-  offscreen desktop. Independent layout work remains useful.
+  activation. Long model IDs can dominate the History columns. These were
+  observed in Qt with an offscreen desktop.
 - **P3, environment and maintenance.** Running external model consumers
   can still hold a cache the app does not own. Native ONNX runtime calls
-  that never return cannot be safely interrupted from Python. POSIX
-  process cleanup can leave a grandchild that ignores termination.
-- **P3, diagnostics and older state.** A provider-test status file can lose
-  its readable backup after a wrong-shaped primary. A legacy credential
-  read that migrates concurrently with deletion can revive the old entry.
-  These require separate state and error-path changes.
-- **P4, release probes.** A provider diagnostic can mistake an early
-  network failure for successful cancellation of a poll. A bundled GUI
-  smoke test can still start a GitHub update check. A current package and
-  installer upgrade need separate runtime exercises.
+  that never return cannot be safely interrupted from Python.
 - **P4, SDK diagnostic.** The pinned AssemblyAI SDK reads the deprecated
   WebSockets `ConnectionClosed.code` property when logging an abnormal
   close. The application still receives the failure. The upstream warning
@@ -97,10 +100,12 @@ transcripts, clipboard content, settings, or an existing file.
 The recurring dictation workflow is mature enough to focus new work on
 discoverability and recovery. A voluntary first dictation into an exercise
 field would check the actual hotkey, microphone, initial model setup and
-insertion path before the user switches applications. Full-text History
-search would make prior dictations easier to retrieve without adding cloud
-dependencies. Explicit personal spelling replacements could support the
-default local model, beginning with completed batch results.
+insertion path before the user switches applications. The two additions in
+this release are full-text, local search in both History views and optional
+literal spelling corrections for completed batch results. Corrections can
+work with the default local model and do not send a vocabulary to any
+provider. The separate custom vocabulary setting remains available to
+recognizers that accept it.
 
 The public repository currently has no reuse license. The owner's license
 decision is separate from application stability.
@@ -113,5 +118,5 @@ clipboard restoration. Windows clipboard history did not have enough
 free entries for the three Win+V probes. The Windows file-lock diagnostic
 exercised actual exclusive handles on History, Settings and the last
 recording. Regressions with controlled timing test the narrower
-concurrency failures. Live provider responses, a fresh installer upgrade
-and ARM64 hardware require separate verification.
+concurrency failures. The follow-up ran the provider transport tests on
+native Windows and exercised the live responses described above.

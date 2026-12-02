@@ -43,18 +43,19 @@ python main.py
 
 ### Windows on ARM64
 
-Not tested on real ARM64 hardware yet. The x64 installer below should install
-on Windows 11 on ARM and run the whole app, Whisper models included, under
-Windows' x64 emulation. To run from source in a native ARM64 Python instead,
+The x64 installer uses Windows 11's x64 emulation on ARM64. The release
+check exercises installation and the packaged Node runtime on a Windows ARM64
+runner. GPU inference performance on ARM64 has not been measured. To run
+from source in a native ARM64 Python instead,
 use `uv` (the pip route cannot skip CTranslate2): CTranslate2 has no ARM64
 build, so the faster-whisper models (`small` to `distil-large-v3.5`) show as
 `[unavailable]` and are never downloaded. The default model (Granite
 TurboCTC), Parakeet, Fluid Speech Pro, Nemotron and every cloud engine need
 nothing that lacks an ARM64 build. Cohere and Granite also need [Node.js](https://nodejs.org/en/download)
 22 or newer. The x64 installer and portable bundle need **x64 Node.js** for
-these two models, including on an ARM64 PC. A native ARM64 source checkout
-can use ARM64 Node.js. Set `STT_APP_NODE_PATH` to an explicit `node.exe`
-when both architectures are installed.
+these two models, including on an ARM64 PC. The packaged app looks for x64
+Node.js when both architectures are installed. A native ARM64 source checkout
+can use ARM64 Node.js. Set `STT_APP_NODE_PATH` to use a specific `node.exe`.
 
 ## End-user Windows download
 
