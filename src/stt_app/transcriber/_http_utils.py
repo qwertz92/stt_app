@@ -704,7 +704,12 @@ def open_request(
                     error.headers,
                     io.BytesIO(payload),
                 ) from None
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as error:
+            # urllib wraps timeouts during connection setup as URLError. A
+            # Windows wait can time out just before the monotonic deadline.
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            if isinstance(reason, TimeoutError):
+                raise TimeoutError(timeout_message) from error
             # An interrupted socket can signal EOF, not a TimeoutError.
             deadline.remaining()
             raise

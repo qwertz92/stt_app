@@ -64,6 +64,7 @@ transcripts, clipboard content, settings, or an existing file.
 | P3 | A process on POSIX that ignored termination could remain after its parent and process group were stopped. | Cleanup forces the group to exit and bounds the subprocess wait. A real child that ignores the first signal exercises the failure. |
 | P3 | A provider-test status file could lose its valid backup. A legacy credential read could revive a removed key. | Read a valid fallback before writing status. Serialize legacy key migration with removal and updates, and let diagnostics read without migration. |
 | P4 | The live diagnostic could report poll interruption after an earlier upload failure. An offline bundled smoke test could trigger a startup update check. | Verify that polling started and actually reported interruption. The diagnostic can skip its extra paid job, and an explicit flag makes the offline startup probe skip the update check. |
+| P4 | Windows could report an elapsed connection timeout through a generic `urllib` error when the wait returned just before the monotonic deadline. | Unwrap the timeout consistently. A deterministic test forces the same exception chain with time left on the clock, as observed in the full Windows run. |
 
 ## Remaining limits
 

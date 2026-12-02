@@ -131,6 +131,17 @@ def test_slow_connection_setup_returns_without_waiting_for_the_os(monkeypatch):
     assert closed.wait(timeout=2), "the late connection must be closed before use"
 
 
+def test_urllib_timeout_is_reported_as_timeout_even_before_the_deadline(monkeypatch):
+    def connect(*_args):
+        # A Windows timed wait can wake just before the monotonic deadline.
+        raise TimeoutError("connection wait ended")
+
+    monkeypatch.setenv("NO_PROXY", "test.invalid")
+    monkeypatch.setattr(SocketDeadline, "connect_tcp", connect)
+    with pytest.raises(TimeoutError, match="Example request timed out after 5 seconds"):
+        open_request(Request("http://test.invalid"), timeout=5, provider_name="Example")
+
+
 def test_socket_deadline_can_interrupt_an_already_wrapped_tls_connection():
     client, peer = socket.socketpair()
     peer.settimeout(2)
