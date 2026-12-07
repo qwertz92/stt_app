@@ -165,6 +165,29 @@ def test_an_import_in_another_format_is_converted_to_what_the_vendor_takes(recor
     assert seconds_of(body) == pytest.approx(2.0, abs=0.01)
 
 
+def test_a_conversion_to_16_khz_filters_what_the_lower_rate_cannot_hold(recorder):
+    """A 12 kHz tone in a 48 kHz import is above the 8 kHz of the 16 kHz Meta
+    gets. Linear interpolation folded it back as a full-strength 4 kHz tone
+    (RMS 0.21); the decoder's resampler, the one every other import format
+    goes through, removes it."""
+    frames = 48_000
+    tone = 0.3 * np.sin(np.arange(frames) * (2 * np.pi * 12_000 / frames))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(frames)
+        handle.writeframes((tone * 32767).astype("<i2").tobytes())
+
+    MetaTranscriber("k").transcribe_batch(buffer.getvalue())
+
+    with wave.open(io.BytesIO(sent_file(recorder.requests[0])[2]), "rb") as handle:
+        sent = np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2")
+    assert sent.size == pytest.approx(16_000, abs=64)
+    rms = float(np.sqrt(np.mean((sent[1_000:-1_000] / 32768.0) ** 2)))
+    assert rms < 0.01
+
+
 def test_a_24_khz_mono_recording_is_sent_as_it_is(recorder):
     audio = _wav(1.0, rate=24_000)
     MetaTranscriber("k").transcribe_batch(audio)

@@ -652,13 +652,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   - **WAV only, mono 16-bit, 16 or 24 kHz, 10 minutes, 32 MB.** The app's own
     16 kHz recording goes out byte for byte. An imported **16-bit PCM** WAV in
     another rate or in stereo is mixed down and resampled to 16 kHz mono
-    (`_wav_for_meta`, the resampler the local models use) instead of coming
-    back as a 400. **Anything else is refused before sending** with one
+    (`_wav_for_meta`, through the decoder every local import format uses)
+    instead of coming back as a 400. **Anything else is refused before sending** with one
     sentence, "Meta (Muse Voice) takes 16-bit PCM WAV; <file> is <what it is>.
     Convert it to 16-bit PCM WAV first.": an 8-bit or 24-bit WAV ("8-bit WAV
     audio"), a WAV with a float or other non-PCM format, or a file that is not
-    a WAV (MP3, M4A). The app ships no decoder for them and Meta takes nothing
-    else. (Until 2026-11-26 this paragraph said 24-bit was converted; it was
+    a WAV (MP3, M4A). The app does not convert them for Meta, which takes
+    nothing else. (Until 2026-11-26 this paragraph said 24-bit was converted; it was
     refused with the local models' wording, "Only 16-bit PCM WAV audio is
     supported by this local model", and a float WAV was called "not a WAV".)
   - **The Import Audio tab says it before Start** (2026-11-26, review): with

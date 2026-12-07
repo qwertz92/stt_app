@@ -252,3 +252,90 @@ def test_cancellation_between_packets_skips_remaining_decode(tmp_path):
             source, target_rate=AUDIO_SAMPLE_RATE, check_canceled=cancel
         )
     source.unlink()  # Windows refuses this if the reader left its file open.
+
+
+def _pcm_wav(sample_rate: int, hertz: float, *, channels: int = 1) -> bytes:
+    """One second of a 16-bit PCM WAV holding a pure tone at `hertz`."""
+    tone = 0.3 * np.sin(np.arange(sample_rate) * (2 * np.pi * hertz / sample_rate))
+    pcm = np.repeat((tone * 32767).astype("<i2"), channels)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm.tobytes())
+    return buffer.getvalue()
+
+
+def _rms(samples: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+
+
+def _waveform_through(runtime: str, audio: bytes, monkeypatch) -> np.ndarray:
+    """What the Granite CTC or Nemotron runtime hands its model for `audio`."""
+    seen: list[np.ndarray] = []
+
+    def recognize(waveform, *_unused):
+        seen.append(waveform)
+        return "recognized"
+
+    if runtime == "granite":
+        transcriber = LocalGraniteCtcTranscriber()
+        monkeypatch.setattr(transcriber, "_load_model", lambda: (object(), object()))
+        monkeypatch.setattr(transcriber, "_transcribe_window", recognize)
+    else:
+        transcriber = LocalNemotronTranscriber()
+        monkeypatch.setattr(transcriber, "_transcribe_samples", recognize)
+    assert transcriber.transcribe_batch(audio) == "recognized"
+    (waveform,) = seen
+    return waveform
+
+
+@pytest.mark.parametrize("runtime", ["granite", "nemotron"])
+def test_a_48_khz_wav_is_low_pass_filtered_on_its_way_to_16_khz(runtime, monkeypatch):
+    """A 12 kHz tone is above the 8 kHz the 16 kHz target can hold. Linear
+    interpolation has no filter: at 48 kHz it is a plain decimation, and the
+    tone folds back as a full-strength 4 kHz tone (RMS 0.21). The resampler the
+    MP3, M4A and FLAC imports already use filters it away. A 1 kHz tone inside
+    the band must survive the same path."""
+    out_of_band = _waveform_through(runtime, _pcm_wav(48_000, 12_000), monkeypatch)
+    in_band = _waveform_through(runtime, _pcm_wav(48_000, 1_000), monkeypatch)
+
+    assert out_of_band.size == pytest.approx(AUDIO_SAMPLE_RATE, abs=64)
+    assert _rms(out_of_band[1_000:-1_000]) < 0.01
+    assert in_band.size == pytest.approx(AUDIO_SAMPLE_RATE, abs=64)
+    assert _rms(in_band[1_000:-1_000]) == pytest.approx(0.3 / 2**0.5, rel=0.05)
+
+
+@pytest.mark.parametrize("runtime", ["granite", "nemotron"])
+def test_a_16_khz_wav_never_goes_through_the_decoder(runtime, monkeypatch):
+    """The app's own recordings and every 16 kHz import keep the fast reader."""
+    from stt_app.transcriber import local_onnx_asr
+
+    def refuse(*_args, **_kwargs):
+        pytest.fail("A 16 kHz PCM WAV must not be decoded and resampled.")
+
+    monkeypatch.setattr(local_onnx_asr, "decode_normalized_audio", refuse)
+
+    waveform = _waveform_through(runtime, _pcm_wav(AUDIO_SAMPLE_RATE, 440), monkeypatch)
+
+    assert waveform.size == AUDIO_SAMPLE_RATE
+
+
+def test_onnx_asr_still_gets_the_files_own_rate_for_its_own_resampler(monkeypatch):
+    """Parakeet resamples inside `onnx-asr` with a filter of its own, so its
+    reader keeps handing over the file's rate untouched."""
+    calls = []
+
+    def recognize(waveform, *, sample_rate):
+        calls.append((waveform.size, sample_rate))
+        return "recognized"
+
+    transcriber = LocalOnnxAsrTranscriber(PARAKEET_MODEL_SIZE)
+    monkeypatch.setattr(
+        transcriber, "_load_model", lambda: SimpleNamespace(recognize=recognize)
+    )
+
+    transcriber.transcribe_batch(_pcm_wav(48_000, 440))
+
+    assert calls == [(48_000, 48_000)]

@@ -34,6 +34,7 @@ from ..config import (
     remote_batch_part_limit,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
+from ._audio_decode import decode_normalized_audio
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     format_ssl_error_message,
@@ -43,7 +44,7 @@ from ._http_utils import (
     open_request,
     transcript_from_json,
 )
-from ._pcm_audio import pcm16_wav_bytes, resample_linear
+from ._pcm_audio import pcm16_wav_bytes
 from .base import (
     AudioInput,
     ITranscriber,
@@ -51,7 +52,6 @@ from .base import (
     StreamingCallback,
     TranscriptionError,
 )
-from .local_onnx_asr import _read_wav_float32
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +76,8 @@ def _wav_for_meta(audio: bytes, filename: str) -> bytes:
 
     The app records exactly that and it goes out untouched. A 16-bit PCM
     import at another rate or in stereo is mixed down and resampled to 16 kHz
-    mono, as the local models are fed. Anything else (8- or 24-bit, float, not
-    a WAV) is refused: the app has no decoder for it and Meta takes nothing
-    else.
+    mono by the decoder every local import format goes through. Anything else
+    (8- or 24-bit, float, not a WAV) is refused rather than converted.
     """
 
     def refusal(what: str) -> TranscriptionError:
@@ -104,8 +103,9 @@ def _wav_for_meta(audio: bytes, filename: str) -> bytes:
         raise refusal(f"{width * 8}-bit WAV audio")
     if channels == 1 and rate in _ACCEPTED_SAMPLE_RATES:
         return audio
-    samples, source_rate = _read_wav_float32(io.BytesIO(audio))
-    resampled = resample_linear(samples, source_rate, _TARGET_SAMPLE_RATE)
+    resampled = decode_normalized_audio(
+        io.BytesIO(audio), target_rate=_TARGET_SAMPLE_RATE
+    )
     pcm = (np.clip(resampled, -1.0, 1.0) * 32767.0).astype("<i2")
     return pcm16_wav_bytes(pcm.tobytes(), _TARGET_SAMPLE_RATE)
 

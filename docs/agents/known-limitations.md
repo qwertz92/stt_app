@@ -99,13 +99,6 @@ History layout and native runtime cleanup in its
   `[no text returned for ...]` if the provider answers the part with nothing.
   Deliberate: the error direction is a marker to delete, not lost speech
   (docs/agents/remote-providers.md).
-- **Non-16 kHz WAV is resampled linearly** (`_pcm_audio.resample_linear`,
-  Nemotron and Granite CTC): no anti-aliasing (2026-09-19). Not added on
-  2026-10-03: a low-pass filter changes the samples every imported file feeds
-  the models, with no word-error-rate measurement behind it. App recordings are
-  16 kHz; only imports and benchmark samples reach it. Kept (2026-10-03,
-  owner decision needed): the filter is an hour of work, the word-error-rate
-  comparison on resampled imports that would justify it about half a day.
 - **Windows on ARM64 runs the app, but not the faster-whisper models.**
   CTranslate2 has no `win_arm64` wheel in any release (and no sdist for 4.8.2),
   so the four Whisper models (`small` to `distil-large-v3.5`) cannot run in a

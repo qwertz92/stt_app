@@ -25,7 +25,6 @@ from ..config import (
 )
 from ..local_model_download import download_model_via_worker_process
 from ..model_download_coordinator import run_coordinated_download
-from ._pcm_audio import resample_linear
 from .base import (
     AudioInput,
     ITranscriber,
@@ -589,10 +588,11 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         self._stream_thread = None
 
     def _load_wav_samples(self, audio_source: AudioInput) -> np.ndarray:
-        samples, sample_rate = read_local_audio(
+        samples, _rate = read_local_audio(
             audio_source,
             target_rate=self._sample_rate,
             allow_raw_pcm=False,
+            normalize_rate=True,
             check_canceled=self._raise_if_canceled,
         )
-        return resample_linear(samples, sample_rate, self._sample_rate)
+        return samples

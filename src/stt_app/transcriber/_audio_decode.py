@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..config import AUDIO_SAMPLE_RATE
-from ._pcm_audio import MIN_SOURCE_SAMPLE_RATE_HZ
 from .base import TranscriptionError
 
 if TYPE_CHECKING:
@@ -24,6 +23,12 @@ _FORMATS = "wav,mp3,mov,flac,ogg,matroska,webm"
 _RIFF_PCM_CODECS = frozenset(
     {"pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le"}
 )
+# The lowest source rate accepted. 8 kHz is telephony's rate: the lowest speech
+# is recorded at, and the lowest the onnx-asr runtime accepts as well, so this
+# refuses no file a recorder writes. A header below it is damage (measured on
+# 2026-09-19 with the former linear resampler, a 3 KB WAV declaring 1 Hz became
+# 25.6 million samples, 1,600 s of "audio").
+_MIN_SOURCE_SAMPLE_RATE_HZ = 8_000
 # Size limits for decoded imports. A container's reported duration must never
 # determine an allocation. The Node runner limits WAV data to 512 MiB.
 _MAX_NORMALIZED_SECONDS = 8 * 60 * 60
@@ -60,10 +65,10 @@ def _audio_stream(
 
 
 def _validate_rate(rate: int) -> None:
-    if rate < MIN_SOURCE_SAMPLE_RATE_HZ:
+    if rate < _MIN_SOURCE_SAMPLE_RATE_HZ:
         raise TranscriptionError(
             f"Could not read the audio: the file declares a sample rate of {rate} Hz, "
-            f"and the local models need {MIN_SOURCE_SAMPLE_RATE_HZ} Hz or more."
+            f"and the local models need {_MIN_SOURCE_SAMPLE_RATE_HZ} Hz or more."
         )
 
 

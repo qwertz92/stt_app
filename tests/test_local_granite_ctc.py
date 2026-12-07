@@ -398,7 +398,7 @@ def test_a_wav_declaring_an_implausible_sample_rate_is_a_transcription_error(
 def test_audio_that_cannot_be_held_in_memory_is_a_transcription_error(
     tmp_path, monkeypatch
 ):
-    """Decoding and resampling sit in front of the graph call's own `try`, so
+    """Decoding sits in front of the graph call's own `try`, so
     a `MemoryError` for a recording too long to hold left `transcribe_batch`
     as a raw exception."""
     from stt_app.transcriber import local_granite_ctc
@@ -408,7 +408,7 @@ def test_audio_that_cannot_be_held_in_memory_is_a_transcription_error(
     def _exhausted(*_args, **_kwargs):
         raise MemoryError("Unable to allocate 8 GiB for an array")
 
-    monkeypatch.setattr(local_granite_ctc, "resample_linear", _exhausted)
+    monkeypatch.setattr(local_granite_ctc, "read_local_audio", _exhausted)
 
     with pytest.raises(TranscriptionError, match="Unable to allocate 8 GiB"):
         transcriber.transcribe_batch(_wav_bytes(_speech_pcm(0.5)))
@@ -428,7 +428,7 @@ def test_a_cancel_raised_while_reading_the_audio_stays_a_cancel(tmp_path, monkey
     def _canceled(*_args, **_kwargs):
         raise TranscriptionCanceled()
 
-    monkeypatch.setattr(local_granite_ctc, "resample_linear", _canceled)
+    monkeypatch.setattr(local_granite_ctc, "read_local_audio", _canceled)
 
     with pytest.raises(TranscriptionCanceled):
         transcriber.transcribe_batch(_wav_bytes(_speech_pcm(0.5)))

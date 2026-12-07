@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: one resampler for every import format
+
+Structurally: a PCM WAV whose rate is not 16 kHz now goes through PyAV's `AudioResampler`
+(`decode_normalized_audio`) for Granite CTC, Nemotron and the Meta provider, the path MP3, M4A and
+FLAC imports already took; `_pcm_audio.resample_linear` (linear interpolation, no filter) is deleted.
+Its callers were exactly those three and no streaming or microphone path (microphone chunks arrive
+at 16 kHz and are never resampled). onnx-asr (Parakeet, Fluid Speech Pro) keeps the file's own rate,
+because it resamples inside its own runtime. The 2026-10-03 reason for waiting (a filter changes
+every imported file, with no word-error-rate measurement) no longer held: only non-16 kHz WAV
+changes, and the other formats already had the filter. A 12 kHz tone in a 48 kHz WAV came out of the
+linear resampler as a full-strength 4 kHz tone (RMS 0.21) and comes out below 0.01 now.
+Transcription check (LibriSpeech dev-clean 1272-141231-0022, 10 s, from Hugging Face
+`hf-internal-testing/librispeech_asr_dummy`, Granite CTC on the CPU, offline): the 16 kHz original,
+the clip upsampled to 48 kHz and the clip with synthetic noise above 9 kHz at -30 dB all gave "There
+appeared to be an immediate association with the death drama, as if the two were inextricably linked
+into one." (word error rate 0.05 against the reference, "trauma" heard as "drama") before and after,
+except that the noisy variant lost its comma before the change. So the gain is
+not measurable in words on a clean clip; it is the removal of a known aliasing path and of a second
+resampler. Not measured: wideband real recordings with fricative-heavy speech.
+
 ## 2026-12-07: History rows cap the model id, and the detail pane keeps its place
 
 Structurally: both History views share `history_model_column_label`, `history_entry_tooltip` and
