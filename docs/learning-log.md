@@ -3,6 +3,23 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: typed cloud model ids and vendor model lists
+
+- A roster that rejects unknown ids makes every new vendor model wait for a
+  release. Keeping a typed id as typed, and sending it with the default
+  model's request shape, lets it work at once without the app guessing a
+  new model's options; the cost is that a refusal must name the id, or the
+  user cannot tell a bad id from a bad key.
+- Only three of eleven vendors mark speech-to-text models in their list
+  (Deepgram, Mistral, Soniox); OpenAI, Groq and Meta list every model with
+  no field and no documented naming rule, so the app's filter there is a
+  name pattern inferred from the ids their speech-to-text pages name. The
+  release check's "default model is in the list" verdict is what notices
+  when such a pattern stops matching.
+- Five vendors have no usable list (AssemblyAI, ElevenLabs, Azure, Fun-ASR,
+  Speechmatics); the row says so in one line instead of a button that could
+  only fail. Details: `docs/agents/remote-providers.md`.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete

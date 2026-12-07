@@ -29,12 +29,12 @@ from ..config import (
     AZURE_API_MODEL_NAMES,
     AZURE_LOCALE_OVERRIDES,
     AZURE_SPEECH_API_VERSION,
-    AZURE_SPEECH_MODELS,
     DEFAULT_AZURE_SPEECH_MODEL,
     DEFAULT_LANGUAGE_MODE,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     language_modes_for_selection,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts, wav_seconds
@@ -57,6 +57,8 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 _TRANSCRIBE_PATH = "/speechtotext/transcriptions:transcribe"
@@ -186,9 +188,9 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
         self._transcribe_url = build_transcribe_url(endpoint)
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = (
-            model if model in AZURE_SPEECH_MODELS else DEFAULT_AZURE_SPEECH_MODEL
-        )
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("azure", model)
+        self._typed_model_note = typed_model_note("azure", self._model, "Azure")
         # Needs self._model, so this must run after it is assigned above.
         self.set_language_mode(language_mode)
         self._request_timeout_s = max(5, int(request_timeout_s))
@@ -208,7 +210,9 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
         definition: dict = {
             "enhancedMode": {
                 "enabled": True,
-                "model": AZURE_API_MODEL_NAMES[self._model],
+                # A roster id goes out in the documented spelling; a typed
+                # id exactly as typed.
+                "model": AZURE_API_MODEL_NAMES.get(self._model, self._model),
                 # Microsoft's MAI-Transcribe page (read 2026-11-25) documents
                 # `modelOptions.transcribeStyle` as "verbatim" (the default:
                 # fillers and false starts kept) or "clean", with an example
@@ -241,6 +245,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
 
     # -- Batch transcription ----------------------------------------------------
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,

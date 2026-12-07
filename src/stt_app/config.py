@@ -1504,7 +1504,9 @@ def language_modes_for_selection(
     mode: str = "batch",
 ) -> tuple[str, ...]:
     normalized_engine = str(engine or "").strip().lower()
-    normalized_model = str(model or "").strip()
+    # A typed cloud model id offers its engine's default model's languages:
+    # that is the request it is sent with.
+    normalized_model = request_shape_model(normalized_engine, model)
     normalized_mode = str(mode or "").strip().lower()
 
     if normalized_engine == "assemblyai" and normalized_mode == "streaming":
@@ -1579,9 +1581,10 @@ def supports_custom_vocabulary(engine: str, model: str = "") -> bool:
     """Whether this engine/model combination is sent the custom vocabulary."""
     normalized_engine = str(engine or "").strip().lower()
     if normalized_engine in CUSTOM_VOCABULARY_ENGINES:
+        # A typed id is sent like the default model, vocabulary field included.
         return (
             normalized_engine,
-            str(model or "").strip(),
+            request_shape_model(normalized_engine, model),
         ) not in CUSTOM_VOCABULARY_EXCLUDED_MODELS
     if normalized_engine in VALID_ENGINES and normalized_engine != DEFAULT_ENGINE:
         return False
@@ -2010,6 +2013,108 @@ SONIOX_CONTEXT_MAX_CHARS = 8000
 OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
 OPENROUTER_MODELS_QUERY = "output_modalities=transcription"
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-transcribe"
+
+# --- Cloud model rosters, typed model ids and model lists -------------------
+#
+# Each cloud engine with a roster: the models this app version was built and
+# tested against, offered in the Model picker. A vendor's new model reaches the
+# user before the next release in two ways (docs/agents/remote-providers.md,
+# "A typed model id"): the picker takes an id typed by hand, and "Refresh list"
+# asks the vendor's model list for ids the roster lacks. Nothing changes the
+# selection by itself: a typed id is sent exactly as typed, with the request
+# shape of the engine's default model (`request_shape_model`), and is never
+# moved or corrected; only a retired id the app knows moves
+# (`RETIRED_REMOTE_MODELS`).
+REMOTE_MODEL_ROSTERS: dict[str, tuple[str, ...]] = {
+    "groq": GROQ_MODELS,
+    "openai": OPENAI_MODELS,
+    "deepgram": DEEPGRAM_MODELS,
+    "assemblyai": ASSEMBLYAI_MODELS,
+    "elevenlabs": ELEVENLABS_MODELS,
+    "azure": AZURE_SPEECH_MODELS,
+    "funasr": FUNASR_MODELS,
+    "speechmatics": SPEECHMATICS_MODELS,
+    "mistral": MISTRAL_MODELS,
+    "meta": META_MODELS,
+    "soniox": SONIOX_MODELS,
+}
+DEFAULT_REMOTE_MODELS: dict[str, str] = {
+    "groq": DEFAULT_GROQ_MODEL,
+    "openai": DEFAULT_OPENAI_MODEL,
+    "deepgram": DEFAULT_DEEPGRAM_MODEL,
+    "assemblyai": DEFAULT_ASSEMBLYAI_MODEL,
+    "elevenlabs": DEFAULT_ELEVENLABS_MODEL,
+    "azure": DEFAULT_AZURE_SPEECH_MODEL,
+    "funasr": DEFAULT_FUNASR_MODEL,
+    "speechmatics": DEFAULT_SPEECHMATICS_MODEL,
+    "mistral": DEFAULT_MISTRAL_MODEL,
+    "meta": DEFAULT_META_MODEL,
+    "soniox": DEFAULT_SONIOX_MODEL,
+}
+# Ids an earlier version of the app offered and the vendor has since removed
+# without a successor the app could name: a saved one falls to the default
+# without a notice and is never sent (AssemblyAI's `best`/`nano` tiers,
+# ElevenLabs' `scribe_v1`, removed 2026-07-09). Typed again by hand, they fall
+# the same way, because the vendor answers them with an error only.
+VENDOR_REMOVED_REMOTE_MODELS: dict[str, tuple[str, ...]] = {
+    "assemblyai": ("best", "nano"),
+    "elevenlabs": ("scribe_v1",),
+}
+# The cloud engines whose vendor documents an endpoint that lists its models,
+# so the Model row offers "Refresh list" (`transcriber/model_listing.py` holds
+# each vendor's endpoint and how it tells a speech-to-text model apart; the
+# per-vendor findings with URLs are in docs/agents/remote-providers.md). The
+# custom endpoint and OpenRouter list theirs through
+# `settings_store.LISTED_MODEL_ENGINES`. The others publish no usable list:
+# AssemblyAI, ElevenLabs (its list documents no speech-to-text marker),
+# Azure (its list holds batch base models, not MAI-Transcribe), Fun-ASR (the
+# Singapore list needs a workspace host the app does not know) and
+# Speechmatics.
+REMOTE_MODEL_LIST_ENGINES: tuple[str, ...] = (
+    "groq",
+    "openai",
+    "deepgram",
+    "mistral",
+    "meta",
+    "soniox",
+)
+
+
+def remote_model_choice(engine: str, value: object) -> str:
+    """The model id a roster engine is asked for, from a stored or passed value.
+
+    A retired id the app knows moves to its successor; a blank, a value that
+    is not text, or an id the vendor removed is the engine's default; any
+    other id is kept exactly as typed (stripped of surrounding blanks).
+    """
+    default = DEFAULT_REMOTE_MODELS.get(engine, "")
+    text = value.strip() if isinstance(value, str) else ""
+    text = RETIRED_REMOTE_MODELS.get(engine, {}).get(text, text)
+    if not text or text in VENDOR_REMOVED_REMOTE_MODELS.get(engine, ()):
+        return default
+    return text
+
+
+def is_typed_remote_model(engine: str, model: str) -> bool:
+    """Whether ``model`` is an id outside ``engine``'s roster, i.e. typed by
+    hand or picked from a model list, and so not tested with this version."""
+    roster = REMOTE_MODEL_ROSTERS.get(str(engine or "").strip().lower())
+    text = str(model or "").strip()
+    return roster is not None and bool(text) and text not in roster
+
+
+def request_shape_model(engine: str, model: str) -> str:
+    """The roster model whose request a model id is sent with.
+
+    A roster id is its own; a typed id is sent the way the engine's default
+    model is (its languages, its vocabulary field, its request options), so
+    the one id the user typed is the only thing that differs.
+    """
+    normalized = str(engine or "").strip().lower()
+    if is_typed_remote_model(normalized, model):
+        return DEFAULT_REMOTE_MODELS[normalized]
+    return str(model or "").strip()
+
 
 # A bring-your-own OpenAI-compatible endpoint: a LiteLLM or vLLM gateway, a
 # local speech server, or any host that speaks the OpenAI REST shapes. The

@@ -356,25 +356,50 @@ class TestAssemblyAILanguageConfig:
         assert config.kwargs["disfluencies"] is False
         assert config.kwargs["format_text"] is True
 
-    def test_the_retired_3_5_model_is_rejected_not_sent(self):
+    def test_the_retired_3_5_model_is_sent_as_its_successor(self):
+        # The retirement move (config.RETIRED_REMOTE_MODELS) applies in the
+        # constructor too, so a caller holding the old id never sends it.
         fake_aai = _make_fake_aai()
         t = AssemblyAITranscriber(
             api_key="key",
             model="universal-3-5-pro",
             aai_module=fake_aai,
         )
-        with pytest.raises(TranscriptionError, match="assemblyai-stt-3-7"):
-            t._build_config()
+        assert t._build_config().kwargs["speech_models"] == ["assemblyai-stt-3-7"]
 
-    def test_legacy_batch_model_is_rejected(self):
+    def test_a_vendor_removed_tier_is_never_sent(self):
+        # `nano` and `best` are gone at AssemblyAI; a saved one is the
+        # default, not an id the service would only refuse.
         fake_aai = _make_fake_aai()
         t = AssemblyAITranscriber(
             api_key="key",
             model="nano",
             aai_module=fake_aai,
         )
-        with pytest.raises(TranscriptionError, match="Unsupported AssemblyAI model"):
-            t._build_config()
+        assert t._build_config().kwargs["speech_models"] == ["assemblyai-stt-3-7"]
+
+    def test_a_typed_model_id_goes_alone_and_as_typed(self):
+        fake_aai = _make_fake_aai()
+        t = AssemblyAITranscriber(
+            api_key="key",
+            model="AssemblyAI-STT-4",
+            aai_module=fake_aai,
+        )
+        assert t._build_config().kwargs["speech_models"] == ["AssemblyAI-STT-4"]
+
+    def test_a_job_error_naming_a_typed_id_says_it_was_typed(self, tmp_path):
+        fake_aai = _make_fake_aai(
+            error="speech_models: 'AssemblyAI-STT-4' is not a valid model"
+        )
+        t = AssemblyAITranscriber(
+            api_key="key",
+            model="AssemblyAI-STT-4",
+            aai_module=fake_aai,
+        )
+        wav = tmp_path / "a.wav"
+        wav.write_bytes(b"RIFF fake")
+        with pytest.raises(TranscriptionError, match="typed by hand in Settings"):
+            t.transcribe_batch(str(wav))
 
     def test_custom_vocabulary_sets_keyterms_prompt(self):
         fake_aai = _make_fake_aai()

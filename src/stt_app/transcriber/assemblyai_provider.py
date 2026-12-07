@@ -32,6 +32,7 @@ from ..config import (
     language_modes_for_selection,
     normalize_assemblyai_region,
     parse_custom_vocabulary,
+    remote_model_choice,
 )
 from ..dependency_check import installed_version, version_at_least
 from ..ssl_utils import is_ssl_error as _is_ssl_error
@@ -52,6 +53,8 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -191,7 +194,11 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         # provider needs. Actual language-code validity is decided per
         # request in ``_build_config`` (falls back to language detection).
         self.set_language_mode(language_mode)
-        self._model = (model or DEFAULT_ASSEMBLYAI_MODEL).strip().lower()
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("assemblyai", model)
+        self._typed_model_note = typed_model_note(
+            "assemblyai", self._model, "AssemblyAI"
+        )
         self._aai = aai_module  # None → lazy import on first use
         self._injected_aai = aai_module is not None
         self._streaming_client_factory = streaming_client_factory
@@ -282,8 +289,9 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         aai = self._get_aai()
 
         kwargs: dict = {}
-        selected_model = self._model or DEFAULT_ASSEMBLYAI_MODEL
-        kwargs["speech_models"] = self._speech_models_for_selection(selected_model)
+        # One model and never a silent `universal-2` fallback beside it; a
+        # typed id goes alone as typed.
+        kwargs["speech_models"] = [self._model]
 
         if self._language_mode == "auto":
             kwargs["language_detection"] = True
@@ -312,18 +320,6 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         kwargs["format_text"] = True
 
         return aai.TranscriptionConfig(**kwargs)
-
-    @staticmethod
-    def _speech_models_for_selection(model: str) -> list[str]:
-        selected = (model or DEFAULT_ASSEMBLYAI_MODEL).strip().lower()
-        if selected == "universal-2":
-            return ["universal-2"]
-        if selected == "assemblyai-stt-3-7":
-            return ["assemblyai-stt-3-7"]
-        raise TranscriptionError(
-            "Unsupported AssemblyAI model: "
-            f"{model}. Choose assemblyai-stt-3-7 or universal-2."
-        )
 
     @staticmethod
     def _fetch_transcript(aai, transcript_id, client=None):
@@ -411,6 +407,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
             initial_status=_status_text(transcript.status),
         )
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         """Transcribe audio via AssemblyAI batch API.
 

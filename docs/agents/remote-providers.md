@@ -44,14 +44,114 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   newest generation only; an older model stays only for a reason written in
   this file (clearly better at something, or far cheaper). The map is
   `config.RETIRED_REMOTE_MODELS` (engine -> retired id -> successor).
-  `AppSettings.from_dict` applies it through `_current_remote_model`;
+  `AppSettings.from_dict` applies it through `config.remote_model_choice`;
   `SettingsStore.load` rewrites the file in the same call, so the move happens
   once, and `AppSettings.pending_model_moves` hands `main` one tray message
   ("Speech model updated", cleared once shown) for the engines the user uses (the selected one, or one with a
   stored key: a file written before an engine existed carries its default for
-  everyone). An id that is neither current nor in the map is damage and falls
-  to the default without a notice. A history row keeps the model id it was made
-  with.
+  everyone). Since 2026-12-07 an id that is neither current nor in the map is
+  a typed id and kept (next entry); only a blank or non-text value, and the
+  ids of `config.VENDOR_REMOVED_REMOTE_MODELS` (AssemblyAI's `best`/`nano`,
+  ElevenLabs' `scribe_v1`: removed by the vendor without a successor the app
+  could name), fall to the default without a notice. A history row keeps the
+  model id it was made with.
+- **A typed model id (2026-12-07).** Every cloud engine with a roster
+  (`config.REMOTE_MODEL_ROSTERS`) takes a model id typed by hand, so a model a
+  vendor ships between two releases can be used at once. Rules:
+  - **Kept as typed**: stripped of surrounding blanks, never lower-cased,
+    never "corrected" to a known id, never moved; only a known retired id
+    still moves (entry above). `remote_model_choice` is the one reader, used
+    by the settings store, the dialog and every provider constructor.
+  - **Sent with the default model's request shape**: a typed id takes the
+    languages, the vocabulary support and the request options of the
+    engine's default model (`config.request_shape_model`). Concretely,
+    Speechmatics sends Melia 1's config (`language: multi` with
+    `language_hints`), Azure the MAI-Transcribe request with the id as
+    typed, AssemblyAI `speech_models: [id]` alone. Why: the app cannot know
+    a new model's options, and the default is the model the vendor
+    currently recommends, so its shape is the likeliest to be accepted.
+  - **Said next to the control, not in a tooltip**: the note under the Model
+    row reads "A typed model id, not tested with this app version: it is
+    sent as typed, with the request options of <default>."
+  - **A refusal names it**: `base.names_a_typed_model` wraps
+    `transcribe_batch`; a `TranscriptionError` whose cause chain carries a
+    4xx other than 401/402/407/408/413/429 (or, without a status, whose
+    text quotes the id) gets "The model id '<id>' was typed by hand in
+    Settings and is not tested with this app version; if <vendor> does not
+    offer it, pick a listed model in Settings." A key, quota, timeout or
+    size error is not about the model and gets no such sentence. Streaming
+    sessions and the connection test do not add it (the connection test
+    uses the default model; Deepgram is the only engine streaming with the
+    batch choice).
+  - **Fixed streaming models stay**: AssemblyAI (STT-3.7 Realtime),
+    ElevenLabs (Scribe v3 Live) and Soniox (`stt-rt-v6`) stream with their
+    one realtime model whatever is typed; in Streaming the row shows that
+    model (AssemblyAI, ElevenLabs: not editable) or says so (Soniox).
+- **Model lists per vendor (documentation read 2026-12-07; no list was
+  called live).** Refresh beside the Model row asks the vendor on a worker
+  thread, only when clicked (`transcriber/model_listing.py`, bounded to 15 s
+  and 2 MB, key redacted from every error). Models the roster lacks are
+  offered as "(new, not tested with this app version)"; nothing is selected,
+  nothing polls. The list is saved as `discovered_models` (per engine of
+  `config.REMOTE_MODEL_LIST_ENGINES`, like `openrouter_models`); a failed or
+  empty Refresh keeps the previous list and says so in red under the row.
+  An engine without a list shows "<vendor> publishes no model list; a new
+  model id can be typed." instead of the button. Per vendor:
+  - **Groq**: `GET https://api.groq.com/openai/v1/models`, Bearer
+    (https://console.groq.com/docs/api-reference,
+    https://console.groq.com/docs/speech-to-text). No field marks
+    speech-to-text and no naming rule is documented; kept are ids containing
+    `whisper` (the only ids its speech-to-text page names) not marked
+    `active: false`. **Name pattern, inferred.**
+  - **OpenAI**: `GET https://api.openai.com/v1/models`, Bearer
+    (https://developers.openai.com/api/reference/resources/models/methods/list,
+    https://developers.openai.com/api/docs/guides/speech-to-text). No
+    speech-to-text field; kept are ids containing `transcribe` or `whisper`,
+    minus `realtime` and `live` models (they answer only in a realtime
+    session). **Name pattern, inferred** from the ids its speech-to-text
+    guide names.
+  - **Meta**: `GET https://api.meta.ai/v1/models`, Bearer
+    (https://dev.meta.ai/docs/api-reference/models/list-models,
+    https://dev.meta.ai/docs/speech-to-text). No speech-to-text field; kept
+    are ids containing
+    `transcribe`. **Name pattern, inferred.**
+  - **Deepgram**: `GET https://api.deepgram.com/v1/models`, `Token` scheme
+    (https://developers.deepgram.com/reference/manage/models/list,
+    https://developers.deepgram.com/reference/regional-endpoints).
+    The answer separates `stt` from `tts`; the id is `canonical_name` (else
+    `name`; which of the two the `model` parameter wants is **inferred**, not
+    documented), entries with `batch: false` are skipped. The global host for
+    every region: only the key goes there.
+  - **Mistral**: `GET https://api.mistral.ai/v1/models`, Bearer
+    (https://docs.mistral.ai/api/endpoint/models). Kept: `capabilities.
+    audio_transcription` true and no `deprecation` date.
+  - **Soniox**: `GET https://<region host>/v1/models`, Bearer
+    (https://docs.soniox.com/stt/api-reference/models/get_models,
+    https://docs.soniox.com/stt/data-residency). Kept:
+    `transcription_mode: async` (the file API the batch path uses) and no
+    `aliased_model_id`. The region shown on the Providers tab picks the host,
+    because a key works in its own region only.
+  - **No list**: AssemblyAI (its model lists cover the LLM gateway and
+    text-to-speech only: https://www.assemblyai.com/docs/llm-gateway/api-reference/list-available-models.md,
+    https://www.assemblyai.com/docs/getting-started/models.md), Speechmatics
+    (none in https://docs.speechmatics.com/batch.yaml), ElevenLabs
+    (`GET /v1/models` has no speech-to-text flag and does not document the
+    Scribe models: https://elevenlabs.io/docs/api-reference/models/list),
+    Azure (`/speechtotext/models/base` lists batch base models, not
+    MAI-Transcribe: https://learn.microsoft.com/en-us/rest/api/speechtotext/models/list-base-models?view=rest-speechtotext-2025-10-15),
+    Fun-ASR (the Model Studio list needs a workspace id the app does not
+    have: https://www.alibabacloud.com/help/en/model-studio/list-models).
+    Azure's MAI page (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe,
+    updated 2026-12-03) names MAI-Transcribe-2.5 beside 2: typeable, not
+    added to the roster.
+  - **Not offered after a key test**: the Providers tab's Test does not fill
+    the list. Its worker, result path and status line are per provider and
+    shared by "Test All"; a second request per provider there would double
+    every test's traffic for a list most users never open.
+  - **Release check**: `scripts/release_check_providers.py` lists every
+    engine with a Refresh that has a key and fails when a roster engine's
+    default model is missing from the list (the filter or the vendor
+    changed).
 - **AssemblyAI models (2026-11-24, pages read that day: `llms/models.md`,
   `docs/openapi.json`, `docs/streaming/api-spec/streaming-websocket.md`,
   `docs/streaming/select-the-speech-model.md`).** Batch: send `speech_models`;
@@ -1411,8 +1511,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     configured" target and the Import tab's credential check treat a typed
     command the same way.
   - **Model ids are free text**: the Transcription tab's remote combo is
-    editable only for the engines of `LISTED_MODEL_ENGINES` (`custom` and, since
-    2026-11-26, `openrouter`, whose own entry above describes what differs),
+    editable for the engines of `LISTED_MODEL_ENGINES` (`custom` and, since
+    2026-11-26, `openrouter`, whose own entry above describes what differs;
+    since 2026-12-07 every roster engine too, see "A typed model id"),
     "Refresh" lists `GET {base}/models` on a
     worker thread with the typed (unsaved) fields and rolls back if
     `Thread.start` fails. The list is saved by Save as `custom_models`

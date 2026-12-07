@@ -737,10 +737,14 @@ class TestSettingsStoreGroq:
         s = AppSettings.from_dict({"groq_model": "whisper-large-v3"})
         assert s.groq_model == "whisper-large-v3"
 
-    def test_invalid_groq_model_falls_back(self):
+    def test_an_unknown_groq_model_is_kept_and_damage_falls_back(self):
         from stt_app.settings_store import AppSettings
 
-        s = AppSettings.from_dict({"groq_model": "nonexistent"})
+        # An unknown id is one typed in Settings (test_remote_typed_models.py).
+        assert AppSettings.from_dict({"groq_model": "nonexistent"}).groq_model == (
+            "nonexistent"
+        )
+        s = AppSettings.from_dict({"groq_model": None})
         assert s.groq_model == "whisper-large-v3-turbo"
 
     def test_groq_models_constant(self):

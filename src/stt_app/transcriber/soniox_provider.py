@@ -37,7 +37,6 @@ from ..config import (
     SONIOX_API_HOSTS,
     SONIOX_BATCH_MAX_WAIT_S,
     SONIOX_CONTEXT_MAX_CHARS,
-    SONIOX_MODELS,
     SONIOX_POLL_INTERVAL_S,
     SONIOX_REALTIME_HOSTS,
     SONIOX_REALTIME_MODEL,
@@ -45,6 +44,7 @@ from ..config import (
     normalize_soniox_region,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
@@ -67,6 +67,8 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    names_a_typed_model,
+    typed_model_note,
 )
 from .soniox_stream import SonioxStreamSession
 
@@ -129,7 +131,9 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in SONIOX_MODELS else DEFAULT_SONIOX_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("soniox", model)
+        self._typed_model_note = typed_model_note("soniox", self._model, "Soniox")
         self._region = normalize_soniox_region(region)
         self._base_url = f"https://{SONIOX_API_HOSTS[self._region]}/v1"
         self.set_language_mode(language_mode)
@@ -218,6 +222,7 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
         except TranscriptionError as exc:
             raise TranscriptionError(f"{exc} Job id {job_id}.") from exc
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,

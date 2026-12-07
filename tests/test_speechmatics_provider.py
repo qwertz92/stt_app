@@ -220,8 +220,10 @@ class TestSpeechmaticsConfig:
         )
         assert service.config()["transcription_config"]["language"] == "de"
 
-    def test_an_unknown_model_is_the_default(self):
-        assert _transcriber(model="nope")._model == DEFAULT_SPEECHMATICS_MODEL
+    def test_an_unknown_model_is_kept_and_a_blank_is_the_default(self):
+        # An unknown id is one typed in Settings (test_remote_typed_models.py).
+        assert _transcriber(model="nope")._model == "nope"
+        assert _transcriber(model="")._model == DEFAULT_SPEECHMATICS_MODEL
         assert set(SPEECHMATICS_MODELS) == {"melia-1", "enhanced"}
 
 

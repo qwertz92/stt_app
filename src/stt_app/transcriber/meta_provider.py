@@ -28,10 +28,10 @@ from ..config import (
     DEFAULT_SILENCE_GATE_THRESHOLD,
     ENGINE_LABELS,
     META_LANGUAGE_NAMES,
-    META_MODELS,
     language_modes_for_selection,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
@@ -50,6 +50,8 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    names_a_typed_model,
+    typed_model_note,
 )
 from .local_onnx_asr import _read_wav_float32
 
@@ -127,7 +129,9 @@ class MetaTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in META_MODELS else DEFAULT_META_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("meta", model)
+        self._typed_model_note = typed_model_note("meta", self._model, "Meta")
         self.set_language_mode(language_mode)
         self._keywords = parse_custom_vocabulary(custom_vocabulary)
         self._silence_gate_threshold = float(silence_gate_threshold)
@@ -158,6 +162,7 @@ class MetaTranscriber(ProgressReporter, ITranscriber):
             settings["keywords"] = self._keywords
         return json.dumps(settings)
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,

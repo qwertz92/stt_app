@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
 import re
@@ -11,7 +12,11 @@ from concurrent.futures import Future
 from contextvars import ContextVar
 from pathlib import Path
 
-from ..config import DEFAULT_LANGUAGE_MODE, VALID_LANGUAGE_MODES
+from ..config import (
+    DEFAULT_LANGUAGE_MODE,
+    VALID_LANGUAGE_MODES,
+    is_typed_remote_model,
+)
 
 _base_logger = logging.getLogger(__name__)
 
@@ -73,6 +78,80 @@ class TranscriptionCanceled(Exception):
     this when it returns True. It is intentionally not a ``TranscriptionError``
     so callers can distinguish a user cancel from a real failure.
     """
+
+
+# HTTP answers that say nothing about the model: the key, the bill, a proxy,
+# a timeout, the request's size or the rate. Every other 4xx can be the
+# vendor refusing an id it does not offer (OpenAI answers 404
+# `model_not_found`, others 400 or 422, an account without access 403).
+_STATUSES_NOT_ABOUT_THE_MODEL = frozenset({401, 402, 407, 408, 413, 429})
+
+
+def typed_model_note(engine: str, model: str, provider_name: str) -> str:
+    """The sentence a refusal of a typed model id carries; "" for a roster id."""
+    if not is_typed_remote_model(engine, model):
+        return ""
+    return (
+        f"The model id '{model.strip()}' was typed by hand in Settings and is "
+        f"not tested with this app version; if {provider_name} does not offer "
+        "it, pick a listed model in Settings."
+    )
+
+
+def _http_status(error: BaseException) -> int | None:
+    """The HTTP status an exception carries: urllib's `code`, an SDK's
+    `status_code`; None for anything else."""
+    for name in ("code", "status_code"):
+        value = getattr(error, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _may_refuse_the_model(error: TranscriptionError, model: str) -> bool:
+    """Whether a failure can be the vendor refusing the model id.
+
+    Positive evidence only: an HTTP status in the chain that is a 4xx about
+    the request itself, or the vendor's own message quoting the id (a job or
+    WebSocket failure carries no status). A network, key or quota failure
+    never gets the typed-model sentence, and neither does the app's own
+    refusal of a file.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        status = _http_status(current)
+        if status is not None:
+            return 400 <= status < 500 and status not in _STATUSES_NOT_ABOUT_THE_MODEL
+        current = current.__cause__ or current.__context__
+    return bool(model.strip()) and model.strip() in str(error)
+
+
+def names_a_typed_model(method):
+    """Decorate a provider's `transcribe_batch`: a failure that can be the
+    vendor refusing a typed model id gets `self._typed_model_note` (from
+    `typed_model_note`) appended; anything else passes unchanged.
+
+    Only a plain `TranscriptionError` is reworded: a subclass carries state
+    (recovered text) that its own handler reads.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except TranscriptionError as exc:
+            note = self._typed_model_note
+            if (
+                not note
+                or type(exc) is not TranscriptionError
+                or not _may_refuse_the_model(exc, self._model)
+            ):
+                raise
+            raise TranscriptionError(f"{exc} {note}") from exc
+
+    return wrapper
 
 
 @contextlib.contextmanager

@@ -8,12 +8,9 @@ from typing import Any
 
 from .app_paths import settings_path
 from .config import (
-    ASSEMBLYAI_MODELS,
-    AZURE_SPEECH_MODELS,
     CONCURRENT_TRANSCRIPTION_MODE_CANCEL,
     CONCURRENT_TRANSCRIPTION_MODE_INSERT,
     CUSTOM_API_MODES,
-    DEEPGRAM_MODELS,
     DEFAULT_ALLOW_INSECURE_KEY_STORAGE,
     DEFAULT_ASSEMBLYAI_MODEL,
     DEFAULT_ASSEMBLYAI_REGION,
@@ -76,28 +73,22 @@ from .config import (
     DEFAULT_VAD_ENABLED,
     DEFAULT_VAD_ENERGY_THRESHOLD,
     DEVICE_AWARE_LOCAL_MODELS,
-    ELEVENLABS_MODELS,
     ENGINE_LABELS,
-    FUNASR_MODELS,
-    GROQ_MODELS,
     HISTORY_MAX_ITEMS_MAX,
     LOCAL_WEBGPU_DEVICE_POLICIES,
-    META_MODELS,
-    MISTRAL_MODELS,
     ONNX_MEASURABLE_DEVICES,
-    OPENAI_MODELS,
     OVERLAY_OPACITY_MAX_PERCENT,
     OVERLAY_OPACITY_MIN_PERCENT,
     RECORDINGS_MAX_COUNT_CEILING,
     RECORDINGS_MAX_COUNT_UNLIMITED,
+    REMOTE_MODEL_LIST_ENGINES,
+    REMOTE_MODEL_ROSTERS,
     RETIRED_LOCAL_MODEL_SUCCESSORS,
     RETIRED_REMOTE_MODELS,
     SCHEMA_VERSION,
     SILENCE_GATE_THRESHOLD_MAX,
     SILENCE_GATE_THRESHOLD_MIN,
-    SONIOX_MODELS,
     SPEECHMATICS_MELIA_MODEL,
-    SPEECHMATICS_MODELS,
     VAD_ENERGY_THRESHOLD_MAX,
     VAD_ENERGY_THRESHOLD_MIN,
     VALID_CONCURRENT_TRANSCRIPTION_MODES,
@@ -117,6 +108,7 @@ from .config import (
     normalize_speechmatics_region,
     onnx_auto_device_order,
     order_with_preferred_device,
+    remote_model_choice,
 )
 from .hotkey import parse_hotkey
 from .persistence import (
@@ -224,6 +216,7 @@ DEFAULTS = {
     "openrouter_models": (),
     "soniox_model": DEFAULT_SONIOX_MODEL,
     "soniox_region": DEFAULT_SONIOX_REGION,
+    "discovered_models": {},
 }
 
 
@@ -249,20 +242,6 @@ def _text_setting(value: Any) -> str:
     Python repr as an endpoint or a command line.
     """
     return value.strip() if isinstance(value, str) else ""
-
-
-def _current_remote_model(
-    engine: str, stored: str, valid: tuple[str, ...], default: str
-) -> str:
-    """The model a stored choice stands for today.
-
-    A model the app retired moves to its successor
-    (`config.RETIRED_REMOTE_MODELS`); any other value this build does not
-    offer is damage and becomes the engine's default.
-    """
-    stored = stored.strip()
-    stored = RETIRED_REMOTE_MODELS.get(engine, {}).get(stored, stored)
-    return stored if stored in valid else default
 
 
 def retired_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
@@ -510,6 +489,11 @@ class AppSettings:
     # region: us, eu, jp or in. Added 2026-11-26 without a schema bump.
     soniox_model: str = DEFAULT_SONIOX_MODEL
     soniox_region: str = DEFAULT_SONIOX_REGION
+    # What the last Refresh listed per engine of
+    # `config.REMOTE_MODEL_LIST_ENGINES`, kept like `openrouter_models`:
+    # written only by a Refresh that returned models, offered in the picker,
+    # never selected on its own. Added 2026-12-07 without a schema bump.
+    discovered_models: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> AppSettings:
@@ -627,69 +611,18 @@ class AppSettings:
             default=DEFAULT_REPASTE_HOTKEY,
         )
 
-        groq_model = str(merged.get("groq_model", DEFAULT_GROQ_MODEL))
-        if groq_model not in GROQ_MODELS:
-            groq_model = DEFAULT_GROQ_MODEL
-        openai_model = _current_remote_model(
-            "openai",
-            str(merged.get("openai_model", DEFAULT_OPENAI_MODEL)),
-            OPENAI_MODELS,
-            DEFAULT_OPENAI_MODEL,
-        )
-        deepgram_model = _current_remote_model(
-            "deepgram",
-            str(merged.get("deepgram_model", DEFAULT_DEEPGRAM_MODEL)),
-            DEEPGRAM_MODELS,
-            DEFAULT_DEEPGRAM_MODEL,
-        )
-        assemblyai_model = _current_remote_model(
-            "assemblyai",
-            str(merged.get("assemblyai_model", DEFAULT_ASSEMBLYAI_MODEL)),
-            ASSEMBLYAI_MODELS,
-            DEFAULT_ASSEMBLYAI_MODEL,
-        )
-        elevenlabs_model = _current_remote_model(
-            "elevenlabs",
-            str(merged.get("elevenlabs_model", DEFAULT_ELEVENLABS_MODEL)),
-            ELEVENLABS_MODELS,
-            DEFAULT_ELEVENLABS_MODEL,
-        )
-        azure_speech_model = _current_remote_model(
-            "azure",
-            str(merged.get("azure_speech_model", DEFAULT_AZURE_SPEECH_MODEL)),
-            AZURE_SPEECH_MODELS,
-            DEFAULT_AZURE_SPEECH_MODEL,
-        )
+        # A retired id moves, damage falls to the default, and any other id is
+        # the user's (typed by hand or picked from a model list) and is kept
+        # exactly as written (`config.remote_model_choice`).
+        remote_models = {
+            engine: remote_model_choice(
+                engine, merged.get(_REMOTE_MODEL_FIELDS[engine])
+            )
+            for engine in REMOTE_MODEL_ROSTERS
+        }
         azure_endpoint = str(
             merged.get("azure_endpoint", DEFAULT_AZURE_ENDPOINT)
         ).strip()
-        funasr_model = str(merged.get("funasr_model", DEFAULT_FUNASR_MODEL))
-        if funasr_model not in FUNASR_MODELS:
-            funasr_model = DEFAULT_FUNASR_MODEL
-        speechmatics_model = _current_remote_model(
-            "speechmatics",
-            _text_setting(merged.get("speechmatics_model")),
-            SPEECHMATICS_MODELS,
-            DEFAULT_SPEECHMATICS_MODEL,
-        )
-        mistral_model = _current_remote_model(
-            "mistral",
-            _text_setting(merged.get("mistral_model")),
-            MISTRAL_MODELS,
-            DEFAULT_MISTRAL_MODEL,
-        )
-        meta_model = _current_remote_model(
-            "meta",
-            _text_setting(merged.get("meta_model")),
-            META_MODELS,
-            DEFAULT_META_MODEL,
-        )
-        soniox_model = _current_remote_model(
-            "soniox",
-            _text_setting(merged.get("soniox_model")),
-            SONIOX_MODELS,
-            DEFAULT_SONIOX_MODEL,
-        )
         # Free text: a blank is no choice, anything else is the user's.
         openrouter_model = (
             _text_setting(merged.get("openrouter_model")) or DEFAULT_OPENROUTER_MODEL
@@ -946,14 +879,14 @@ class AppSettings:
             has_meta_key=parse_json_bool(merged.get("has_meta_key")),
             has_openrouter_key=parse_json_bool(merged.get("has_openrouter_key")),
             has_soniox_key=parse_json_bool(merged.get("has_soniox_key")),
-            groq_model=groq_model,
-            openai_model=openai_model,
-            deepgram_model=deepgram_model,
-            assemblyai_model=assemblyai_model,
-            elevenlabs_model=elevenlabs_model,
-            azure_speech_model=azure_speech_model,
+            groq_model=remote_models["groq"],
+            openai_model=remote_models["openai"],
+            deepgram_model=remote_models["deepgram"],
+            assemblyai_model=remote_models["assemblyai"],
+            elevenlabs_model=remote_models["elevenlabs"],
+            azure_speech_model=remote_models["azure"],
             azure_endpoint=azure_endpoint,
-            funasr_model=funasr_model,
+            funasr_model=remote_models["funasr"],
             custom_endpoint=_text_setting(merged.get("custom_endpoint")),
             custom_model=_text_setting(merged.get("custom_model")),
             custom_api_mode=custom_api_mode,
@@ -964,16 +897,19 @@ class AppSettings:
                 merged.get("assemblyai_region")
             ),
             deepgram_region=normalize_deepgram_region(merged.get("deepgram_region")),
-            speechmatics_model=speechmatics_model,
+            speechmatics_model=remote_models["speechmatics"],
             speechmatics_region=normalize_speechmatics_region(
                 merged.get("speechmatics_region")
             ),
-            mistral_model=mistral_model,
-            meta_model=meta_model,
+            mistral_model=remote_models["mistral"],
+            meta_model=remote_models["meta"],
             openrouter_model=openrouter_model,
             openrouter_models=normalize_custom_models(merged.get("openrouter_models")),
-            soniox_model=soniox_model,
+            soniox_model=remote_models["soniox"],
             soniox_region=normalize_soniox_region(merged.get("soniox_region")),
+            discovered_models=normalize_discovered_models(
+                merged.get("discovered_models")
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -986,6 +922,9 @@ class AppSettings:
         # load rewrote the file.
         data["custom_models"] = list(self.custom_models)
         data["openrouter_models"] = list(self.openrouter_models)
+        data["discovered_models"] = {
+            engine: list(models) for engine, models in self.discovered_models.items()
+        }
         return data
 
 
@@ -1343,12 +1282,28 @@ LISTED_MODEL_ENGINES = ("custom", "openrouter")
 
 
 def listed_models(settings: AppSettings, engine: str) -> tuple[str, ...]:
-    """The saved model list of one of `LISTED_MODEL_ENGINES`; () for the rest."""
+    """The saved Refresh list of `engine`: the custom endpoint's (for its
+    shown URL), OpenRouter's, or a roster engine's `discovered_models`; ()
+    for an engine without one."""
     if engine == "custom":
         return listed_custom_models(settings)
     if engine == "openrouter":
         return tuple(settings.openrouter_models)
-    return ()
+    return tuple(settings.discovered_models.get(engine, ()))
+
+
+def normalize_discovered_models(value: Any) -> dict[str, tuple[str, ...]]:
+    """The saved Refresh lists of the roster engines that have one: only the
+    engines of `REMOTE_MODEL_LIST_ENGINES`, each list cleaned like
+    `custom_models`, empty lists dropped. A hand-edited entry for another
+    engine is dropped rather than offered under a picker it does not fit."""
+    if not isinstance(value, dict):
+        return {}
+    lists = {
+        engine: normalize_custom_models(value.get(engine))
+        for engine in REMOTE_MODEL_LIST_ENGINES
+    }
+    return {engine: models for engine, models in lists.items() if models}
 
 
 def normalize_custom_models(value: Any) -> tuple[str, ...]:

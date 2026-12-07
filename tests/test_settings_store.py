@@ -380,9 +380,11 @@ def test_openai_model_roundtrip(tmp_path):
 
 
 def test_openai_model_invalid_falls_back_to_default(tmp_path):
+    # Invalid is a value that is not text; any text is a typed model id and
+    # kept (test_remote_typed_models.py).
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
-        json.dumps({"openai_model": "bad-model"}),
+        json.dumps({"openai_model": ["bad-model"]}),
         encoding="utf-8",
     )
     settings = SettingsStore(settings_path).load()
@@ -1124,9 +1126,10 @@ def test_the_three_retired_openai_models_load_as_gpt_transcribe(
     assert settings.openai_model == "gpt-transcribe"
 
 
-def test_an_openai_model_id_this_build_does_not_know_falls_back(tmp_path, monkeypatch):
-    """An older build reading a file a newer one wrote must start, not crash:
-    the unknown id is normalized to this build's default."""
+def test_an_openai_model_id_this_build_does_not_know_is_kept(tmp_path, monkeypatch):
+    """An older build reading a file a newer one wrote must start, not crash,
+    and must not change the user's model: the unknown id is kept as a typed
+    one (since 2026-12-07; it used to fall to this build's default)."""
     settings = _load_settings_file(
         tmp_path,
         monkeypatch,
@@ -1137,7 +1140,8 @@ def test_an_openai_model_id_this_build_does_not_know_falls_back(tmp_path, monkey
         },
     )
 
-    assert settings.openai_model == DEFAULT_OPENAI_MODEL
+    assert settings.openai_model == "gpt-transcribe-9"
+    assert settings.pending_model_moves == []
 
 
 def test_local_onnx_device_round_trips_and_rejects_unknown_values(tmp_path):
@@ -1778,8 +1782,8 @@ def test_the_data_residency_regions_round_trip_and_default_to_the_vendor_host(
 
 def test_the_soniox_fields_round_trip(tmp_path):
     """Model, region and key flag of Soniox: an older file carries none of
-    them (no schema bump), and a value this build does not know falls back
-    to the default rather than reaching a provider."""
+    them (no schema bump); an unknown region falls back to the default, an
+    unknown model id is kept as typed."""
     store = SettingsStore(tmp_path / "settings.json")
     saved = AppSettings(
         engine="soniox",
@@ -1797,14 +1801,15 @@ def test_the_soniox_fields_round_trip(tmp_path):
     damaged = AppSettings.from_dict(
         {"soniox_model": "stt-async-v5", "soniox_region": "EU2"}
     )
-    assert (damaged.soniox_model, damaged.soniox_region) == ("stt-async-v6", "us")
+    assert (damaged.soniox_model, damaged.soniox_region) == ("stt-async-v5", "us")
+    assert AppSettings.from_dict({"soniox_model": 5}).soniox_model == "stt-async-v6"
     assert AppSettings.from_dict({"soniox_region": " JP "}).soniox_region == "jp"
 
 
 def test_the_meta_fields_round_trip(tmp_path):
     """Model and key flag of Meta's engine: an older file carries neither (no
-    schema bump), and a model this build does not offer falls back to the
-    default."""
+    schema bump); a model this build does not offer is kept as typed, a
+    blank one is the default."""
     store = SettingsStore(tmp_path / "settings.json")
     saved = AppSettings(
         engine="meta", meta_model="muse-voice-transcribe-1.0", has_meta_key=True
@@ -1815,7 +1820,8 @@ def test_the_meta_fields_round_trip(tmp_path):
     older = AppSettings.from_dict({"schema_version": 25})
     assert older.meta_model == "muse-voice-transcribe-1.0"
     assert not older.has_meta_key
-    assert AppSettings.from_dict({"meta_model": "muse-2"}).meta_model == (
+    assert AppSettings.from_dict({"meta_model": "muse-2"}).meta_model == "muse-2"
+    assert AppSettings.from_dict({"meta_model": " "}).meta_model == (
         "muse-voice-transcribe-1.0"
     )
 
@@ -1866,8 +1872,9 @@ def test_listed_models_reads_each_engines_own_list():
 
 def test_the_speechmatics_and_mistral_fields_round_trip(tmp_path):
     """Model, region and key flag of the two engines added on 2026-10-01: an
-    older file carries none of them (no schema bump), and a value this build
-    does not know falls back to the default rather than reaching a provider."""
+    older file carries none of them (no schema bump); an unknown region falls
+    back to the default, an unknown model id is kept as typed, a retired one
+    moves."""
     store = SettingsStore(tmp_path / "settings.json")
     saved = AppSettings(
         engine="speechmatics",
@@ -1889,11 +1896,11 @@ def test_the_speechmatics_and_mistral_fields_round_trip(tmp_path):
         {
             "speechmatics_model": "ultra",
             "speechmatics_region": "EU2",
-            "mistral_model": "voxtral-small",
+            "mistral_model": "voxtral-mini-2602",
         }
     )
     assert (damaged.speechmatics_model, damaged.speechmatics_region) == (
-        "melia-1",
+        "ultra",
         "eu1",
     )
     assert damaged.mistral_model == "voxtral-mini-transcribe-3-0"
@@ -2218,13 +2225,15 @@ def test_a_retired_model_of_an_unused_engine_moves_without_a_notice(
 def test_a_damaged_model_id_falls_to_the_default_without_a_notice(
     tmp_path, monkeypatch
 ):
+    # Damage is a value that is not a string: any text is a model id the
+    # user may have typed, kept as written (test_remote_typed_models.py).
     monkeypatch.setattr("stt_app.settings_store.RETIRED_REMOTE_MODELS", _RETIRED)
     path = _write_settings(
         tmp_path,
         {
             "schema_version": CURRENT_SCHEMA_VERSION,
             "engine": "openai",
-            "openai_model": "not-a-model",
+            "openai_model": 42,
         },
     )
 

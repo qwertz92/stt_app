@@ -35,6 +35,7 @@ from ..config import (
     language_modes_for_selection,
     normalize_deepgram_region,
     parse_custom_vocabulary,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._http_utils import (
@@ -54,6 +55,8 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -247,7 +250,9 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
         self._host = DEEPGRAM_API_HOSTS[normalize_deepgram_region(region)]
-        self._model = model or DEFAULT_DEEPGRAM_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("deepgram", model)
+        self._typed_model_note = typed_model_note("deepgram", self._model, "Deepgram")
         # Needs self._model, so this must run after it is assigned above
         # (reordered from the model assignment's original position below it).
         self.set_language_mode(language_mode)
@@ -357,6 +362,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 "was not reported."
             )
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         """Transcribe audio via Deepgram pre-recorded API.
 

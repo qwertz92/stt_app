@@ -35,9 +35,9 @@ from ..config import (
     DEFAULT_LANGUAGE_MODE,
     FUNASR_BATCH_MAX_WAIT_S,
     FUNASR_LANGUAGE_HINTS,
-    FUNASR_MODELS,
     FUNASR_WS_URL_INTL,
     language_modes_for_selection,
+    remote_model_choice,
 )
 from ..ssl_utils import create_ssl_context
 from ..ssl_utils import is_ssl_error as _is_ssl_error
@@ -57,7 +57,9 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    names_a_typed_model,
     transcription_shutdown_requested,
+    typed_model_note,
 )
 
 # Send audio in ~256 ms chunks (8192 bytes of 16 kHz mono PCM16).
@@ -226,7 +228,9 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in FUNASR_MODELS else DEFAULT_FUNASR_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("funasr", model)
+        self._typed_model_note = typed_model_note("funasr", self._model, "Fun-ASR")
         # Needs self._model, so this must run after it is assigned above.
         self.set_language_mode(language_mode)
         self._ws_url = ws_url or FUNASR_WS_URL_INTL
@@ -555,6 +559,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
 
     # -- Batch transcription ----------------------------------------------------
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         # The service's messages and the socket's exceptions are quoted in the
         # errors below; none may show the key a server echoed.
