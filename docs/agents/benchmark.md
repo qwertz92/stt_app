@@ -208,6 +208,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     "not installed". A stored value no control offers leaves that control
     as it is. A run that measured nothing is not in History, so the first
     open restores the run before it.
+  - **Each Run option names the selected models it changes; one that changes
+    none is disabled with the reason** (2026-12-07,
+    `_refresh_benchmark_option_scopes`, from `_update_benchmark_actions` on
+    every tick). Which runtime an option reaches is answered once, in
+    `local_benchmark.benchmark_option_applies`, read from the case runners:
+    Compute Type and Beam Size reach faster-whisper only (`_run_case`);
+    ONNX Device the device-aware models (Cohere, Granite 5.0 2B, Nemotron;
+    `benchmark_device_targets`); VAD faster-whisper and Nemotron
+    (`use_runtime_vad`); Language every model with more than Auto in
+    `language_modes_for_selection` (not Parakeet, Fluid Speech Pro, Granite
+    CTC). Runs and Warm-up reach every model and keep a fixed note. No option
+    had no effect at all, so none was removed. Options the benchmark does not
+    offer: CPU threads (always 0, faster-whisper's `cpu_threads`), the
+    faster-whisper device (always `auto`), and streaming mode (only batch is
+    measured).
   - The audio line is derived from the field on every edit
     (`_update_benchmark_audio_status`: none / "File not found" / "Selected"),
     read through `_benchmark_audio_path`, which strips the double quotes of

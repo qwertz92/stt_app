@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -38,6 +39,7 @@ from .local_benchmark import (
     _format_number,
     _format_seconds,
     benchmark_compute_type_label,
+    benchmark_option_applies,
     benchmark_request_note,
     benchmark_run_cpu_clock,
     format_benchmark_summary,
@@ -266,6 +268,19 @@ _BENCHMARK_CASE_PROGRESS_PATTERN = re.compile(r"^\[Case (\d+)/(\d+)\]")
 _BENCHMARK_LOADING_PROGRESS_PREFIX = "Loading "
 _BENCHMARK_WARMUP_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] Warmup transcription")
 _BENCHMARK_RUN_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] .+: run (\d+)/(\d+)\.\.\.$")
+
+
+class _BenchmarkOptionScope(NamedTuple):
+    """One Run option that reaches only some runtimes, and its note.
+
+    `about` is what the option does; `unused` is why no selected model uses
+    it, shown with the control disabled.
+    """
+
+    control: QtWidgets.QWidget
+    note: QtWidgets.QLabel
+    about: str
+    unused: str
 
 
 def _benchmark_elapsed_text(elapsed_seconds: float) -> str:
@@ -1761,9 +1776,7 @@ class _BenchmarkMixin:
         self.benchmark_compute_type_combo.setToolTip(
             "int8 is usually fastest and smallest. float16 is useful on capable GPUs. float32 is the most compatible but slowest."
         )
-        compute_type_note = QtWidgets.QLabel(
-            "Controls precision: int8 is usually fastest, float32 is slowest but safest."
-        )
+        compute_type_note = QtWidgets.QLabel()
         compute_type_note.setWordWrap(True)
         self._style_note_label(compute_type_note)
         options_form.addRow(
@@ -1791,17 +1804,7 @@ class _BenchmarkMixin:
             "provider, so every GPU target means DirectML for it and duplicate "
             "targets are measured once."
         )
-        # Names what the other runtimes do instead of pointing at a setting:
-        # the note used to say faster-whisper uses "the standard Device
-        # setting", and the app has no such setting -- the benchmark always
-        # passes device="auto" to CTranslate2, and onnx-asr is CPU only.
-        webgpu_device_note = QtWidgets.QLabel(
-            "Applies to Cohere, Granite 5.0 2B and Nemotron. Whisper models pick "
-            "their device themselves (CUDA if present, otherwise CPU); Parakeet, "
-            "Fluid Speech Pro and Granite Speech 5.0 TurboCTC always run on the "
-            "CPU. A run that measures a model on more than one device also "
-            "decides which one Auto starts with in Settings > Models."
-        )
+        webgpu_device_note = QtWidgets.QLabel()
         webgpu_device_note.setWordWrap(True)
         self._style_note_label(webgpu_device_note)
         options_form.addRow(
@@ -1834,9 +1837,7 @@ class _BenchmarkMixin:
         self.benchmark_beam_size_spin.setToolTip(
             "Beam size controls decoding breadth. Higher values can improve quality but slow the run down."
         )
-        beam_note = QtWidgets.QLabel(
-            "Decoder search width for faster-whisper. Cohere and Granite ignore this setting."
-        )
+        beam_note = QtWidgets.QLabel()
         beam_note.setWordWrap(True)
         self._style_note_label(beam_note)
         options_form.addRow(
@@ -1852,9 +1853,7 @@ class _BenchmarkMixin:
             "Use Auto for supported models on unknown or mixed audio. "
             "Cohere uses German with Auto. Auto-only models ignore a fixed hint."
         )
-        language_note = QtWidgets.QLabel(
-            "Language hint for decoding. Auto uses the model's default."
-        )
+        language_note = QtWidgets.QLabel()
         language_note.setWordWrap(True)
         self._style_note_label(language_note)
         options_form.addRow(
@@ -1888,10 +1887,7 @@ class _BenchmarkMixin:
             "Voice activity detection skips audio without speech where supported, "
             "changing the benchmark workload."
         )
-        vad_note = QtWidgets.QLabel(
-            "Supported by faster-whisper and Nemotron. Filtering can speed up "
-            "recordings with pauses."
-        )
+        vad_note = QtWidgets.QLabel()
         vad_note.setWordWrap(True)
         self._style_note_label(vad_note)
         options_form.addRow(
@@ -1900,6 +1896,49 @@ class _BenchmarkMixin:
         )
         setup_layout.addWidget(self.benchmark_options_box)
         self._set_benchmark_options_visible(False)
+        # The options that reach only some runtimes: each note names the
+        # selected models it changes (`_refresh_benchmark_option_scopes`).
+        # Runs and warm-up reach every model and keep a fixed note.
+        self._benchmark_option_scopes = {
+            "compute_type": _BenchmarkOptionScope(
+                self.benchmark_compute_type_combo,
+                compute_type_note,
+                "Precision of the Whisper models: int8 is usually fastest, "
+                "float32 slowest but safest.",
+                "Only Whisper models use it; the ONNX models have a fixed precision.",
+            ),
+            # Names what the other runtimes do instead of pointing at a
+            # setting: the benchmark always passes device="auto" to
+            # CTranslate2, and onnx-asr and Granite CTC are CPU only.
+            "onnx_device": _BenchmarkOptionScope(
+                self.benchmark_webgpu_device_combo,
+                webgpu_device_note,
+                "A run that measures a model on more than one device also "
+                "decides which one Auto starts with in Settings > Models.",
+                "Only Cohere, Granite 5.0 2B and Nemotron use it. Whisper "
+                "models pick their device themselves (CUDA if present, "
+                "otherwise CPU); Parakeet, Fluid Speech Pro and Granite "
+                "Speech 5.0 TurboCTC always run on the CPU.",
+            ),
+            "beam_size": _BenchmarkOptionScope(
+                self.benchmark_beam_size_spin,
+                beam_note,
+                "Decoder search width of the Whisper models.",
+                "Only Whisper models use it.",
+            ),
+            "language": _BenchmarkOptionScope(
+                self.benchmark_language_combo,
+                language_note,
+                "Language hint for decoding. Auto uses the model's default.",
+                "The selected models detect the language themselves (Auto only).",
+            ),
+            "vad_filter": _BenchmarkOptionScope(
+                self.benchmark_vad_checkbox,
+                vad_note,
+                "Filtering can speed up recordings with pauses.",
+                "Only Whisper models and Nemotron use it.",
+            ),
+        }
 
         # The one stretching item: spare height goes to the case table.
         setup_layout.addWidget(self._build_benchmark_plan_box(), 1)
@@ -2705,13 +2744,9 @@ class _BenchmarkMixin:
         self.benchmark_select_all_button.setEnabled(not busy)
         self.benchmark_deselect_all_button.setEnabled(not busy)
         self.refresh_benchmark_models_button.setEnabled(not busy)
-        self.benchmark_compute_type_combo.setEnabled(not busy)
-        self.benchmark_webgpu_device_combo.setEnabled(not busy)
         self.benchmark_runs_spin.setEnabled(not busy)
-        self.benchmark_beam_size_spin.setEnabled(not busy)
-        self.benchmark_language_combo.setEnabled(not busy)
         self.benchmark_warmup_checkbox.setEnabled(not busy)
-        self.benchmark_vad_checkbox.setEnabled(not busy)
+        self._refresh_benchmark_option_scopes(busy=busy)
         self.run_benchmark_button.setEnabled((not busy) and has_audio and has_models)
         self._refresh_benchmark_plan_caption()
         self.cancel_benchmark_button.setEnabled(
@@ -2723,6 +2758,31 @@ class _BenchmarkMixin:
             (not busy) and self._last_finished_benchmark_entry is not None
         )
         self._update_benchmark_action_row()
+
+    def _refresh_benchmark_option_scopes(self, *, busy: bool) -> None:
+        """Say next to each option which selected models it changes.
+
+        An option none of them uses is disabled and its note says why; with
+        nothing ticked the notes only say what the option does. Rewritten on
+        every tick, so a note's height follows the reader's own click.
+        """
+        selected = self._selected_benchmark_model_names()
+        for option, scope in self._benchmark_option_scopes.items():
+            affected = [
+                local_model_short_label(name)
+                for name in selected
+                if benchmark_option_applies(option, name)
+            ]
+            if not selected:
+                text = scope.about
+            elif not affected:
+                text = f"No selected model uses this. {scope.unused}"
+            elif len(affected) == len(selected):
+                text = f"{scope.about} Affects all selected models."
+            else:
+                text = f"{scope.about} Affects {', '.join(affected)}."
+            scope.note.setText(text)
+            scope.control.setEnabled((not busy) and (not selected or bool(affected)))
 
     def _benchmark_result_is_shown(self) -> bool:
         """Whether Results shows a run: a stored entry or a run's cases."""

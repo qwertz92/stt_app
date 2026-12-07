@@ -862,6 +862,12 @@ results, **Show Results** at the right end of that window's footer opens the
 run in its own results window and selects it in Benchmark History; the Run
 Benchmark window stays open with its choices.
 
+Under **Show Run Options**, the note beside Compute Type, ONNX Device, Beam
+Size, Language and VAD names the ticked models that option changes; an option
+none of them uses is greyed out and says why (Compute Type and Beam Size only
+reach Whisper models, ONNX Device only Cohere, Granite 5.0 2B and Nemotron, VAD
+Whisper models and Nemotron, Language every model that offers more than Auto).
+
 The first time **Run Benchmark...** opens in a session, its Run Options (and
 the audio file, if it still exists) are those of the newest run in Benchmark
 History. **Run Again...**, under History and Results and in every results

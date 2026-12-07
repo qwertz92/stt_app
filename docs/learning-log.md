@@ -355,6 +355,9 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
 - State kept in a cell's text is lost when the text gets richer: the
   Skipped sweep matched "Running..." and would have missed "Warm-up...";
   track it by row.
+- A note that describes a runtime ("for faster-whisper") is right and still
+  misleads when no such model is selected; say which selected models it
+  changes, and disable the control when that is none.
 
 ## 2026-12-02: release follow-up verification
 
