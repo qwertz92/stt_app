@@ -194,7 +194,11 @@ def test_a_long_details_value_wraps_and_rewraps_with_the_window():
     wide = table.rowHeight(row)
     view.hide()
 
-    assert narrow >= 2 * single - 4, (narrow, single)
+    # At least one text line taller than a one-line row. Not "twice a one-line
+    # row": a row's padding is not a line, and after other tests in the same
+    # session it measured 33 px for one line and 51 for two.
+    line = table.fontMetrics().lineSpacing()
+    assert narrow - single >= line - 2, (narrow, single, line)
     assert wide < narrow
     item = table.item(row, 1)
     assert item.toolTip() == ""

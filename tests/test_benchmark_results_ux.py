@@ -619,6 +619,7 @@ def test_history_and_results_share_one_action_row():
     assert _button_row_of(dialog.open_benchmark_results_window_button) == [
         dialog.open_benchmark_results_window_button,
         dialog.export_benchmark_results_button,
+        dialog.run_benchmark_again_button,
         dialog.clear_benchmark_results_button,
         dialog.delete_benchmark_history_button,
         dialog.clear_benchmark_history_button,
@@ -629,6 +630,7 @@ def test_history_and_results_share_one_action_row():
     ] == [
         "Open in Window",
         "Export...",
+        "Run Again...",
         "Clear Loaded",
         "Delete Selected",
         "Clear History",
@@ -849,7 +851,8 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
             f"{point_size} pt and the dialog needs {needed} px"
         )
     # 611 px with four History buttons; 508 since selecting a row shows it
-    # and Load Selected went (2026-10-03). The tab bar's need is above both.
+    # and Load Selected went (2026-10-03); 616 with Run Again... as the sixth
+    # (2026-12-08). The dialog's own minimum (842, Providers) is above all.
     assert needed <= 640, needed
     assert dialog.minimumWidth() >= needed
 
@@ -861,7 +864,7 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
 
     assert dialog.width() == dialog.minimumWidth()
     row = _button_row_of(dialog.open_benchmark_results_window_button)
-    assert len(row) == 5
+    assert len(row) == 6
     for widget in row:
         assert widget.width() >= widget.sizeHint().width(), widget
     dialog.hide()

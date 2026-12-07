@@ -146,6 +146,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   - a table-geometry snapshot settles first (`_settle_table`: `QTest.qWait`
     plus a stability loop) at a size where rows do not fit, so a late
     scrollbar is covered;
+  - a double-click on an item view is `QTest.mouseClick` and then
+    `QTest.mouseDClick` at the same point, the event order Windows delivers:
+    `mouseDClick` alone on an unselected History row emitted `pressed` and
+    no `doubleClicked` (2026-12-08), so the opening never happened in the test;
+  - a row-height assertion compares with `fontMetrics().lineSpacing()`, not a
+    multiple of a one-line row, whose padding is no line (33 px for one line,
+    51 for two, after other tests in one session);
   - a subprocess timeout bounds a hang, not speed (the Node probe in
     `test_local_webgpu_asr.py` flaked at 10 s; now a minute);
   - BLAS results use a measured tolerance, never `array_equal`: OpenBLAS picks

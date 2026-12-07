@@ -3586,10 +3586,10 @@ def test_benchmark_history_click_shows_and_double_click_opens_the_entry(tmp_path
 
     # History and results live directly in the tab, so showing a history
     # entry works without opening the "Run Benchmark" window: a click
-    # selects it, and the double-click's second click opens its window.
+    # selects it, and a double-click opens its window.
     table = dialog.benchmark_history_list
     rect = table.visualItemRect(table.item(0))
-    QtTest.QTest.mouseDClick(table.viewport(), QtCore.Qt.LeftButton, pos=rect.center())
+    QtTest.QTest.mouseClick(table.viewport(), QtCore.Qt.LeftButton, pos=rect.center())
     app.processEvents()
 
     assert dialog.benchmark_results_table.rowCount() == 1
@@ -3598,6 +3598,17 @@ def test_benchmark_history_click_shows_and_double_click_opens_the_entry(tmp_path
     assert dialog.benchmark_summary_text.toPlainText() == entry.summary
     main_sizes = dialog.benchmark_main_splitter.sizes()
     assert main_sizes[1] > main_sizes[0]
+    assert dialog._benchmark_result_windows == {}
+
+    # The second half of a real double-click: Windows delivers press,
+    # release, then a press Qt turns into a double-click. `mouseDClick` alone
+    # on an unselected row delivered only the press (measured 2026-12-08:
+    # `pressed` and no `doubleClicked`), so the first click is its own call.
+    # Measured again: showing the run may have moved the row.
+    rect = table.visualItemRect(table.item(0))
+    QtTest.QTest.mouseDClick(table.viewport(), QtCore.Qt.LeftButton, pos=rect.center())
+    app.processEvents()
+
     assert list(dialog._benchmark_result_windows) == [entry.identity_key()]
     dialog._close_all_benchmark_results_windows()
     dialog.hide()
