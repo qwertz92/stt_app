@@ -694,6 +694,32 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   misleads when no such model is selected; say which selected models it
   changes, and disable the control when that is none.
 
+## 2026-12-07: dependency refresh (round 41)
+
+- Every Python package that `uv lock --upgrade` and `uv tree --outdated --depth 1`
+  showed was raised, and each documented hold was re-measured instead of
+  trusted. Two holds fell and two stood. `huggingface-hub` went from 1.33.0 to
+  2.6.0 because `tokenizers` 0.23.3 dropped its `<2.0` requirement. `av` stays
+  18.1.1: faster-whisper 1.2.1 is still the newest release and av 19.0.2 still
+  rejects its `metadata_errors="ignore"` call. `onnxruntime-node` stays 1.29.0
+  because npm has no build newer than the 1.33.0-dev one measured on
+  2026-11-15 (`AGENTS.md`, "Open upstream bugs", read in full on 2026-12-07; the
+  404 of `microsoft/onnxruntime` is gone). The ARM64 `ctranslate2` override
+  stays: no release has a `win_arm64` wheel (1834 files on PyPI, 2026-12-07).
+- The numbers and the method are in `docs/agents/local-models-and-downloads.md`
+  ("Python dependencies" and "Transformers.js"). What the round taught:
+  a speed comparison on a shared PC needs a second sequence in the opposite
+  order before a gap is called real (Whisper `small`, retired the next day, read +10.5 % in
+  the first sequence and -3.8 % in the reverse one); a new `huggingface-hub` major
+  is checked with a real download through the app's own progress class and a
+  download killed halfway, because the suite stubs the hub; and a constant
+  that mirrors a pin (`ASSEMBLYAI_MIN_SDK_VERSION`) fails its test the moment
+  the pin moves, which is the intended signal.
+- The one `onnxruntime-node` override now lands at the top level of
+  `package-lock.json` instead of under `@huggingface/transformers` (npm's
+  choice when it re-resolved for Transformers.js 4.3.2); it still resolves
+  and runs, and the docs that named the nested path say both.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete

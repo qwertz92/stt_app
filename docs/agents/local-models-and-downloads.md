@@ -172,6 +172,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - The percentage text is at most 99 until the download is complete
     (`ModelDownloadProgress.percent`): 99.6 % rounds to 100 and would say done
     while the file is still being written.
+  - **The hub 2.6.0 upgrade leaves the two bars unchanged** (2026-12-07, real
+    downloads into a throwaway `HF_HOME` through `hub_progress_tqdm_class`,
+    huggingface-hub 1.33.0 and 2.6.0 side by side): the 78.2 MB faster-whisper
+    `tiny` gave 14 progress events on both, the nine small files of the Granite TurboCTC repository 20
+    on both, every sequence monotonic and ending at the full size, no
+    `*.incomplete` left. The large-model staircase and the plain-HTTP 10 MiB
+    step above were not re-measured on 2.6.0.
   - Total is `max(reported, MODEL_ESTIMATED_SIZE_MB)` (the Hub grows totals
     per file; an early 1.1 MB total read 99%); "approx." drops once reported
     reaches the table. Percent is monotonic (except at the Hub-to-mirror switch). Rates need a >= 1 s span and are
@@ -206,7 +213,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     malformed-event latch lives on the child's `_ProgressState`.
   - huggingface_hub 1.32.0 never resumes partials (upstream PR #4228:
     process-unique `<etag>.<8 hex>.incomplete`, deleted in a `finally` a
-    killed child never runs). `remove_orphaned_hub_partials` clears
+    killed child never runs); still true on 2.6.0 (2026-12-07: `tiny`
+    killed at 67 MB left one `<etag>.<8 hex>.incomplete`, the next
+    `snapshot_download` re-fetched the whole 75.5 MB file in 8.4 s and left
+    that partial behind, exactly as 1.33.0 did in 9.5 s). `remove_orphaned_hub_partials` clears
     `*.incomplete` (never `*.ms-part`, which the mirror resumes) under
     `download_destination_dir` only, not following junctions or symlinks
     (`_partials_below`), never raising; it runs in
@@ -630,11 +640,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   `@huggingface/transformers`, marked `overridden`. A blocked `postinstall`
   (npm 12 script policy) is harmless: binaries are bundled
   (`bin/napi-v6/win32/x64`), `listSupportedBackends()` reports cpu/dml/webgpu.
-- **Transformers.js 4.3.1 (2026-10-10; 4.3.0 since 2026-09-18); the one
-  `overrides` entry pins `onnxruntime-node` 1.29.0 because it is faster**
-  (2026-09-27). Its own `sharp: ^0.35.4` (locked at 0.35.5 for
-  GHSA-wq5f-xc86-pv6w, 2026-10-10) and patched `adm-zip` 0.6.1 retired the
-  old overrides;
+- **Transformers.js 4.3.2 (2026-12-07; 4.3.1 from 2026-10-10, 4.3.0 from
+  2026-09-18); the one `overrides` entry pins `onnxruntime-node` 1.29.0
+  because it is faster** (2026-09-27; re-checked 2026-12-07: no build newer
+  than 1.33.0-dev.20261112 exists on npm, `AGENTS.md`, "Open upstream
+  bugs"). Its own `sharp: ^0.35.4` (locked at 0.35.6 since 2026-12-07; 0.35.5
+  was the fix for GHSA-wq5f-xc86-pv6w, 2026-10-10) and patched `adm-zip` 0.6.1
+  retired the old overrides;
   `npm audit --omit=dev --package-lock-only` is clean. `npm install
   --package-lock-only` keeps a lock entry that still fits a range; `npm audit
   fix --package-lock-only` moves it.
@@ -645,9 +657,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     drop the override when Transformers.js pins a newer ORT or 1.31 ships.
   - Owner preference: newest release with fewest known vulnerabilities; pin
     lower only with a measured reason recorded here.
-  - The override nests the package under
-    `node_modules/@huggingface/transformers/node_modules/`, which Node resolves
-    first; `benchmark_environment._node_package_version` reads there first.
+  - The override used to nest the package under
+    `node_modules/@huggingface/transformers/node_modules/`, which Node
+    resolves first, and `benchmark_environment._node_package_version` still
+    reads there first. The 2026-12-07 lock (4.3.2) has it at the top level,
+    `node_modules/onnxruntime-node`: npm placed it there when it re-resolved
+    the tree (why was not investigated). Node resolves it from there just
+    the same (the measurement below ran on that tree) and `npm ls
+    onnxruntime-node` still shows exactly one entry under
+    `@huggingface/transformers`, marked `overridden`.
   - A running source-tree app holds its Node child's native DLLs; a manual
     `npm ci --omit=dev` belongs with the app closed. The app keeps its own
     checkout in step without one (next entry).
@@ -779,16 +797,31 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     "Starting ONNX runtime" after a failure). No Cancel sentence: npm
     cannot be aborted. Only the 600 ms poll paints it, so its rules -- no
     paint over a live session, Done or Error, or a line being read -- hold.
+  - **4.3.1 -> 4.3.2 (2026-12-07), measured through
+    `LocalOnnxWebGpuTranscriber` with `runner_path` pointing at two
+    scratch package roots (`npm ci --omit=dev` of the old and the new
+    lock), WebGPU on the Arc A750, interleaved new, old, old, new, 8
+    FLEURS clips per language (103.1 s German, 70.0 s English), one
+    uncounted warm-up clip per pass.** Transcripts byte-identical in all
+    four passes (16 of 16 clips each, both models). Real-time factor
+    (processing seconds per audio second) old against new: Cohere
+    Transcribe German 0.0437 against 0.0445 and English 0.0459 against
+    0.0467 (+1.8 and +1.7 %, the four German passes span 0.0427 to 0.0450),
+    Granite Speech 5.0 2B German 0.0812 against 0.0809 and English 0.0768
+    against 0.0766 (-0.4 and -0.2 %). The other bumps of the lock are
+    `@huggingface/jinja` 0.5.10 -> 0.5.13, sharp and libvips patch releases
+    and `global-agent` 4.1.3 -> 4.1.8; `npm audit --package-lock-only`: 0
+    vulnerabilities.
   - Measured on HomeBase, 4.3.0 -> 4.3.1 lock in a throwaway copy: 11-13 s
     in all with a warm npm cache (npm 9.2-9.3 s, staged probe 0.24-0.41 s,
     renames 0.01 s, deleting the old 466 MB tree 1.5-1.9 s); first install
     with an empty cache (151 MB downloaded) 17.8 s; failure with an
     unreachable registry 72.7 s, old tree kept and importing; a live node
     child without a presence deferred it in 0.83 s with no npm run.
-- **Python dependencies are exact pins, updated 2026-11-26 and measured
+- **Python dependencies are exact pins, updated 2026-12-07 and measured
   through their code** (locked: onnxruntime 1.32.0, onnxruntime-genai 0.20.0,
-  huggingface-hub 1.33.0, hf-xet 1.6.0, ctranslate2 4.9.1, av 18.1.1; direct
-  pins are in `pyproject.toml`).
+  huggingface-hub 2.6.0, hf-xet 1.8.0, ctranslate2 4.9.2, numpy 2.5.5,
+  tokenizers 0.23.3, av 18.1.1; direct pins are in `pyproject.toml`).
   `uv lock --upgrade` moves only transitive packages; `uv tree --outdated
   --depth 1` shows stale direct pins; `requirements-win.txt` /
   `requirements-dev-win.txt` mirror them (a test compares). Evidence: suite,
@@ -796,30 +829,72 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   is tested without touching the `.venv` a running source checkout uses:
   `UV_PROJECT_ENVIRONMENT=<folder outside the repository> uv sync --frozen`,
   then that environment's `pytest.exe` from the repository root (2026-11-27:
-  5791 passed, 3 skipped on the three new runtimes); Windows cannot replace a
-  runtime's DLLs while the app has them loaded. `uv audit`
-  and `pip-audit` report no known vulnerability on the lock (2026-11-26, after
-  certifi 2026.11.20, filelock 4.3.1 and the build-only setuptools 84.2.1
-  replaced versions with advisories; audit the export of the lock, not
-  `requirements-win.txt`, which holds only the 14 direct pins).
-  - **`av` is a direct pin on the last 18.x, below the newest (19.0.1,
-    2026-10-03), because faster-whisper 1.2.1 breaks on 19.** It requires only
-    `av>=11` but calls `av.open(..., metadata_errors="ignore")`, which av 19
-    rejects with `TypeError`; every file-path transcription through
-    faster-whisper then fails (measured: `LocalFasterWhisperTranscriber.
-    transcribe_batch` on av 19.0.1, fine on 18.1.0;
-    **2026-11-26: 18.1.0 was withdrawn from PyPI ("Memory corruption
-    (double free) when decoding audio with custom channel layouts"), so
-    the pin is 18.1.1, the fixed 18.x; `uv lock` printed the warning,
-    `pip-audit` did not**;
-    `test_installed_av_decodes_a_file_the_way_faster_whisper_opens_it` fails on
-    19). Lift the pin when a faster-whisper release newer than 1.2.1 supports
-    av 19, and re-run that test.
-  - **`huggingface-hub` stays 1.x because `tokenizers` 0.23.2 requires
-    `<2.0`** (2.1.1 exists); nothing to measure until tokenizers lifts it. The
-    1.32.0 download claims below (no partial resume, process-unique temp
-    files) were re-checked on 1.33.0: its diff touches no resume or temp-file
-    path, and the download/progress suites pass.
+  5791 passed, 3 skipped on the three new runtimes; 2026-12-07: 6116 passed,
+  5 skipped on this round's lock, plus the one test that follows a pin, below);
+  Windows cannot replace a runtime's DLLs while the app has them loaded.
+  `uv audit` and `pip-audit` report no known vulnerability on the lock
+  (2026-12-07; earlier 2026-11-26, after certifi 2026.11.20, filelock 4.3.1
+  and the build-only setuptools 84.2.1 replaced versions with advisories;
+  audit the export of the lock, not `requirements-win.txt`, which holds only
+  the 14 direct pins: `uv export --frozen --no-hashes --no-emit-project
+  --all-groups -o <file>`, then `uvx pip-audit -r <file> --disable-pip
+  --no-deps`). `ASSEMBLYAI_MIN_SDK_VERSION` in `config.py` is a second place
+  that names the `assemblyai` pin (`tests/test_assemblyai_stale_sdk.py` fails
+  until it follows).
+  - **`av` is a direct pin on the last 18.x, below the newest (19.0.2),
+    because faster-whisper 1.2.1 breaks on 19.** It requires only `av>=11` but
+    calls `av.open(..., metadata_errors="ignore")`, which av 19 rejects with
+    `TypeError`; every file-path transcription through faster-whisper then
+    fails. Re-measured 2026-12-07: faster-whisper 1.2.1 is still the newest
+    release on PyPI (no pre-release either) and `faster_whisper.audio.
+    decode_audio` on av 19.0.2 still raises `TypeError: open() got an
+    unexpected keyword argument 'metadata_errors'` (earlier: 19.0.1 on
+    2026-10-03; fine on 18.1.1).
+    **2026-11-26: 18.1.0 was withdrawn from PyPI ("Memory corruption (double
+    free) when decoding audio with custom channel layouts"), so the pin is
+    18.1.1, the fixed 18.x; `uv lock` printed the warning, `pip-audit` did
+    not**; `test_installed_av_decodes_a_file_the_way_faster_whisper_opens_it`
+    fails on 19. Lift the pin when a faster-whisper release newer than 1.2.1
+    supports av 19, and re-run that test.
+  - **`huggingface-hub` moved to 2.x on 2026-12-07** (1.33.0 to 2.6.0, with
+    hf-xet 1.6.0 to 1.8.0): `tokenizers` 0.23.3 no longer requires `<2.0`
+    (0.23.2 did, which was the hold). 2.x brings `httpx2`, `httpcore2` and
+    `httpx2-jsfetch` as new transitive packages; the app's own `httpx` pin is
+    a different package and stays. The code that depends on the hub's
+    internals was checked against real downloads into a throwaway `HF_HOME`,
+    1.33.0 and 2.6.0 side by side: the progress seam
+    (`hub_progress_tqdm_class`) and the partial-file behaviour are unchanged
+    (figures in the two entries of "Download progress" above), and the
+    suite, which stubs the hub, passes. Not covered: a download through
+    the ModelScope mirror on 2.x beyond the stubbed suite, and a download with
+    a proxy or a blocked `huggingface.co`.
+  - **Native-runtime group of 2026-12-07** (numpy 2.5.3 to 2.5.5, ctranslate2
+    4.9.1 to 4.9.2, tokenizers 0.23.2 to 0.23.3, huggingface-hub and hf-xet as
+    above; onnxruntime 1.32.0, onnxruntime-genai 0.20.0, onnx-asr 0.12.0 and
+    faster-whisper 1.2.1 are already the newest). Measured through the app's
+    transcribers on the CPU, old and new environment interleaved (new, old,
+    old, new), 25 German and 25 English FLEURS clips (379.0 s and 234.0 s,
+    573 and 542 reference words; large-v3-turbo the first 12 per language),
+    one uncounted warm-up clip per pass: **every transcript byte-identical
+    across all passes, so the word error rates are unchanged.** Real-time
+    factor (processing seconds per audio second), mean of the old pair
+    against the mean of the new pair, German / English: Granite TurboCTC
+    0.0137 / 0.0143 against 0.0138 / 0.0148, Parakeet v3 0.0321 / 0.0315
+    against 0.0329 / 0.0319, Fluid Speech Pro 0.1211 / 0.1409 against
+    0.1204 / 0.1404, Nemotron batch 0.2208 / 0.2237 against 0.2193 / 0.2269,
+    large-v3-turbo 0.3364 / 0.4976 against 0.3341 / 0.4953; changes between
+    -0.7 and +3.1 %, none outside the spread of the passes of one side
+    (the four Granite English passes alone span 0.0138 to 0.0157). Whisper
+    `small` (retired the same day, `Removed:` above; the measurement stays as
+    one) was measured twice because the first sequence read +2.5 / +10.5 %
+    (the two new English passes 0.1491 and 0.1415 against the old 0.1312 and
+    0.1319, on a PC other agents were using); the reverse-order sequence
+    (old, new, new, old) read -3.5 / -3.8 %, and all eight passes together
+    give 0.1071 against 0.1066 German (-0.5 %) and 0.1326 against 0.1369
+    English (+3.2 %), which is noise (the 16 passes span 0.1014 to 0.1491).
+    Not measured: Nemotron streaming (onnxruntime-genai unchanged, numpy
+    only), the GPU path of genai, the packaged build. The earlier run of
+    2026-11-26 is below.
   - **The three native runtimes moved together on 2026-11-26** (onnxruntime
     1.30.0 to 1.32.0, onnxruntime-genai 0.17.1 to 0.20.0, ctranslate2 4.8.2
     to 4.9.1; released v0.15.0 still ships the old three). Measured through
