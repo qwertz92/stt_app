@@ -413,11 +413,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **A retraction is a claim and needs the same search**: check
   `docs/learning-log.md` as well as `benchmark_history.json` before calling a
   figure unsourced; "not comparable" differs from "unsourced".
-- **A stored run cannot be opened while one runs, and a finished case does
-  not move the reader.** The selection and the double-click share one busy
-  gate (loading replaces `_current_benchmark_cases`, which
-  `_on_benchmark_case_finished` appends to); only the double-click says
-  why on the status line. `set_live_results` runs per
+- **A stored run cannot be loaded into Results while one runs, and a
+  finished case does not move the reader.** The selection has a busy gate
+  (loading replaces `_current_benchmark_cases`, which
+  `_on_benchmark_case_finished` appends to). A double-click or Enter on a
+  row opens its results window instead, as Open in Window does
+  (2026-12-07): that touches no live state, so it works during a run too.
+  `_BenchmarkHistoryTable` accepts Enter itself, because Qt's view passes
+  the key on after `activated` and the dialog would press its default
+  button. `set_live_results` runs per
   case; `_set_transcript_rows` restores the selection by
   `model / device / run` identity, falling back to row 0.
 - **Benchmark History is a master list: the selected row is the run
@@ -429,7 +433,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   status line and never moves the History/Results splitter (only a run's
   finish resets it: a reset per selection undid every drag on one arrow
   press). A run whose history write failed is in no row, so while it is
-  shown (`_benchmark_shown_entry_unsaved`) a selection, a double-click,
+  shown (`_benchmark_shown_entry_unsaved`) a selection,
   Clear Loaded or a run's start asks before discarding it
   (`_may_replace_shown_benchmark_result`; No keeps it and deselects with
   signals blocked), and Clear History's question says it goes too. A run's start deselects too: the run

@@ -553,6 +553,19 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         if first is not None:
             self.setCurrentItem(first)
 
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        # Enter activates the current row and ends there. Qt's view emits
+        # `activated` and then ignores the key, which hands it to the dialog,
+        # and a dialog presses its default button on Enter.
+        if (
+            event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter)
+            and self.currentIndex().isValid()
+        ):
+            self.activated.emit(self.currentIndex())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
 
 class _BenchmarkDetailsView(QtWidgets.QTabWidget):
     """Rendered benchmark context and clickable per-run transcripts."""
@@ -1451,8 +1464,10 @@ class _BenchmarkMixin:
         self.benchmark_history_list.itemSelectionChanged.connect(
             self._on_benchmark_history_selection_changed
         )
-        self.benchmark_history_list.itemDoubleClicked.connect(
-            self._load_benchmark_history_item
+        # A double-click or Enter opens the run in its own window, as Open in
+        # Window does; the click before it has already shown it on the tab.
+        self.benchmark_history_list.itemActivated.connect(
+            self._open_benchmark_history_item_window
         )
         history_layout.addWidget(self.benchmark_history_list, 1)
 
@@ -3349,32 +3364,22 @@ class _BenchmarkMixin:
             table.blockSignals(False)
         self._update_benchmark_action_row()
 
-    def _load_benchmark_history_item(
+    def _open_benchmark_history_item_window(
         self,
         item: QtWidgets.QTableWidgetItem,
     ) -> None:
-        # The same gate the selection carries, and the place that says why
-        # nothing happened. Loading replaces `_current_benchmark_cases`, and
-        # that is the list the next finished case appends to, so a
-        # double-click during a run put the stored run's cases and the live
-        # one's into one results table and one live summary.
-        if self._active_benchmark_thread is not None:
-            self._set_benchmark_status(
-                "A stored run cannot be opened while a benchmark is running.",
-                "#b26a00",
-            )
-            return
-        entry = item.data(QtCore.Qt.UserRole)
-        if not isinstance(entry, BenchmarkHistoryEntry):
-            first = self.benchmark_history_list.item(
-                item.row(), _BENCHMARK_HISTORY_RECORDED_COLUMN
-            )
-            entry = first.data(QtCore.Qt.UserRole) if first is not None else None
+        """A double-click or Enter on a History row: its run in a window.
+
+        Allowed during a run, like Open in Window: the window reads the stored
+        entry and never the case list the running benchmark appends to (a
+        double-click used to load the row into Results, which a run owns).
+        """
+        first = self.benchmark_history_list.item(
+            item.row(), _BENCHMARK_HISTORY_RECORDED_COLUMN
+        )
+        entry = first.data(QtCore.Qt.UserRole) if first is not None else None
         if isinstance(entry, BenchmarkHistoryEntry):
-            if not self._may_replace_shown_benchmark_result():
-                self._deselect_benchmark_history()
-                return
-            self._load_benchmark_history_entry(entry)
+            self._open_benchmark_results_window(entry)
 
     def _load_benchmark_history_entry(self, entry: BenchmarkHistoryEntry) -> None:
         self._benchmark_shown_entry_unsaved = False

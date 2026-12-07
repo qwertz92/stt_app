@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 from test_settings_dialog_connection import (
     _FakeLogger,
     _FakeSecretStore,
@@ -128,16 +128,16 @@ def test_benchmark_history_table_keeps_existing_list_compatibility():
     assert table.currentRow() == 0
 
 
-def test_a_history_row_cannot_be_loaded_into_a_running_benchmark(tmp_path):
-    """Every other way in is disabled while a run is in flight; this one was not.
+def test_a_history_row_activated_during_a_run_opens_a_window_and_leaves_the_run(
+    tmp_path,
+):
+    """A double-click or Enter opens the row's run in a window of its own,
+    also during a run, and must not touch the running benchmark's state.
 
-    `Load Selected` is gated on `_active_benchmark_thread`, but the table's
-    double-click went straight to `_load_benchmark_history_entry`, which
-    replaces `_current_benchmark_cases` -- the very list the next finished case
-    appends to. The results table and the live summary then showed the stored
-    run's cases and the running one's mixed together, and the stored entry's
-    environment could reach the saved history entry of the live run whenever
-    the worker had none of its own.
+    It used to load the row into Results, which replaced
+    `_current_benchmark_cases` -- the very list the next finished case appends
+    to -- so the stored run's cases and the running one's were mixed in one
+    table, and it was refused during a run for that reason.
     """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = SettingsDialog(
@@ -160,22 +160,62 @@ def test_a_history_row_cannot_be_loaded_into_a_running_benchmark(tmp_path):
     dialog._current_benchmark_environment = None
     dialog._active_benchmark_thread = threading.Thread(target=lambda: None)
 
-    item = dialog.benchmark_history_list.item(0, 0)
+    table = dialog.benchmark_history_list
+    item = table.item(0, 2)
     assert item is not None
-    dialog._load_benchmark_history_item(item)
+    table.itemActivated.emit(item)
     app.processEvents()
 
     assert dialog._current_benchmark_cases == [live_case]
     assert dialog._current_benchmark_options is live_options
     assert dialog._current_benchmark_environment is None
-    assert "while a benchmark is running" in dialog.benchmark_status_label.text()
-
-    # And it is only refused while the run owns the view.
+    window = dialog._benchmark_result_windows[stored.identity_key()]
+    assert window.entry.identity_key() == stored.identity_key()
+    dialog._close_all_benchmark_results_windows()
     dialog._active_benchmark_thread = None
-    dialog._load_benchmark_history_item(item)
-    app.processEvents()
 
-    assert dialog._current_benchmark_cases == list(stored.cases)
+
+def test_enter_on_a_history_row_opens_its_window_and_nothing_else(tmp_path):
+    """Qt's view emits `activated` on Enter and then passes the key on, and
+    a dialog presses its default button on Enter."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    stored = _entry([_run(1, "stored transcript")])
+    dialog._benchmark_history_store = BenchmarkHistoryStore(
+        path=tmp_path / "benchmark_history.json"
+    )
+    dialog._benchmark_history_store.add_entry(stored)
+    dialog._refresh_benchmark_history_list()
+    dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
+    dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+    dialog.show()
+    app.processEvents()
+    table = dialog.benchmark_history_list
+    table.setCurrentRow(0)
+    table.setFocus()
+    seen: list[QtCore.QEvent.Type] = []
+
+    class _DialogKeys(QtCore.QObject):
+        def eventFilter(self, _watched, event):
+            if event.type() == QtCore.QEvent.KeyPress:
+                seen.append(event.type())
+            return False
+
+    spy = _DialogKeys()
+    dialog.installEventFilter(spy)
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Return)
+    app.processEvents()
+    dialog.removeEventFilter(spy)
+
+    assert list(dialog._benchmark_result_windows) == [stored.identity_key()]
+    assert seen == [], "the Enter key reached the dialog"
+    assert dialog.isVisible() is True
+    dialog._close_all_benchmark_results_windows()
+    dialog.hide()
 
 
 def _case(model: str, transcripts: list[str]) -> BenchmarkCase:

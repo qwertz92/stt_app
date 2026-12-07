@@ -345,6 +345,8 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   by content and leave the spare width after the last one.
 - A tooltip is not a way to read a value: the Details "Frameworks" row was
   one line of fourteen entries. Wrap, split by kind, make it copyable.
+- `QAbstractItemView` emits `activated` on Enter and then ignores the key,
+  so a dialog's default button fires as well; the view must accept it.
 
 ## 2026-12-02: release follow-up verification
 

@@ -3530,7 +3530,7 @@ def test_settings_shutdown_cancels_child_process_work(monkeypatch):
     _ = app
 
 
-def test_benchmark_history_double_click_loads_entry(tmp_path):
+def test_benchmark_history_click_shows_and_double_click_opens_the_entry(tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     case = BenchmarkCase(
         model="large-v3",
@@ -3584,10 +3584,12 @@ def test_benchmark_history_double_click_loads_entry(tmp_path):
     dialog.show()
     app.processEvents()
 
-    # History and results live directly in the tab, so loading a history
-    # entry works without opening the "Run Benchmark" window.
-    item = dialog.benchmark_history_list.item(0)
-    dialog.benchmark_history_list.itemDoubleClicked.emit(item)
+    # History and results live directly in the tab, so showing a history
+    # entry works without opening the "Run Benchmark" window: a click
+    # selects it, and the double-click's second click opens its window.
+    table = dialog.benchmark_history_list
+    rect = table.visualItemRect(table.item(0))
+    QtTest.QTest.mouseDClick(table.viewport(), QtCore.Qt.LeftButton, pos=rect.center())
     app.processEvents()
 
     assert dialog.benchmark_results_table.rowCount() == 1
@@ -3596,6 +3598,9 @@ def test_benchmark_history_double_click_loads_entry(tmp_path):
     assert dialog.benchmark_summary_text.toPlainText() == entry.summary
     main_sizes = dialog.benchmark_main_splitter.sizes()
     assert main_sizes[1] > main_sizes[0]
+    assert list(dialog._benchmark_result_windows) == [entry.identity_key()]
+    dialog._close_all_benchmark_results_windows()
+    dialog.hide()
     _ = app
 
 
