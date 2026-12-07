@@ -162,6 +162,93 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
     _ = app
 
 
+_EIGHT_MODELS = [
+    "small",
+    "large-v3",
+    "large-v3-turbo",
+    "cohere-transcribe-03-2026",
+    "granite-speech-5.0-2b",
+    "nemotron-3.5-asr-0.6b",
+    "parakeet-tdt-0.6b-v3",
+    "granite-5.0-470m-turboctc-multi",
+]
+
+
+def _whole_rows_in_view(table: QtWidgets.QTableWidget) -> int:
+    """How many case rows the table can show at once, whole."""
+    return table.viewport().height() // table.rowHeight(0)
+
+
+def _first_open(tmp_path, models):
+    """The window as the button opens it the first time, on these models."""
+    dialog, app = _dialog(tmp_path, models)
+    dialog._known_cached_models = lambda cached=None: list(models)
+    dialog._open_benchmark_window()
+    _settle(app)
+    return dialog, app, dialog.benchmark_window
+
+
+@pytest.mark.platform_dependent
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_a_first_window_shows_ten_case_rows_when_the_screen_has_the_room(
+    point_size: float, tmp_path
+):
+    """Owner's screenshot: eight cases in a table fixed at six rows, two of
+    them behind a scroll bar in a window with height to spare."""
+    with _AppFont(point_size):
+        dialog, app, window = _first_open(tmp_path, _EIGHT_MODELS)
+        table = dialog.benchmark_plan_table
+        available = dialog._available_dialog_size().height()
+        rows = _whole_rows_in_view(table)
+        height = window.height()
+        window.hide()
+    if rows < 10 and height >= available:
+        pytest.skip(f"the window reached the screen's {available} px with {rows} rows")
+    assert rows >= 10
+    assert table.verticalScrollBar().isVisible() is False
+    _ = app
+
+
+def test_the_case_table_takes_the_height_the_window_is_given(tmp_path):
+    dialog, app, window = _shown_window(tmp_path, _EIGHT_MODELS)
+    table = dialog.benchmark_plan_table
+    available = dialog._available_dialog_size().height()
+    if available < 1000:
+        pytest.skip(f"the screen allows {available} px of window height")
+    window.resize(860, 800)
+    _settle(app)
+    shorter = table.height()
+    window.resize(860, 1000)
+    _settle(app)
+
+    assert table.height() == shorter + 200
+    assert window.maximumHeight() > available
+    assert window.windowFlags() & QtCore.Qt.WindowMaximizeButtonHint
+    window.hide()
+
+
+def test_the_case_table_scrolls_by_whole_rows_only_when_they_do_not_fit(tmp_path):
+    """Scrolled by pixel, a wheel notch moved 17 px against 20 px rows and
+    left the top row cut; and the bar stood beside the column titles."""
+    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    table = dialog.benchmark_plan_table
+    bar = table.verticalScrollBar()
+
+    assert bar.isVisible() is False
+    assert table.verticalScrollMode() == QtWidgets.QAbstractItemView.ScrollPerItem
+
+    dialog._refresh_benchmark_model_list(cached=_EIGHT_MODELS * 3)
+    window.resize(window.minimumSize())
+    _settle(app)
+
+    assert table.rowCount() > _whole_rows_in_view(table)
+    assert bar.isVisible() is True
+    bar_top = bar.mapTo(table, QtCore.QPoint(0, 0)).y()
+    header = table.horizontalHeader()
+    assert bar_top >= header.mapTo(table, QtCore.QPoint(0, header.height())).y()
+    window.hide()
+
+
 @pytest.mark.pixel_exact
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(

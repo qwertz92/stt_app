@@ -206,8 +206,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     `settings_changed` (it reloads models).
   - The Benchmark tab is the viewing side: header row ("Run Benchmark..." and
     a fixed-height status label) over the History/Results splitter. The run
-    side lives only in the non-modal `benchmark_window` (860x880 bounded to
-    the screen, owned by the dialog); `_open_benchmark_window` raises an
+    side lives only in the non-modal `benchmark_window` (860x880, made taller
+    on its first open until ten case rows fit, bounded to the screen; owned
+    by the dialog; see `docs/agents/benchmark.md`); `_open_benchmark_window` raises an
     existing one and refreshes its model list. `_set_benchmark_status` feeds
     both status labels. Completed and partial canceled runs save to History
     automatically; Export only shares. faster-whisper results store

@@ -132,8 +132,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **`planned_benchmark_cases` is the single source of the case sequence**:
   `run_benchmark_cases` iterates it, and the Run Benchmark window's "Cases"
   table asks it and marks `Running...` from the runner's `[Case i/N]` line.
-  - The table is fixed at six rows so the window's content never jumps
-    as models are checked.
+  - **The case table is the window's flexible part** (2026-12-07, owner's
+    screenshot: eight cases in a table fixed at six rows, the top row cut,
+    the scroll bar beside the column titles). It was fixed at 157 px (six
+    20 px rows under a 33 px header at 9 pt) whatever the window's size, so
+    eight cases always scrolled. Measured causes: per-pixel scrolling moved
+    17 px per wheel step against 20 px rows, so it stopped mid-row; and Qt
+    lays a table's vertical bar beside header and rows together, so it began
+    33 px above the first row. Now: the Cases group is the only stretching
+    item of the scroll content, the table is `Expanding` with a minimum of
+    four rows and a preferred height equal to that minimum
+    (`_MinimumPreferringTable`; a larger preference would make the content
+    scroll before the table gave up a row), it scrolls by whole rows
+    (`ScrollPerItem`) and `_keep_vertical_scrollbar_beside_rows` puts a
+    header-coloured cap above the bar. The first open sizes the window for
+    ten rows from the laid-out content (`_fit_benchmark_window_to_case_rows`,
+    bounded by the screen; the model list's height varies with the installed
+    models, so a fixed default could not). Checking models changes rows, not
+    the table's height, so nothing below moves.
   - Run/Cancel sit in a fixed footer outside the scroll area, under the
     two-line status (2026-10-03): inside it, "Show Run Options" pushed Run
     295 px down out of the 812 px viewport, a 13th model moved it 20 px,

@@ -333,6 +333,14 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   skipped that runtime without a failure. A test now pins every preferred
   model of the check to the offered roster.
 
+## 2026-12-07: Benchmark windows, from the owner's screenshots
+
+- A table fixed at a row count only looks right for that count: the Run
+  Benchmark case table held six rows in any window, so eight cases always
+  scrolled. Per-pixel scrolling with a step that is not the row height
+  (17 against 20 px) stops mid-row; Qt lays a table's vertical bar beside
+  the header too. Measure the bar's rectangle, not a screenshot.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete

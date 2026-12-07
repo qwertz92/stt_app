@@ -221,7 +221,11 @@ _BENCHMARK_SORT_TOOLTIP = "Click to sort; a third click restores the run order."
 # measure, and how far a running benchmark has got through it.
 _BENCHMARK_PLAN_COLUMNS = ("#", "Model", "Device", "Compute", "Status")
 _BENCHMARK_PLAN_STATUS_COLUMN = len(_BENCHMARK_PLAN_COLUMNS) - 1
-_BENCHMARK_PLAN_VISIBLE_ROWS = 6
+# The case table is the part of the Run Benchmark window that takes its
+# height: never fewer rows than the minimum (the content scrolls instead), and
+# a first window tall enough for the default number when the screen allows.
+_BENCHMARK_PLAN_MINIMUM_ROWS = 4
+_BENCHMARK_PLAN_DEFAULT_ROWS = 10
 _BENCHMARK_PLAN_STATUS_PENDING = "Pending"
 _BENCHMARK_PLAN_STATUS_RUNNING = "Running..."
 _BENCHMARK_RUNNING_TICK_MS = 1000
@@ -364,6 +368,48 @@ def _details_page(content: QtWidgets.QWidget) -> QtWidgets.QWidget:
     layout.setSpacing(0)
     layout.addWidget(content)
     return page
+
+
+def _keep_vertical_scrollbar_beside_rows(table: QtWidgets.QTableView) -> None:
+    """Start the table's vertical bar under its header, beside the rows.
+
+    Qt lays the bar out beside the header and the rows together: in the
+    Cases table it started 33 px above the first row, next to the column
+    titles, and read as a bar that belonged to something else. A widget the
+    height of the header, painted like it, now sits above the bar; it exists
+    only while the bar does (it lives in the bar's own container).
+    """
+    header = table.horizontalHeader()
+    cap = QtWidgets.QWidget()
+    cap.setObjectName("benchmarkScrollBarHeaderCap")
+    cap.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+    cap.setStyleSheet(
+        f"QWidget#benchmarkScrollBarHeaderCap {{"
+        f" background-color: {_BENCHMARK_SURFACE_HEADER_BG};"
+        f" border-bottom: 1px solid {_BENCHMARK_SURFACE_BORDER}; }}"
+    )
+
+    def match_header() -> None:
+        cap.setFixedHeight(header.sizeHint().height())
+
+    match_header()
+    header.geometriesChanged.connect(match_header)
+    table.addScrollBarWidget(cap, QtCore.Qt.AlignTop)
+
+
+class _MinimumPreferringTable(QtWidgets.QTableWidget):
+    """A table whose preferred height is its minimum height.
+
+    It sits in a scroll area whose content is never shorter than the content's
+    preferred height, so a table that preferred more would make the window
+    scroll before the table gave up a single row. With this the table takes
+    whatever height the window has to spare (its size policy is Expanding) and
+    the scroll bar appears only once it is down to its minimum.
+    """
+
+    def sizeHint(self) -> QtCore.QSize:
+        hint = super().sizeHint()
+        return QtCore.QSize(hint.width(), self.minimumHeight())
 
 
 def _benchmark_plan_sequence(
@@ -1338,6 +1384,8 @@ class _BenchmarkMixin:
             target_size = target_size.boundedTo(available_size)
         window.resize(target_size)
         window.setMinimumSize(_BENCHMARK_WINDOW_MINIMUM_SIZE)
+        # The first open makes room for the default case rows.
+        self._benchmark_window_fitted = False
 
         outer_layout = QtWidgets.QVBoxLayout(window)
         outer_layout.setContentsMargins(10, 10, 10, 10)
@@ -1658,7 +1706,8 @@ class _BenchmarkMixin:
         setup_layout.addWidget(self.benchmark_options_box)
         self._set_benchmark_options_visible(False)
 
-        setup_layout.addWidget(self._build_benchmark_plan_box())
+        # The one stretching item: spare height goes to the case table.
+        setup_layout.addWidget(self._build_benchmark_plan_box(), 1)
 
         outer_layout.addWidget(scroll, 1)
 
@@ -1723,7 +1772,7 @@ class _BenchmarkMixin:
         )
         cases_layout.addWidget(self.benchmark_plan_caption_label)
 
-        table = QtWidgets.QTableWidget(0, len(_BENCHMARK_PLAN_COLUMNS))
+        table = _MinimumPreferringTable(0, len(_BENCHMARK_PLAN_COLUMNS))
         self.benchmark_plan_table = table
         table.setHorizontalHeaderLabels(list(_BENCHMARK_PLAN_COLUMNS))
         table.setStyleSheet(_BENCHMARK_RESULT_SURFACE_STYLESHEET)
@@ -1735,22 +1784,27 @@ class _BenchmarkMixin:
         table.setTabKeyNavigation(False)
         table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
         table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        # By row, not by pixel: per pixel a wheel notch moved 17 px against
+        # 20 px rows, so the list stopped with the top row cut in half.
+        table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerItem)
         plan_header = table.horizontalHeader()
         for column in range(_BENCHMARK_PLAN_STATUS_COLUMN):
             plan_header.setSectionResizeMode(
                 column, QtWidgets.QHeaderView.ResizeToContents
             )
         plan_header.setStretchLastSection(True)
-        # A fixed height for six rows: the list scrolls beyond that instead of
-        # pushing the Run/Cancel row down as models are selected.
-        table.setFixedHeight(
-            plan_header.sizeHint().height()
-            + row_height * _BENCHMARK_PLAN_VISIBLE_ROWS
-            + table.frameWidth() * 2
-            + 2
+        _keep_vertical_scrollbar_beside_rows(table)
+        # The window's flexible part: it grows and shrinks with the window
+        # down to a few rows, and only below that does the content scroll.
+        # It was fixed at six rows (157 px at 9 pt) whatever the window's
+        # size, so eight cases always needed its scroll bar.
+        table.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
         )
-        cases_layout.addWidget(table)
+        table.setMinimumHeight(
+            self._benchmark_plan_table_height(_BENCHMARK_PLAN_MINIMUM_ROWS)
+        )
+        cases_layout.addWidget(table, 1)
 
         # Counts the running case's time in its Status cell. A large model's
         # case takes a minute or more, and a row reading "Running..." all
@@ -1774,6 +1828,44 @@ class _BenchmarkMixin:
             lambda _index: self._refresh_benchmark_plan_from_widgets()
         )
         return cases_box
+
+    def _benchmark_plan_table_height(self, rows: int) -> int:
+        """The case table's height when it shows exactly `rows` rows."""
+        table = self.benchmark_plan_table
+        return (
+            table.horizontalHeader().sizeHint().height()
+            + compact_table_row_height(table) * rows
+            + table.frameWidth() * 2
+        )
+
+    def _fit_benchmark_window_to_case_rows(self) -> None:
+        """Make a first-time window tall enough for the default case rows.
+
+        Asked of the laid-out content, not guessed: the model list above the
+        cases is as tall as the installed models, so a fixed default size
+        left room for ten rows with three models and for four with twelve.
+        Never past the screen, never smaller than the window already is.
+        """
+        window = self.benchmark_window
+        window.ensurePolished()
+        window.layout().activate()
+        scroll = self.benchmark_setup_scroll
+        content_layout = self.benchmark_setup_box.layout()
+        content_height = content_layout.totalHeightForWidth(scroll.width())
+        if content_height < 0:
+            content_height = content_layout.totalSizeHint().height()
+        wanted = (
+            window.height()
+            - scroll.height()
+            + content_height
+            + self._benchmark_plan_table_height(_BENCHMARK_PLAN_DEFAULT_ROWS)
+            - self.benchmark_plan_table.minimumHeight()
+        )
+        available = self._available_dialog_size()
+        if available.isValid():
+            wanted = min(wanted, available.height())
+        if wanted > window.height():
+            window.resize(window.width(), wanted)
 
     def _planned_benchmark_cases_from_widgets(self) -> list[PlannedBenchmarkCase]:
         """The cases the current selection would run.
@@ -2039,6 +2131,10 @@ class _BenchmarkMixin:
         """Show the benchmark window, raising the existing one if already open."""
         window = self.benchmark_window
         self._refresh_benchmark_model_list()
+        if not self._benchmark_window_fitted:
+            # Once: after that the window keeps the size the user gave it.
+            self._benchmark_window_fitted = True
+            self._fit_benchmark_window_to_case_rows()
         if window.isMinimized():
             window.showNormal()
         else:
