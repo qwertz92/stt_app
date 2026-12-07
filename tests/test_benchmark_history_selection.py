@@ -392,10 +392,10 @@ def test_show_results_is_on_only_after_a_run_finished_with_results(
     _ = app
 
 
-def test_show_results_raises_the_benchmark_tab_with_the_finished_run(tmp_path):
-    """The finished run is shown on the tab already, but the Run Benchmark
-    window sits above the dialog on Windows and the user may be on another tab
-    or have picked another row; the button brings the run to the front."""
+def test_show_results_opens_the_finished_runs_window_and_selects_its_row(tmp_path):
+    """The Run Benchmark window sits above the dialog on Windows, so the
+    button used to close it and raise the tab; it opens the run's own results
+    window now, and still selects the run in History behind it."""
     dialog, app, first, _second = _two_runs(tmp_path)
     dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
     dialog.show()
@@ -417,12 +417,19 @@ def test_show_results_raises_the_benchmark_tab_with_the_finished_run(tmp_path):
     assert dialog._current_benchmark_entry.identity_key() == finished.identity_key()
     selected = dialog._selected_benchmark_history_entry()
     assert selected.identity_key() == finished.identity_key()
-    assert dialog.benchmark_window.isVisible() is False
+    window = dialog._benchmark_result_windows[finished.identity_key()]
+    assert window.isVisible() is True
+    assert window.entry.identity_key() == finished.identity_key()
+    # The Run window keeps its state for the next run; the results window
+    # opens above it.
+    assert dialog.benchmark_window.isVisible() is True
     assert dialog.isVisible() is True
+    dialog._close_all_benchmark_results_windows()
+    dialog.benchmark_window.hide()
     dialog.hide()
 
 
-def test_show_results_for_an_unsaved_run_keeps_it_shown(monkeypatch, tmp_path):
+def test_show_results_for_an_unsaved_run_opens_its_window(monkeypatch, tmp_path):
     dialog, app, _first, _second = _two_runs(tmp_path)
     dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
     dialog.show()
@@ -433,6 +440,8 @@ def test_show_results_for_an_unsaved_run_keeps_it_shown(monkeypatch, tmp_path):
 
     assert dialog.tabs.currentIndex() == dialog._benchmark_tab_index
     assert dialog._current_benchmark_entry is unsaved
+    assert list(dialog._benchmark_result_windows) == [unsaved.identity_key()]
+    dialog._close_all_benchmark_results_windows()
     dialog.hide()
     _ = app
 
@@ -455,5 +464,7 @@ def test_show_results_says_so_when_the_run_has_left_history(monkeypatch, tmp_pat
     assert "no longer available" in dialog.benchmark_status_label.text()
     assert dialog.show_benchmark_results_button.isEnabled() is False
     assert dialog.benchmark_window.isVisible() is True
+    assert dialog._benchmark_result_windows == {}
+    dialog.benchmark_window.hide()
     dialog.hide()
     _ = app

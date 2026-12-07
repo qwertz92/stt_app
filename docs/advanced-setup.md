@@ -854,8 +854,9 @@ everything that never delivered a result reads *Skipped*. While a run is active
 the Benchmark tab shows a progress bar next to its status line, and the button
 beside it changes from **Run Benchmark...** to **Show Progress...**, which brings
 the running window back without stopping the run. When a run has finished with
-results, **Show Results** at the right end of that window's footer closes the
-window and shows the run on the Benchmark tab.
+results, **Show Results** at the right end of that window's footer opens the
+run in its own results window and selects it in Benchmark History; the Run
+Benchmark window stays open with its choices.
 
 Benchmark History is a real column-based table rather than a text summary;
 its **Models** column reads like "8 models: large-v3-turbo, large-v3, ..." (the models the
@@ -876,7 +877,8 @@ click sorts ascending, the second descending, and the third restores the run
 order, which the leading **#** column names for every case. Cases without a
 measurement stay at the bottom in both directions. **Open in Window**, in the
 one row of buttons under History and Results, opens the shown run in a window
-of its own, so two runs can be read side by side; several such windows can be
+of its own, so two runs can be read side by side (a double-click or Enter on a
+History row does the same for that row, also while a benchmark runs); several such windows can be
 open at once and each sorts independently. They close with the Settings dialog,
 and with the history entry they show.
 

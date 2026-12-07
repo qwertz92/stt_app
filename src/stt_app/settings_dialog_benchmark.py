@@ -1881,8 +1881,8 @@ class _BenchmarkMixin:
         self.show_benchmark_results_button = QtWidgets.QPushButton("Show Results")
         self.show_benchmark_results_button.setEnabled(False)
         self.show_benchmark_results_button.setToolTip(
-            "Close this window and show the run that just finished on the "
-            "Benchmark tab."
+            "Open the run that just finished in its results window and "
+            "select it in Benchmark History."
         )
         self.show_benchmark_results_button.clicked.connect(
             self._show_last_benchmark_results
@@ -2220,24 +2220,20 @@ class _BenchmarkMixin:
         bar.show()
 
     def _show_last_benchmark_results(self) -> None:
-        """Show Results: the Benchmark tab with the run that just finished.
+        """Show Results: the run that just finished, in its results window.
 
-        The finish already shows that run (and selects its row) on the tab, but
-        the Run Benchmark window sits above its owner on Windows and may be
-        covering it, and the user may have gone to another tab or another row
-        since. So this raises the dialog on the Benchmark tab, shows the run
-        again if another one replaced it, and closes this window (the "Run
-        Benchmark..." button brings it back with its state).
+        The Run Benchmark window sits above its owner on Windows, so the
+        Benchmark tab behind it is no place to show a result. This opens the
+        run's own results window above both, and selects the run in History
+        on the Benchmark tab (the user may have gone to another tab or row
+        since). The Run window stays open with its state for the next run.
         """
         entry = self._last_finished_benchmark_entry
         if entry is None or self._active_benchmark_thread is not None:
             return
         if self.isMinimized():
+            # A window owned by a minimized one is hidden with it.
             self.showNormal()
-        else:
-            self.show()
-        self.raise_()
-        self.activateWindow()
         self.tabs.setCurrentIndex(self._benchmark_tab_index)
         key = entry.identity_key()
         if not self._benchmark_run_is_shown(key):
@@ -2254,7 +2250,7 @@ class _BenchmarkMixin:
             # shown run here: that can only be the last finished one, which
             # is the run being shown.
             self.benchmark_history_list.setCurrentRow(row)
-        self.benchmark_window.hide()
+        self._open_benchmark_results_window(entry)
 
     def _benchmark_run_is_shown(self, key: tuple[str, str, str]) -> bool:
         shown = self._current_benchmark_entry

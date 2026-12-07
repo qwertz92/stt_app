@@ -181,11 +181,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     finish already shows the run and selects its row, but the Run window is an
     owned top-level and Windows keeps it above its owner, so it can cover the
     result; and the user may have changed tab or row since. The click
-    (`_show_last_benchmark_results`) raises the dialog on the Benchmark tab,
-    selects that run's row if another run is shown (no unsaved-result question
-    can arise: an unsaved run is only ever the last finished one, which is the
-    one shown) and hides this window ("Run Benchmark..." reopens it with its
-    state). A run that left History says "That run is no longer available."
+    (`_show_last_benchmark_results`, revised 2026-12-07) opens the run's
+    results window (`_open_benchmark_results_window`, which a window above
+    the Run window reaches), puts the dialog on the Benchmark tab and
+    selects that run's row if another run is shown (no unsaved-result
+    question can arise: an unsaved run is only ever the last finished one,
+    which is the one shown). The Run window stays open: it holds the choices
+    for the next run, and hiding it was what made the result reachable
+    before. A run that left History says "That run is no longer available."
     and disables the button. The caption is fixed, so the footer never moves
     (a test at the 680 px minimum window and 9 / 11.25 / 13.5 pt).
   - The audio line is derived from the field on every edit
