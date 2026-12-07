@@ -126,7 +126,10 @@ def test_the_results_table_leads_with_the_run_order_of_every_case():
 
 def _wide_results_window(entry, layout=None):
     window = BenchmarkResultsWindow(
-        entry, export_entry=lambda _entry: None, column_layout=layout
+        entry,
+        export_entry=lambda _entry: None,
+        run_again=lambda _entry: None,
+        column_layout=layout,
     )
     window.resize(1500, 600)
     window.show()
@@ -468,7 +471,10 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     entry = _stored_entry("exported run")
     exported: list[BenchmarkHistoryEntry] = []
-    window = BenchmarkResultsWindow(entry, export_entry=exported.append)
+    again: list[BenchmarkHistoryEntry] = []
+    window = BenchmarkResultsWindow(
+        entry, export_entry=exported.append, run_again=again.append
+    )
 
     assert window.isModal() is False
     assert window.windowFlags() & QtCore.Qt.Window
@@ -482,6 +488,8 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
     window.export_button.click()
 
     assert exported == [entry]
+    window.run_again_button.click()
+    assert again == [entry]
     window.close()
     _ = app
 
@@ -489,7 +497,11 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
 def test_a_results_window_sorts_on_its_own():
     """Two windows are opened to compare runs; one sort must not move another."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = BenchmarkResultsWindow(_stored_entry("one"), export_entry=lambda _e: None)
+    window = BenchmarkResultsWindow(
+        _stored_entry("one"),
+        export_entry=lambda _e: None,
+        run_again=lambda _e: None,
+    )
     window.panel.show_cases(_mixed_cases())
     other = BenchmarkResultsPanel()
     other.show_cases(_mixed_cases())

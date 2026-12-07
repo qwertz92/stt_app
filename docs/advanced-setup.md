@@ -858,6 +858,14 @@ results, **Show Results** at the right end of that window's footer opens the
 run in its own results window and selects it in Benchmark History; the Run
 Benchmark window stays open with its choices.
 
+The first time **Run Benchmark...** opens in a session, its Run Options (and
+the audio file, if it still exists) are those of the newest run in Benchmark
+History. **Run Again...**, under History and Results and in every results
+window, opens Run Benchmark with that run's audio file, models and options
+filled in; nothing starts until you click **Run Benchmark**. A model the run
+used that is no longer offered or not installed is left out, and the status
+line names it (with its successor, for a retired model).
+
 Benchmark History is a real column-based table rather than a text summary;
 its **Models** column reads like "8 models: large-v3-turbo, large-v3, ..." (the models the
 run measured, shortened to the column's width, with the full list as a tooltip).

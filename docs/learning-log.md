@@ -349,6 +349,9 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   so a dialog's default button fires as well; the view must accept it.
 - An owned window covers its owner on Windows, so "show the result" from
   the Run window means a window of its own, not the tab behind it.
+- A store that already persists every choice is the memory for "start
+  where I left off"; a second copy in the settings would need its own
+  save, merge and migration for nothing.
 
 ## 2026-12-02: release follow-up verification
 

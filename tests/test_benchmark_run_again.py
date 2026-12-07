@@ -1,0 +1,164 @@
+"""The Run Benchmark window starts from a run the user already made.
+
+It opened with fixed defaults in every session (int8, Auto, one run, beam 5,
+Auto language, warm-up on, VAD off, no audio), so repeating a run meant
+setting seven controls and the file again from memory; and a stored run
+offered no way back into the Run window at all.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from test_benchmark_results_ux import _history_dialog, _stored_entry
+
+from stt_app.settings_dialog_helpers import local_model_short_label
+
+_INSTALLED = ["small", "large-v3-turbo"]
+
+_PREVIOUS_OPTIONS = {
+    "compute_type": "float16",
+    "webgpu_devices": ["webgpu", "dml", "cpu"],
+    "runs": 3,
+    "beam_size": 2,
+    "language": "de",
+    "vad_filter": True,
+    "warmup": False,
+}
+
+_PREVIOUS_ON_SCREEN = {
+    "compute_type": "float16",
+    "onnx_device": "all",
+    "runs": 3,
+    "beam_size": 2,
+    "language": "de",
+    "vad": True,
+    "warmup": False,
+}
+
+
+def _entry(label: str, **options):
+    entry = _stored_entry(label)
+    entry.summary = f"Benchmark summary:\n{label}"
+    for name, value in options.items():
+        setattr(entry.options, name, value)
+    return entry
+
+
+def _options_on_screen(dialog) -> dict[str, object]:
+    return {
+        "compute_type": dialog.benchmark_compute_type_combo.currentData(),
+        "onnx_device": dialog.benchmark_webgpu_device_combo.currentData(),
+        "runs": dialog.benchmark_runs_spin.value(),
+        "beam_size": dialog.benchmark_beam_size_spin.value(),
+        "language": dialog.benchmark_language_combo.currentData(),
+        "vad": dialog.benchmark_vad_checkbox.isChecked(),
+        "warmup": dialog.benchmark_warmup_checkbox.isChecked(),
+    }
+
+
+def _with_installed_models(dialog):
+    dialog._known_cached_models = lambda _cached=None: list(_INSTALLED)
+    return dialog
+
+
+def test_the_run_window_opens_with_the_last_runs_options_after_a_restart(tmp_path):
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"RIFF")
+    older = _entry("older run", runs=2)
+    newest = _entry("newest run", audio_path=str(audio), **_PREVIOUS_OPTIONS)
+    _history_dialog(tmp_path, [older, newest])
+
+    # A new dialog on the same history file is the app after a restart.
+    dialog, app = _history_dialog(tmp_path, [])
+    _with_installed_models(dialog)
+    dialog._open_benchmark_window()
+    app.processEvents()
+
+    assert _options_on_screen(dialog) == _PREVIOUS_ON_SCREEN
+    assert dialog._benchmark_audio_path() == str(audio)
+    # The models keep the first open's default (every installed model):
+    # the previous run's selection is what Run Again... restores.
+    assert dialog._selected_benchmark_model_names() == _INSTALLED
+    assert dialog._active_benchmark_thread is None
+
+    # Only the first open: an edit survives closing and reopening.
+    dialog.benchmark_runs_spin.setValue(7)
+    dialog.benchmark_window.hide()
+    dialog._open_benchmark_window()
+    assert dialog.benchmark_runs_spin.value() == 7
+    dialog.benchmark_window.hide()
+
+
+def test_a_previous_audio_file_that_is_gone_is_not_filled_in(tmp_path):
+    newest = _entry("newest run", audio_path=str(tmp_path / "gone.wav"))
+    dialog, app = _history_dialog(tmp_path, [newest])
+    _with_installed_models(dialog)
+
+    dialog._open_benchmark_window()
+
+    assert dialog._benchmark_audio_path() == ""
+    dialog.benchmark_window.hide()
+    _ = app
+
+
+def test_run_again_fills_the_run_window_with_that_runs_choices(tmp_path):
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"RIFF")
+    picked = _entry(
+        "picked run",
+        audio_path=str(audio),
+        # Installed, retired (moved to Small), offered but not installed.
+        model_names=["large-v3-turbo", "tiny", "large-v3"],
+        **_PREVIOUS_OPTIONS,
+    )
+    # Newer, so it is what the first open would fill in.
+    newer = _entry("newer run", runs=5, compute_type="int8")
+    dialog, app = _history_dialog(tmp_path, [picked, newer])
+    _with_installed_models(dialog)
+    table = dialog.benchmark_history_list
+    table.setCurrentRow(dialog._benchmark_history_row_of(picked.identity_key()))
+    assert dialog.run_benchmark_again_button.isEnabled() is True
+
+    dialog.run_benchmark_again_button.click()
+    app.processEvents()
+
+    assert dialog.benchmark_window.isVisible() is True
+    assert dialog._active_benchmark_thread is None
+    assert _options_on_screen(dialog) == _PREVIOUS_ON_SCREEN
+    assert dialog._benchmark_audio_path() == str(audio)
+    assert dialog._selected_benchmark_model_names() == ["large-v3-turbo"]
+    assert dialog.benchmark_options_box.isVisibleTo(dialog.benchmark_window)
+    note = dialog.benchmark_window_status_label.text()
+    assert f"{local_model_short_label('tiny')} (no longer offered" in note
+    assert local_model_short_label("small") in note
+    assert f"{local_model_short_label('large-v3')} (not installed)" in note
+    # Everything stays editable.
+    assert dialog.benchmark_models_list.isEnabled() is True
+    assert dialog.benchmark_runs_spin.isEnabled() is True
+    dialog.benchmark_window.hide()
+
+
+def test_run_again_from_a_results_window_and_not_during_a_run(tmp_path):
+    picked = _entry("picked run", model_names=["small"], **_PREVIOUS_OPTIONS)
+    dialog, app = _history_dialog(tmp_path, [picked])
+    _with_installed_models(dialog)
+    dialog._open_benchmark_results_window(picked)
+    window = dialog._benchmark_result_windows[picked.identity_key()]
+
+    dialog._active_benchmark_thread = threading.Thread(target=lambda: None)
+    dialog._update_benchmark_actions()
+    assert window.run_again_button.isEnabled() is False
+    assert dialog.run_benchmark_again_button.isEnabled() is False
+
+    dialog._active_benchmark_thread = None
+    dialog._update_benchmark_actions()
+    assert window.run_again_button.isEnabled() is True
+    window.run_again_button.click()
+    app.processEvents()
+
+    assert dialog.benchmark_window.isVisible() is True
+    assert _options_on_screen(dialog) == _PREVIOUS_ON_SCREEN
+    assert dialog._selected_benchmark_model_names() == ["small"]
+    dialog._close_all_benchmark_results_windows()
+    dialog.benchmark_window.hide()

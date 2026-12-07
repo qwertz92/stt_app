@@ -28,6 +28,7 @@ from .benchmark_history import (
 from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
+    RETIRED_LOCAL_MODEL_SUCCESSORS,
 )
 from .dialog_style import make_label_selectable
 from .local_benchmark import (
@@ -236,6 +237,13 @@ _BENCHMARK_PLAN_STATUS_SKIPPED = "Skipped"
 _BENCHMARK_PROGRESS_BAR_WIDTH_PX = 170
 _BENCHMARK_RUN_BUTTON_IDLE_TEXT = "Run Benchmark..."
 _BENCHMARK_RUN_BUTTON_BUSY_TEXT = "Show Progress..."
+# One caption and one explanation for the tab's and every results window's
+# button: both call `_run_benchmark_again`.
+_BENCHMARK_RUN_AGAIN_TEXT = "Run Again..."
+_BENCHMARK_RUN_AGAIN_TOOLTIP = (
+    "Open Run Benchmark with this run's audio file, models and options filled "
+    "in. Nothing starts until you click Run Benchmark there."
+)
 # Both captions of the tab's header button. The width for both is reserved
 # once, from `SettingsDialog._reserve_feedback_button_widths`, because only
 # there is the button a polished child of the styled dialog: measured right
@@ -1210,6 +1218,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         entry: BenchmarkHistoryEntry,
         *,
         export_entry: Callable[[BenchmarkHistoryEntry], None],
+        run_again: Callable[[BenchmarkHistoryEntry], None],
         available_size: QtCore.QSize | None = None,
         column_layout: BenchmarkResultsColumnLayout | None = None,
         parent: QtWidgets.QWidget | None = None,
@@ -1246,9 +1255,13 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
             "History either way."
         )
         self.export_button.clicked.connect(self._export)
+        self.run_again_button = QtWidgets.QPushButton(_BENCHMARK_RUN_AGAIN_TEXT)
+        self.run_again_button.setToolTip(_BENCHMARK_RUN_AGAIN_TOOLTIP)
+        self.run_again_button.clicked.connect(lambda: run_again(self._entry))
         self.close_button = QtWidgets.QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
         actions.addStretch(1)
+        actions.addWidget(self.run_again_button)
         actions.addWidget(self.export_button)
         actions.addWidget(self.close_button)
         layout.addLayout(actions)
@@ -1376,6 +1389,14 @@ class _BenchmarkMixin:
         self.export_benchmark_results_button.clicked.connect(
             self._export_benchmark_subject
         )
+        self.run_benchmark_again_button = QtWidgets.QPushButton(
+            _BENCHMARK_RUN_AGAIN_TEXT
+        )
+        self.run_benchmark_again_button.setEnabled(False)
+        self.run_benchmark_again_button.setToolTip(_BENCHMARK_RUN_AGAIN_TOOLTIP)
+        self.run_benchmark_again_button.clicked.connect(
+            self._run_benchmark_subject_again
+        )
         self.clear_benchmark_results_button = QtWidgets.QPushButton("Clear Loaded")
         self.clear_benchmark_results_button.setToolTip(
             "Clear the displayed result without deleting its saved history entry."
@@ -1394,6 +1415,7 @@ class _BenchmarkMixin:
         )
         actions.addWidget(self.open_benchmark_results_window_button)
         actions.addWidget(self.export_benchmark_results_button)
+        actions.addWidget(self.run_benchmark_again_button)
         actions.addWidget(self.clear_benchmark_results_button)
         actions.addStretch(1)
         actions.addWidget(self.delete_benchmark_history_button)
@@ -1529,8 +1551,10 @@ class _BenchmarkMixin:
             target_size = target_size.boundedTo(available_size)
         window.resize(target_size)
         window.setMinimumSize(_BENCHMARK_WINDOW_MINIMUM_SIZE)
-        # The first open makes room for the default case rows.
+        # The first open makes room for the default case rows, and fills in
+        # the options of the newest stored run (`_open_benchmark_window`).
         self._benchmark_window_fitted = False
+        self._benchmark_window_prefilled = False
 
         outer_layout = QtWidgets.QVBoxLayout(window)
         outer_layout.setContentsMargins(10, 10, 10, 10)
@@ -2272,6 +2296,9 @@ class _BenchmarkMixin:
         """Show the benchmark window, raising the existing one if already open."""
         window = self.benchmark_window
         self._refresh_benchmark_model_list()
+        if not self._benchmark_window_prefilled:
+            self._benchmark_window_prefilled = True
+            self._prefill_benchmark_window_from_last_run()
         if not self._benchmark_window_fitted:
             # Once: after that the window keeps the size the user gave it.
             self._benchmark_window_fitted = True
@@ -2282,6 +2309,117 @@ class _BenchmarkMixin:
             window.show()
         window.raise_()
         window.activateWindow()
+
+    def _prefill_benchmark_window_from_last_run(self) -> None:
+        """The first open of a session starts from the newest stored run.
+
+        Benchmark History is already on disk, so it is what carries the
+        choices across a restart; no setting of its own is needed. Only the
+        Run Options and the audio file (when the field is empty and the file
+        still exists): the models keep the first fill's every-model default,
+        and Run Again... is what restores a run's model selection. A run that
+        measured nothing is not in History and so is not what this restores.
+        """
+        if self._active_benchmark_thread is not None:
+            return
+        newest = self._benchmark_history_store.recent_entries(1)
+        if not newest:
+            return
+        options = newest[0].options
+        self._apply_benchmark_run_options(options)
+        if (
+            not self._benchmark_audio_path()
+            and options.audio_path
+            and Path(options.audio_path).is_file()
+        ):
+            self._set_benchmark_audio_path(options.audio_path)
+
+    def _run_benchmark_subject_again(self) -> None:
+        entry = self._benchmark_subject_entry()
+        if entry is not None:
+            self._run_benchmark_again(entry)
+
+    def _run_benchmark_again(self, entry: BenchmarkHistoryEntry) -> None:
+        """Run Again...: the Run window with *entry*'s choices, not started.
+
+        The audio file, the Run Options and the model selection are filled in
+        and stay editable. A model the list does not offer is left out and
+        named on the status line: a retired one with its successor (never
+        substituted, as a selected local model never is), any other as not
+        installed.
+        """
+        if self._active_benchmark_thread is not None:
+            return
+        options = entry.options
+        # The list first: its first fill checks every model and would undo the
+        # selection made below.
+        self._refresh_benchmark_model_list()
+        # And no first-open fill from the newest run over these choices.
+        self._benchmark_window_prefilled = True
+        self._apply_benchmark_run_options(options)
+        if options.audio_path:
+            self._set_benchmark_audio_path(options.audio_path)
+        left_out = self._check_only_benchmark_models(options.model_names)
+        self._set_benchmark_options_visible(True)
+        self._open_benchmark_window()
+        created = _benchmark_created_label(entry.created_at)
+        if left_out:
+            self._set_benchmark_status(
+                f"Filled in from the run of {created}. Left out: "
+                f"{', '.join(left_out)}.",
+                "#b26a00",
+            )
+        else:
+            self._set_benchmark_status(
+                f"Filled in from the run of {created}. Nothing starts until "
+                "you click Run Benchmark.",
+                "#555",
+            )
+
+    def _apply_benchmark_run_options(self, options: BenchmarkOptions) -> None:
+        """Set the Run Options controls to what *options* stored.
+
+        A value no control offers (an ONNX target list no choice expands
+        to, a language the combo lacks) leaves that control as it is.
+        """
+        compute_index = self.benchmark_compute_type_combo.findData(options.compute_type)
+        if compute_index >= 0:
+            self.benchmark_compute_type_combo.setCurrentIndex(compute_index)
+        device_combo = self.benchmark_webgpu_device_combo
+        for index in range(device_combo.count()):
+            # Stored expanded ("all" as webgpu, dml, cpu), so compared expanded.
+            if normalize_webgpu_benchmark_devices(
+                str(device_combo.itemData(index))
+            ) == list(options.webgpu_devices):
+                device_combo.setCurrentIndex(index)
+                break
+        self.benchmark_runs_spin.setValue(options.runs)
+        self.benchmark_beam_size_spin.setValue(options.beam_size)
+        language_index = self.benchmark_language_combo.findData(options.language)
+        if language_index >= 0:
+            self.benchmark_language_combo.setCurrentIndex(language_index)
+        self.benchmark_vad_checkbox.setChecked(options.vad_filter)
+        self.benchmark_warmup_checkbox.setChecked(options.warmup)
+        self._refresh_benchmark_plan_from_widgets()
+
+    def _check_only_benchmark_models(self, model_names: list[str]) -> list[str]:
+        """Tick exactly *model_names*; return the ones the list lacks, named."""
+        wanted = set(model_names)
+        offered = self._set_benchmark_model_checks(lambda name: name in wanted)
+        left_out: list[str] = []
+        for name in model_names:
+            if name in offered:
+                continue
+            successor = RETIRED_LOCAL_MODEL_SUCCESSORS.get(name)
+            label = local_model_short_label(name)
+            if successor is not None:
+                left_out.append(
+                    f"{label} (no longer offered; its successor is "
+                    f"{local_model_short_label(successor)})"
+                )
+            else:
+                left_out.append(f"{label} (not installed)")
+        return left_out
 
     def _refresh_benchmark_model_list(
         self,
@@ -2364,18 +2502,31 @@ class _BenchmarkMixin:
 
     def _set_all_benchmark_models_checked(self, checked: bool) -> None:
         """Check or uncheck every model, then refresh the plan once."""
+        self._set_benchmark_model_checks(lambda _name: checked)
+
+    def _set_benchmark_model_checks(self, wanted: Callable[[str], bool]) -> set[str]:
+        """Check the models *wanted* accepts, uncheck the rest, refresh once.
+
+        Returns every model the list offers.
+        """
         models = self.benchmark_models_list
-        state = QtCore.Qt.Checked if checked else QtCore.Qt.Unchecked
+        offered: set[str] = set()
         # Blocked, or every row's `itemChanged` would recompute the plan.
         models.blockSignals(True)
         try:
             for row in range(models.count()):
-                models.item(row).setCheckState(state)
+                item = models.item(row)
+                name = str(item.data(QtCore.Qt.UserRole) or "")
+                offered.add(name)
+                item.setCheckState(
+                    QtCore.Qt.Checked if wanted(name) else QtCore.Qt.Unchecked
+                )
         finally:
             models.blockSignals(False)
         models.viewport().update()
         self._update_benchmark_actions()
         self._refresh_benchmark_plan_from_widgets()
+        return offered
 
     def _set_benchmark_audio_path(self, path: str) -> None:
         self.benchmark_audio_edit.setText(str(path or "").strip())
@@ -3293,6 +3444,11 @@ class _BenchmarkMixin:
         self.export_benchmark_results_button.setEnabled(
             (not busy) and subject is not None
         )
+        # Not during a run: it rewrites the Run window's choices, which the
+        # running benchmark's plan was taken from.
+        self.run_benchmark_again_button.setEnabled((not busy) and subject is not None)
+        for window in self._benchmark_result_windows.values():
+            window.run_again_button.setEnabled(not busy)
         self.clear_benchmark_results_button.setEnabled(
             (not busy) and self._benchmark_result_is_shown()
         )
@@ -3409,6 +3565,7 @@ class _BenchmarkMixin:
             window = BenchmarkResultsWindow(
                 entry,
                 export_entry=self._export_benchmark_entry,
+                run_again=self._run_benchmark_again,
                 available_size=self._available_dialog_size(),
                 column_layout=self._benchmark_results_column_layout,
                 parent=self,
@@ -3417,6 +3574,7 @@ class _BenchmarkMixin:
             window.finished.connect(
                 lambda _result, key=key: self._forget_benchmark_results_window(key)
             )
+            window.run_again_button.setEnabled(self._active_benchmark_thread is None)
         if window.isMinimized():
             window.showNormal()
         else:

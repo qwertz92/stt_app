@@ -191,6 +191,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     before. A run that left History says "That run is no longer available."
     and disables the button. The caption is fixed, so the footer never moves
     (a test at the 680 px minimum window and 9 / 11.25 / 13.5 pt).
+  - **The Run window starts from a stored run, and nothing starts by
+    itself** (2026-12-07). The first open of a session fills in the Run
+    Options of the newest History entry, and its audio file when the field
+    is empty and the file exists (`_prefill_benchmark_window_from_last_run`);
+    History is on disk, so that holds across a restart and needs no setting
+    of its own (every option a run uses was already stored in
+    `BenchmarkOptions`; `threads` 0 and `device` auto have no control). The
+    models keep the first fill's every-model default.
+    "Run Again..." (tab action row and every results window, disabled
+    during a run, which planned from these controls) fills in that run's
+    audio, options and exact model selection, expands Run Options and opens
+    the window (`_run_benchmark_again`). A stored model the list lacks is
+    left out and named on the status line: a retired one with its
+    successor, never substituted (the strict-model invariant), any other as
+    "not installed". A stored value no control offers leaves that control
+    as it is. A run that measured nothing is not in History, so the first
+    open restores the run before it.
   - The audio line is derived from the field on every edit
     (`_update_benchmark_audio_status`: none / "File not found" / "Selected"),
     read through `_benchmark_audio_path`, which strips the double quotes of
