@@ -47,13 +47,19 @@ def _emit(event: dict) -> None:
         pass
 
 
+def _bytes_event(sample: tuple[int, int, int]) -> dict:
+    done, total, transferred = sample
+    return {"event": "bytes", "done": done, "total": total, "transferred": transferred}
+
+
 class ProgressReporter:
     """Throttle the hook's calls into stdout events.
 
     Called from hf_xet's own threads as well as from the download pool, hence
     the lock. The byte count is held monotonic here as well as in the parent:
     a report that went backwards would be the one thing the parent cannot
-    tell from a restart.
+    tell from a restart. The same holds for the network count beside it
+    (`transferred`), which the parent measures the rate on.
     """
 
     def __init__(self, *, min_interval_s: float):
@@ -61,10 +67,11 @@ class ProgressReporter:
         self._lock = threading.Lock()
         self._done = 0
         self._total = 0
+        self._transferred = 0
         self._emitted_at = 0.0
-        self._emitted: tuple[int, int] | None = None
+        self._emitted: tuple[int, int, int] | None = None
 
-    def report(self, done: int, total: int) -> None:
+    def report(self, done: int, total: int, transferred: int) -> None:
         now = time.monotonic()
         with self._lock:
             if done == DOWNLOAD_PROGRESS_UNKNOWN:
@@ -79,7 +86,8 @@ class ProgressReporter:
                 return
             self._done = max(self._done, int(done))
             self._total = max(self._total, int(total))
-            sample = (self._done, self._total)
+            self._transferred = max(self._transferred, int(transferred))
+            sample = (self._done, self._total, self._transferred)
             if sample == self._emitted:
                 return
             # A changed total is published at once: it is what the percentage
@@ -93,16 +101,16 @@ class ProgressReporter:
                 return
             self._emitted = sample
             self._emitted_at = now
-        _emit({"event": "bytes", "done": sample[0], "total": sample[1]})
+        _emit(_bytes_event(sample))
 
     def flush(self) -> None:
         """Publish the last sample the throttle held back."""
         with self._lock:
-            sample = (self._done, self._total)
+            sample = (self._done, self._total, self._transferred)
             if sample == self._emitted or not sample[0]:
                 return
             self._emitted = sample
-        _emit({"event": "bytes", "done": sample[0], "total": sample[1]})
+        _emit(_bytes_event(sample))
 
 
 def build_parser() -> argparse.ArgumentParser:

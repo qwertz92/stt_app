@@ -3,6 +3,36 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: the model download bar followed the file, not the transfer
+
+- Reported: downloading "Granite 5.0 470M" (553 MB) the bar went 0, 20, 25, 30
+  %, stood still for a long time and then read 100 %; the rate was wrong at
+  times. Reproduced through the app's own worker (`start_model_download_process`)
+  with a throwaway `HF_HOME`, one trace row per 0.25 s next to the WiFi
+  adapter's receive counter (14 MB/s, 45 s): the bar read 0, 18, 27, 36, 54,
+  100 % with gaps of up to 14 s, and the rate anywhere from 0.0 to 27 MB/s.
+  faster-whisper `small` (486 MB) did the same (0, 14, 28, 56 %, gap 21.6 s).
+- Cause: the worker read only the aggregate `huggingface_hub.snapshot_download`
+  bar, which in hub 1.33.0 with hf_xet 1.6.0 counts bytes hf_xet has written to
+  the file *in order*. It stayed at 2.5 MB for 12 to 14 s while 150 MB had arrived
+  and then jumped by a block of 50 to 250 MB; the rate was that jump divided by the
+  window. The sibling bar `...snapshot_download.transfer` counts the bytes as
+  they arrive and followed the adapter within 4 %. An earlier entry (2026-09-20)
+  had blamed the directory size; the real count was block-wise as well.
+- Fix: both bars are read (`model_download_progress.hub_progress_tqdm_class`).
+  Progress is the larger of the file count and the network count (held at 99 %
+  of the total); the rate is measured on the network count, which the worker
+  sends as `transferred` and the tracker takes as `rate_bytes`. After: the bar
+  moves every poll once bytes flow (largest gap 2.0 s after the first percent),
+  the shown rate is within 3 to 4 % (median) of the adapter's, 13 % at worst, and the one
+  jump above 5 points is the last (91 to 100 %: Xet deduplicated 48 MB inside
+  the file, so they never cross the network and appear in the file at once).
+- A fake transfer shaped like that trace (`tests/test_model_download_trace.py`)
+  replays hub's bars through the worker, the parent's reader and the tracker.
+- Measure a progress display against an independent counter (the adapter's
+  bytes), not against the number it shows; the old tests compared the display
+  with itself.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete

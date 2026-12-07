@@ -540,7 +540,9 @@ def test_fluid_speech_pro_is_fetched_at_its_pinned_revision(
     download_model_snapshot(
         FLUID_SPEECH_PRO_MODEL_SIZE,
         str(tmp_path),
-        progress_hook=(lambda _done, _total: None) if with_progress_hook else None,
+        progress_hook=(lambda _done, _total, _transferred: None)
+        if with_progress_hook
+        else None,
     )
 
     repo_id, kwargs = calls[0]

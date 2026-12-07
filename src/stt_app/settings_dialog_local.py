@@ -1993,15 +1993,18 @@ class _LocalModelsMixin:
         else:
             model_name, model_dir = downloading
             from_preload = False
-        downloaded_bytes, reported_total, reported = self._download_bytes(
-            model_name, model_dir, from_preload=from_preload
-        )
+        sample = self._download_sample(from_preload=from_preload)
         progress = self._local_model_download_speed_tracker.measure(
             model_name,
-            downloaded_bytes,
-            reported_total_bytes=reported_total,
+            (
+                _facade().estimate_cached_model_bytes(model_name, model_dir)
+                if sample is None
+                else sample.downloaded_bytes
+            ),
+            reported_total_bytes=0 if sample is None else sample.total_bytes,
             display_name=local_model_short_label(model_name),
-            from_downloader=reported,
+            from_downloader=sample is not None,
+            rate_bytes=None if sample is None else sample.transferred_bytes,
         )
 
         self.local_models_action_label.setStyleSheet("color: #0d47a1;")
@@ -2018,36 +2021,26 @@ class _LocalModelsMixin:
         self._show_download_widgets(True)
         self._local_model_download_bar_shown = True
 
-    def _download_bytes(
-        self,
-        model_name: str,
-        model_dir: str,
-        *,
-        from_preload: bool,
-    ) -> tuple[int, int, bool]:
-        """`(downloaded, reported total, came from the downloader)`.
+    def _download_sample(self, *, from_preload: bool):
+        """The worker's own byte counters, or None when it has none.
 
-        The worker's own byte counters when it has reported any, and the size
-        of the download destination otherwise -- an older worker, a
-        transcriber downloading from its own load path, or the moment before
-        the first event. A reported total of 0 means "no figure from the
-        downloader", and the estimate in `MODEL_ESTIMATED_SIZE_MB` is used.
+        None means an older worker, a transcriber downloading from its own
+        load path, or the moment before the first event; the caller then
+        sizes the download destination instead. The estimate in
+        `MODEL_ESTIMATED_SIZE_MB` stands in for a total the downloader did
+        not report.
 
         The two sources are never mixed: which download is being shown was
         decided by the caller, and the other one's sample is about a different
         model.
         """
         if from_preload:
-            sample = self._preload_download_sample()
-        else:
-            with self._local_model_download_lock:
-                # getattr for the same reason the snapshot uses it: the
-                # visibility tests drive this mixin with a light stub.
-                process = getattr(self, "_local_model_download_process", None)
-            sample = model_download_process_progress(process)
-        if sample is not None:
-            return sample.downloaded_bytes, sample.total_bytes, True
-        return _facade().estimate_cached_model_bytes(model_name, model_dir), 0, False
+            return self._preload_download_sample()
+        with self._local_model_download_lock:
+            # getattr for the same reason the snapshot uses it: the
+            # visibility tests drive this mixin with a light stub.
+            process = getattr(self, "_local_model_download_process", None)
+        return model_download_process_progress(process)
 
     def _preload_download_sample(self):
         """The controller's preload download sample, if it is reporting one."""

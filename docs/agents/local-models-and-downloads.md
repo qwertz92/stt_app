@@ -115,12 +115,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   (`local_model_download._pump_progress`) must drain it or the child blocks in
   hf_xet's callback. `model_download_process_error` uses `wait()`, not
   `communicate()` (second reader).
-  - Select the bar by exact name `huggingface_hub.snapshot_download`; 1.32.0
-    adds `...snapshot_download.transfer` (Xet-deduplicated) and `thread_map`
-    a files bar, so selecting by `unit` double-counts.
+  - **Read two bars, by exact name, never by `unit`** (2026-12-07). The
+    aggregate `huggingface_hub.snapshot_download` counts bytes hf_xet has
+    written to the file in order, and moves in blocks: measured with the real
+    Granite TurboCTC model (553 MB, one Xet file, 14 MB/s, hub 1.33.0, hf_xet
+    1.6.0, through the app's worker) it read 2.5 MB for 12 to 14 s, then 113,
+    202, 317 and 553 MB in single steps, so the Models tab showed 0, 18, 27, 36,
+    54 and 100 % with gaps of up to 14 s and a rate between 0.0 and 27 MB/s on
+    a line that never left 13 MB/s (faster-whisper `small`, 486 MB, the same:
+    0, 14, 28, 56 %, a 21.6 s gap). `...snapshot_download.transfer` counts the
+    bytes as they arrive (every 0.1 s, equal to the WiFi adapter's receive
+    counter within 4 %), but ends below the file's size because Xet
+    deduplicates inside it (505 of 553 MB), and carries no total of its own.
+    `hub_progress_tqdm_class` therefore reports `(done, total, transferred)`:
+    `done` is the larger of the file count and the network count (the latter
+    held at 99 % of the total, so only the file's count can say 100 %), `total`
+    is the file bar's, `transferred` is the network count (the file count
+    when no network bytes exist: a plain HTTP download, hub 1.8.0, a file
+    served from the local chunk cache). Never add the two counts. The
+    thread-pool files bar and anything unnamed are ignored. The last step of a
+    deduplicating file (91 % to 100 %) is the file catching up and is real.
   - Total is `max(reported, MODEL_ESTIMATED_SIZE_MB)` (the Hub grows totals
     per file; an early 1.1 MB total read 99%); "approx." drops once reported
-    reaches the table. Percent is monotonic. Rates need a >= 1 s span.
+    reaches the table. Percent is monotonic. Rates need a >= 1 s span and are
+    measured on `transferred` (`ModelDownloadSpeedTracker.measure(rate_bytes=)`;
+    the worker's event carries it as `"transferred"`, absent from a worker of an
+    older build, then the file bytes are used), because the file count
+    catches up in one step at the end and read 23 MB/s for a 14 MB/s line.
   - Unrecognised input is ignored and the parent falls back to directory
     growth, logged once as `model_download_progress_absent`. The ModelScope
     mirror has no hook; the worker sends `DOWNLOAD_PROGRESS_UNKNOWN` so the

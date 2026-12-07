@@ -92,6 +92,84 @@ def test_the_percentage_never_goes_backwards_within_one_download():
     assert dipped.downloaded_bytes == 240_000_000
 
 
+def test_the_rate_follows_the_network_bytes_when_the_file_jumps():
+    """The rate is what crossed the network, not how fast the file filled.
+
+    A download at 14 MB/s whose file catches up by 48 MB in the last poll (the
+    deduplicated bytes of a Xet file appearing at once) must keep reading
+    14 MB/s; counted in file bytes that last window said 23 MB/s.
+    """
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    network = 0
+    for step in range(1, 30):
+        network += 7_000_000
+        done = network + (48_000_000 if step == 29 else 0)
+        progress = tracker.measure(
+            "small",
+            done,
+            reported_total_bytes=_SMALL_TABLE_BYTES + 100_000_000,
+            from_downloader=True,
+            rate_bytes=network,
+            now=step * 0.5,
+        )
+        if step >= 3:
+            assert progress.speed_bytes_per_second == pytest.approx(
+                14_000_000, rel=0.15
+            ), step
+
+
+def test_a_rate_with_no_network_figure_is_measured_from_the_file_bytes():
+    """Directory growth and the ModelScope mirror report one count only."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, now=0.0)
+
+    tracker.measure("small", 10_000_000, now=1.0)
+    progress = tracker.measure("small", 20_000_000, now=2.0)
+
+    assert progress.speed_bytes_per_second == pytest.approx(10_000_000)
+
+
+def test_a_stalled_network_reads_zero_even_while_the_file_still_fills():
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    for at, network in ((1.0, 50_000_000), (2.0, 60_000_000)):
+        tracker.measure(
+            "small", network, from_downloader=True, rate_bytes=network, now=at
+        )
+
+    progress = tracker.measure(
+        "small",
+        80_000_000,
+        from_downloader=True,
+        rate_bytes=60_000_000,
+        now=8.0,
+    )
+
+    assert progress.speed_bytes_per_second == 0.0
+
+
+def test_the_mirror_takes_over_from_the_network_count_without_a_fall():
+    """Hugging Face failed, the ModelScope mirror has no hook, and the worker
+    retires its sample (`DOWNLOAD_PROGRESS_UNKNOWN`). The caller measures the
+    directory again, in file bytes: the mirror writes sequentially, so that is
+    exact. The percentage stands while the directory is below it, and the rate
+    is the directory's own growth, not a difference between the two series."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.measure(
+        "small", 100_000_000, from_downloader=True, rate_bytes=90_000_000, now=1.0
+    )
+
+    after_switch = tracker.measure("small", 40_000_000, now=2.0)
+    growing = tracker.measure("small", 130_000_000, now=3.0)
+    later = tracker.measure("small", 160_000_000, now=4.0)
+
+    assert after_switch.downloaded_bytes == 100_000_000
+    assert growing.downloaded_bytes == 130_000_000
+    assert later.speed_bytes_per_second == pytest.approx(30_000_000)
+
+
 def test_switching_to_the_worker_keeps_what_the_directory_already_showed():
     """A resume used to read nearly 100% and then 0% at the first event.
 
@@ -446,8 +524,8 @@ def test_the_offset_hook_adds_the_baseline_to_both_numbers():
     report = _Recorder()
     hook = offset_progress_hook(report, 551_294_349)
 
-    hook(0, 1_148)
-    hook(1_148, 1_148)
+    hook(0, 1_148, 0)
+    hook(1_148, 1_148, 1_148)
 
     assert report.seen == [
         (551_294_349, 551_295_497),
@@ -460,7 +538,9 @@ def test_the_offset_hook_passes_the_unknown_sentinel_through_untouched():
     report = _Recorder()
 
     offset_progress_hook(report, 551_294_349)(
-        DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN
+        DOWNLOAD_PROGRESS_UNKNOWN,
+        DOWNLOAD_PROGRESS_UNKNOWN,
+        DOWNLOAD_PROGRESS_UNKNOWN,
     )
 
     assert report.seen == [(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)]
@@ -481,9 +561,11 @@ class _Recorder:
 
     def __init__(self) -> None:
         self.seen: list[tuple[int, int]] = []
+        self.transferred: list[int] = []
 
-    def __call__(self, done: int, total: int) -> None:
+    def __call__(self, done: int, total: int, transferred: int) -> None:
         self.seen.append((done, total))
+        self.transferred.append(transferred)
 
 
 class _HubDriver:
@@ -534,6 +616,15 @@ class _HubDriver:
             self.transfer.update(size)
         self.files.update(0)
 
+    def network(self, size):
+        """Bytes that crossed the network: hub's `update_transfer`."""
+        assert self.transfer is not None
+        self.transfer.update(size)
+
+    def reconstructed(self, size):
+        """Bytes hf_xet wrote to the file in order and flushed."""
+        self.aggregate.update(size)
+
 
 def test_the_hub_tqdm_class_reports_only_the_aggregate_byte_bar():
     report = _Recorder()
@@ -566,6 +657,87 @@ def test_the_transfer_bar_of_the_newer_hub_is_not_counted_twice():
     driver.chunk(250_000)
 
     assert report.seen[-1] == (500_000, 1_000_000)
+
+
+def test_the_network_bar_moves_the_percentage_while_the_file_is_still_in_pieces():
+    """hf_xet counts a byte as reconstructed only once it was written to the
+    file in order and flushed, so that bar moves in blocks of tens of
+    megabytes; the transfer bar counts every chunk as it arrives.
+
+    Measured 2026-12-07 on `granite-5.0-470m-turboctc-multi` (553 MB, 14 MB/s):
+    the reconstruct bar read 2.5 MB for the first 12 s, then 113 MB, then
+    202 MB, then 553 MB at the very end; the transfer bar rose by about
+    1.4 MB every 0.1 s throughout.
+    """
+    report = _Recorder()
+    driver = _HubDriver(hub_progress_tqdm_class(report), with_transfer_bar=True)
+
+    driver.start_file(1_000_000)
+    driver.reconstructed(5_000)
+    for _ in range(5):
+        driver.network(100_000)
+
+    assert report.seen[-1] == (500_000, 1_000_000)
+    assert report.transferred[-1] == 500_000
+
+
+def test_the_file_catching_up_is_progress_and_not_throughput():
+    """Xet deduplicates inside a file, so the network total ends below the
+    file's size (505 of 553 MB) and the reconstruct bar jumps over the
+    difference at the end. The jump is real progress; the rate must not see
+    it."""
+    report = _Recorder()
+    driver = _HubDriver(hub_progress_tqdm_class(report), with_transfer_bar=True)
+    driver.start_file(1_000_000)
+    driver.network(910_000)
+    assert report.seen[-1] == (910_000, 1_000_000)
+
+    driver.reconstructed(1_000_000)
+
+    assert report.seen[-1] == (1_000_000, 1_000_000)
+    assert report.transferred[-1] == 910_000
+
+
+def test_the_network_alone_never_reads_as_a_finished_download():
+    """Only the reconstruct bar says every byte is in its file. Framing and
+    retries can make the network bytes exceed the file's size before the last
+    block is written, and a bar at 100% with a download still running reads as
+    a hang."""
+    report = _Recorder()
+    driver = _HubDriver(hub_progress_tqdm_class(report), with_transfer_bar=True)
+    driver.start_file(1_000_000)
+
+    driver.network(1_020_000)
+
+    done, total = report.seen[-1]
+    assert done < total
+    assert done >= 0.98 * total
+    assert report.transferred[-1] == 1_020_000
+
+
+def test_without_a_transfer_bar_the_file_bytes_are_the_throughput():
+    """huggingface_hub 1.8.0 has one byte bar, and so does a plain HTTP
+    download in 1.32.0 and later, where both bars get the same chunks."""
+    report = _Recorder()
+    driver = _HubDriver(hub_progress_tqdm_class(report))
+    driver.start_file(1_000_000)
+
+    driver.chunk(300_000)
+
+    assert report.seen[-1] == (300_000, 1_000_000)
+    assert report.transferred[-1] == 300_000
+
+
+def test_a_file_served_from_the_local_chunk_cache_still_has_a_rate():
+    """Nothing crossed the network, but the file did fill up."""
+    report = _Recorder()
+    driver = _HubDriver(hub_progress_tqdm_class(report), with_transfer_bar=True)
+    driver.start_file(1_000_000)
+
+    driver.reconstructed(400_000)
+
+    assert report.seen[-1] == (400_000, 1_000_000)
+    assert report.transferred[-1] == 400_000
 
 
 def test_a_resumed_file_starts_at_the_bytes_already_on_disk():
@@ -707,7 +879,7 @@ def test_a_download_with_no_hook_installs_nothing_and_scans_nothing(
 
 
 def test_a_reporting_hook_that_raises_cannot_break_the_download():
-    def explode(_done, _total):
+    def explode(_done, _total, _transferred):
         raise RuntimeError("no")
 
     driver = _HubDriver(hub_progress_tqdm_class(explode))

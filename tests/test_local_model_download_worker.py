@@ -51,9 +51,9 @@ def test_download_worker_streams_the_downloaders_byte_counts(monkeypatch, capsys
     monkeypatch.setattr(worker, "sync_ca_bundle_env_vars", lambda: None)
 
     def fake_download(_model, _model_dir, progress_hook=None):
-        progress_hook(0, 552_442_697)
-        progress_hook(100_000_000, 552_442_697)
-        progress_hook(552_442_697, 552_442_697)
+        progress_hook(0, 552_442_697, 0)
+        progress_hook(100_000_000, 552_442_697, 100_000_000)
+        progress_hook(552_442_697, 552_442_697, 505_288_753)
 
     monkeypatch.setattr(worker, "download_model_snapshot", fake_download)
     monkeypatch.setattr(worker, "_MIN_EVENT_INTERVAL_S", 0.0)
@@ -65,6 +65,7 @@ def test_download_worker_streams_the_downloaders_byte_counts(monkeypatch, capsys
         "event": "bytes",
         "done": 552_442_697,
         "total": 552_442_697,
+        "transferred": 505_288_753,
     }
     assert [event["done"] for event in events] == [0, 100_000_000, 552_442_697]
 
@@ -75,9 +76,9 @@ def test_the_reporter_throttles_but_publishes_a_changed_total_at_once(capsys):
     measured against, and it settles in the first second."""
     reporter = worker.ProgressReporter(min_interval_s=1_000.0)
 
-    reporter.report(1_000, 1_000)
-    reporter.report(2_000, 1_000)  # throttled: same total, too soon
-    reporter.report(3_000, 552_000_000)  # the weight file's metadata landed
+    reporter.report(1_000, 1_000, 1_000)
+    reporter.report(2_000, 1_000, 2_000)  # throttled: same total, too soon
+    reporter.report(3_000, 552_000_000, 3_000)  # the weight file's metadata landed
 
     events = _events(capsys.readouterr().out)
     assert [(event["done"], event["total"]) for event in events] == [
@@ -88,8 +89,8 @@ def test_the_reporter_throttles_but_publishes_a_changed_total_at_once(capsys):
 
 def test_the_reporter_flushes_the_sample_the_throttle_held_back(capsys):
     reporter = worker.ProgressReporter(min_interval_s=1_000.0)
-    reporter.report(1_000, 552_000_000)
-    reporter.report(552_000_000, 552_000_000)
+    reporter.report(1_000, 552_000_000, 1_000)
+    reporter.report(552_000_000, 552_000_000, 552_000_000)
     capsys.readouterr()
 
     reporter.flush()
@@ -102,11 +103,37 @@ def test_the_reporter_flushes_the_sample_the_throttle_held_back(capsys):
 
 def test_the_reported_count_never_goes_backwards(capsys):
     reporter = worker.ProgressReporter(min_interval_s=0.0)
-    reporter.report(100, 1_000)
-    reporter.report(50, 1_000)
+    reporter.report(100, 1_000, 100)
+    reporter.report(50, 1_000, 50)
 
     events = _events(capsys.readouterr().out)
     assert [event["done"] for event in events] == [100]
+
+
+def test_the_reporter_publishes_the_network_bytes_beside_the_file_bytes(capsys):
+    """The rate is measured on what crossed the network; the percentage on
+    the file. They differ by hf_xet's block-wise writes and deduplication."""
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+
+    reporter.report(2_500_000, 553_001_889, 40_000_000)
+    reporter.report(2_500_000, 553_001_889, 41_400_000)
+    reporter.report(553_001_889, 553_001_889, 505_288_753)
+
+    events = _events(capsys.readouterr().out)
+    assert [(e["done"], e["transferred"]) for e in events] == [
+        (2_500_000, 40_000_000),
+        (2_500_000, 41_400_000),
+        (553_001_889, 505_288_753),
+    ]
+
+
+def test_the_network_count_never_goes_backwards_either(capsys):
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    reporter.report(100, 1_000, 90)
+    reporter.report(100, 1_000, 80)
+
+    events = _events(capsys.readouterr().out)
+    assert [event["transferred"] for event in events] == [90]
 
 
 def test_the_unknown_sentinel_reaches_the_parent(capsys):
@@ -114,10 +141,14 @@ def test_the_unknown_sentinel_reaches_the_parent(capsys):
     has no hook: the parent drops the sample rather than freezing the last
     figure on screen for the whole mirror transfer."""
     reporter = worker.ProgressReporter(min_interval_s=1_000.0)
-    reporter.report(100, 1_000)
+    reporter.report(100, 1_000, 100)
     capsys.readouterr()
 
-    reporter.report(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)
+    reporter.report(
+        DOWNLOAD_PROGRESS_UNKNOWN,
+        DOWNLOAD_PROGRESS_UNKNOWN,
+        DOWNLOAD_PROGRESS_UNKNOWN,
+    )
 
     events = _events(capsys.readouterr().out)
     assert events == [
@@ -142,7 +173,7 @@ def test_a_failing_stdout_never_breaks_the_download(monkeypatch):
 
     monkeypatch.setattr(worker.sys, "stdout", _Broken())
 
-    worker.ProgressReporter(min_interval_s=0.0).report(1, 2)
+    worker.ProgressReporter(min_interval_s=0.0).report(1, 2, 1)
 
 
 def test_download_worker_reports_failure(monkeypatch, capsys):

@@ -161,6 +161,42 @@ def test_the_reader_publishes_the_latest_byte_sample():
     assert sample.total_bytes == 552_442_697
 
 
+def test_the_reader_keeps_the_network_bytes_of_the_sample():
+    state = _drain(
+        _worker_stdout(
+            {
+                "event": "bytes",
+                "done": 2_500_000,
+                "total": 553_001_889,
+                "transferred": 40_000_000,
+            },
+        )
+    )
+
+    assert state.get().transferred_bytes == 40_000_000
+
+
+def test_an_event_from_an_older_worker_has_no_network_bytes():
+    """A worker of an earlier build sends done and total only; the rate is
+    then measured on the file bytes, as it was."""
+    state = _drain(_worker_stdout({"event": "bytes", "done": 7, "total": 9}))
+
+    assert state.get().downloaded_bytes == 7
+    assert state.get().transferred_bytes is None
+
+
+def test_a_damaged_network_figure_is_ignored_and_the_sample_stands():
+    state = _drain(
+        _worker_stdout(
+            {"event": "bytes", "done": 7, "total": 9, "transferred": "x"},
+            {"event": "bytes", "done": 8, "total": 9, "transferred": -3},
+        )
+    )
+
+    assert state.get().downloaded_bytes == 8
+    assert state.get().transferred_bytes is None
+
+
 def test_library_noise_on_stdout_is_not_a_sample():
     state = _drain(
         _worker_stdout(

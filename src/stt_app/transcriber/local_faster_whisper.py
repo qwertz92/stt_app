@@ -631,7 +631,7 @@ def download_model_snapshot(
     *,
     progress_hook: ProgressHook | None = None,
 ) -> str:
-    """Fetch one model, optionally reporting `(downloaded, total)` bytes.
+    """Fetch one model, optionally reporting its byte counts.
 
     `progress_hook` is how the download worker turns huggingface_hub's own
     accounting into the percentage the UI shows; see
