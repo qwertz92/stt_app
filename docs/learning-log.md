@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: the duplicate-History-entry limitation was already fixed
+
+The known-limitations entry ("two history entries equal in every field are one entry to Edit and
+Delete") described an Edit that landed on the first of two identical rows. Checked in the code:
+`TranscriptHistoryStore.update_entry` refuses when `current.count(original) > 1` ("This transcript
+has identical copies in History. Remove a duplicate before editing it."), all three callers (the
+History dialog, the Settings History tab and the controller's Edit offer) show the refusal, and
+`test_edit_refuses_identical_history_entries_without_an_unambiguous_target` pins the store. What is
+left is a Delete of either row, which leaves the same list, so it is no defect. Added
+`test_an_edit_of_one_of_two_identical_entries_is_refused_with_the_reason` for the dialog's side and
+removed the entry. Lesson: an entry that says "fixing needs a schema field" should be re-read when a
+cheaper guard is added; this one went stale unnoticed.
+
 ## 2026-12-07: one resampler for every import format
 
 Structurally: a PCM WAV whose rate is not 16 kHz now goes through PyAV's `AudioResampler`

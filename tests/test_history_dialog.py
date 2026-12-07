@@ -1223,3 +1223,24 @@ def test_a_different_text_in_the_detail_pane_starts_at_the_top(tmp_path):
 
     assert dialog._detail.toPlainText() == long_text
     assert bar.value() == 0
+
+
+def test_an_edit_of_one_of_two_identical_entries_is_refused_with_the_reason(
+    monkeypatch, tmp_path
+):
+    """The edited text used to land on the first of the two rows whichever one
+    was chosen. The store refuses, and the dialog shows its reason."""
+    entry = _entry("alpha")
+    dialog = _history_dialog(tmp_path, [entry, entry])
+    monkeypatch.setattr(
+        "stt_app.history_dialog.TranscriptEditDialog.get_text",
+        lambda *_args, **_kwargs: "alpha edited",
+    )
+    dialog._table.selectRow(1)
+    shown = _record_message_boxes(monkeypatch)
+
+    dialog._edit_button.click()
+
+    assert [title for title, _text in shown] == ["Edit failed"]
+    assert "identical copies" in shown[0][1]
+    assert [e.text for e in dialog._history_store.load()] == ["alpha", "alpha"]
