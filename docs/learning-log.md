@@ -340,6 +340,9 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   scrolled. Per-pixel scrolling with a step that is not the row height
   (17 against 20 px) stops mid-row; Qt lays a table's vertical bar beside
   the header too. Measure the bar's rectangle, not a screenshot.
+- A stretching middle column splits a row in a wide window: the Results
+  table's Model column pushed the figures to the far right. Size columns
+  by content and leave the spare width after the last one.
 
 ## 2026-12-02: release follow-up verification
 

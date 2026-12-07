@@ -116,9 +116,72 @@ def test_the_results_table_leads_with_the_run_order_of_every_case():
     assert _column(table, 0) == ["1", "2", "3", "4"]
     assert _column(table, 1) == ["beta", "Alpha", "gamma", "Delta"]
     header = table.horizontalHeader()
-    assert header.sectionResizeMode(0) == QtWidgets.QHeaderView.ResizeToContents
-    # The model names take the spare width (see test_benchmark_tab_layout).
-    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.Stretch
+    # The user sizes and moves the columns; nothing stretches.
+    for column in range(table.columnCount()):
+        assert header.sectionResizeMode(column) == QtWidgets.QHeaderView.Interactive
+    assert header.sectionsMovable() is True
+    assert header.stretchLastSection() is False
+    _ = app
+
+
+def _wide_results_window(entry, layout=None):
+    window = BenchmarkResultsWindow(
+        entry, export_entry=lambda _entry: None, column_layout=layout
+    )
+    window.resize(1500, 600)
+    window.show()
+    app = QtWidgets.QApplication.instance()
+    _settle_table(app, window.panel.results_table)
+    return window
+
+
+def test_a_wide_results_table_keeps_the_figures_beside_the_model_name():
+    """With Model stretching, a maximised window put the model names at the
+    far left and Status, RTF and Avg at the far right: a gap inside every
+    row. The spare width now lies after the last column."""
+    entry = _entry([_run(1, "hello")])
+    window = _wide_results_window(entry)
+    table = window.panel.results_table
+    header = table.horizontalHeader()
+    model = _RESULT_HEADERS.index("Model")
+
+    assert header.length() < table.viewport().width() - 300
+    assert header.sectionSize(model) == max(
+        header.sectionSizeFromContents(model).width(), table.sizeHintForColumn(model)
+    )
+    for column in range(table.columnCount()):
+        assert header.sectionSize(column) >= table.sizeHintForColumn(column), column
+    window.close()
+
+
+def test_a_column_the_user_arranged_stays_so_in_the_next_window():
+    """Widths and order are kept for the session: the app stores no window or
+    header state anywhere, and the settings dialog lives as long as the app."""
+    dialog, app = _dialog()
+    layout = dialog._benchmark_results_column_layout
+    entry = _entry([_run(1, "hello")])
+    first = _wide_results_window(entry, layout)
+    header = first.panel.results_table.horizontalHeader()
+    model = _RESULT_HEADERS.index("Model")
+    status = _RESULT_HEADERS.index("Status")
+
+    header.resizeSection(model, 333)
+    header.moveSection(header.visualIndex(status), 0)
+    # A new run shown in the same window keeps what the user set.
+    first.panel.show_entry(entry)
+    assert header.sectionSize(model) == 333
+    assert header.visualIndex(status) == 0
+    first.close()
+
+    second = _wide_results_window(entry, layout)
+    other = second.panel.results_table.horizontalHeader()
+
+    assert other.sectionSize(model) == 333
+    assert other.visualIndex(status) == 0
+    # Columns the user left alone still follow their content.
+    device = _RESULT_HEADERS.index("Device")
+    assert device not in layout.widths
+    second.close()
     _ = app
 
 

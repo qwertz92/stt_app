@@ -34,16 +34,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `setRowCount(0)`. `sorted` is stable (ties keep run order). Unmeasured rows
   stay last both ways: descending negates the value, no `reverse=True`. Run
   order uses indicator section -1 with the indicator left on:
-  `setSortIndicatorShown(False)` re-measures `ResizeToContents` columns and
-  moves the table.
-- **The results table's Model column stretches; every other column is
-  `ResizeToContents`** (2026-10-03). Their headers, sort arrow included, are
-  wider than any value they hold, so a case arriving mid-run widens nothing
-  (a test pins it). The device header reads "Device" (its tooltip says
-  resolved): "Resolved Device" took 54 px from the model names. Before,
-  Status stretched and Model was 100 px, cutting
-  `granite-speech-5.0-470m-turboctc` (183 px); now 191 px at the default
-  860 px, 185 at the 801 px minimum, and the cell's tooltip names it.
+  `setSortIndicatorShown(False)` drops the arrow's space from every header's
+  content width, which the content-sized columns are measured from.
+- **The results table's columns are the user's: content-sized, resizable,
+  movable, none stretching** (2026-12-07, owner: in a maximised window the
+  model names sat at the far left and their figures at the far right). Every
+  column is `Interactive`; `_fit_result_columns` gives each column the user
+  has not dragged the wider of its header (sort arrow included) and its
+  widest cell, so spare width lies after the last column and a narrow window
+  scrolls sideways instead of eliding. A new run (`show_entry`, `clear`) is
+  fitted afresh; a case arriving mid-run (`show_cases`) only widens, so no
+  column right of a longer model name shrinks back under the reader. What the
+  user drags or moves is kept in one `BenchmarkResultsColumnLayout` per
+  dialog, shared by the tab and every results window, for the session only:
+  the app stores no window or header state anywhere, and the dialog lives as
+  long as the app. Before (2026-10-03) Model stretched and the rest were
+  `ResizeToContents`. The device header reads "Device" (its tooltip says
+  resolved): "Resolved Device" took 54 px.
 - **The Details overview never shows the multi-line text summary in a
   cell** (a cell shows its first line: "No benchmark results available."
   for a run that had just started). A start shows the live rows (Running,

@@ -857,6 +857,24 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             )
 
 
+class BenchmarkResultsColumnLayout:
+    """The results columns' widths and order as the user arranged them.
+
+    One instance per settings dialog, shared by the tab's panel and every
+    results window it opens, so a column dragged wider or moved in one is
+    arranged the same way in the next window. Kept for the session only: the
+    app has no store for window or header state, and the dialog lives as long
+    as the app does.
+    """
+
+    def __init__(self) -> None:
+        # Logical column -> width, only for the columns the user resized; the
+        # others keep following their content.
+        self.widths: dict[int, int] = {}
+        # Logical columns in visual order, once the user moved one.
+        self.order: list[int] = []
+
+
 class BenchmarkResultsPanel(QtWidgets.QWidget):
     """The Results view: the sortable case table over the details tabs.
 
@@ -867,13 +885,22 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
     the tab and a pop-out cannot drift apart.
     """
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        *,
+        column_layout: BenchmarkResultsColumnLayout | None = None,
+    ) -> None:
         super().__init__(parent)
         # The cases currently shown, always in run order; the sort state only
         # decides how they are laid out, so it survives a live run appending a
         # case and a history entry being loaded.
         self._benchmark_results_cases: list[BenchmarkCase] = []
         self._benchmark_results_sort: tuple[int, QtCore.Qt.SortOrder] | None = None
+        self._column_layout = column_layout or BenchmarkResultsColumnLayout()
+        # True while the panel itself sizes or moves columns, so only what the
+        # user does is remembered as their arrangement.
+        self._arranging_columns = False
 
         # Expanding, because the group box that hosts the panel in the tab
         # gives its extra height to whichever child asks for it -- the splitter
@@ -926,30 +953,30 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
             QtWidgets.QAbstractItemView.ScrollPerPixel
         )
         results_header = self._results_table.horizontalHeader()
-        # Model takes the room; every other column is as wide as its header.
-        # They were 100 px each with Status stretching, which left "OK" a
-        # 190 px cell and cut `granite-speech-5.0-470m-turboctc` (183 px of
-        # text) to 100 px. The headers, sort arrow included, are wider than
-        # any value those columns hold ("Device" over "webgpu", "Load" over
-        # "99.99s"), so a case arriving mid-run cannot widen one. "Device",
-        # not "Resolved Device" (its tooltip says resolved): the long caption
-        # alone took 54 px from the model names.
-        for column in range(len(_BENCHMARK_RESULT_COLUMNS)):
-            results_header.setSectionResizeMode(
-                column,
-                QtWidgets.QHeaderView.Stretch
-                if column == _BENCHMARK_RESULT_MODEL_COLUMN
-                else QtWidgets.QHeaderView.ResizeToContents,
-            )
+        # Every column is as wide as its content and the user may drag or move
+        # it; nothing stretches, so the spare width of a wide window lies after
+        # the last column. With Model stretching, a maximised window put the
+        # model names at the far left and their figures at the far right.
+        # `_fit_result_columns` sizes the columns the user has not resized.
+        # "Device", not "Resolved Device" (its tooltip says resolved): the
+        # long caption alone took 54 px.
+        results_header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        results_header.setStretchLastSection(False)
+        results_header.setSectionsMovable(True)
+        results_header.sectionResized.connect(self._remember_column_width)
+        results_header.sectionMoved.connect(self._remember_column_order)
         results_header.setSectionsClickable(True)
-        # Switched on once and left on: `setSortIndicatorShown(False)` shrinks
-        # every ResizeToContents column by the space the arrow would need
-        # (measured on the `#` column: 56 -> 32 px), so toggling it per state
-        # would move the table on every third click. The "no sort" state uses
-        # section -1 instead, which paints no arrow at all.
+        # Switched on once and left on: every header's content width includes
+        # the arrow's space only while the flag is on (measured on the `#`
+        # column: 56 against 32 px), so with the flag off the arrow would not
+        # fit a content-sized column. The "no sort" state uses section -1
+        # instead, which paints no arrow at all.
         results_header.setSortIndicatorShown(True)
         results_header.sectionClicked.connect(self._on_header_clicked)
         self._apply_sort_indicator()
+        _keep_vertical_scrollbar_beside_rows(self._results_table)
+        self._apply_column_order()
+        self._fit_result_columns(grow_only=False)
         self._splitter.addWidget(self._results_table)
 
         self._details_view = _BenchmarkDetailsView()
@@ -973,7 +1000,9 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
 
     def show_entry(self, entry: BenchmarkHistoryEntry) -> None:
         """Show a stored run: its cases plus its full context and transcripts."""
-        self.show_cases(entry.cases)
+        self._benchmark_results_cases = list(entry.cases)
+        # Another run: its own content decides the widths, not the last one's.
+        self._render(grow_only=False)
         self._details_view.set_entry(entry)
 
     def show_live(self, summary: str, cases: list[BenchmarkCase]) -> None:
@@ -982,13 +1011,71 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._details_view.set_live_results(summary, cases)
 
     def show_cases(self, cases: list[BenchmarkCase]) -> None:
-        """Fill the table only, keeping whatever sort the reader chose."""
+        """Fill the table only, keeping whatever sort the reader chose.
+
+        Columns only widen here: a case finishing mid-run must not narrow a
+        column and move the ones right of it while the reader looks at them.
+        """
         self._benchmark_results_cases = list(cases)
-        self._render()
+        self._render(grow_only=True)
 
     def clear(self) -> None:
-        self.show_cases([])
+        self._benchmark_results_cases = []
+        self._render(grow_only=False)
         self._details_view.clear()
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        # Measured again once polished: the header's padding comes from the
+        # stylesheet, and widths taken before the first show came out short.
+        super().showEvent(event)
+        self._fit_result_columns(grow_only=True)
+
+    def _fit_result_columns(self, *, grow_only: bool) -> None:
+        """Size each column the user has not resized to its content.
+
+        The content is the wider of the header (sort arrow included) and the
+        widest cell. A column the user dragged keeps the width they gave it.
+        """
+        table = self._results_table
+        header = table.horizontalHeader()
+        self._arranging_columns = True
+        try:
+            for column in range(table.columnCount()):
+                width = self._column_layout.widths.get(column)
+                if width is None:
+                    width = max(
+                        header.sectionSizeFromContents(column).width(),
+                        table.sizeHintForColumn(column),
+                    )
+                    if grow_only:
+                        width = max(width, header.sectionSize(column))
+                header.resizeSection(column, width)
+        finally:
+            self._arranging_columns = False
+
+    def _apply_column_order(self) -> None:
+        order = self._column_layout.order
+        if sorted(order) != list(range(self._results_table.columnCount())):
+            return
+        header = self._results_table.horizontalHeader()
+        self._arranging_columns = True
+        try:
+            for visual, logical in enumerate(order):
+                header.moveSection(header.visualIndex(logical), visual)
+        finally:
+            self._arranging_columns = False
+
+    def _remember_column_width(self, column: int, _old: int, new: int) -> None:
+        if not self._arranging_columns:
+            self._column_layout.widths[int(column)] = int(new)
+
+    def _remember_column_order(self, *_args: int) -> None:
+        if self._arranging_columns:
+            return
+        header = self._results_table.horizontalHeader()
+        self._column_layout.order = [
+            header.logicalIndex(visual) for visual in range(header.count())
+        ]
 
     def set_status_text(self, text: str) -> None:
         """Show an interim line where a complete entry would go."""
@@ -999,7 +1086,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self.show_cases([])
         self._details_view.show_without_results(status, result, summary)
 
-    def _render(self) -> None:
+    def _render(self, *, grow_only: bool = True) -> None:
         cases = self._benchmark_results_cases
         table = self._results_table
         table.setRowCount(len(cases))
@@ -1024,9 +1111,10 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
                     if detail:
                         item.setToolTip(detail)
                 elif column == _BENCHMARK_RESULT_MODEL_COLUMN:
-                    # Whole on hover where a narrow dialog still elides it.
+                    # Whole on hover where a column the user narrowed elides it.
                     item.setToolTip(value)
                 table.setItem(row, column, item)
+        self._fit_result_columns(grow_only=grow_only)
 
     def _on_header_clicked(self, column: int) -> None:
         self._benchmark_results_sort = _next_benchmark_sort_state(
@@ -1073,6 +1161,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         *,
         export_entry: Callable[[BenchmarkHistoryEntry], None],
         available_size: QtCore.QSize | None = None,
+        column_layout: BenchmarkResultsColumnLayout | None = None,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1095,7 +1184,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(6)
-        self.panel = BenchmarkResultsPanel()
+        self.panel = BenchmarkResultsPanel(column_layout=column_layout)
         self.panel.show_entry(entry)
         layout.addWidget(self.panel, 1)
 
@@ -1341,7 +1430,11 @@ class _BenchmarkMixin:
         results_layout = QtWidgets.QVBoxLayout(results_box)
         results_layout.setContentsMargins(10, 10, 10, 10)
         results_layout.setSpacing(6)
-        self.benchmark_results_panel = BenchmarkResultsPanel()
+        # One column arrangement for this panel and every results window.
+        self._benchmark_results_column_layout = BenchmarkResultsColumnLayout()
+        self.benchmark_results_panel = BenchmarkResultsPanel(
+            column_layout=self._benchmark_results_column_layout
+        )
         # Aliases, not copies: every seam that addressed these widgets before
         # the panel existed -- the rest of this mixin and the tests -- keeps
         # working, and there is still exactly one of each widget.
@@ -3279,6 +3372,7 @@ class _BenchmarkMixin:
                 entry,
                 export_entry=self._export_benchmark_entry,
                 available_size=self._available_dialog_size(),
+                column_layout=self._benchmark_results_column_layout,
                 parent=self,
             )
             self._benchmark_result_windows[key] = window
