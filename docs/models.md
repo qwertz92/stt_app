@@ -37,9 +37,9 @@ The app has five local runtime families:
   export, so the English one had no advantage. A saved choice of it moves once
   to this model (see "Reclaiming disk from retired models").
 - **[faster-whisper](https://github.com/SYSTRAN/faster-whisper)** (CTranslate2) —
-  CPU-based, no extra setup, the broad-compatibility baseline; also supports the
-  experimental rolling-window streaming mode (document word error rate 22 to 44 % against 4.5 to
-  15 % in batch mode on the 2026-11-24 test clips; Nemotron streaming is not experimental).
+  CPU-based, no extra setup, the broad-compatibility baseline; Batch mode only. Its
+  rolling-window streaming was removed on 2026-12-07: on the 2026-11-24 test clips its
+  document word error rate was 22 to 44 % against 4.5 to 15 % in batch mode.
 
 Granite Speech 5.0 2B runs as a q4 Transformers.js ONNX package on the WebGPU
 pipeline path, from IBM's own repository
@@ -170,8 +170,8 @@ runtime and cannot be loaded by the app's ONNX paths.
 `nemotron-3.5-asr-streaming-0.6b-int4` is a separate local runtime path, not a
 Node/WebGPU or faster-whisper model. It uses Microsoft's ONNX Runtime GenAI
 `StreamingProcessor` and preserves the model's encoder/RNNT state between new
-audio chunks. That avoids the repeated rolling-window transcription used by the
-current faster-whisper streaming implementation.
+audio chunks. That avoids the repeated rolling-window transcription the removed
+faster-whisper streaming used.
 
 The published multilingual INT4 ONNX export is approximately 793 MB and is
 optimized for a fixed 560 ms chunk. NVIDIA's original NeMo model supports

@@ -29,6 +29,7 @@ from .config import (
     LOCAL_ONNX_ASR_MODEL_SIZES,
     LOCAL_ONNX_MODEL_RUNTIME_LABELS,
     LOCAL_ONNX_MODEL_SIZES,
+    LOCAL_STREAMING_MODEL_NAME,
     LOCAL_WEBGPU_MODEL_SIZES,
     PARAKEET_MODEL_SIZES,
     REMOTE_MODEL_LIST_ENGINES,
@@ -95,7 +96,7 @@ from .settings_store import (
 _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
     "local": (
         "{name} uses the custom vocabulary as faster-whisper's initial "
-        "prompt, in batch and streaming."
+        "prompt (batch only)."
     ),
     "assemblyai": (
         "{name} uses the custom vocabulary as its key-terms prompt, in batch "
@@ -758,8 +759,8 @@ class _GeneralTabMixin:
             self.remote_model_combo.addItem("Not applicable for local engine", "")
             self.remote_model_combo.setEnabled(False)
             self.remote_model_note_label.setText(
-                "faster-whisper and Nemotron support streaming; Cohere and "
-                "Granite ONNX/WebGPU models are batch-only."
+                f"Of the local models only {LOCAL_STREAMING_MODEL_NAME} "
+                "streams; the others work in Batch mode."
             )
             self.remote_model_combo.blockSignals(False)
             return
@@ -1303,7 +1304,7 @@ class _GeneralTabMixin:
             # The vocabulary half of this sentence moved to the Vocabulary
             # row's own note, which says it for every engine and is the row
             # the user is reading when the question comes up.
-            text = "faster-whisper runs via CTranslate2 in batch and streaming."
+            text = "Batch mode only. Runs via faster-whisper (CTranslate2)."
         else:
             style = note_style
             text = " "

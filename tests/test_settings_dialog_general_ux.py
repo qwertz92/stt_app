@@ -1803,40 +1803,6 @@ def test_the_summary_of_failed_tests_fits_its_reserved_two_lines(
             app.processEvents()
 
 
-def test_the_full_final_checkbox_is_enabled_only_where_it_acts(
-    monkeypatch, tmp_path
-) -> None:
-    """It re-transcribes a local faster-whisper stream at its end, so it is
-    enabled for exactly that: local engine, a faster-whisper model, streaming
-    mode -- and follows each of the three as it changes."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _dialog_at(monkeypatch, tmp_path)
-    check = dialog.streaming_full_final_check
-
-    def pick(combo: QtWidgets.QComboBox, value: str) -> None:
-        index = combo.findData(value)
-        assert index >= 0, value
-        combo.setCurrentIndex(index)
-
-    try:
-        pick(dialog.engine_combo, "local")
-        pick(dialog.model_combo, "large-v3")
-        pick(dialog.mode_combo, "batch")
-        assert check.isEnabled() is False
-        pick(dialog.mode_combo, "streaming")
-        assert check.isEnabled() is True
-        pick(dialog.model_combo, "nemotron-3.5-asr-streaming-0.6b-int4")
-        assert check.isEnabled() is False
-        pick(dialog.model_combo, "large-v3")
-        assert check.isEnabled() is True
-        pick(dialog.engine_combo, "deepgram")
-        assert check.isEnabled() is False
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        app.processEvents()
-
-
 def test_an_unbroken_word_in_a_status_line_does_not_widen_the_dialog(
     monkeypatch, tmp_path
 ) -> None:

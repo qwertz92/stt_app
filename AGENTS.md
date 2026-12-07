@@ -284,16 +284,17 @@ Short forms of rules that recur across areas; the area files hold the detail.
 1. Global hotkey toggles recording.
 2. Overlay: `Idle → Listening → Processing → Done/Error`.
 3. Batch mode: recorded WAV transcribed on stop.
-4. Streaming mode (local, AssemblyAI, Deepgram, ElevenLabs, Soniox): live chunks with partial text
-   and append-only stable insertion. Nemotron local streaming is cache-aware;
-   faster-whisper local streaming uses rolling windows.
+4. Streaming mode (local Nemotron, AssemblyAI, Deepgram, ElevenLabs, Soniox): live chunks with
+   partial text and append-only stable insertion. Nemotron local streaming is cache-aware;
+   every other local model, Whisper included since 2026-12-07, is batch-only.
 5. Text inserted at caret via clipboard-safe paste; clipboard restored.
 
 ## Engines
 
 - **VALID_ENGINES**: local, assemblyai, openai, groq, deepgram, elevenlabs,
   azure, funasr, speechmatics, mistral, meta, openrouter, soniox, custom
-- **STREAMING_ENGINES**: local, assemblyai, deepgram, elevenlabs, soniox (others are batch-only)
+- **STREAMING_ENGINES**: local (Nemotron only), assemblyai, deepgram, elevenlabs, soniox
+  (others are batch-only); sentences naming them use `config.streaming_engines_phrase()`
 - **OpenAI** offers `gpt-transcribe` only; `whisper-1`, `gpt-4o-transcribe` and
   `gpt-4o-mini-transcribe` (removed by OpenAI 2027-02-26) are retired and moved.
 - **Azure LLM Speech** needs two settings: `azure_endpoint` (per-resource, e.g.

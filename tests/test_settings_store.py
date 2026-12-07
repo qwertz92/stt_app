@@ -2415,32 +2415,156 @@ def test_a_model_that_is_only_not_downloaded_is_never_replaced(tmp_path):
     assert store.load().pending_model_moves == []
 
 
-def test_a_retirement_never_moves_a_streaming_choice_to_a_batch_only_model():
-    """Granite 4.x and Ultra were batch-only like their successors; the
-    Whisper sizes stream like theirs. A saved Streaming mode therefore keeps a
-    model that can stream."""
-    from stt_app.config import RETIRED_LOCAL_MODEL_SUCCESSORS, supports_streaming
-
-    was_batch_only = {
-        "granite-4.0-1b-speech",
-        "granite-speech-4.1-2b",
-        "parakeet-tdt-0.6b-v3-ultra",
-        "granite-speech-5.0-470m-turboctc",
-        "canary-1b-v2",
-    }
-    for old, new in RETIRED_LOCAL_MODEL_SUCCESSORS.items():
-        assert supports_streaming("local", new) is (old not in was_batch_only)
-
-
 def test_the_new_models_are_classified_for_the_streaming_filter():
     """The Transcription tab hides models that cannot stream while Streaming is
-    selected; it asks `supports_streaming`."""
-    from stt_app.config import supports_streaming
+    selected; it asks `supports_streaming`. Of the local models only Nemotron
+    streams since the Whisper rolling window was removed (2026-12-07)."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        NEMOTRON_MODEL_SIZE,
+        VALID_MODEL_SIZES,
+        supports_streaming,
+    )
 
     for model in ("fluid-speech-pro", "granite-speech-5.0-2b"):
         assert supports_streaming("local", model) is False
-    for model in ("large-v3", "large-v3-turbo", "distil-large-v3.5"):
-        assert supports_streaming("local", model) is True
+    for model in FASTER_WHISPER_MODEL_SIZES:
+        assert supports_streaming("local", model) is False
+    assert [m for m in VALID_MODEL_SIZES if supports_streaming("local", m)] == [
+        NEMOTRON_MODEL_SIZE
+    ]
+    # The engine picker asks without a model: local still streams (Nemotron).
+    assert supports_streaming("local") is True
+
+
+def _whisper_streaming_store(tmp_path, **fields):
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "mode": "streaming",
+            "model_size": "large-v3",
+            **fields,
+        },
+    )
+    return SettingsStore(path)
+
+
+def test_a_saved_whisper_streaming_choice_moves_once_to_batch(tmp_path):
+    """Whisper no longer streams: the saved Streaming mode becomes Batch, the
+    model stays, and the tray says what happened, why and what does stream."""
+    from stt_app.config import streaming_engines_phrase
+
+    store = _whisper_streaming_store(tmp_path)
+
+    settings = store.load()
+    assert settings.mode == "batch"
+    assert settings.model_size == "large-v3"
+    assert json.loads(store.path.read_text(encoding="utf-8"))["mode"] == "batch"
+    notice = _notice(store)
+    assert "Whisper" in notice
+    assert "Batch" in notice
+    assert "word errors" in notice
+    assert streaming_engines_phrase() in notice
+    assert "no longer offered" not in notice
+
+    # Once: after the tray showed it, a later start finds nothing to say.
+    store.clear_model_notice(settings.pending_model_moves)
+    again = SettingsStore(store.path)
+    assert again.load().mode == "batch"
+    assert again.load().pending_model_moves == []
+
+
+def test_the_whisper_streaming_notice_fits_one_balloon(tmp_path):
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    notices = _notices(_whisper_streaming_store(tmp_path))
+
+    assert len(notices) == 1
+    assert len(notices[0][0]) <= TRAY_MESSAGE_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"model_size": "nemotron-3.5-asr-streaming-0.6b-int4"},
+        # Batch-only already; the Transcription tab flags it, nothing moves.
+        {"model_size": "parakeet-tdt-0.6b-v3"},
+        # A remote engine never reads `model_size`.
+        {"engine": "deepgram"},
+        {"engine": "groq"},
+        {"mode": "batch"},
+    ],
+    ids=["nemotron", "batch-only model", "deepgram", "groq", "already batch"],
+)
+def test_only_a_local_whisper_streaming_choice_changes_mode(tmp_path, fields):
+    store = _whisper_streaming_store(tmp_path, **fields)
+
+    settings = store.load()
+
+    expected = fields.get("mode", "streaming")
+    assert settings.mode == expected
+    assert settings.pending_model_moves == []
+
+
+def test_a_retired_whisper_streaming_choice_gets_both_lines(tmp_path):
+    """`tiny` moves to `large-v3-turbo`, which does not stream: the model line
+    and the mode line, in that order, in one notice."""
+    store = _whisper_streaming_store(tmp_path, model_size="tiny")
+
+    settings = store.load()
+
+    assert settings.model_size == "large-v3-turbo"
+    assert settings.mode == "batch"
+    lines = _notice(store).split("\n")
+    assert len(lines) == 2
+    assert lines[0].startswith("Local (on this PC): tiny is no longer offered")
+    assert "Batch" in lines[1]
+
+
+def test_a_retirement_lands_a_streaming_choice_on_a_model_that_streams_or_on_batch(
+    tmp_path,
+):
+    """A retired Whisper size (which streamed once) lands on a Whisper size,
+    which does not: its saved Streaming mode moves to Batch with the notice.
+    The other retired models were batch-only like their successors, so their
+    saved mode is left as it was and the Transcription tab flags it."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        RETIRED_LOCAL_MODEL_SUCCESSORS,
+        supports_streaming,
+    )
+
+    for index, (old, new) in enumerate(sorted(RETIRED_LOCAL_MODEL_SUCCESSORS.items())):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        settings = _whisper_streaming_store(folder, model_size=old).load()
+        assert settings.model_size == new
+        if new in FASTER_WHISPER_MODEL_SIZES:
+            assert settings.mode == "batch", old
+        else:
+            assert supports_streaming("local", new) is False, old
+            assert settings.mode == "streaming", old
+
+
+def test_a_pending_mode_move_is_stored_as_a_marked_move(tmp_path):
+    """The mode move waits in the same pending list as the model moves, so a
+    start closed before the tray showed it announces it at the next one; its
+    `kind` tells the notice it is not a model."""
+    store = _whisper_streaming_store(tmp_path)
+    store.load()
+    stored = json.loads(store.path.read_text(encoding="utf-8"))["pending_model_moves"]
+
+    assert stored == [
+        {
+            "engine": "local",
+            "from": "streaming",
+            "to": "batch",
+            "extra": "",
+            "kind": "mode",
+        }
+    ]
 
 
 @pytest.mark.parametrize("primary", ["missing", "damaged"])

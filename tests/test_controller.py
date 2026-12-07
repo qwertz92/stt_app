@@ -734,6 +734,37 @@ def test_a_streaming_start_with_a_batch_only_engine_names_the_engines_that_strea
     _ = app
 
 
+def test_a_streaming_start_with_a_whisper_model_names_what_streams():
+    """Whisper no longer streams; the sentence said "pick a Whisper or
+    Nemotron model". The start-up move covers a saved choice; this is the
+    guard behind it."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY, engine="local", model_size="large-v3", mode="streaming"
+    )
+    overlay = FakeOverlay()
+    controller = DictationController(
+        settings_store=FakeSettingsStore(settings),
+        hotkey_manager=FakeHotkeyManager(),
+        cancel_hotkey_manager=FakeHotkeyManager(),
+        overlay=overlay,
+        text_inserter=FakeTextInserter(),
+        logger=logging.getLogger("test.controller"),
+        window_focus_helper=FakeWindowFocusHelper(),
+    )
+
+    controller.start_recording()
+
+    state, detail = overlay.states[-1][:2]
+    assert state == "Error"
+    assert "Streaming is not available for the local model large-v3" in detail
+    assert "Whisper" not in detail
+    assert f"pick {streaming_engines_phrase()}." in detail
+
+    controller.shutdown()
+    _ = app
+
+
 def test_controller_streaming_mode_uses_transcriber_streaming(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings = AppSettings(

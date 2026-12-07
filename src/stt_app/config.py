@@ -1447,11 +1447,18 @@ ENGINE_LANGUAGE_MODES: dict[str, tuple[str, ...]] = {
     "soniox": SONIOX_LANGUAGE_MODES,
 }
 LOCAL_ENGLISH_ONLY_MODELS = ("distil-large-v3.5",)
+# Every local model but Nemotron. The Whisper sizes joined on 2026-12-07, when
+# their rolling-window streaming was removed: its live text had 1.7 to 6 times
+# the word errors of their batch mode (docs/agents/streaming.md).
 LOCAL_BATCH_ONLY_MODELS = (
-    LOCAL_WEBGPU_MODEL_SIZES
+    FASTER_WHISPER_MODEL_SIZES
+    + LOCAL_WEBGPU_MODEL_SIZES
     + LOCAL_ONNX_ASR_MODEL_SIZES
     + LOCAL_GRANITE_CTC_MODEL_SIZES
 )
+# How a sentence names the local model that streams ("Local (on this PC) with
+# NVIDIA Nemotron 3.5"); the start of its picker label, which a test checks.
+LOCAL_STREAMING_MODEL_NAME = "NVIDIA Nemotron 3.5"
 # Models that take an explicit language (Cohere even needs one).
 LOCAL_EXPLICIT_LANGUAGE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 MODEL_LANGUAGE_MODES: dict[tuple[str, str], tuple[str, ...]] = {
@@ -1496,9 +1503,8 @@ def streaming_is_experimental(engine: str, model_size: str = "") -> bool:
     """Whether streaming with this selection is still labelled experimental.
 
     Only local streaming with Nemotron is not: measured on 2026-11-25 it
-    reaches its batch mode's word error rate, while faster-whisper's rolling
-    window and the cloud streaming engines (not measured) stay
-    experimental (docs/agents/streaming.md).
+    reaches its batch mode's word error rate, while the cloud streaming
+    engines (not measured) stay experimental (docs/agents/streaming.md).
     """
     normalized_engine = str(engine or "").strip().lower()
     normalized_model = str(model_size or "").strip()
@@ -1701,12 +1707,19 @@ ENGINE_LABELS: dict[str, str] = {
 
 def streaming_engines_phrase() -> str:
     """The engines that can stream, as the engine picker names them, for a
-    sentence ("Local (on this PC), AssemblyAI, ... or Soniox").
+    sentence ("Local (on this PC) with NVIDIA Nemotron 3.5, AssemblyAI, ...
+    or Soniox").
 
     The two notices that tell a user what to pick listed the names by hand
-    and left ElevenLabs out when it began to stream.
+    and left ElevenLabs out when it began to stream. The local entry names its
+    one streaming model: the engine alone would promise every local model.
     """
-    names = [ENGINE_LABELS[engine] for engine in STREAMING_ENGINES]
+    names = [
+        f"{ENGINE_LABELS[engine]} with {LOCAL_STREAMING_MODEL_NAME}"
+        if engine == DEFAULT_ENGINE
+        else ENGINE_LABELS[engine]
+        for engine in STREAMING_ENGINES
+    ]
     return f"{', '.join(names[:-1])} or {names[-1]}"
 
 

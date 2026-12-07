@@ -2369,7 +2369,7 @@ class DictationController(QtCore.QObject):
                     detail = (
                         f"Streaming is not available for the local model "
                         f"{name}. In Settings > Transcription, set Mode to "
-                        "Batch or pick a Whisper or Nemotron model."
+                        f"Batch or pick {streaming_engines_phrase()}."
                     )
                 else:
                     name = (

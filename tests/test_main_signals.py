@@ -2010,3 +2010,35 @@ def test_two_model_notices_are_shown_one_after_the_other_and_cleared_one_by_one(
     callback()
     assert events[2:] == [("shown", "cloud text"), ("cleared", ["openai"])]
     assert timers == []
+
+
+def test_a_mode_only_notice_is_titled_for_the_mode(monkeypatch):
+    """A Whisper choice moved from Streaming to Batch changed no model: its
+    balloon says the dictation mode changed, a model move's keeps its title."""
+    from stt_app.settings_dialog_helpers import model_move_notices
+
+    monkeypatch.setattr(main_module.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(main_module, "_start_notice_not_before", 0.0)
+    titles: list[str] = []
+    tray = SimpleNamespace(
+        isVisible=lambda: True,
+        showMessage=lambda title, text, *args: titles.append(title),
+    )
+    mode = {
+        "engine": "local",
+        "from": "streaming",
+        "to": "batch",
+        "extra": "",
+        "kind": "mode",
+    }
+    model = {"engine": "local", "from": "tiny", "to": "large-v3-turbo", "extra": ""}
+
+    for moves in ([mode], [model]):
+        main_module._start_notice_not_before = 0.0
+        main_module._show_model_notices_when_ready(
+            tray,
+            model_move_notices(moves, successor_on_disk=True, offline_mode=False),
+            lambda _moves: None,
+        )
+
+    assert titles == ["Dictation mode changed", "Speech model updated"]

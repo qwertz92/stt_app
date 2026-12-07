@@ -25,6 +25,20 @@ def test_the_streaming_engines_phrase_names_every_engine_that_streams():
     assert phrase.endswith(f" or {labels[-1]}")
 
 
+def test_the_phrase_names_the_one_local_model_that_streams():
+    """Local streaming is Nemotron alone since the Whisper rolling window was
+    removed, so "Local (on this PC)" alone would promise every local model."""
+    from stt_app.config import LOCAL_STREAMING_MODEL_NAME, NEMOTRON_MODEL_SIZE
+    from stt_app.settings_dialog_helpers import local_model_short_label
+
+    assert local_model_short_label(NEMOTRON_MODEL_SIZE).startswith(
+        LOCAL_STREAMING_MODEL_NAME
+    )
+    assert streaming_engines_phrase().startswith(
+        f"{ENGINE_LABELS['local']} with {LOCAL_STREAMING_MODEL_NAME}, "
+    )
+
+
 def test_the_device_aware_models_are_the_two_runtimes_that_read_a_device():
     """The Settings picker, the stored map and the benchmark must agree on the
     set, and each defined its own before this."""

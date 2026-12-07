@@ -30,12 +30,14 @@ from .config import (
     VALID_MODEL_SIZES,
     is_typed_remote_model,
     offered_listed_model,
+    streaming_engines_phrase,
     streaming_is_experimental,
 )
 from .local_benchmark import _format_seconds
 from .settings_store import (
     _REMOTE_MODEL_FIELDS,
     LISTED_MODEL_ENGINES,
+    is_mode_move,
     remote_move_line,
 )
 
@@ -717,6 +719,25 @@ def local_model_short_label(model_name: str) -> str:
 _MOVE_TARGET_DETAIL: dict[str, str] = {GRANITE_CTC_MODEL_SIZE: "seven languages"}
 
 
+def _streaming_to_batch_line() -> str:
+    """The notice line of a Whisper choice moved from Streaming to Batch: what
+    happened, why (the measured error rates in docs/agents/streaming.md: 1.7
+    to 6 times batch mode's), and what streams. Built per call because the
+    phrase is."""
+    return (
+        "Whisper no longer streams, so Mode is now Batch (same model): its live "
+        "text had up to six times the word errors of Batch. Streaming works "
+        f"with {streaming_engines_phrase()}."
+    )
+
+
+def model_move_notice_title(moves: list[dict[str, str]]) -> str:
+    """The balloon title for the moves one notice announces."""
+    if moves and all(is_mode_move(move) for move in moves):
+        return "Dictation mode changed"
+    return "Speech model updated"
+
+
 def model_move_notices(
     moves: list[dict[str, str]],
     *,
@@ -741,6 +762,9 @@ def model_move_notices(
     """
     lines: list[tuple[str, dict[str, str]]] = []
     for move in moves:
+        if is_mode_move(move):
+            lines.append((_streaming_to_batch_line(), move))
+            continue
         if move["engine"] != DEFAULT_ENGINE:
             lines.append((remote_move_line(move), move))
             continue
@@ -762,7 +786,7 @@ def model_move_notices(
         elif not successor_on_disk:
             line += f" Downloading it now{size}; dictation works when it is done."
         lines.append((line, move))
-    # Local first, as `retired_model_moves` orders them.
+    # Local first, as `retired_model_moves` orders them, and the mode move last.
     notices: list[tuple[str, list[dict[str, str]]]] = []
     for line, move in lines:
         if notices and len(notices[-1][0]) + 1 + len(line) <= limit:

@@ -221,6 +221,24 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   it is capped at 99 until completion. Lesson: check the premise of a suggested
   fix against the data before building on it.
 
+## 2026-12-07: Whisper no longer streams; saved Streaming choices move to Batch
+
+- Owner decision: the faster-whisper rolling-window streaming goes. Its live
+  text had 1.7 to 6 times the word errors of the same model in batch (base
+  22.0 against 12.6 %, small 44.0 against 7.3 %, turbo 26.2 against 4.5 %;
+  table in the entry "streaming review: the end of most Nemotron dictations
+  never reached the document").
+- A saved local + Whisper + Streaming choice moves to Batch once, model
+  unchanged, through the pending-moves list the retired-model notices use,
+  marked `"kind": "mode"`. Reusing that list rather than a second flag kept
+  the "announce at the next start if the tray never showed it" guarantee
+  without a second store field and a second clear path.
+- `streaming_engines_phrase()` said "Local (on this PC)", which after the
+  change promised every local model; the local entry now names Nemotron.
+  Every hand-written "faster-whisper ... streaming" sentence (the controller's
+  refusal, three Transcription-tab notes, the Groq stub) was found by grepping
+  `src` for "stream" next to a model or engine name.
+
 ## 2026-12-07: Whisper `small` retired
 
 - Owner decision: `small` leaves the roster and a saved choice moves once to

@@ -74,6 +74,7 @@ from .config import (
     DEFAULT_VAD_ENERGY_THRESHOLD,
     DEVICE_AWARE_LOCAL_MODELS,
     ENGINE_LABELS,
+    FASTER_WHISPER_MODEL_SIZES,
     HISTORY_MAX_ITEMS_MAX,
     LOCAL_WEBGPU_DEVICE_POLICIES,
     ONNX_MEASURABLE_DEVICES,
@@ -263,10 +264,9 @@ def retired_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
     if local_successor is not None and selected == DEFAULT_ENGINE:
         # The local roster uses the same notice as the remote ones. A remote
         # engine never reads `model_size`, so there it moves without a word.
-        # The retired local models were streaming-capable exactly when their
-        # successor is (tiny, base and medium move to Whisper sizes; Granite
-        # 4.x and Ultra were batch-only like their successors), so a saved
-        # streaming choice never lands on a model that cannot stream.
+        # A saved Streaming choice that lands on a Whisper size (none of which
+        # streams since 2026-12-07) moves to Batch in `AppSettings.from_dict`,
+        # whose mode move follows this one in the same notice.
         moves.append(
             {
                 "engine": DEFAULT_ENGINE,
@@ -319,13 +319,30 @@ def remote_move_line(move: dict[str, str]) -> str:
 
 
 _MOVE_KEYS = ("engine", "from", "to", "extra")
+# The one move that changes a mode rather than a model: a saved Streaming
+# choice with a Whisper model, which no longer streams (2026-12-07). It waits
+# in `pending_model_moves` like a model move; `kind` tells the notice apart.
+STREAMING_TO_BATCH_MOVE: dict[str, str] = {
+    "engine": DEFAULT_ENGINE,
+    "from": "streaming",
+    "to": "batch",
+    "extra": "",
+    "kind": "mode",
+}
 
 
-def _pending_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
+def is_mode_move(move: dict[str, str]) -> bool:
+    return move.get("kind") == "mode"
+
+
+def _pending_model_moves(
+    raw: dict[str, Any], mode_moves: list[dict[str, str]]
+) -> list[dict[str, str]]:
     """The moves still waiting to be announced: those the file already holds
     (an earlier start moved them and was closed before the tray showed them)
-    followed by the ones this load found. Damage is dropped, repeats merged."""
-    return _valid_moves([*_stored_moves(raw), *retired_model_moves(raw)])
+    followed by the model moves and then the mode move this load made. Damage
+    is dropped, repeats merged."""
+    return _valid_moves([*_stored_moves(raw), *retired_model_moves(raw), *mode_moves])
 
 
 def _stored_moves(raw: dict[str, Any]) -> list[Any]:
@@ -347,6 +364,8 @@ def _valid_moves(candidates: list[Any]) -> list[dict[str, str]]:
             move["engine"] and move["from"] and move["to"]
         ):
             continue
+        if is_mode_move(candidate):
+            move["kind"] = "mode"
         if not any(
             (m["engine"], m["from"], m["to"])
             == (move["engine"], move["from"], move["to"])
@@ -597,6 +616,25 @@ class AppSettings:
                 )
             model_size = DEFAULT_MODEL_SIZE
 
+        mode_moves: list[dict[str, str]] = []
+        if (
+            engine == DEFAULT_ENGINE
+            and mode == "streaming"
+            and model_size in FASTER_WHISPER_MODEL_SIZES
+        ):
+            # Whisper's rolling-window streaming was removed (2026-12-07). The
+            # saved choice keeps its model and moves to Batch once, announced
+            # with the model moves (`model_move_notices`); `SettingsStore.load`
+            # saves it. A remote engine's mode is left alone: it never reads
+            # `model_size`, and its own refusal names what streams.
+            logger.warning(
+                "Stored Streaming mode with Whisper model '%s' moved to Batch: "
+                "Whisper models no longer stream.",
+                model_size,
+            )
+            mode = "batch"
+            mode_moves.append(dict(STREAMING_TO_BATCH_MOVE))
+
         hotkey = str(merged.get("hotkey", DEFAULT_HOTKEY))
         hotkey = _normalize_hotkey(hotkey, default=DEFAULT_HOTKEY)
         cancel_hotkey = str(merged.get("cancel_hotkey", DEFAULT_CANCEL_HOTKEY))
@@ -796,7 +834,7 @@ class AppSettings:
             ),
             engine=engine,
             mode=mode,
-            pending_model_moves=_pending_model_moves(raw),
+            pending_model_moves=_pending_model_moves(raw, mode_moves),
             streaming_full_final_transcript=parse_json_bool(
                 merged.get(
                     "streaming_full_final_transcript",

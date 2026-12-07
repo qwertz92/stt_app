@@ -22,6 +22,7 @@ from stt_app.benchmark_history import (
 )
 from stt_app.config import (
     LOCAL_BATCH_ONLY_MODELS,
+    LOCAL_STREAMING_MODEL_NAME,
     MODEL_ESTIMATED_SIZE_MB,
     NEMOTRON_MODEL_SIZE,
     OPENAI_MODELS,
@@ -365,7 +366,7 @@ def test_streaming_stays_selectable_whatever_engine_and_model(engine, model_size
 def test_streaming_mode_lists_only_local_models_that_can_stream():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = _dialog_for(
-        AppSettings(engine="local", mode="batch", model_size="large-v3")
+        AppSettings(engine="local", mode="batch", model_size=NEMOTRON_MODEL_SIZE)
     )
     every_model = [
         value for value in _combo_data(dialog.model_combo) if value != "None"
@@ -379,7 +380,7 @@ def test_streaming_mode_lists_only_local_models_that_can_stream():
         value for value in every_model if supports_streaming("local", value)
     ]
     assert NEMOTRON_MODEL_SIZE in offered
-    assert dialog.model_combo.currentData() == "large-v3"
+    assert dialog.model_combo.currentData() == NEMOTRON_MODEL_SIZE
     note = dialog.mode_hint_label.text()
     assert "Only engines and models that can stream are listed" in note
 
@@ -5180,7 +5181,7 @@ def test_general_tab_explains_paste_mode_and_clipboard_retention_separately():
     _ = app
 
 
-def test_general_tab_local_engine_mentions_faster_whisper_and_onnx():
+def test_general_tab_local_engine_names_the_one_local_model_that_streams():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(AppSettings(engine="local")),
@@ -5189,8 +5190,8 @@ def test_general_tab_local_engine_mentions_faster_whisper_and_onnx():
     )
 
     assert dialog.engine_combo.currentText() == "Local (on this PC)"
-    assert "faster-whisper" in dialog.remote_model_note_label.text()
-    assert "ONNX/WebGPU" in dialog.remote_model_note_label.text()
+    note = dialog.remote_model_note_label.text()
+    assert f"only {LOCAL_STREAMING_MODEL_NAME} streams" in note
     _ = app
 
 

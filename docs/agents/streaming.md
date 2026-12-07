@@ -130,10 +130,29 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   sends the empty text frame and waits at most 10 s for `finished`; the
   text received is returned either way.
 - **Streaming availability**: `config.supports_streaming()` is the single
-  source. Every local model in `LOCAL_BATCH_ONLY_MODELS` (Cohere, Granite
-  ONNX/WebGPU, Parakeet, Fluid Speech Pro, Granite CTC) is batch-only; Nemotron and
-  the faster-whisper sizes stream; a local model never disables a cloud
-  engine's streaming.
+  source. Every local model in `LOCAL_BATCH_ONLY_MODELS` (the Whisper sizes,
+  Cohere, Granite ONNX/WebGPU, Parakeet, Fluid Speech Pro, Granite CTC) is
+  batch-only; Nemotron alone streams; a local model never disables a cloud
+  engine's streaming. A sentence that names what streams uses
+  `config.streaming_engines_phrase()`, which names the local engine with its
+  one streaming model (`LOCAL_STREAMING_MODEL_NAME`); never a hand-written list.
+- **Whisper does not stream** (2026-12-07, owner decision): the rolling-window
+  streaming of the faster-whisper sizes was removed. Its live text had 1.7 to
+  6 times the word errors of the same model in batch (table under "Which
+  streaming is experimental"). A saved choice of the local engine, a Whisper
+  model and Streaming is moved once to Batch with the model unchanged
+  (`AppSettings.from_dict`, `SettingsStore.load` saves it). The move waits in
+  `pending_model_moves` as `settings_store.STREAMING_TO_BATCH_MOVE` (marked
+  `"kind": "mode"`), so a start closed before the tray showed it announces it
+  at the next start; the notice says what happened, why and what streams
+  (`settings_dialog_helpers.model_move_notices`) under the title "Dictation
+  mode changed" (`model_move_notice_title`). A remote engine's mode is never
+  moved: it does not read `model_size`, and the controller's refusal names
+  what streams. An older build that finds the move still pending (a
+  downgrade before the tray showed it) drops the `kind` key and shows a
+  garbled model line ("streaming is no longer offered, your choice is now
+  batch", possibly with "Downloading it now") and downloads nothing; accepted,
+  since it needs a downgrade within one start.
 - **In Settings the mode is chosen first and filters the lists below it**
   (2026-11-24, owner's request): the Mode row heads the Transcription tab;
   in Streaming, engines and local models that cannot stream are hidden and
