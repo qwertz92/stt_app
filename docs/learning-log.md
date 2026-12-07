@@ -352,6 +352,9 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
 - A store that already persists every choice is the memory for "start
   where I left off"; a second copy in the settings would need its own
   save, merge and migration for nothing.
+- State kept in a cell's text is lost when the text gets richer: the
+  Skipped sweep matched "Running..." and would have missed "Warm-up...";
+  track it by row.
 
 ## 2026-12-02: release follow-up verification
 

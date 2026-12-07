@@ -219,14 +219,34 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     is set.
   - The running row counts its time ("Running... 1:05", 1 s
     `_benchmark_case_timer`, 2026-10-03; a minute-long case otherwise read
-    the same as a stuck one). `_stop_benchmark_running_case` is the one
-    place that stops it (case delivered, run end, plan redraw); matching
-    uses `startswith(_BENCHMARK_PLAN_STATUS_RUNNING)`.
+    the same as a stuck one) and, since 2026-12-07, names its phase from the
+    runner's own lines (`_benchmark_progress_phase`: "Loading model...",
+    "Warm-up...", "Run 2 of 3..."; every runtime goes through `_run_case`
+    or `_run_onnx_case`, which write the same three). `_stop_benchmark_running_case`
+    forgets the case (case delivered, run end, plan redraw) and stops the
+    timer only when no run is counted, since the same tick counts the
+    whole run on the caption. A case starting is scrolled into view once
+    (`scrollToItem`), not on every tick, so a reader who scrolls away
+    stays where they went.
+  - During a run the Cases caption reads "Case 2 of 5: Warm-up · 3:12
+    elapsed" (between cases "1 of 5 cases done · ..."), and a cases bar
+    beside it, as high as the caption line, mirrors the tab's
+    (`benchmark_window_progress_bar`, written by `_set_benchmark_progress`
+    with the tab's). No remaining-time estimate: a case takes seconds to many
+    minutes depending on model, device and recording (load 0.4 s against
+    minutes, RTF 0.04 against above 1), so the cases done say nothing honest
+    about the rest.
+  - What was already shown before 2026-12-07: the raw runner line on both
+    status lines, the tab's "%v / %m cases" bar, Pending / Running... m:ss /
+    Done (RTF x) / Error / Skipped per case. "Error" is now "Failed:
+    <reason>" (one line, whole in the tooltip and the Results Status column).
   - At run end each row without a result reads `Skipped`, including the one
-    `Running...` at a cancel/failure; results go on the row the runner
-    announced (`_benchmark_plan_running_index`), not the nth delivery.
-  - The progress bar keeps its space hidden (`setRetainSizeWhenHidden(True)`,
-    height from the header button; total zero = hidden). Single writers:
+    running at a cancel/failure; tracked by row (`_benchmark_plan_finished_rows`),
+    not read back from a cell whose text names a phase. Results go on the
+    row the runner announced (`_benchmark_plan_running_index`), not the nth
+    delivery.
+  - The progress bars keep their space hidden (`setRetainSizeWhenHidden(True)`,
+    the tab's height from the header button; total zero = hidden). Single writers:
     `_set_benchmark_progress`, `_set_benchmark_plan_rows` /
     `_mark_benchmark_plan_case`, `_set_benchmark_status`.
     `_clear_benchmark_results` must not touch the plan.

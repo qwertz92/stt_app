@@ -230,9 +230,11 @@ _BENCHMARK_PLAN_STATUS_COLUMN = len(_BENCHMARK_PLAN_COLUMNS) - 1
 _BENCHMARK_PLAN_MINIMUM_ROWS = 4
 _BENCHMARK_PLAN_DEFAULT_ROWS = 10
 _BENCHMARK_PLAN_STATUS_PENDING = "Pending"
-_BENCHMARK_PLAN_STATUS_RUNNING = "Running..."
+# The running case's phase, as its Status cell names it ("Warm-up... 0:12");
+# "Running" until the runner's first line about the case says more.
+_BENCHMARK_PLAN_PHASE_STARTING = "Running"
 _BENCHMARK_RUNNING_TICK_MS = 1000
-_BENCHMARK_PLAN_STATUS_ERROR = "Error"
+_BENCHMARK_PLAN_STATUS_FAILED = "Failed"
 _BENCHMARK_PLAN_STATUS_SKIPPED = "Skipped"
 _BENCHMARK_PROGRESS_BAR_WIDTH_PX = 170
 _BENCHMARK_RUN_BUTTON_IDLE_TEXT = "Run Benchmark..."
@@ -259,21 +261,45 @@ _BENCHMARK_RUN_BUTTON_TEXTS = (
 # `_run_local_benchmark` starts.
 _BENCHMARK_STANDARD_DEVICE = "auto"
 _BENCHMARK_CASE_PROGRESS_PATTERN = re.compile(r"^\[Case (\d+)/(\d+)\]")
+# The lines `local_benchmark` writes inside one case (`_run_case`,
+# `_run_onnx_case`): every runtime loads, may warm up, then runs n times.
+_BENCHMARK_LOADING_PROGRESS_PREFIX = "Loading "
+_BENCHMARK_WARMUP_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] Warmup transcription")
+_BENCHMARK_RUN_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] .+: run (\d+)/(\d+)\.\.\.$")
 
 
-def _benchmark_running_text(elapsed_seconds: float) -> str:
-    """The running case's Status cell: "Running... 1:05" once it has a count."""
+def _benchmark_elapsed_text(elapsed_seconds: float) -> str:
     seconds = int(max(0.0, elapsed_seconds))
-    if seconds <= 0:
-        return _BENCHMARK_PLAN_STATUS_RUNNING
-    return f"{_BENCHMARK_PLAN_STATUS_RUNNING} {seconds // 60}:{seconds % 60:02d}"
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _benchmark_running_text(phase: str, elapsed_seconds: float) -> str:
+    """The running case's Status cell: "Run 2 of 3... 1:05" once it has a count."""
+    if int(max(0.0, elapsed_seconds)) <= 0:
+        return f"{phase}..."
+    return f"{phase}... {_benchmark_elapsed_text(elapsed_seconds)}"
+
+
+def _benchmark_progress_phase(text: str) -> str | None:
+    """The phase a progress line inside a case announces, if it is one."""
+    line = str(text or "")
+    if line.startswith(_BENCHMARK_LOADING_PROGRESS_PREFIX):
+        return "Loading model"
+    if _BENCHMARK_WARMUP_PROGRESS_PATTERN.match(line):
+        return "Warm-up"
+    match = _BENCHMARK_RUN_PROGRESS_PATTERN.match(line)
+    if match is not None:
+        return f"Run {match.group(1)} of {match.group(2)}"
+    return None
 
 
 def _benchmark_plan_done_status(case: BenchmarkCase) -> str:
     """A finished case's Status in the case list: "Done (RTF 0.05)", plus
-    any explicit choice the runtime did not honour, in words."""
+    any explicit choice the runtime did not honour, in words; a failed case
+    says why on one line (the cell's tooltip and the Results table's Status
+    column hold the reason whole)."""
     if case.error:
-        return _BENCHMARK_PLAN_STATUS_ERROR
+        return f"{_BENCHMARK_PLAN_STATUS_FAILED}: {' '.join(case.error.split())}"
     status = f"Done (RTF {_format_number(case.avg_rtf)})"
     note = benchmark_request_note(case)
     return f"{status}, {note}" if note else status
@@ -1936,10 +1962,25 @@ class _BenchmarkMixin:
         self._style_note_label(self.benchmark_plan_caption_label)
         # One reserved line: the caption changes with every selection, and it
         # sits above the table and the Run/Cancel row.
-        self.benchmark_plan_caption_label.setFixedHeight(
-            self.benchmark_plan_caption_label.sizeHint().height()
+        caption_height = self.benchmark_plan_caption_label.sizeHint().height()
+        self.benchmark_plan_caption_label.setFixedHeight(caption_height)
+        # The whole run's progress, beside the line that names the running
+        # case and the elapsed time. One line high, so the row is as tall
+        # with the bar hidden as with it shown, and kept in place when hidden.
+        self.benchmark_window_progress_bar = QtWidgets.QProgressBar()
+        self.benchmark_window_progress_bar.setFormat("%v / %m cases")
+        self.benchmark_window_progress_bar.setFixedSize(
+            _BENCHMARK_PROGRESS_BAR_WIDTH_PX, caption_height
         )
-        cases_layout.addWidget(self.benchmark_plan_caption_label)
+        retain = self.benchmark_window_progress_bar.sizePolicy()
+        retain.setRetainSizeWhenHidden(True)
+        self.benchmark_window_progress_bar.setSizePolicy(retain)
+        self.benchmark_window_progress_bar.hide()
+        caption_row = QtWidgets.QHBoxLayout()
+        caption_row.setContentsMargins(0, 0, 0, 0)
+        caption_row.addWidget(self.benchmark_plan_caption_label, 1)
+        caption_row.addWidget(self.benchmark_window_progress_bar)
+        cases_layout.addLayout(caption_row)
 
         table = _MinimumPreferringTable(0, len(_BENCHMARK_PLAN_COLUMNS))
         self.benchmark_plan_table = table
@@ -1978,8 +2019,12 @@ class _BenchmarkMixin:
         # Counts the running case's time in its Status cell. A large model's
         # case takes a minute or more, and a row reading "Running..." all
         # that time could not tell a working run from a stuck one. The cell
-        # is in the stretching last column, so the count moves nothing.
+        # is in the stretching last column, so the count moves nothing. The
+        # same tick counts the whole run's time on the caption line.
         self._benchmark_case_started_at: float | None = None
+        self._benchmark_run_started_at: float | None = None
+        self._benchmark_plan_phase = _BENCHMARK_PLAN_PHASE_STARTING
+        self._benchmark_plan_finished_rows: set[int] = set()
         self._benchmark_case_timer = QtCore.QTimer(self)
         self._benchmark_case_timer.setInterval(_BENCHMARK_RUNNING_TICK_MS)
         self._benchmark_case_timer.timeout.connect(self._tick_benchmark_running_case)
@@ -2079,6 +2124,7 @@ class _BenchmarkMixin:
     ) -> None:
         """The single writer of the case list's rows and its caption."""
         self._benchmark_plan_sequence = _benchmark_plan_sequence(planned)
+        self._benchmark_plan_finished_rows = set()
         self._stop_benchmark_running_case()
         table = self.benchmark_plan_table
         table.setRowCount(len(planned))
@@ -2105,9 +2151,27 @@ class _BenchmarkMixin:
         """The case count, plus what Run Benchmark is still waiting for.
 
         The Run button is greyed without a word of its own, so the line above
-        the case list says what is missing.
+        the case list says what is missing. During a run it names the running
+        case and its phase, and the time the whole run has taken. It gives no
+        remaining time: a case takes from seconds to many minutes depending
+        on the model, its device and the recording, so the cases done so far
+        say nothing honest about the ones left.
         """
         count = getattr(self, "_benchmark_plan_count", 0)
+        started = getattr(self, "_benchmark_run_started_at", None)
+        if started is not None:
+            elapsed = _benchmark_elapsed_text(time.monotonic() - started)
+            index = self._benchmark_plan_running_index
+            if index is not None:
+                text = (
+                    f"Case {index} of {count}: {self._benchmark_plan_phase} · "
+                    f"{elapsed} elapsed"
+                )
+            else:
+                done = len(self._benchmark_plan_finished_rows)
+                text = f"{done} of {count} cases done · {elapsed} elapsed"
+            self.benchmark_plan_caption_label.setText(text)
+            return
         text = "1 case will run" if count == 1 else f"{count} cases will run"
         if self._active_benchmark_thread is None:
             audio_path = self._benchmark_audio_path()
@@ -2136,21 +2200,16 @@ class _BenchmarkMixin:
     def _skip_unfinished_benchmark_plan_cases(self) -> None:
         """Mark every case that never delivered a result as skipped.
 
-        Every row still reading `Pending` or `Running...`: the case that was
-        running when a cancel or a failure landed delivered no result either,
-        and a row whose case event the parent could not read stayed at
-        `Running...` while the runner moved on. Counting rows past the last
+        Every row without a delivered case, pending or running: the case that
+        was running when a cancel or a failure landed delivered no result
+        either, and a row whose case event the parent could not read stayed
+        running while the runner moved on. Counting rows past the last
         delivered case instead marked the model measured after such a row
-        Skipped.
+        Skipped. Tracked by row, not read back from the cell, whose running
+        text names a phase.
         """
-        table = self.benchmark_plan_table
-        for row in range(table.rowCount()):
-            item = table.item(row, _BENCHMARK_PLAN_STATUS_COLUMN)
-            status = item.text() if item is not None else ""
-            # `startswith`: the running row carries its elapsed time.
-            if status == _BENCHMARK_PLAN_STATUS_PENDING or status.startswith(
-                _BENCHMARK_PLAN_STATUS_RUNNING
-            ):
+        for row in range(self.benchmark_plan_table.rowCount()):
+            if row not in self._benchmark_plan_finished_rows:
                 self._mark_benchmark_plan_case(row + 1, _BENCHMARK_PLAN_STATUS_SKIPPED)
 
     def _pin_benchmark_history_columns(self) -> None:
@@ -2229,19 +2288,19 @@ class _BenchmarkMixin:
         self.benchmark_progress_bar.setFixedHeight(height)
 
     def _set_benchmark_progress(self, done: int, total: int) -> None:
-        """The single writer of the tab's progress bar.
+        """The single writer of the tab's and the Run window's progress bars.
 
-        A total of zero is the idle state: the bar is hidden and its space is
-        kept, so the status label beside it never moves.
+        A total of zero is the idle state: the bars are hidden and their space
+        is kept, so the labels beside them never move.
         """
-        bar = self.benchmark_progress_bar
         total = int(total)
-        if total <= 0:
-            bar.hide()
-            return
-        bar.setMaximum(total)
-        bar.setValue(max(0, min(int(done), total)))
-        bar.show()
+        for bar in (self.benchmark_progress_bar, self.benchmark_window_progress_bar):
+            if total <= 0:
+                bar.hide()
+                continue
+            bar.setMaximum(total)
+            bar.setValue(max(0, min(int(done), total)))
+            bar.show()
 
     def _show_last_benchmark_results(self) -> None:
         """Show Results: the run that just finished, in its results window.
@@ -2852,6 +2911,8 @@ class _BenchmarkMixin:
         )
         self._set_benchmark_plan_rows(planned)
         self._set_benchmark_progress(0, len(planned))
+        self._benchmark_run_started_at = time.monotonic()
+        self._benchmark_case_timer.start()
         # The live view from the first moment, as after each case: "Running",
         # nothing completed yet.
         self.benchmark_results_panel.show_live(
@@ -3034,6 +3095,8 @@ class _BenchmarkMixin:
             # Nothing will run, so nothing is counted; the plan rows stay as
             # the selection's Pending list.
             self._set_benchmark_progress(0, 0)
+            self._benchmark_run_started_at = None
+            self._stop_benchmark_running_case()
         self._update_benchmark_actions()
 
     def _on_benchmark_progress(self, text: str) -> None:
@@ -3042,24 +3105,45 @@ class _BenchmarkMixin:
         if case_index is not None:
             self._benchmark_plan_running_index = case_index
             self._benchmark_case_started_at = time.monotonic()
-            self._mark_benchmark_plan_case(case_index, _BENCHMARK_PLAN_STATUS_RUNNING)
+            self._benchmark_plan_phase = _BENCHMARK_PLAN_PHASE_STARTING
             self._benchmark_case_timer.start()
+            self._tick_benchmark_running_case()
+            # Brought into view once, when it starts: a reader who scrolls
+            # away during the case is not pulled back every second.
+            item = self.benchmark_plan_table.item(case_index - 1, 0)
+            if item is not None:
+                self.benchmark_plan_table.scrollToItem(item)
+            return
+        phase = _benchmark_progress_phase(text)
+        if phase is not None and self._benchmark_plan_running_index is not None:
+            self._benchmark_plan_phase = phase
+            self._tick_benchmark_running_case()
 
     def _tick_benchmark_running_case(self) -> None:
+        """Redraw the running case's Status cell and the caption's times."""
         index = self._benchmark_plan_running_index
         started = self._benchmark_case_started_at
-        if index is None or started is None:
-            return
-        self._mark_benchmark_plan_case(
-            index, _benchmark_running_text(time.monotonic() - started)
-        )
+        if index is not None and started is not None:
+            self._mark_benchmark_plan_case(
+                index,
+                _benchmark_running_text(
+                    self._benchmark_plan_phase, time.monotonic() - started
+                ),
+            )
+        self._refresh_benchmark_plan_caption()
 
     def _stop_benchmark_running_case(self) -> None:
-        """No case is running: forget it and stop counting."""
+        """No case is running: forget it, and stop counting unless a run is.
+
+        Between two cases the run's elapsed time on the caption still counts.
+        """
         self._benchmark_plan_running_index = None
         self._benchmark_case_started_at = None
         timer = getattr(self, "_benchmark_case_timer", None)
-        if timer is not None:
+        if (
+            timer is not None
+            and getattr(self, "_benchmark_run_started_at", None) is None
+        ):
             timer.stop()
 
     def _on_benchmark_case_finished(self, payload: object) -> None:
@@ -3072,12 +3156,15 @@ class _BenchmarkMixin:
         # skipped, and counting deliveries then put the next result on the
         # dropped case's row -- Done with another model's numbers, while the
         # model that was measured read Skipped at the end.
+        index = self._benchmark_plan_running_index or finished
         self._mark_benchmark_plan_case(
-            self._benchmark_plan_running_index or finished,
+            index,
             _benchmark_plan_done_status(payload),
         )
+        self._benchmark_plan_finished_rows.add(index - 1)
         self._stop_benchmark_running_case()
         self._set_benchmark_progress(finished, self.benchmark_plan_table.rowCount())
+        self._refresh_benchmark_plan_caption()
         summary = self._benchmark_summary(
             self._current_benchmark_cases,
             status="running",
@@ -3095,6 +3182,8 @@ class _BenchmarkMixin:
     ) -> None:
         self._active_benchmark_thread = None
         self._benchmark_cancel_event = None
+        # Before the caption is redrawn below: the run is no longer counted.
+        self._benchmark_run_started_at = None
         self._update_benchmark_actions()
 
         status = "failed" if not success else "completed"

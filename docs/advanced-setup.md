@@ -848,10 +848,14 @@ writes that setting.
 
 The **Run Benchmark** window lists every case the current selection will measure
 before anything starts: one row per model, device target, and compute type,
-numbered in the order they run. Each row changes to *Running...* (counting the
-case's elapsed time) and then to its measured status; after a cancel or a failure
-everything that never delivered a result reads *Skipped*. While a run is active
-the Benchmark tab shows a progress bar next to its status line, and the button
+numbered in the order they run. The running row names its phase (*Loading
+model...*, *Warm-up...*, *Run 2 of 3...*) with the case's elapsed time, and then
+shows *Done* with its real-time factor or *Failed:* with the reason; after a
+cancel or a failure everything that never delivered a result reads *Skipped*.
+The line above the cases names the running case and the time the whole run has
+taken, beside a bar of cases done; there is no remaining-time estimate, because
+one model's case can take seconds and the next one's many minutes. While a run
+is active the Benchmark tab shows a progress bar next to its status line, and the button
 beside it changes from **Run Benchmark...** to **Show Progress...**, which brings
 the running window back without stopping the run. When a run has finished with
 results, **Show Results** at the right end of that window's footer opens the
