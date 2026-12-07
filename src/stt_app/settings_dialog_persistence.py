@@ -212,6 +212,7 @@ class _PersistenceMixin:
         )
         self._custom_fetched_models = listed_custom_models(settings)
         self._openrouter_fetched_models = listed_models(settings, "openrouter")
+        self._discovered_models = dict(settings.discovered_models)
         if hasattr(self, "azure_endpoint_edit"):
             blocker = QtCore.QSignalBlocker(self.azure_endpoint_edit)
             self.azure_endpoint_edit.setText(
@@ -855,6 +856,7 @@ class _PersistenceMixin:
             deepgram_region=self._region_shown("deepgram"),
             speechmatics_region=self._region_shown("speechmatics"),
             soniox_region=self._region_shown("soniox"),
+            discovered_models=dict(self._discovered_models),
         )
 
     def _custom_api_mode_shown(self) -> str:

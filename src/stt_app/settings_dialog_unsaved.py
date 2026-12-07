@@ -153,6 +153,7 @@ class _UnsavedChangesMixin:
         # A Refresh that changed the list is written by Save.
         values[self._CUSTOM_MODELS_KEY] = self._custom_fetched_models
         values[self._OPENROUTER_MODELS_KEY] = self._openrouter_fetched_models
+        values["discovered_models"] = tuple(sorted(self._discovered_models.items()))
         values["personal_corrections"] = self._personal_corrections
         return values
 

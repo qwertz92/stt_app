@@ -16,6 +16,7 @@ from .config import (
     DEFAULT_LANGUAGE_MODE,
     DEFAULT_MODE,
     DEFAULT_MODEL_SIZE,
+    DEFAULT_REMOTE_MODELS,
     DEVICE_AWARE_LOCAL_MODELS,
     ELEVENLABS_STREAMING_MODEL,
     ELEVENLABS_STREAMING_MODEL_LABEL,
@@ -30,6 +31,8 @@ from .config import (
     LOCAL_ONNX_MODEL_SIZES,
     LOCAL_WEBGPU_MODEL_SIZES,
     PARAKEET_MODEL_SIZES,
+    REMOTE_MODEL_LIST_ENGINES,
+    REMOTE_MODEL_ROSTERS,
     SONIOX_REALTIME_MODEL,
     VALID_ENGINES,
     VALID_INSERT_TARGETS,
@@ -37,8 +40,10 @@ from .config import (
     VALID_MODEL_SIZES,
     VALID_MODES,
     VALID_PASTE_MODES,
+    is_typed_remote_model,
     language_modes_for_selection,
     onnx_auto_device_order,
+    remote_model_choice,
     streaming_engines_phrase,
     supports_custom_vocabulary,
     supports_streaming,
@@ -139,6 +144,18 @@ _REFRESH_TOOLTIPS: dict[str, str] = {
         "keeps the list for the next start."
     ),
 }
+# A cloud engine with a roster whose vendor lists its models
+# (`config.REMOTE_MODEL_LIST_ENGINES`): Refresh asks only when clicked, and a
+# model the app does not know is offered, never selected.
+_ROSTER_REFRESH_TOOLTIP = (
+    "Ask {name} which speech-to-text models this key can use, with the key "
+    "entered on the Providers tab. Models this app version does not know are "
+    "added to the list as not tested; your choice stays as it is. Save keeps "
+    "the list for the next start."
+)
+# The one line a cloud engine without a vendor model list gets instead of a
+# Refresh button that could not work.
+_NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
 
 # Where the two things the Model row does not do are done. The tabs are named
 # Models and Providers, so both sentences name a tab the user can see; they are
@@ -288,12 +305,14 @@ class _GeneralTabMixin:
         # which Qt answers by rewriting the editable line edit without any
         # other signal (a typed custom model would otherwise outlive the pick).
         self.remote_model_combo.activated.connect(self._on_remote_model_activated)
-        # Only the custom endpoint has a button here: its models are whatever
-        # the endpoint offers, fetched on request with the Providers tab's
-        # typed (unsaved) URL and credentials. It sits beside the combo it
-        # fills rather than on the Providers tab, because the result is read
-        # and picked here. The list it returns is saved with the settings
-        # (`custom_models`), so the combo offers it again after a restart.
+        # Shown for the engines whose service lists its models (the custom
+        # endpoint, OpenRouter, `config.REMOTE_MODEL_LIST_ENGINES`), fetched
+        # only when clicked, with the Providers tab's typed (unsaved) key and
+        # URL. It sits beside the combo it fills rather than on the Providers
+        # tab, because the result is read and picked here. The list it
+        # returns is saved with the settings (`custom_models`,
+        # `openrouter_models`, `discovered_models`), so the combo offers it
+        # again after a restart.
         self.fetch_models_button = QtWidgets.QPushButton("Refresh")
         self.fetch_models_button.setToolTip(
             "Ask the custom endpoint which models it offers (GET /models), "
@@ -503,21 +522,19 @@ class _GeneralTabMixin:
             # Free text: the service, not a roster, decides what is valid. A
             # blank is the default (none for the custom endpoint).
             return value.strip() or fallback
-        valid_values = {
-            item_value
-            for item_value, _label in _REMOTE_MODEL_CHOICES.get(normalized, ())
-        }
-        if value not in valid_values:
+        if normalized not in REMOTE_MODEL_ROSTERS:
             return fallback
-        return value
+        # A roster engine takes a typed id too: kept as typed, never
+        # corrected; only a blank, a retired or a vendor-removed id is not.
+        return remote_model_choice(normalized, value)
 
     def _fetched_models_for(self, engine: str) -> tuple[str, ...]:
-        """What the last Refresh listed for one of `LISTED_MODEL_ENGINES`."""
+        """What the last Refresh listed for `engine`, () before one."""
         if engine == "custom":
             return self._custom_fetched_models
         if engine == "openrouter":
             return self._openrouter_fetched_models
-        return ()
+        return self._discovered_models.get(engine, ())
 
     def _listed_model_candidates(self, engine: str, *extra: str) -> tuple[str, ...]:
         """A listed engine's known models: the given ones, the chosen one and
@@ -675,21 +692,34 @@ class _GeneralTabMixin:
         self._update_model_selector_page()
         provider = str(self.engine_combo.currentData() or DEFAULT_ENGINE)
         is_listed = provider in LISTED_MODEL_ENGINES
-        choices = (
-            model_choices_for_engine(provider, self._listed_model_candidates(provider))
-            if is_listed
-            else _REMOTE_MODEL_CHOICES.get(provider, ())
+        has_roster = provider in REMOTE_MODEL_ROSTERS
+        fixed_streaming_model = self._assemblyai_streaming_selected(
+            provider
+        ) or self._elevenlabs_streaming_selected(provider)
+        # Every cloud engine takes a typed model id, except while the one
+        # model it streams with is shown in place of the batch choice.
+        editable = is_listed or (has_roster and not fixed_streaming_model)
+        choices = model_choices_for_engine(
+            provider, self._listed_model_candidates(provider)
         )
 
         self.remote_model_combo.blockSignals(True)
         self.remote_model_combo.clear()
-        self._set_remote_model_combo_editable(is_listed)
-        self.fetch_models_button.setVisible(is_listed)
+        self._set_remote_model_combo_editable(editable, roster=has_roster)
+        refreshable = is_listed or provider in REMOTE_MODEL_LIST_ENGINES
+        self.fetch_models_button.setVisible(refreshable and not fixed_streaming_model)
         if is_listed:
             self.remote_model_combo.lineEdit().setPlaceholderText(
                 _MODEL_ID_PLACEHOLDERS[provider]
             )
             self.fetch_models_button.setToolTip(_REFRESH_TOOLTIPS[provider])
+        elif editable:
+            self.remote_model_combo.lineEdit().setPlaceholderText(
+                f"Model id, e.g. {DEFAULT_REMOTE_MODELS[provider]}"
+            )
+            self.fetch_models_button.setToolTip(
+                _ROSTER_REFRESH_TOOLTIP.format(name=self._provider_label(provider))
+            )
 
         if provider == DEFAULT_ENGINE:
             self.remote_model_combo.addItem("Not applicable for local engine", "")
@@ -757,10 +787,8 @@ class _GeneralTabMixin:
             note, error = issue, True
         else:
             note = self._remote_model_description(provider)
-            error = (
-                provider in LISTED_MODEL_ENGINES
-                and self._model_list_notes.get(provider, ("", False))[1]
-            )
+            list_note, list_error = self._model_list_notes.get(provider, ("", False))
+            error = list_error and list_note in note
         self.remote_model_note_label.setText(note)
         self.remote_model_note_label.setToolTip(note)
         self.remote_model_note_label.setStyleSheet(
@@ -776,10 +804,37 @@ class _GeneralTabMixin:
                 # chosen, and not only in the Providers row's tooltip.
                 note = f"{OPENROUTER_AUDIO_NOTE} {note}"
             return note
-        note = (
-            f"The selected {self._provider_label(provider)} model is used for "
-            "batch dictation and audio imports; its stored API key is reused."
-        )
+        name = self._provider_label(provider)
+        streaming = self.mode_combo.currentData() == "streaming"
+        fixed_streaming_model = self._assemblyai_streaming_selected(
+            provider
+        ) or self._elevenlabs_streaming_selected(provider)
+        # Soniox streams with its realtime model whatever the batch choice is,
+        # so in Streaming that fact outranks a note about the batch model.
+        if not fixed_streaming_model and not (provider == "soniox" and streaming):
+            list_note = self._model_list_notes.get(provider, ("", False))[0]
+            if list_note:
+                return list_note
+            model = self._remote_model_value_for_provider(provider)
+            if is_typed_remote_model(provider, model):
+                default = DEFAULT_REMOTE_MODELS[provider]
+                default_label = dict(_REMOTE_MODEL_CHOICES[provider]).get(
+                    default, default
+                )
+                return (
+                    "A typed model id, not tested with this app version: it is "
+                    f"sent as typed, with the request options of {default_label}."
+                )
+        # An engine whose vendor lists no models says so instead of showing a
+        # Refresh button; that line replaces the generic first sentence.
+        no_list = _NO_MODEL_LIST_NOTE.format(name=name)
+        if provider in REMOTE_MODEL_LIST_ENGINES:
+            note = (
+                f"The selected {name} model is used for batch dictation and "
+                "audio imports; its stored API key is reused."
+            )
+        else:
+            note = no_list
         if self._assemblyai_streaming_selected(provider):
             note = (
                 f"Streaming always uses {ASSEMBLYAI_STREAMING_MODEL_LABEL} "
@@ -799,23 +854,14 @@ class _GeneralTabMixin:
                 "model applies to batch dictation and audio imports."
             )
         elif provider == "elevenlabs":
-            note = (
-                "The selected model applies to batch dictation and audio imports; "
-                f"Streaming uses {ELEVENLABS_STREAMING_MODEL_LABEL}."
-            )
+            note = f"Streaming uses {ELEVENLABS_STREAMING_MODEL_LABEL}. {no_list}"
         elif provider == "azure":
             # Only the endpoint is named here; the key is the sentence every
             # remote engine gets below, and saying both twice filled the two
             # reserved lines with one instruction.
-            note = (
-                "Cloud, batch-only. MAI-Transcribe 2 supports the most "
-                "languages; Azure also needs an endpoint beside the key."
-            )
+            note = f"Batch-only; Azure also needs an endpoint. {no_list}"
         elif provider == "funasr":
-            note = (
-                "Cloud, batch-only, with 30 languages (German included) focused on "
-                "Chinese and East/Southeast Asia."
-            )
+            note = f"Batch-only, 30 languages (German included). {no_list}"
         # Every remote engine needs a key, and the tab that holds it is no
         # longer called Remote. Inside the two reserved lines: measured, the
         # longest of these notes plus this sentence needs 30 px of the 42.
@@ -1498,11 +1544,28 @@ class _GeneralTabMixin:
         if self._inventory_tab_is_visible():
             self._schedule_local_model_auto_refresh(delay_ms=250)
 
-    def _set_remote_model_combo_editable(self, editable: bool) -> None:
-        """Only the engines of `LISTED_MODEL_ENGINES` take a typed model id."""
+    def _set_remote_model_combo_editable(
+        self, editable: bool, *, roster: bool = False
+    ) -> None:
+        """Every cloud engine takes a typed model id (see the caller)."""
         combo = self.remote_model_combo
-        if combo.isEditable() == editable:
+        if combo.isEditable() != editable:
+            self._switch_remote_model_combo_editable(editable)
+        if not editable:
             return
+        # A roster engine's entries are captions ("GPT Transcribe"), and
+        # inline completion would turn a typed id into one of them; the free
+        # text engines list bare ids, so completing them helps.
+        if roster:
+            combo.setCompleter(None)
+        elif combo.completer() is None:
+            completer = QtWidgets.QCompleter(combo.model(), combo)
+            completer.setCaseSensitivity(QtCore.Qt.CaseInsensitive)
+            completer.setCompletionMode(QtWidgets.QCompleter.InlineCompletion)
+            combo.setCompleter(completer)
+
+    def _switch_remote_model_combo_editable(self, editable: bool) -> None:
+        combo = self.remote_model_combo
         combo.setEditable(editable)
         # A fetched model id can be long, and the dialog's minimum width
         # follows every page's minimum and never shrinks back; the other
@@ -1515,20 +1578,44 @@ class _GeneralTabMixin:
         combo.setMinimumContentsLength(24 if editable else 0)
         if editable:
             combo.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
-            combo.lineEdit().textEdited.connect(self._on_listed_model_text_edited)
+            combo.lineEdit().textEdited.connect(self._on_model_text_edited)
 
-    def _on_listed_model_text_edited(self, text: str) -> None:
+    def _on_model_text_edited(self, text: str) -> None:
         provider = str(self.engine_combo.currentData() or "")
-        if provider not in LISTED_MODEL_ENGINES:
+        if provider in LISTED_MODEL_ENGINES:
+            self._remote_model_values[provider] = str(text or "").strip()
+            self._update_engine_indicator()
+            self._schedule_unsaved_changes_refresh()
             return
-        self._remote_model_values[provider] = str(text or "").strip()
+        if provider not in REMOTE_MODEL_ROSTERS:
+            return
+        # The field shows an entry's caption once one is picked, so text
+        # equal to a caption (or an id) means that entry; anything else is a
+        # typed id, kept exactly as typed apart from surrounding spaces.
+        typed = str(text or "").strip()
+        combo = self.remote_model_combo
+        value = typed
+        for index in range(combo.count()):
+            if typed in (combo.itemText(index), combo.itemData(index)):
+                value = str(combo.itemData(index))
+                break
+        self._remote_model_values[provider] = value
+        # A Refresh result describes the list, not this id.
+        self._model_list_notes.pop(provider, None)
+        self._update_language_availability()
         self._update_engine_indicator()
+        self._update_custom_vocabulary_note()
+        self._update_remote_model_note()
         self._schedule_unsaved_changes_refresh()
 
     def _models_fetch_snapshot(self, engine: str) -> dict[str, str]:
         """What a model fetch needs, read on the GUI thread."""
         key_field = self._provider_key_edits.get(engine)
         api_key = self._resolve_api_key(engine, key_field) if key_field else ""
+        if engine in REMOTE_MODEL_LIST_ENGINES:
+            # Soniox lists from the host of the region its key belongs to.
+            region = self._region_shown(engine) if engine == "soniox" else ""
+            return {"api_key": api_key, "region": region}
         if engine == "openrouter":
             # The list is public: the key is sent when there is one, and
             # none is needed.
@@ -1548,7 +1635,7 @@ class _GeneralTabMixin:
         if self._active_models_fetch_thread is not None:
             return
         engine = str(self.engine_combo.currentData() or "")
-        if engine not in LISTED_MODEL_ENGINES:
+        if engine not in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
             return
         snapshot = self._models_fetch_snapshot(engine)
         self._models_fetch_engine = engine
@@ -1558,9 +1645,9 @@ class _GeneralTabMixin:
         self.fetch_models_button.setEnabled(False)
         self._set_model_list_note(
             engine,
-            "Fetching OpenRouter's models..."
-            if engine == "openrouter"
-            else "Fetching the endpoint's models...",
+            "Fetching the endpoint's models..."
+            if engine == "custom"
+            else f"Fetching {self._provider_label(engine)}'s models...",
         )
         worker = threading.Thread(
             target=self._run_models_fetch,
@@ -1584,17 +1671,25 @@ class _GeneralTabMixin:
         self, fetch_id: int, engine: str, snapshot: dict[str, str]
     ) -> None:
         try:
-            if engine == "openrouter":
+            result: object
+            if engine in REMOTE_MODEL_LIST_ENGINES:
+                from .transcriber.model_listing import list_engine_models
+
+                result = list_engine_models(
+                    engine, snapshot["api_key"], region=snapshot["region"]
+                )
+            elif engine == "openrouter":
                 from .transcriber.openrouter_provider import OpenRouterTranscriber
 
                 transcriber = OpenRouterTranscriber(listing_only=True, **snapshot)
+                result = tuple(model.id for model in transcriber.list_models())
             else:
                 from .transcriber.custom_endpoint_provider import (
                     CustomEndpointTranscriber,
                 )
 
                 transcriber = CustomEndpointTranscriber(**snapshot)
-            result: object = tuple(model.id for model in transcriber.list_models())
+                result = tuple(model.id for model in transcriber.list_models())
             ok = True
         except Exception as exc:
             ok, result = False, str(exc)
@@ -1609,6 +1704,9 @@ class _GeneralTabMixin:
         self._active_models_fetch_thread = None
         self.fetch_models_button.setEnabled(True)
         models = tuple(result) if ok and isinstance(result, tuple) else ()
+        if engine in REMOTE_MODEL_LIST_ENGINES:
+            self._on_roster_models_fetched(engine, ok, models, result)
+            return
         if engine == "custom":
             endpoint = custom_endpoint_identity(self._models_fetch_endpoint)
             if models:
@@ -1651,6 +1749,49 @@ class _GeneralTabMixin:
         self._update_engine_indicator()
         self._schedule_unsaved_changes_refresh()
 
+    def _on_roster_models_fetched(
+        self, engine: str, ok: bool, models: tuple[str, ...], result: object
+    ) -> None:
+        """A roster engine's Refresh: offer what the vendor lists, select
+        nothing, and keep the stored list unless this one returned models."""
+        name = self._provider_label(engine)
+        if not ok:
+            self._set_model_list_note(
+                engine, f"Could not list {name}'s models: {result}", error=True
+            )
+            return
+        if not models:
+            kept = len(self._fetched_models_for(engine))
+            text = f"{name} listed no speech-to-text models for this key." + (
+                f" The {kept} listed before are kept." if kept else ""
+            )
+            self._set_model_list_note(engine, text, error=True)
+            return
+        self._discovered_models[engine] = models
+        roster = {value for value, _label in _REMOTE_MODEL_CHOICES[engine]}
+        # Counted as `model_choices_for_engine` offers them: a retired id the
+        # vendor still lists is not new.
+        new = sum(
+            1
+            for model in models
+            if model not in roster and remote_model_choice(engine, model) == model
+        )
+        listed = (
+            f"{name} lists {len(models)} speech model{'s' if len(models) != 1 else ''}"
+        )
+        if new:
+            text = (
+                f"{listed}; {new} new to this app version "
+                f"{'is' if new == 1 else 'are'} offered as not tested. "
+                "Your choice is unchanged."
+            )
+        else:
+            text = f"{listed}, all known to this app version. Your choice is unchanged."
+        self._set_model_list_note(engine, text)
+        self._update_remote_model_selector()
+        self._update_import_model_selector()
+        self._schedule_unsaved_changes_refresh()
+
     def _custom_models_for_shown_endpoint(self) -> tuple[str, ...]:
         return self._custom_models_by_endpoint.get(
             custom_endpoint_identity(self.custom_endpoint_edit.text()), ()
@@ -1687,6 +1828,13 @@ class _GeneralTabMixin:
         value = str(self.remote_model_combo.currentData() or "")
         if not value:
             value = _REMOTE_MODEL_DEFAULTS.get(provider, "")
+        # A roster engine's Refresh result describes the list, not the new
+        # choice.
+        if (
+            provider not in LISTED_MODEL_ENGINES
+            and self._remote_model_values.get(provider) != value
+        ):
+            self._model_list_notes.pop(provider, None)
         self._remote_model_values[provider] = value
         self._update_language_availability()
         self._update_engine_indicator()

@@ -436,6 +436,32 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   `test_the_openrouter_note_says_where_the_audio_goes`). A Refresh result or
   error replaces the model text but keeps the sentence; a red setup issue
   (no key) replaces everything, as for every engine.
+- **Every cloud engine's Model row is editable; Refresh only where the
+  vendor lists models** (2026-12-07; rules in `remote-providers.md`, "A
+  typed model id" and "Model lists per vendor"). The same fetch path serves
+  the roster engines of `config.REMOTE_MODEL_LIST_ENGINES`
+  (`_on_roster_models_fetched`, list kept in `_discovered_models`, saved as
+  `discovered_models`, in the unsaved-changes fingerprint). Decisions:
+  - **The field shows the caption of a listed entry and the id of a typed
+    one**; text equal to an entry's caption or id means that entry
+    (`_on_model_text_edited`), anything else is a typed id. Inline
+    completion is off for roster engines, because it would complete a typed
+    id into a caption; the free-text engines keep it (their entries are ids).
+  - **Not editable while a fixed streaming model is shown** (AssemblyAI and
+    ElevenLabs in Streaming), so the row keeps naming that model.
+  - **The note under the row, never a tooltip, carries the state**: a
+    Refresh result (until the choice changes), else the typed-id sentence,
+    else the engine's description. An engine without a vendor list starts
+    its description with "<vendor> publishes no model list; a new model id
+    can be typed." in place of a button. To keep the two reserved lines at
+    the minimum width, the Azure, Fun-ASR and ElevenLabs descriptions were
+    shortened (Fun-ASR no longer names its East-Asian focus, Azure no longer
+    says MAI-Transcribe 2 has the most languages) and the typed-id sentence
+    drops the key pointer (`test_the_typed_id_note_fits_its_two_lines_at_the_minimum_width`).
+  - **A Refresh never selects**: new ids are added as "(new, not tested
+    with this app version)" and the choice stays; a failure or an empty
+    answer is red under the row and leaves the saved list and the
+    unsaved-changes state untouched.
 - **A remote engine that cannot dictate says so on the Transcription tab**
   (2026-10-03, UX review item 6d). `_remote_engine_setup_issue` (remote
   mixin) names the first gap: the custom endpoint's base URL, then the key

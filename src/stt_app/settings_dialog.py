@@ -287,6 +287,11 @@ class SettingsDialog(
         self._openrouter_fetched_models: tuple[str, ...] = listed_models(
             self._loaded_settings, "openrouter"
         )
+        # The roster engines' Refresh lists (`AppSettings.discovered_models`),
+        # replaced per engine only by a Refresh that returned models.
+        self._discovered_models: dict[str, tuple[str, ...]] = dict(
+            self._loaded_settings.discovered_models
+        )
         # The engine the running (or last) Refresh was started for, and the
         # note and its error flag under the Model row, per engine of
         # `LISTED_MODEL_ENGINES`: a Refresh of one engine must not paint its

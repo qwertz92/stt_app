@@ -51,8 +51,13 @@ def test_the_fields_are_populated_and_the_model_row_is_editable():
         # The key command alone makes the endpoint testable.
         assert dialog._provider_test_buttons["custom"].isEnabled()
 
+        # A roster engine takes a typed id too; its vendor lists models.
         dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("openai"))
-        assert not dialog.remote_model_combo.isEditable()
+        assert dialog.remote_model_combo.isEditable()
+        assert not dialog.fetch_models_button.isHidden()
+        # AssemblyAI publishes no list: no Refresh button.
+        dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("assemblyai"))
+        assert dialog.remote_model_combo.isEditable()
         assert dialog.fetch_models_button.isHidden()
     finally:
         dialog.deleteLater()
