@@ -18,12 +18,14 @@ from .app_icon import load_app_icon
 from .benchmark_environment import (
     BenchmarkEnvironment,
     collect_benchmark_environment,
+    framework_groups,
 )
 from .benchmark_history import (
     BenchmarkHistoryEntry,
     BenchmarkOptions,
     export_benchmark_entry,
 )
+from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
 )
@@ -570,6 +572,27 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         self.overview_table.horizontalHeader().setSectionResizeMode(
             1, QtWidgets.QHeaderView.Stretch
         )
+        # Every value whole: a long one wraps and its row grows, and re-wraps
+        # when the window is resized. A one-line row cut "Frameworks" to its
+        # first 1100 px and left the rest to the tooltip.
+        self.overview_table.setWordWrap(True)
+        self.overview_table.setTextElideMode(QtCore.Qt.ElideNone)
+        self.overview_table.verticalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
+        # Values can be selected and copied (Ctrl+C or the context menu).
+        self.overview_table.setSelectionMode(
+            QtWidgets.QAbstractItemView.ExtendedSelection
+        )
+        self.overview_table.setSelectionBehavior(
+            QtWidgets.QAbstractItemView.SelectItems
+        )
+        copy_action = QtGui.QAction("Copy", self.overview_table)
+        copy_action.setShortcut(QtGui.QKeySequence.Copy)
+        copy_action.setShortcutContext(QtCore.Qt.WidgetShortcut)
+        copy_action.triggered.connect(self.copy_selected_overview)
+        self.overview_table.addAction(copy_action)
+        self.overview_table.setContextMenuPolicy(QtCore.Qt.ActionsContextMenu)
         self.addTab(_details_page(self.overview_table), "Details")
 
         transcript_page = QtWidgets.QWidget()
@@ -675,13 +698,14 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             ("Standard device", options.device),
             ("ONNX targets", ", ".join(options.webgpu_devices) or "-"),
         ]
-        rows.extend(
-            (name, value)
-            for name, value in entry.environment.summary_details(
-                benchmark_run_cpu_clock(entry.cases)
-            ).items()
-            if value not in (None, "", [], {})
-        )
+        for name, value in entry.environment.summary_details(
+            benchmark_run_cpu_clock(entry.cases)
+        ).items():
+            if name == "Frameworks":
+                # One row per kind, so each reads at a glance.
+                rows.extend(framework_groups(entry.environment.frameworks))
+            elif value not in (None, "", [], {}):
+                rows.append((name, value))
         self._set_overview_rows(rows)
         self._set_transcript_rows(entry.cases)
 
@@ -719,9 +743,22 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 display = ", ".join(str(item) for item in value)
             else:
                 display = str(value)
-            item = QtWidgets.QTableWidgetItem(display)
-            item.setToolTip(display)
-            self.overview_table.setItem(row, 1, item)
+            self.overview_table.setItem(row, 1, QtWidgets.QTableWidgetItem(display))
+
+    def copy_selected_overview(self) -> None:
+        """Copy the selected Details cells: a row's cells by tab, rows by line."""
+        table = self.overview_table
+        cells: dict[int, dict[int, str]] = {}
+        for index in table.selectedIndexes():
+            cells.setdefault(index.row(), {})[index.column()] = str(index.data() or "")
+        if not cells:
+            return
+        copy_text(
+            "\n".join(
+                "\t".join(cells[row][column] for column in sorted(cells[row]))
+                for row in sorted(cells)
+            )
+        )
 
     def _set_transcript_rows(self, cases: list[BenchmarkCase]) -> None:
         transcript_rows: list[tuple[BenchmarkCase, object, str, int]] = []

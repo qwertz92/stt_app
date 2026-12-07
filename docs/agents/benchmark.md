@@ -60,6 +60,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `toPlainText()` keeps the summary. "Recorded" uses
   `_benchmark_created_label`, as the History list does (it showed the UTC
   ISO stamp, two hours off the list's local time).
+- **No Details value is readable only in a tooltip** (2026-12-07, owner's
+  screenshot: "Frameworks" cut with an ellipsis). The overview wraps
+  (`ElideNone`, word wrap, rows `ResizeToContents`, so a resize re-wraps),
+  values are selectable and copied by Ctrl+C or the context menu
+  (`copy_selected_overview`, through `clipboard_copy.copy_text`: a row's
+  cells joined by tabs, rows by lines), and cells carry no tooltip.
+  "Frameworks" is shown as one row per kind, `framework_groups` in
+  `benchmark_environment` (it owns the keys `_framework_versions` writes):
+  App (version, source revision), Python runtimes, Node.js runtimes, CUDA.
+  Any other key is a Python package, so older runs need no migration: runs
+  without an environment, with five framework entries and the fourteen of
+  stt_app 0.6.0 all open (a test per format). Exports keep the one
+  `environment_frameworks` column.
 - **A stored run can open in a `BenchmarkResultsWindow`** (`Open in Window`,
   non-modal `Qt.Window` owned by the dialog, several at once, each sorting
   independently).

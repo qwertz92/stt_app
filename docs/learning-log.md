@@ -343,6 +343,8 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
 - A stretching middle column splits a row in a wide window: the Results
   table's Model column pushed the figures to the far right. Size columns
   by content and leave the spare width after the last one.
+- A tooltip is not a way to read a value: the Details "Frameworks" row was
+  one line of fourteen entries. Wrap, split by kind, make it copyable.
 
 ## 2026-12-02: release follow-up verification
 

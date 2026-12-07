@@ -1105,6 +1105,54 @@ def _gpu_labels() -> list[str]:
     return _unique_nonempty(lines)
 
 
+# The Node.js packages the WebGPU runner loads, by the label a run records.
+_NODE_PACKAGES = {
+    "Transformers.js": "@huggingface/transformers",
+    "Tokenizers.js": "@huggingface/tokenizers",
+    "ONNX Runtime Node": "onnxruntime-node",
+    "ONNX Runtime Web": "onnxruntime-web",
+}
+# What `_framework_versions` records about the app itself, and how a reader
+# is told: the version is the app's, the others qualify it.
+_APP_FRAMEWORK_LABELS = {
+    "stt_app": "stt_app",
+    "stt_app installed metadata": "installed metadata",
+    "stt_app source": "source revision",
+}
+
+
+def framework_groups(frameworks: dict[str, str]) -> list[tuple[str, str]]:
+    """A run's recorded framework versions as one line per kind.
+
+    The app and its source revision, the Python-side runtimes, the Node.js
+    runtimes of the WebGPU runner, and CUDA; a kind the run recorded nothing
+    for is left out. Every key `_framework_versions` writes that is not the
+    app's, a Node.js package or CUDA is a Python package, so that is where an
+    unknown key of an older run goes too. In one comma-separated line the
+    fourteen entries of a 2026 run needed 1300 px and were read in a tooltip.
+    """
+    app: list[str] = []
+    python: list[str] = []
+    node: list[str] = []
+    cuda: list[str] = []
+    for name, version in frameworks.items():
+        if name in _APP_FRAMEWORK_LABELS:
+            app.append(f"{_APP_FRAMEWORK_LABELS[name]} {version}")
+        elif name in _NODE_PACKAGES:
+            node.append(f"{name} {version}")
+        elif name.startswith("CUDA"):
+            cuda.append(version if name == "CUDA" else f"{name[5:]} {version}")
+        else:
+            python.append(f"{name} {version}")
+    groups = (
+        ("App", app),
+        ("Python runtimes", python),
+        ("Node.js runtimes", node),
+        ("CUDA", cuda),
+    )
+    return [(label, ", ".join(items)) for label, items in groups if items]
+
+
 def _framework_versions() -> dict[str, str]:
     names = {
         "faster-whisper": "faster-whisper",
@@ -1148,13 +1196,7 @@ def _framework_versions() -> dict[str, str]:
     if source_revision:
         versions["stt_app source"] = source_revision
 
-    node_packages = {
-        "Transformers.js": "@huggingface/transformers",
-        "Tokenizers.js": "@huggingface/tokenizers",
-        "ONNX Runtime Node": "onnxruntime-node",
-        "ONNX Runtime Web": "onnxruntime-web",
-    }
-    for label, package_name in node_packages.items():
+    for label, package_name in _NODE_PACKAGES.items():
         version = _node_package_version(package_name)
         if version:
             versions[label] = version
