@@ -133,7 +133,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `audio_capture.py` | sounddevice mic recording + VAD auto-stop + streaming chunk callback; `WarmMicrophoneStream` with deferred restart/close and device-keyed attach; a stall-sized input buffer, the stop's backlog wait and the per-recording `audio_capture_stats` line |
 | `audio_devices.py` | Input-device inventory and name→index resolution (WASAPI-first); the microphone picker choices both pickers offer; PortAudio re-enumeration guarded by a shared open-lock plus live-stream registry |
 | `audio_device_listener.py` | Event-driven MMDevice endpoint notifications (default capture switch, hot-plug) via a comtypes `IMMNotificationClient`; output endpoints, told apart by a data-flow lookup on its own thread, never start a refresh; inert without COM |
-| `local_runtime_support.py` | Which local runtimes this environment can run (`unavailable_reason(model)`): on Windows ARM64 CTranslate2 is absent, so faster-whisper models are marked, never downloaded and refuse to transcribe with the reason |
+| `local_runtime_support.py` | Which local runtimes this environment can run (`unavailable_reason(model)`): on Windows ARM64 CTranslate2 is absent, so faster-whisper models are marked, never downloaded and refuse to transcribe with the reason; `expected_device(model, target)`, the device a case will run on when known before loading (benchmark case list) |
 | `transcriber/local_faster_whisper.py` | Batch + streaming via faster-whisper; `find_cached_models`; `preload_model`; cooperative batch cancel via `set_cancel_check` |
 | `transcriber/local_nemotron.py` | Batch + true cache-aware streaming for Nemotron 3.5 INT4 via ONNX Runtime GenAI |
 | `transcriber/local_onnx_asr.py` | Batch-only NeMo-family models (Parakeet TDT, Fluid Speech Pro) via the pure-Python `onnx-asr` runtime; CPU only, no Node.js; mid-run cancel via ONNX Runtime `RunOptions.terminate`; also home of the WAV reader, the abort handle and `resolve_or_download_onnx_model`, which the Granite CTC runtime shares |
@@ -219,7 +219,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `raw_mouse_input.py` | Mouse raw input (`RIDEV_INPUTSINK`) delivered as `WM_INPUT` to one window: registration, removal and the button-press test; the floating overlay's watch for a click into the active window |
 | `win_tray_icon.py` | Hand-registered Windows notification icon (`Shell_NotifyIcon` + native menu) with a `QSystemTrayIcon` fallback |
 | `hotkey.py` | Global hotkey registration via Win32 RegisterHotKey |
-| `benchmark_environment.py` | Best-effort benchmark system metadata |
+| `benchmark_environment.py` | Best-effort benchmark system metadata, Windows power settings, and `CpuClockMonitor` (effective CPU clock per case from the PDH counter) |
 | `local_benchmark.py` | Pure benchmark runner (`run_benchmark_cases`) + result models; used by the CLI and the out-of-process worker |
 | `benchmark_worker.py` | Subprocess entry point: runs `run_benchmark_cases` and streams progress/case/done events as prefixed JSON lines |
 | `benchmark_process.py` | Launches/streams the benchmark worker; re-exports `run_benchmark_cases` (same signature) for the settings dialog so the UI never freezes |

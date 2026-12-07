@@ -8,12 +8,21 @@ import math
 import statistics
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import local_runtime_support
-from .benchmark_environment import BenchmarkEnvironment, text_or_empty
+from .benchmark_environment import (
+    CPU_CLOCK_EXPORT_HEADERS,
+    POWER_EXPORT_FIELDS,
+    BenchmarkEnvironment,
+    CpuClockReading,
+    combine_cpu_clock_readings,
+    cpu_clock_export_values,
+    open_cpu_clock_monitor,
+    text_or_empty,
+)
 from .config import (
     DEFAULT_LANGUAGE_MODE,
     LOCAL_ENGLISH_ONLY_MODELS,
@@ -147,6 +156,13 @@ class BenchmarkCase:
     runs: list[BenchmarkRun]
     error: str | None = None
     runtime_details: str = ""
+    # What the case was asked to run on and with; `device` and
+    # `compute_type` are what the runtime really used. Empty in a case stored
+    # before the request was recorded, which then shows what it stored.
+    requested_device: str = ""
+    requested_compute_type: str = ""
+    # The clock the CPU ran at while the case executed (load included).
+    cpu_clock: CpuClockReading = field(default_factory=CpuClockReading)
 
     @property
     def avg_seconds(self) -> float:
@@ -254,7 +270,22 @@ def _case_from_dict(data: dict[str, Any]) -> BenchmarkCase:
         runs=runs,
         error=_error_text(data.get("error")),
         runtime_details=text_or_empty(data.get("runtime_details")),
+        requested_device=text_or_empty(data.get("requested_device")),
+        requested_compute_type=text_or_empty(data.get("requested_compute_type")),
+        cpu_clock=CpuClockReading.from_dict(data.get("cpu_clock")),
     )
+
+
+def benchmark_requested_label(requested: str, used: str) -> str:
+    """What a case used, and what it was asked for only where that differs:
+    "auto -> cpu", "int8 -> int8_float32", "webgpu".
+
+    The results table and the Run Benchmark window's case list (with the
+    device expected before the run) both show a device this way.
+    """
+    if requested and used and requested != used:
+        return f"{requested} -> {used}"
+    return used or requested
 
 
 def _run_case(
@@ -303,8 +334,14 @@ def _run_case(
     model_path = str(snapshot.absolute()) if snapshot is not None else model_name
     model = WhisperModel(model_path, **model_kwargs)
     load_seconds = time.perf_counter() - model_start
+    # CTranslate2's own answer: `auto` resolved to a device, and the compute
+    # type it really runs (on a CPU, int8 is int8_float32: int8 weights with
+    # float32 activations; an explicit float16 fails to load there instead).
     runtime_model = getattr(model, "model", None)
     resolved_device = str(getattr(runtime_model, "device", "") or device)
+    resolved_compute_type = str(
+        getattr(runtime_model, "compute_type", "") or compute_type
+    )
     _raise_if_canceled(cancel_check)
 
     if progress_callback is not None:
@@ -383,7 +420,7 @@ def _run_case(
     return BenchmarkCase(
         model=model_name,
         device=resolved_device,
-        compute_type=compute_type,
+        compute_type=resolved_compute_type,
         download_seconds=download_seconds,
         load_seconds=load_seconds,
         runs=all_runs,
@@ -721,6 +758,9 @@ class PlannedBenchmarkCase:
     model: str
     device_target: str
     display_compute_type: str
+    # Where the case will run, when that is known before loading
+    # (`local_runtime_support.expected_device`); else `device_target`.
+    expected_device: str = ""
 
 
 def planned_benchmark_cases(
@@ -754,6 +794,9 @@ def planned_benchmark_cases(
                 model=model_name,
                 device_target=device_target,
                 display_compute_type=display_compute_type,
+                expected_device=local_runtime_support.expected_device(
+                    model_name, device_target
+                ),
             )
             for device_target in benchmark_device_targets(runtime, requested, device)
         )
@@ -793,100 +836,112 @@ def run_benchmark_cases(
     cases: list[BenchmarkCase] = []
     planned = planned_benchmark_cases(model_names, webgpu_devices, device, compute_type)
     total_cases = len(planned)
-    for case_index, planned_case in enumerate(planned, start=1):
-        _raise_if_canceled(cancel_check)
-        model_name = planned_case.model
-        device_target = planned_case.device_target
-        display_compute_type = planned_case.display_compute_type
-        runtime = LOCAL_MODEL_RUNTIME.get(model_name, "")
-        if progress_callback is not None:
-            progress_callback(
-                f"[Case {case_index}/{total_cases}] "
-                f"{model_name} ({device_target}/{display_compute_type})"
-            )
-        try:
-            if model_name in LOCAL_ENGLISH_ONLY_MODELS and (
-                language or "auto"
-            ).lower() not in {"auto", "en"}:
-                # The Run Benchmark window refuses this before the run; the
-                # CLI and every other caller arrive here. A model that
-                # decodes English whatever was spoken would otherwise be stored
-                # under the language that was asked for.
-                raise ValueError(
-                    f"{model_name} transcribes English only, so it was not "
-                    f"run with the language '{language}'. Use Auto or English."
+    # Opened before the first case so its cost (0.47 s measured) lands in no
+    # measured span; an inert monitor where the counter cannot be read.
+    clock_monitor = open_cpu_clock_monitor()
+    try:
+        for case_index, planned_case in enumerate(planned, start=1):
+            _raise_if_canceled(cancel_check)
+            model_name = planned_case.model
+            device_target = planned_case.device_target
+            display_compute_type = planned_case.display_compute_type
+            runtime = LOCAL_MODEL_RUNTIME.get(model_name, "")
+            if progress_callback is not None:
+                progress_callback(
+                    f"[Case {case_index}/{total_cases}] "
+                    f"{model_name} ({device_target}/{display_compute_type})"
                 )
-            if runtime == "faster-whisper":
-                case = _run_case(
-                    audio_path=path,
-                    model_name=model_name,
+            clock_monitor.begin()
+            try:
+                if model_name in LOCAL_ENGLISH_ONLY_MODELS and (
+                    language or "auto"
+                ).lower() not in {"auto", "en"}:
+                    # The Run Benchmark window refuses this before the run; the
+                    # CLI and every other caller arrive here. A model that
+                    # decodes English whatever was spoken would otherwise be stored
+                    # under the language that was asked for.
+                    raise ValueError(
+                        f"{model_name} transcribes English only, so it was not "
+                        f"run with the language '{language}'. Use Auto or English."
+                    )
+                if runtime == "faster-whisper":
+                    case = _run_case(
+                        audio_path=path,
+                        model_name=model_name,
+                        device=device_target,
+                        compute_type=compute_type,
+                        runs=runs,
+                        beam_size=beam_size,
+                        language=language,
+                        vad_filter=vad_filter,
+                        warmup=warmup,
+                        threads=threads,
+                        model_dir=model_dir,
+                        progress_callback=progress_callback,
+                        cancel_check=cancel_check,
+                    )
+                elif runtime == "onnx-webgpu":
+                    case = _run_webgpu_case(
+                        audio_path=path,
+                        model_name=model_name,
+                        runs=runs,
+                        language=language,
+                        warmup=warmup,
+                        device=device_target,
+                        vad_filter=vad_filter,
+                        model_dir=model_dir,
+                        offline_mode=offline_mode,
+                        progress_callback=progress_callback,
+                        cancel_check=cancel_check,
+                    )
+                elif runtime in {"onnxruntime-genai", "onnx-asr", "granite-ctc"}:
+                    case = _run_onnx_case(
+                        audio_path=path,
+                        model_name=model_name,
+                        runs=runs,
+                        language=language,
+                        warmup=warmup,
+                        device=device_target,
+                        vad_filter=vad_filter,
+                        model_dir=model_dir,
+                        offline_mode=offline_mode,
+                        progress_callback=progress_callback,
+                        cancel_check=cancel_check,
+                    )
+                else:
+                    raise ValueError(
+                        f"Benchmark runtime for '{model_name}' is unknown. "
+                        "Restart the app after updating, then refresh the local "
+                        "model inventory."
+                    )
+            except BenchmarkCancelled:
+                raise
+            except TranscriptionCanceled as exc:
+                # A transcriber's own model download hit the cancelled
+                # download slot (an explicit cancel, or shutdown). That ends
+                # the run; recording it as a failed case would leave a
+                # permanent "error" row for something the user stopped.
+                raise BenchmarkCancelled(str(exc) or "Benchmark canceled.") from exc
+            except Exception as exc:
+                case = BenchmarkCase(
+                    model=model_name,
                     device=device_target,
-                    compute_type=compute_type,
-                    runs=runs,
-                    beam_size=beam_size,
-                    language=language,
-                    vad_filter=vad_filter,
-                    warmup=warmup,
-                    threads=threads,
-                    model_dir=model_dir,
-                    progress_callback=progress_callback,
-                    cancel_check=cancel_check,
+                    compute_type=display_compute_type,
+                    download_seconds=0.0,
+                    load_seconds=math.nan,
+                    runs=[],
+                    error=str(exc),
                 )
-            elif runtime == "onnx-webgpu":
-                case = _run_webgpu_case(
-                    audio_path=path,
-                    model_name=model_name,
-                    runs=runs,
-                    language=language,
-                    warmup=warmup,
-                    device=device_target,
-                    vad_filter=vad_filter,
-                    model_dir=model_dir,
-                    offline_mode=offline_mode,
-                    progress_callback=progress_callback,
-                    cancel_check=cancel_check,
-                )
-            elif runtime in {"onnxruntime-genai", "onnx-asr", "granite-ctc"}:
-                case = _run_onnx_case(
-                    audio_path=path,
-                    model_name=model_name,
-                    runs=runs,
-                    language=language,
-                    warmup=warmup,
-                    device=device_target,
-                    vad_filter=vad_filter,
-                    model_dir=model_dir,
-                    offline_mode=offline_mode,
-                    progress_callback=progress_callback,
-                    cancel_check=cancel_check,
-                )
-            else:
-                raise ValueError(
-                    f"Benchmark runtime for '{model_name}' is unknown. "
-                    "Restart the app after updating, then refresh the local "
-                    "model inventory."
-                )
-        except BenchmarkCancelled:
-            raise
-        except TranscriptionCanceled as exc:
-            # A transcriber's own model download hit the cancelled
-            # download slot (an explicit cancel, or shutdown). That ends
-            # the run; recording it as a failed case would leave a
-            # permanent "error" row for something the user stopped.
-            raise BenchmarkCancelled(str(exc) or "Benchmark canceled.") from exc
-        except Exception as exc:
-            case = BenchmarkCase(
-                model=model_name,
-                device=device_target,
-                compute_type=display_compute_type,
-                download_seconds=0.0,
-                load_seconds=math.nan,
-                runs=[],
-                error=str(exc),
-            )
-        cases.append(case)
-        if case_callback is not None:
-            case_callback(case)
+            # Stamped here, so every runtime and every error case carries
+            # the request it answered and the clock during it.
+            case.cpu_clock = clock_monitor.end()
+            case.requested_device = device_target
+            case.requested_compute_type = display_compute_type
+            cases.append(case)
+            if case_callback is not None:
+                case_callback(case)
+    finally:
+        clock_monitor.close()
     return cases
 
 
@@ -926,6 +981,7 @@ def format_benchmark_summary(
             )
         return "\n".join(lines)
 
+    run_clock = combine_cpu_clock_readings(case.cpu_clock for case in cases)
     lines = ["Benchmark summary:", ""]
     if details:
         lines.extend(["Benchmark details:"])
@@ -937,7 +993,7 @@ def format_benchmark_summary(
         lines.extend(["System details:"])
         lines.extend(
             f"- {key}: {_format_detail_value(value)}"
-            for key, value in environment.summary_details().items()
+            for key, value in environment.summary_details(run_clock).items()
             if _format_detail_value(value) != "-"
         )
         lines.append("")
@@ -946,8 +1002,12 @@ def format_benchmark_summary(
         status = "ok" if case.error is None else f"error: {case.error}"
         if case.runtime_details:
             status = f"{status}; runtime: {case.runtime_details}"
+        device = benchmark_requested_label(case.requested_device, case.device)
+        compute_type = benchmark_requested_label(
+            case.requested_compute_type, case.compute_type
+        )
         lines.append(
-            f"- {case.model} ({case.device}/{case.compute_type}): "
+            f"- {case.model} ({device}/{compute_type}): "
             f"load={_format_seconds(case.load_seconds)}, "
             f"avg={_format_seconds(case.avg_seconds)}, "
             f"rtf={_format_number(case.avg_rtf)} [{status}]"
@@ -1035,10 +1095,13 @@ def _write_csv(
             "environment_gpus",
             "environment_frameworks",
             "environment_node",
+            *(f"environment_{name}" for name in POWER_EXPORT_FIELDS),
             "row_type",
             "model",
             "device",
             "compute_type",
+            "requested_device",
+            "requested_compute_type",
             "run_index",
             "seconds",
             "audio_duration_seconds",
@@ -1053,6 +1116,7 @@ def _write_csv(
             "avg_seconds",
             "stdev_seconds",
             "avg_rtf",
+            *CPU_CLOCK_EXPORT_HEADERS,
             "status",
             "runtime_details",
             "error",
@@ -1063,11 +1127,23 @@ def _write_csv(
     environment_row = _environment_csv_values(environment)
     for case in cases:
         status = "ok" if case.error is None else "error"
+        case_values = {
+            "requested_device": case.requested_device,
+            "requested_compute_type": case.requested_compute_type,
+            **dict(
+                zip(
+                    CPU_CLOCK_EXPORT_HEADERS,
+                    cpu_clock_export_values(case.cpu_clock),
+                    strict=True,
+                )
+            ),
+        }
         for run in case.runs:
             writer.writerow(
                 spreadsheet_safe_mapping(
                     {
                         **environment_row,
+                        **case_values,
                         "row_type": "run",
                         "model": case.model,
                         "device": case.device,
@@ -1097,6 +1173,7 @@ def _write_csv(
             spreadsheet_safe_mapping(
                 {
                     **environment_row,
+                    **case_values,
                     "row_type": "summary",
                     "model": case.model,
                     "device": case.device,
@@ -1141,6 +1218,7 @@ def _environment_csv_values(
             "environment_physical_cores": "",
             "environment_cpu_clock": "",
             "environment_cpu_cache": "",
+            **{f"environment_{name}": "" for name in POWER_EXPORT_FIELDS},
             "environment_memory": "",
             "environment_memory_modules": "",
             "environment_gpus": "",
@@ -1161,6 +1239,10 @@ def _environment_csv_values(
         "environment_physical_cores": environment.physical_cores or "",
         "environment_cpu_clock": environment.cpu_clock,
         "environment_cpu_cache": environment.cpu_cache,
+        **{
+            f"environment_{name}": getattr(environment, name)
+            for name in POWER_EXPORT_FIELDS
+        },
         "environment_memory": environment.memory,
         "environment_memory_modules": environment.memory_modules,
         "environment_gpus": ", ".join(environment.gpus),
@@ -1181,6 +1263,7 @@ __all__ = [
     "_safe_float",
     "_successful_cases",
     "_write_csv",
+    "benchmark_requested_label",
     "format_benchmark_summary",
     "normalize_webgpu_benchmark_devices",
     "planned_benchmark_cases",

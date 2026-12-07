@@ -13,7 +13,15 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 from .app_paths import benchmark_history_path
-from .benchmark_environment import BenchmarkEnvironment, safe_int, text_or_empty
+from .benchmark_environment import (
+    CPU_CLOCK_EXPORT_HEADERS,
+    POWER_EXPORT_FIELDS,
+    BenchmarkEnvironment,
+    combine_cpu_clock_readings,
+    cpu_clock_export_values,
+    safe_int,
+    text_or_empty,
+)
 from .csv_safety import export_safe_text, spreadsheet_safe_cell
 from .local_benchmark import BenchmarkCase, _case_from_dict, _finite_or_none
 from .persistence import (
@@ -449,10 +457,13 @@ def _export_headers() -> list[str]:
         "environment_gpus",
         "environment_frameworks",
         "environment_node",
+        *(f"environment_{name}" for name in POWER_EXPORT_FIELDS),
         "row_type",
         "model",
         "device",
         "compute_type",
+        "requested_device",
+        "requested_compute_type",
         "run_index",
         "seconds",
         "audio_duration_seconds",
@@ -468,6 +479,7 @@ def _export_headers() -> list[str]:
         "avg_seconds",
         "stdev_seconds",
         "avg_rtf",
+        *CPU_CLOCK_EXPORT_HEADERS,
         "case_status",
         "runtime_details",
         "error",
@@ -506,6 +518,8 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
                     case.model,
                     case.device,
                     case.compute_type,
+                    case.requested_device,
+                    case.requested_compute_type,
                     run.run_index if run is not None else "",
                     run.seconds if run is not None else "",
                     run.audio_duration_seconds if run is not None else "",
@@ -521,6 +535,7 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
                     case.avg_seconds,
                     case.stdev_seconds,
                     case.avg_rtf,
+                    *cpu_clock_export_values(case.cpu_clock),
                     status,
                     case.runtime_details,
                     case.error or "",
@@ -549,7 +564,9 @@ def _context_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
     ]
     rows.extend(
         [field_name, value]
-        for field_name, value in entry.environment.summary_details().items()
+        for field_name, value in entry.environment.summary_details(
+            combine_cpu_clock_readings(case.cpu_clock for case in entry.cases)
+        ).items()
         if _display_value(value)
     )
     return rows
@@ -575,6 +592,7 @@ def _environment_export_values(environment: BenchmarkEnvironment) -> list[Any]:
         _display_value(environment.gpus),
         _display_value(frameworks),
         environment.node,
+        *(getattr(environment, name) for name in POWER_EXPORT_FIELDS),
     ]
 
 

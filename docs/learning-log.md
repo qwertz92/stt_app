@@ -3,6 +3,27 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: benchmark records the resolved device, CPU clock and power settings
+
+- Windows' `CallNtPowerInformation(ProcessorInformation).CurrentMhz` is
+  not a live clock: on the Ryzen 5 7600X it read the nominal 4701 MHz while
+  the cores ran at 5.2 GHz. The PDH counters `% Processor Performance` times
+  `Processor Frequency` move with load: 102-110 % on a busy desktop, 107-109 %
+  with one busy thread, 111-112.5 % (5233-5288 MHz) with all 12 logical CPUs
+  busy. Opening the query takes 0.3-0.5 s; a collection 0.1-0.6 ms.
+- Sampling once a second did not slow a multi-threaded numpy workload:
+  medians 0.098 s with and 0.103 s without the sampler over 32 repetitions
+  each, alternating blocks, within noise.
+- CTranslate2 4.9.1 without NVIDIA's `nvcuda.dll` reports 0 CUDA devices and
+  CPU compute types float32, int8 and int8_float32. `auto` resolves to `cpu`;
+  `int8` loads as `int8_float32`, `default` as `float32`, and an explicit
+  `float16` refuses to load on the CPU. The loaded model's `device` and
+  `compute_type` attributes are the reliable record of what ran.
+- The power settings come from read-only `powrprof` calls (active scheme,
+  overlay, processor boost mode, maximum processor state); this PC reported
+  AC power without a battery, Balanced, power mode Balanced, boost
+  Aggressive, 100 %, matching `powercfg /qh`, in 2.6 ms.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete

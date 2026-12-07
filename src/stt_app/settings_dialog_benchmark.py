@@ -15,7 +15,11 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_icon import load_app_icon
-from .benchmark_environment import BenchmarkEnvironment, collect_benchmark_environment
+from .benchmark_environment import (
+    BenchmarkEnvironment,
+    collect_benchmark_environment,
+    combine_cpu_clock_readings,
+)
 from .benchmark_history import (
     BenchmarkHistoryEntry,
     BenchmarkOptions,
@@ -32,6 +36,7 @@ from .local_benchmark import (
     PlannedBenchmarkCase,
     _format_number,
     _format_seconds,
+    benchmark_requested_label,
     format_benchmark_summary,
     measured_fastest_devices,
     normalize_webgpu_benchmark_devices,
@@ -261,8 +266,9 @@ def _benchmark_progress_case_index(text: str) -> int | None:
 
 
 _BENCHMARK_DEVICE_COLUMN_TOOLTIP = (
-    "The device actually used by the runtime. Older stored "
-    "faster-whisper results may show the configured value 'auto'."
+    "The device the runtime actually used, after what was asked for where "
+    "the two differ (auto -> cpu). Older stored results show only what they "
+    "stored, which for faster-whisper may be 'auto'."
 )
 
 
@@ -271,8 +277,8 @@ def _benchmark_result_row_values(index: int, case: BenchmarkCase) -> list[str]:
     return [
         str(index + 1),
         case.model,
-        case.device,
-        case.compute_type,
+        benchmark_requested_label(case.requested_device, case.device),
+        benchmark_requested_label(case.requested_compute_type, case.compute_type),
         _format_seconds(case.load_seconds),
         _format_seconds(case.avg_seconds),
         _format_number(case.avg_rtf),
@@ -612,7 +618,9 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         ]
         rows.extend(
             (name, value)
-            for name, value in entry.environment.summary_details().items()
+            for name, value in entry.environment.summary_details(
+                combine_cpu_clock_readings(case.cpu_clock for case in entry.cases)
+            ).items()
             if value not in (None, "", [], {})
         )
         self._set_overview_rows(rows)
@@ -1793,7 +1801,11 @@ class _BenchmarkMixin:
                 # The name the model list above shows, not the settings id
                 # ("Cohere Transcribe 03-2026", not "cohere-transcribe-03-2026").
                 local_model_short_label(planned_case.model),
-                planned_case.device_target,
+                # "auto -> cpu" where this PC's answer is known before the
+                # model loads (`local_runtime_support.expected_device`).
+                benchmark_requested_label(
+                    planned_case.device_target, planned_case.expected_device
+                ),
                 planned_case.display_compute_type,
                 _BENCHMARK_PLAN_STATUS_PENDING,
             ]

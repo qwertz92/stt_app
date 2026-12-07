@@ -328,3 +328,204 @@ def test_fluid_speech_pro_is_benchmarked_once_on_the_cpu_like_parakeet(
 
     assert handed_over == [FLUID_SPEECH_PRO_MODEL_SIZE]
     assert [case.error for case in cases] == [None]
+
+
+def test_a_case_shows_the_requested_value_only_where_it_differs():
+    from stt_app.local_benchmark import benchmark_requested_label
+
+    assert benchmark_requested_label("auto", "cpu") == "auto -> cpu"
+    assert benchmark_requested_label("float16", "float32") == "float16 -> float32"
+    assert benchmark_requested_label("webgpu", "webgpu") == "webgpu"
+    # A run stored before the request was recorded shows what it stored.
+    assert benchmark_requested_label("", "auto") == "auto"
+    assert benchmark_requested_label("auto", "") == "auto"
+
+
+def test_every_case_records_what_was_asked_for_and_the_cpu_clock(monkeypatch, tmp_path):
+    """The runner stamps each case with the request it carried out and the
+    clock the CPU ran at while it did, whichever runtime measured it --
+    including a case that failed before it measured anything."""
+    from stt_app import local_benchmark
+    from stt_app.benchmark_environment import CpuClockReading
+
+    readings = iter([CpuClockReading(5200.0, 5300.0, 4701.0, 3.0), CpuClockReading()])
+
+    class _FakeMonitor:
+        def __init__(self) -> None:
+            self.closed = False
+            self.begun = 0
+
+        def begin(self) -> None:
+            self.begun += 1
+
+        def end(self) -> CpuClockReading:
+            return next(readings)
+
+        def close(self) -> None:
+            self.closed = True
+
+    monitor = _FakeMonitor()
+    monkeypatch.setattr(local_benchmark, "open_cpu_clock_monitor", lambda: monitor)
+
+    def fake_whisper_case(*, model_name, device, compute_type, **_kwargs):
+        return BenchmarkCase(
+            model=model_name,
+            device="cpu",
+            compute_type="float32",
+            download_seconds=0.0,
+            load_seconds=1.0,
+            runs=[],
+        )
+
+    def failing_onnx_case(**_kwargs):
+        raise RuntimeError("WebGPU session failed")
+
+    monkeypatch.setattr(local_benchmark, "_run_case", fake_whisper_case)
+    monkeypatch.setattr(local_benchmark, "_run_webgpu_case", failing_onnx_case)
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"")
+
+    whisper, cohere = local_benchmark.run_benchmark_cases(
+        audio_path=audio,
+        model_names=["small", _COHERE],
+        compute_type="float16",
+        webgpu_devices="webgpu",
+    )
+
+    assert (whisper.requested_device, whisper.device) == ("auto", "cpu")
+    assert (whisper.requested_compute_type, whisper.compute_type) == (
+        "float16",
+        "float32",
+    )
+    assert whisper.cpu_clock == CpuClockReading(5200.0, 5300.0, 4701.0, 3.0)
+    assert cohere.error == "WebGPU session failed"
+    assert (cohere.requested_device, cohere.device) == ("webgpu", "webgpu")
+    assert cohere.cpu_clock == CpuClockReading()
+    assert monitor.begun == 2
+    assert monitor.closed
+
+
+def test_a_case_round_trips_its_request_and_clock_and_old_cases_still_load():
+    from dataclasses import asdict
+
+    from stt_app.benchmark_environment import CpuClockReading
+    from stt_app.local_benchmark import _case_from_dict
+
+    case = _case(_COHERE, "cpu", 0.1)
+    case.requested_device = "auto"
+    case.requested_compute_type = "onnx-q4"
+    case.cpu_clock = CpuClockReading(5200.0, 5300.0, 4701.0, 3.0)
+
+    assert _case_from_dict(asdict(case)) == case
+
+    old = asdict(_case(_COHERE, "webgpu", 0.1))
+    for key in ("requested_device", "requested_compute_type", "cpu_clock"):
+        old.pop(key)
+    loaded = _case_from_dict(old)
+    assert loaded.requested_device == ""
+    assert loaded.cpu_clock == CpuClockReading()
+
+
+def test_whisper_records_the_device_and_compute_type_ctranslate2_resolved(
+    monkeypatch, tmp_path
+):
+    """CTranslate2 turns `auto` into a device and a compute type the device
+    lacks (float16 on a CPU) into one it has; the case records those."""
+    import sys
+    import types
+
+    from stt_app import local_benchmark
+    from stt_app.transcriber import local_faster_whisper
+
+    class _Inner:
+        device = "cpu"
+        compute_type = "float32"
+
+    class _FakeWhisperModel:
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.model = _Inner()
+
+    fake_module = types.ModuleType("faster_whisper")
+    fake_module.WhisperModel = _FakeWhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
+    monkeypatch.setattr(
+        local_faster_whisper, "resolve_cached_whisper_snapshot", lambda *_a: None
+    )
+    monkeypatch.setattr(
+        local_benchmark.local_runtime_support, "unavailable_reason", lambda _m: None
+    )
+
+    case = local_benchmark._run_case(
+        audio_path=tmp_path / "clip.wav",
+        model_name="small",
+        device="auto",
+        compute_type="float16",
+        runs=0,
+        beam_size=1,
+        language=None,
+        vad_filter=False,
+        warmup=False,
+        threads=0,
+    )
+
+    assert (case.device, case.compute_type) == ("cpu", "float32")
+
+
+@pytest.mark.parametrize(
+    ("model", "target", "cuda_driver", "genai", "expected"),
+    [
+        # CPU-only runtimes run on the CPU whatever was asked.
+        ("parakeet-tdt-0.6b-v3", "auto", False, (), "cpu"),
+        ("fluid-speech-pro", "auto", True, (), "cpu"),
+        ("granite-5.0-470m-turboctc-multi", "auto", True, (), "cpu"),
+        # CTranslate2's `auto` is CUDA only with an NVIDIA driver, else the CPU.
+        ("small", "auto", False, (), "cpu"),
+        ("small", "auto", True, (), "auto"),
+        ("small", "cpu", True, (), "cpu"),
+        # ORT GenAI's CPU-only build cannot load DirectML.
+        (_NEMOTRON, "auto", False, ("onnxruntime-genai",), "cpu"),
+        (
+            _NEMOTRON,
+            "auto",
+            False,
+            ("onnxruntime-genai", "onnxruntime-genai-directml"),
+            "auto",
+        ),
+        # Which packages are installed is unknown (a frozen build without
+        # metadata): unknown stays `auto`.
+        (_NEMOTRON, "auto", False, (), "auto"),
+        (_NEMOTRON, "dml", False, ("onnxruntime-genai",), "dml"),
+        # Whether WebGPU or DirectML loads is only known after loading.
+        (_COHERE, "auto", False, (), "auto"),
+        (_COHERE, "gpu", False, (), "gpu"),
+    ],
+)
+def test_the_device_a_case_will_run_on_is_named_when_it_is_known_before_loading(
+    monkeypatch, model, target, cuda_driver, genai, expected
+):
+    from stt_app import local_runtime_support
+
+    monkeypatch.setattr(
+        local_runtime_support, "_cuda_driver_installed", lambda: cuda_driver
+    )
+    monkeypatch.setattr(
+        local_runtime_support, "_installed_distributions", lambda _names: set(genai)
+    )
+
+    assert local_runtime_support.expected_device(model, target) == expected
+
+
+def test_the_plan_carries_the_expected_device(monkeypatch):
+    from stt_app import local_benchmark, local_runtime_support
+
+    monkeypatch.setattr(local_runtime_support, "_cuda_driver_installed", lambda: False)
+
+    planned = local_benchmark.planned_benchmark_cases(
+        ["small", _COHERE, "parakeet-tdt-0.6b-v3"], "auto", "auto", "int8"
+    )
+
+    assert [(case.device_target, case.expected_device) for case in planned] == [
+        ("auto", "cpu"),
+        ("auto", "auto"),
+        ("auto", "cpu"),
+    ]

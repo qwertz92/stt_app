@@ -172,10 +172,17 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "environment_gpus",
         "environment_frameworks",
         "environment_node",
+        "environment_power_source",
+        "environment_power_plan",
+        "environment_power_mode",
+        "environment_processor_boost_mode",
+        "environment_maximum_processor_state",
         "row_type",
         "model",
         "device",
         "compute_type",
+        "requested_device",
+        "requested_compute_type",
         "run_index",
         "seconds",
         "audio_duration_seconds",
@@ -191,6 +198,9 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "avg_seconds",
         "stdev_seconds",
         "avg_rtf",
+        "cpu_clock_average_mhz",
+        "cpu_clock_peak_mhz",
+        "cpu_nominal_mhz",
         "case_status",
         "runtime_details",
         "error",
@@ -210,8 +220,11 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "faster-whisper 1.2.1, CTranslate2 4.6.0",
         "v22.0.0",
     ]
-    assert rows[1][27:32] == ["run", "small", "auto", "int8", "1"]
-    assert rows[1][37] == "hello world"
+    # The five power columns: this entry's environment predates them.
+    assert rows[1][27:32] == ["", "", "", "", ""]
+    # Requested device and compute type: empty in a case stored before them.
+    assert rows[1][32:39] == ["run", "small", "auto", "int8", "", "", "1"]
+    assert rows[1][44] == "hello world"
 
     with zipfile.ZipFile(xlsx_path) as archive:
         names = set(archive.namelist())
