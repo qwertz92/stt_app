@@ -5,7 +5,7 @@ description = "Local and cloud speech-to-text dictation for Windows 11"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "PySide6==6.12.0",
+    "PySide6==6.12.1",
     "sounddevice==0.5.6",
     "numpy==2.5.5",
     "faster-whisper==1.2.1",
