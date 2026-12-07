@@ -900,6 +900,109 @@ def test_retranscribe_dialog_never_resizes_around_its_content(tmp_path):
     assert dialog.size() == baseline
 
 
+def _status_row_dialog(tmp_path, point_size: float):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    font = app.font()
+    font.setPointSizeF(point_size)
+    app.setFont(font)
+    dialog = RetranscribeDialog(
+        entry=_entry(),
+        audio_path=tmp_path / "recording.wav",
+        base_settings=AppSettings(),
+        transcribe=lambda *args, **kwargs: (True, ""),
+    )
+    dialog.show()
+    app.processEvents()
+    return app, dialog
+
+
+def _button_row_rects(dialog):
+    return {
+        name: button.geometry()
+        for name, button in (
+            ("copy", dialog._copy_button),
+            ("run", dialog._run_button),
+            ("close", dialog._close_button),
+        )
+    }
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_the_retranscribe_status_line_costs_no_height_and_moves_no_button(
+    tmp_path, point_size
+):
+    """The status line shares the button row; no empty band sits above it.
+
+    It used to be a reserved, fixed-height line of its own: a blank strip
+    (24 px with the layout spacing at 9 pt) above the buttons on every open.
+    In the row it takes the room the stretch left over, so the transcript
+    panes end one layout spacing above the buttons whatever it says, and no
+    button moves when the text changes.
+    """
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    original = app.font()
+    try:
+        app, dialog = _status_row_dialog(tmp_path, point_size)
+        splitter = dialog.findChild(QtWidgets.QSplitter)
+        button_top = min(r.top() for r in _button_row_rects(dialog).values())
+        spacing = dialog.layout().spacing()
+        assert button_top - splitter.geometry().bottom() - 1 == spacing
+
+        # The label sits inside the buttons' vertical extent: no row of its own.
+        label = dialog._status_label.geometry()
+        run = dialog._run_button.geometry()
+        assert run.top() <= label.top() and label.bottom() <= run.bottom()
+
+        before = _button_row_rects(dialog)
+        for message, kwargs in (
+            ("Transcribing... (137s)", {}),
+            ("Failed: " + "a long provider error " * 12, {"error": True}),
+            ("Done. Saved to history as a new entry.", {"success": True}),
+            ("", {}),
+        ):
+            dialog._set_status(message, **kwargs)
+            app.processEvents()
+            assert _button_row_rects(dialog) == before, message
+            assert dialog._status_label.geometry().height() <= run.height()
+        dialog.close()
+    finally:
+        app.setFont(original)
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_the_retranscribe_status_line_never_cuts_a_message_unreadably(
+    tmp_path, point_size
+):
+    """A message too long for the row is shortened with an ellipsis, and its
+    whole text stays readable (tooltip, `text()`, Copy); the dialog's own
+    messages fit the row at the default size at every font size."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    original = app.font()
+    try:
+        app, dialog = _status_row_dialog(tmp_path, point_size)
+        label = dialog._status_label
+        for message in (
+            "Transcribing... (137s)",
+            "Done. Saved to history as a new entry.",
+            "The audio file is no longer available.",
+        ):
+            dialog._set_status(message)
+            app.processEvents()
+            assert QtWidgets.QLabel.text(label) == message, (point_size, message)
+
+        width = dialog.width()
+        long_message = "Failed: " + "a long provider error " * 12
+        dialog._set_status(long_message, error=True)
+        app.processEvents()
+        assert QtWidgets.QLabel.text(label).endswith("…")
+        assert label.text() == long_message
+        assert label.toolTip() == long_message
+        assert dialog.width() == width
+        dialog.close()
+    finally:
+        app.setFont(original)
+
+
 def test_retranscribe_dialog_is_resizable(tmp_path):
     """A long transcript needs a bigger window, so nothing may fix the size."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

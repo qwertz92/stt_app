@@ -31,6 +31,7 @@ from .settings_dialog_helpers import (
     _REMOTE_MODEL_DEFAULTS,
     _THREAD_START_ERRORS,
     LOCAL_MODEL_LABELS,
+    ElidingLabel,
     exception_reason,
     fill_engine_combo,
     hint_font,
@@ -321,18 +322,16 @@ class RetranscribeDialog(QtWidgets.QDialog):
         )
         self._result_text.setMinimumHeight(self._text_height(_RESULT_MIN_LINES))
 
-        # Reserve the status line instead of showing/hiding it: the widgets
-        # below must not move when a run starts, reports, or finishes. The
-        # ignored width policy keeps a long provider error from widening the
-        # dialog; the full text stays available as the tooltip.
-        self._status_label = QtWidgets.QLabel("")
+        # The status line shares the button row, in the room the stretch used
+        # to take: it costs no height of its own (a reserved line of its own
+        # was a blank 24 px strip above the buttons on every open) and the
+        # row's height is the buttons', so nothing moves when a run starts,
+        # reports or finishes. `ElidingLabel` is `Ignored` horizontally, so a
+        # long provider error cannot widen the dialog; it is shortened with an
+        # ellipsis, and the whole message is the tooltip and what Ctrl+C or the
+        # context menu's Copy puts on the clipboard.
+        self._status_label = ElidingLabel("")
         make_label_selectable(self._status_label)
-        self._status_label.setWordWrap(False)
-        self._status_label.setFixedHeight(self.fontMetrics().height())
-        self._status_label.setSizePolicy(
-            QtWidgets.QSizePolicy.Ignored,
-            QtWidgets.QSizePolicy.Fixed,
-        )
         self._set_status("")
 
         self._copy_button = QtWidgets.QPushButton("Copy result")
@@ -354,7 +353,7 @@ class RetranscribeDialog(QtWidgets.QDialog):
         buttons = QtWidgets.QHBoxLayout()
         buttons.setSpacing(6)
         buttons.addWidget(self._copy_button)
-        buttons.addStretch(1)
+        buttons.addWidget(self._status_label, 1, QtCore.Qt.AlignVCenter)
         buttons.addWidget(self._run_button)
         buttons.addWidget(self._close_button)
 
@@ -372,7 +371,6 @@ class RetranscribeDialog(QtWidgets.QDialog):
         root.setSpacing(8)
         root.addLayout(form)
         root.addWidget(splitter, 1)
-        root.addWidget(self._status_label)
         root.addLayout(buttons)
 
         self.setMinimumSize(_MINIMUM_SIZE)
@@ -729,7 +727,6 @@ class RetranscribeDialog(QtWidgets.QDialog):
     ) -> None:
         text = str(message or "")
         self._status_label.setText(text)
-        self._status_label.setToolTip(text)
         if error:
             color = "#b71c1c"
         elif success:

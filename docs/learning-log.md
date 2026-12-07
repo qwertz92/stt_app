@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: the retranscribe dialog's status line moved into the button row
+
+Structurally: `_status_label` is an `ElidingLabel` in the button row in place of the stretch, not a
+reserved line of its own above it. The 2026-11-26 entry (accepted as a known limitation) estimated
+150 lines and many tests; the change is a dozen lines, because no test pinned the layout. Before: a
+blank 24 px strip above the buttons on every open (16 px label plus 8 px spacing at 9 pt). After:
+the transcript panes end one layout spacing above the buttons, and no button rectangle changes when
+the text changes, at 9, 11.25 and 13.5 pt (`test_the_retranscribe_status_line_costs_no_height_and_moves_no_button`).
+The cost is width: a long provider error is shortened with an ellipsis (tooltip, Ctrl+C and the
+context menu keep the whole text); the dialog's own messages fit at the default width at all three
+sizes. Lesson: a limitation estimated from the shape of the code ("moving the widgets below it")
+should be re-estimated before it is accepted; the cheaper layout was one row up.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete
