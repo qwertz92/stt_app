@@ -7,7 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "PySide6==6.12.0",
     "sounddevice==0.5.6",
-    "numpy==2.5.3",
+    "numpy==2.5.5",
     "faster-whisper==1.2.1",
     # faster-whisper 1.2.1 only requires av>=11 but calls
     # av.open(..., metadata_errors="ignore"), which av 19.0.x rejects with
