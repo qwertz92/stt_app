@@ -21,11 +21,11 @@ dependencies = [
     "onnx-asr[cpu,hub]==0.12.0",
     "keyring==25.7.0",
     "pywin32==312; platform_system == 'Windows'",
-    "comtypes==1.4.17; platform_system == 'Windows'",
-    "assemblyai==1.10.11",
+    "comtypes==1.5.0; platform_system == 'Windows'",
+    "assemblyai==1.10.15",
     "groq==1.7.0",
-    "httpx==0.28.1",
-    "truststore==0.10.4",
+    "httpx==0.29.0",
+    "truststore==0.10.5",
     "websocket-client==1.9.2",
 ]
 
@@ -33,7 +33,7 @@ dependencies = [
 stt-app = "stt_app.main:run"
 
 [build-system]
-requires = ["hatchling==1.32.0"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -105,10 +105,10 @@ faulthandler_timeout = 600
 [dependency-groups]
 dev = [
     "pyinstaller==6.22.3",
-    "pytest==9.1.1",
+    "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "pytest-mock==3.16.0",
-    "ruff==0.17.0",
+    "pytest-mock==3.17.0",
+    "ruff==0.17.6",
 ]
 
 [tool.uv]
