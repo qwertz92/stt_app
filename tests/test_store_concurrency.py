@@ -21,7 +21,7 @@ def _benchmark_entry(summary: str) -> BenchmarkHistoryEntry:
         options=BenchmarkOptions(
             audio_path="sample.wav",
             audio_name="sample.wav",
-            model_names=["small"],
+            model_names=["large-v3"],
             device="auto",
             compute_type="int8",
             webgpu_devices=["auto"],
@@ -34,7 +34,7 @@ def _benchmark_entry(summary: str) -> BenchmarkHistoryEntry:
         ),
         cases=[
             BenchmarkCase(
-                model="small",
+                model="large-v3",
                 device="auto",
                 compute_type="int8",
                 download_seconds=0.0,
@@ -113,14 +113,14 @@ def test_local_inventory_instances_preserve_parallel_directories(tmp_path):
 
     first_store._load_state = paused_first_load  # type: ignore[method-assign]
     _assert_second_call_waits_for_first(
-        lambda: first_store.save_cached_models("first", ["small"]),
+        lambda: first_store.save_cached_models("first", ["large-v3"]),
         lambda: second_store.save_cached_models("second", ["large-v3-turbo"]),
         first_loaded=first_loaded,
         release_first=release_first,
     )
 
     reopened = LocalModelInventoryStore(path)
-    assert reopened.load_cached_models("first") == ["small"]
+    assert reopened.load_cached_models("first") == ["large-v3"]
     assert reopened.load_cached_models("second") == ["large-v3-turbo"]
 
 

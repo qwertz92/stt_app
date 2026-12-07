@@ -233,7 +233,7 @@ def test_initialize_starts_the_retirement_download(tmp_path, monkeypatch):
     [
         {"offline_mode": True},
         {"engine": "openai"},
-        {"model_size": "small"},
+        {"model_size": "large-v3"},
     ],
     ids=["offline mode", "another engine", "another model selected"],
 )
@@ -393,7 +393,7 @@ _RAW_OFFLINE_LOAD_ERROR = (
     ("model", "name", "size"),
     [
         ("large-v3-turbo", "large-v3-turbo", "~1.62 GB"),
-        ("small", "small", "~486 MB"),
+        ("large-v3", "large-v3", "~3.09 GB"),
         ("granite-speech-5.0-2b", "IBM Granite Speech 5.0 2B", "~1.73 GB"),
         ("fluid-speech-pro", "FluidVoice Fluid Speech Pro", "~801 MB"),
     ],
@@ -428,9 +428,14 @@ def test_a_model_on_disk_that_fails_to_load_in_offline_mode_keeps_its_own_text(
     import stt_app.transcriber.local_faster_whisper as whisper_module
     from stt_app.controller import _preload_failure_text
 
-    monkeypatch.setattr(whisper_module, "find_cached_models", lambda _dir="": ["small"])
+    monkeypatch.setattr(
+        whisper_module, "find_cached_models", lambda _dir="": ["large-v3"]
+    )
     settings = AppSettings(
-        engine="local", model_size="small", offline_mode=True, model_dir=str(tmp_path)
+        engine="local",
+        model_size="large-v3",
+        offline_mode=True,
+        model_dir=str(tmp_path),
     )
 
     text = _preload_failure_text(settings, OSError("corrupt snapshot"), None)
@@ -498,7 +503,7 @@ def test_a_queued_retirement_download_does_not_fetch_a_model_the_user_left(
 
     # The user picks another model in Settings; the save cancels the generation
     # the work was queued under and starts the next one.
-    controller._settings = replace(controller._settings, model_size="small")
+    controller._settings = replace(controller._settings, model_size="large-v3")
     gate.set()
     future.result(timeout=30)
 
@@ -509,7 +514,7 @@ def test_a_queued_retirement_download_does_not_fetch_a_model_the_user_left(
 
 @pytest.mark.parametrize(
     "fields",
-    [{"engine": "openai"}, {"model_size": "small"}, {"offline_mode": True}],
+    [{"engine": "openai"}, {"model_size": "large-v3"}, {"offline_mode": True}],
     ids=["another engine", "another model", "offline mode"],
 )
 def test_a_queued_retirement_download_gives_up_when_only_the_settings_changed(
@@ -827,7 +832,7 @@ def test_toggling_keep_onnx_loaded_leaves_the_successor_download_running(
 @pytest.mark.parametrize(
     "changes",
     [
-        {"model_size": "small"},
+        {"model_size": "large-v3"},
         {"offline_mode": True},
         {"engine": "openai"},
         {"model_dir": "other-models"},

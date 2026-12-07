@@ -195,7 +195,7 @@ def test_repeating_a_run_with_the_same_outcome_writes_nothing(tmp_path):
 def test_a_result_for_another_model_is_reported_by_count(tmp_path):
     """The sentence sits on the benchmark status line, which is about the run
     -- so it names the device only when the *selected* model's order moved."""
-    store = _real_store(tmp_path, AppSettings(model_size="small", engine="local"))
+    store = _real_store(tmp_path, AppSettings(model_size="large-v3", engine="local"))
     dialog, app = _dialog(store)
 
     sentence = dialog._apply_measured_onnx_devices(_cohere_measured_on_cpu())
@@ -254,7 +254,7 @@ def test_a_kept_order_for_another_model_is_stored_without_a_sentence(tmp_path):
     status line has nothing to add -- but the write still happens and is still
     announced, because the controller's own setters save their whole snapshot
     and would otherwise write the map back as it was."""
-    store = _real_store(tmp_path, AppSettings(model_size="small", engine="local"))
+    store = _real_store(tmp_path, AppSettings(model_size="large-v3", engine="local"))
     dialog, app = _dialog(store)
     emitted: list[int] = []
     dialog.settings_changed.connect(lambda: emitted.append(1))
@@ -579,7 +579,7 @@ def test_the_notes_for_models_without_a_device_say_what_decides_instead(tmp_path
     assert "onnx-asr" not in granite_ctc
     assert "CUDA" not in granite_ctc
 
-    whisper = _note_for(dialog, "small", {}, "auto")
+    whisper = _note_for(dialog, "large-v3", {}, "auto")
     assert "its own device setting" not in whisper
     assert "CUDA" in whisper
     dialog.deleteLater()
@@ -690,7 +690,7 @@ def test_every_device_note_fits_its_two_reserved_lines(tmp_path):
     reserved = label.height()
 
     texts: list[tuple[str, str]] = []
-    for model in (_COHERE, _NEMOTRON, "parakeet-tdt-0.6b-v3", "small"):
+    for model in (_COHERE, _NEMOTRON, "parakeet-tdt-0.6b-v3", "large-v3"):
         for measured in ({}, {model: "cpu"}, {model: "webgpu"}, {model: "dml"}):
             texts.extend(
                 (
@@ -743,7 +743,7 @@ def test_the_note_never_moves_the_fields_below_it(tmp_path):
     _note_for(dialog, _COHERE, {}, "auto")
     baseline = language_y()
     seen = set()
-    for model in (_COHERE, _NEMOTRON, "parakeet-tdt-0.6b-v3", "small"):
+    for model in (_COHERE, _NEMOTRON, "parakeet-tdt-0.6b-v3", "large-v3"):
         for measured in ({}, {model: "cpu"}, {model: "webgpu"}):
             for policy in ("auto", "cpu", "dml"):
                 _note_for(dialog, model, measured, policy)

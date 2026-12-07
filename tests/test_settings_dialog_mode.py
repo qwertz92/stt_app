@@ -22,6 +22,7 @@ from stt_app.benchmark_history import (
 )
 from stt_app.config import (
     LOCAL_BATCH_ONLY_MODELS,
+    MODEL_ESTIMATED_SIZE_MB,
     NEMOTRON_MODEL_SIZE,
     OPENAI_MODELS,
     STREAMING_ENGINES,
@@ -294,7 +295,7 @@ def _history_entry(text: str) -> TranscriptHistoryEntry:
     return TranscriptHistoryEntry.new(
         text=text,
         engine="local",
-        model="small",
+        model="large-v3",
         mode="batch",
     )
 
@@ -330,7 +331,7 @@ def _engine_row_hidden(dialog: SettingsDialog, engine: str) -> bool:
 
 def test_streaming_mode_is_selectable_and_persisted():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    store = _FakeSettingsStore(AppSettings(mode="batch", model_size="small"))
+    store = _FakeSettingsStore(AppSettings(mode="batch", model_size="large-v3"))
     dialog = _dialog_for(store.load(), store)
 
     dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("streaming"))
@@ -344,8 +345,8 @@ def test_streaming_mode_is_selectable_and_persisted():
 @pytest.mark.parametrize(
     ("engine", "model_size"),
     [
-        ("groq", "small"),
-        ("openai", "small"),
+        ("groq", "large-v3"),
+        ("openai", "large-v3"),
         ("local", "parakeet-tdt-0.6b-v3"),
         ("local", "cohere-transcribe-03-2026"),
     ],
@@ -363,7 +364,9 @@ def test_streaming_stays_selectable_whatever_engine_and_model(engine, model_size
 
 def test_streaming_mode_lists_only_local_models_that_can_stream():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _dialog_for(AppSettings(engine="local", mode="batch", model_size="small"))
+    dialog = _dialog_for(
+        AppSettings(engine="local", mode="batch", model_size="large-v3")
+    )
     every_model = [
         value for value in _combo_data(dialog.model_combo) if value != "None"
     ]
@@ -376,7 +379,7 @@ def test_streaming_mode_lists_only_local_models_that_can_stream():
         value for value in every_model if supports_streaming("local", value)
     ]
     assert NEMOTRON_MODEL_SIZE in offered
-    assert dialog.model_combo.currentData() == "small"
+    assert dialog.model_combo.currentData() == "large-v3"
     note = dialog.mode_hint_label.text()
     assert "Only engines and models that can stream are listed" in note
 
@@ -388,7 +391,9 @@ def test_streaming_mode_lists_only_local_models_that_can_stream():
 
 def test_streaming_mode_hides_engines_that_cannot_stream():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _dialog_for(AppSettings(engine="local", mode="batch", model_size="small"))
+    dialog = _dialog_for(
+        AppSettings(engine="local", mode="batch", model_size="large-v3")
+    )
     assert _engine_row_hidden(dialog, "groq") is False
 
     dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("streaming"))
@@ -477,7 +482,7 @@ def test_switching_to_an_engine_that_cannot_stream_keeps_the_mode_and_says_why()
     """It used to flip Mode to Batch without a word."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = _dialog_for(
-        AppSettings(engine="local", mode="streaming", model_size="small")
+        AppSettings(engine="local", mode="streaming", model_size="large-v3")
     )
 
     dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("groq"))
@@ -972,7 +977,7 @@ def test_settings_history_list_formats_utc_display_timezone(tmp_path):
                 created_at="2026-06-24T16:45:00+00:00",
                 text="entry",
                 engine="local",
-                model="small",
+                model="large-v3",
                 mode="batch",
             )
         ]
@@ -990,7 +995,7 @@ def test_settings_history_list_formats_utc_display_timezone(tmp_path):
     assert (
         dialog.history_list.item(0)
         .text()
-        .startswith("2026-06-24 16:45:00 UTC | Local/small")
+        .startswith("2026-06-24 16:45:00 UTC | Local/large-v3")
     )
     _ = app
 
@@ -1412,7 +1417,7 @@ def test_history_retranscribe_prepares_retained_audio_on_import_tab(tmp_path):
     entry = TranscriptHistoryEntry.new(
         text="original transcript",
         engine="local",
-        model="small",
+        model="large-v3",
         mode="batch",
         source_audio_path=str(audio),
     )
@@ -1435,7 +1440,7 @@ def test_history_retranscribe_prepares_retained_audio_on_import_tab(tmp_path):
     assert dialog.tabs.currentWidget() is dialog._import_tab
     assert dialog._selected_import_file_path == str(audio)
     assert dialog.import_engine_combo.currentData() == "local"
-    assert dialog.import_model_combo.currentData() == "small"
+    assert dialog.import_model_combo.currentData() == "large-v3"
     assert "separate entry" in dialog.import_result_label.text()
     _ = app
 
@@ -1455,7 +1460,7 @@ def test_settings_history_search_reloads_and_retranscribes_the_filtered_entry(
     target = TranscriptHistoryEntry.new(
         text="Beginning of the transcript. " * 12 + "Nur im Volltext",
         engine="local",
-        model="small",
+        model="large-v3",
         mode="batch",
         source_recording_id=recording.recording_id,
     )
@@ -1509,7 +1514,7 @@ def test_import_keeps_its_file_when_history_or_the_chooser_selects_another(
             TranscriptHistoryEntry.new(
                 text="Previous transcript",
                 engine="local",
-                model="small",
+                model="large-v3",
                 mode="batch",
                 source_audio_path=str(second),
             )
@@ -1587,7 +1592,7 @@ def test_history_show_audio_selects_file_in_explorer(monkeypatch, tmp_path):
             TranscriptHistoryEntry.new(
                 text="transcript",
                 engine="local",
-                model="small",
+                model="large-v3",
                 mode="batch",
                 source_audio_path=str(audio),
             )
@@ -1708,7 +1713,7 @@ def test_settings_history_import_appends_entries(monkeypatch, tmp_path):
                     "created_at": "2099-03-03T00:00:00+00:00",
                     "text": "new-1",
                     "engine": "local",
-                    "model": "small",
+                    "model": "large-v3",
                     "mode": "batch",
                 },
             ]
@@ -1754,7 +1759,7 @@ def test_settings_history_import_rechecks_the_committed_limit_after_confirmation
                 f"2099-01-0{day}T00:00:00+00:00",
                 f"incoming-{day}",
                 "local",
-                "small",
+                "large-v3",
                 "batch",
             )
             for day in (3, 1, 2)
@@ -1811,14 +1816,14 @@ def test_settings_history_import_overflow_switches_to_unlimited(monkeypatch, tmp
                     "created_at": "2026-03-03T00:00:00+00:00",
                     "text": "new-1",
                     "engine": "local",
-                    "model": "small",
+                    "model": "large-v3",
                     "mode": "batch",
                 },
                 {
                     "created_at": "2026-03-03T00:00:01+00:00",
                     "text": "new-2",
                     "engine": "local",
-                    "model": "small",
+                    "model": "large-v3",
                     "mode": "batch",
                 },
             ]
@@ -2149,7 +2154,7 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
@@ -2174,20 +2179,20 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
         app_logger=_FakeLogger(),
     )
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    _wait_for_local_models(dialog, "small", cached=True)
-    _select_local_model_names(dialog, "small")
+    _wait_for_local_models(dialog, "large-v3", cached=True)
+    _select_local_model_names(dialog, "large-v3")
 
     dialog._delete_selected_cached_model()
 
     assert calls["delete"] == 1
-    assert "Deleted small" in dialog.local_models_action_label.text()
+    assert "Deleted large-v3" in dialog.local_models_action_label.text()
     _ = app
 
 
 def _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted=None):
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small", "granite-speech-4.1-2b"],
+        lambda _model_dir="": ["large-v3", "granite-speech-4.1-2b"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
@@ -2207,7 +2212,7 @@ def _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted=None):
         app_logger=_FakeLogger(),
     )
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    _wait_for_local_models(dialog, "small", "granite-speech-4.1-2b", cached=True)
+    _wait_for_local_models(dialog, "large-v3", "granite-speech-4.1-2b", cached=True)
     return dialog
 
 
@@ -2226,7 +2231,7 @@ def test_a_retired_model_on_disk_is_a_row_marked_no_longer_offered(monkeypatch):
     assert "removed" not in rows["granite-speech-4.1-2b"]
     # Listed after the offered models, which keep their own state.
     assert list(rows)[-1] == "granite-speech-4.1-2b"
-    assert "Downloaded" in rows["small"]
+    assert "Downloaded" in rows["large-v3"]
     # It is not counted as one of the offered models, and no picker offers it.
     assert "Downloaded (1 of" in dialog.local_models_label.text()
     assert dialog.model_combo.findData("granite-speech-4.1-2b") == -1
@@ -2390,7 +2395,7 @@ def test_a_folder_in_the_shared_huggingface_cache_is_called_shared(
     asked, _result, _ = _delete_confirmation(
         monkeypatch,
         tmp_path,
-        ["small", "tiny"],
+        ["large-v3", "tiny"],
         ["tiny"],
         in_default=["models--Systran--faster-whisper-tiny"],
     )
@@ -2634,11 +2639,11 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
     )
 
     with dialog._local_model_download_lock:
-        dialog._local_model_download_active = ("small", "")
+        dialog._local_model_download_active = ("large-v3", "")
         dialog._local_model_download_queue = [("distil-large-v3.5", "")]
         dialog._local_model_download_worker_running = True
     dialog._local_model_download_speed_tracker.reset(
-        "small",
+        "large-v3",
         142_000_000,
         now=10.0,
     )
@@ -2647,6 +2652,9 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
         "stt_app.settings_dialog.estimate_cached_model_bytes",
         lambda _model_name, _model_dir="": 242_000_000,
     )
+    # The table figure the percentage is computed against, pinned (it was
+    # Whisper `small`'s real 486 MB until that model was retired).
+    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", 486)
     monkeypatch.setattr("stt_app.settings_dialog.time.monotonic", lambda: 12.0)
 
     dialog._refresh_local_model_download_progress()
@@ -2706,7 +2714,7 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -2719,7 +2727,7 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
         captured_kwargs.update(kwargs)
         return [
             BenchmarkCase(
-                model="small",
+                model="large-v3",
                 device="auto",
                 compute_type="int8",
                 download_seconds=0.0,
@@ -2766,7 +2774,7 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
     assert dialog.benchmark_results_table.rowCount() == 1
     # Column 0 is the run order; model and resolved device follow it.
     assert dialog.benchmark_results_table.item(0, 0).text() == "1"
-    assert dialog.benchmark_results_table.item(0, 1).text() == "small"
+    assert dialog.benchmark_results_table.item(0, 1).text() == "large-v3"
     assert dialog.benchmark_results_table.item(0, 2).text() == "auto"
     assert captured_kwargs["webgpu_devices"] == ["auto"]
     assert dialog.benchmark_summary_text.toPlainText().startswith("Benchmark summary:")
@@ -2797,7 +2805,7 @@ def test_a_crashed_benchmark_child_keeps_the_cases_it_already_streamed(
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -2807,7 +2815,7 @@ def test_a_crashed_benchmark_child_keeps_the_cases_it_already_streamed(
     def _crashing_run(**kwargs):
         kwargs["case_callback"](
             BenchmarkCase(
-                model="small",
+                model="large-v3",
                 device="auto",
                 compute_type="int8",
                 download_seconds=0.0,
@@ -2866,7 +2874,7 @@ def _benchmark_dialog(monkeypatch, tmp_path):
     audio_path.write_bytes(b"RIFF")
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -2928,7 +2936,7 @@ def test_a_successful_benchmark_reports_success_exactly_once(monkeypatch, tmp_pa
     """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     case = BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="auto",
         compute_type="int8",
         download_seconds=0.0,
@@ -3026,7 +3034,7 @@ def test_a_language_the_user_really_changed_still_wins():
     # A model that offers more than "auto"; the shipped default (the
     # TurboCTC) deliberately offers nothing else.
     dialog, store, app = _dialog_with_store(
-        AppSettings(model_size="small", language_mode="auto")
+        AppSettings(model_size="large-v3", language_mode="auto")
     )
     choices = [
         dialog.language_combo.itemData(i) for i in range(dialog.language_combo.count())
@@ -3218,7 +3226,7 @@ def test_rejecting_settings_hides_a_benchmark_results_window(tmp_path):
         options=BenchmarkOptions(
             audio_path="C:/sample.wav",
             audio_name="sample.wav",
-            model_names=["small"],
+            model_names=["large-v3"],
             device="auto",
             compute_type="int8",
             webgpu_devices=["auto"],
@@ -3546,7 +3554,7 @@ def test_settings_shutdown_cancels_child_process_work(monkeypatch):
 def test_benchmark_history_double_click_loads_entry(tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     case = BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="auto",
         compute_type="int8",
         download_seconds=0.0,
@@ -3570,7 +3578,7 @@ def test_benchmark_history_double_click_loads_entry(tmp_path):
         options=BenchmarkOptions(
             audio_path="C:/sample.wav",
             audio_name="sample.wav",
-            model_names=["small"],
+            model_names=["large-v3"],
             device="auto",
             compute_type="int8",
             webgpu_devices=["auto"],
@@ -3605,7 +3613,7 @@ def test_benchmark_history_double_click_loads_entry(tmp_path):
 
     assert dialog.benchmark_results_table.rowCount() == 1
     # Column 0 is the run order; the model name moved one column right.
-    assert dialog.benchmark_results_table.item(0, 1).text() == "small"
+    assert dialog.benchmark_results_table.item(0, 1).text() == "large-v3"
     assert dialog.benchmark_summary_text.toPlainText() == entry.summary
     main_sizes = dialog.benchmark_main_splitter.sizes()
     assert main_sizes[1] > main_sizes[0]
@@ -3842,7 +3850,7 @@ def test_settings_dialog_scans_local_models_once_after_local_tab_is_selected(
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -3862,7 +3870,7 @@ def test_settings_dialog_scans_local_models_once_after_local_tab_is_selected(
     while calls != ["/tmp/models"] and time.monotonic() < deadline:
         QtTest.QTest.qWait(25)
     assert calls == ["/tmp/models"]
-    assert "small" in dialog.local_models_label.text()
+    assert "large-v3" in dialog.local_models_label.text()
     _ = app
 
 
@@ -3873,7 +3881,7 @@ def test_settings_dialog_defers_local_model_scan_until_tab_event_loop(monkeypatc
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -3899,12 +3907,12 @@ def test_settings_dialog_uses_session_cached_models_without_rescan(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     calls: list[str] = []
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
-    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE["/tmp/models"] = ["small"]
+    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE["/tmp/models"] = ["large-v3"]
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_VERIFIED_DIRS.add("/tmp/models")
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -3918,7 +3926,7 @@ def test_settings_dialog_uses_session_cached_models_without_rescan(monkeypatch):
         app_logger=_FakeLogger(),
     )
 
-    assert "small" in dialog.local_models_label.text()
+    assert "large-v3" in dialog.local_models_label.text()
     assert calls == []
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
     # An absence test: the cached inventory is trusted, so nothing may scan. A
@@ -3938,7 +3946,7 @@ def test_settings_dialog_uses_persistent_cache_before_auto_rescan(monkeypatch):
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -3961,8 +3969,8 @@ def test_settings_dialog_uses_persistent_cache_before_auto_rescan(monkeypatch):
     _wait_for_the_deferred_local_refresh(dialog)
 
     assert calls == ["/tmp/models"]
-    assert "small" in dialog.local_models_label.text()
-    assert inventory_store.values["/tmp/models"] == ["small"]
+    assert "large-v3" in dialog.local_models_label.text()
+    assert inventory_store.values["/tmp/models"] == ["large-v3"]
     assert dialog.local_models_scan_status_label.text() == ""
     _ = app
 
@@ -3974,7 +3982,7 @@ def test_manual_refresh_updates_persistent_local_model_cache(monkeypatch):
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -3997,8 +4005,8 @@ def test_manual_refresh_updates_persistent_local_model_cache(monkeypatch):
     dialog._refresh_local_model_views(force=True)
 
     assert calls == ["/tmp/models"]
-    assert "small" in dialog.local_models_label.text()
-    assert inventory_store.values["/tmp/models"] == ["small"]
+    assert "large-v3" in dialog.local_models_label.text()
+    assert inventory_store.values["/tmp/models"] == ["large-v3"]
     assert dialog.local_models_scan_status_label.text() == ""
     _ = app
 
@@ -4034,7 +4042,7 @@ def test_settings_dialog_treats_empty_persistent_cache_as_valid(monkeypatch):
 def test_soft_local_model_refresh_keeps_lists_enabled(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
-    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = ["small"]
+    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = ["large-v3"]
 
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -4093,7 +4101,7 @@ def test_the_local_row_says_what_each_onnx_runtime_row_can_do():
         " - Not downloaded, ORT GenAI INT4, 560 ms streaming, batch and true streaming"
     )
     # The faster-whisper sizes stream and carry no runtime label.
-    assert rows["small"].endswith(" - Not downloaded")
+    assert rows["large-v3"].endswith(" - Not downloaded")
     _ = app
 
 
@@ -4109,7 +4117,7 @@ def test_every_local_row_carries_its_whole_text_as_a_tooltip():
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
     )
-    dialog._refresh_local_models_list(["small"])
+    dialog._refresh_local_models_list(["large-v3"])
 
     assert dialog.local_models_list.count() > 0
     for index in range(dialog.local_models_list.count()):
@@ -4128,7 +4136,7 @@ def test_local_model_refresh_preserves_current_selection_and_scroll():
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
     row_height = dialog._compact_list_item_size(dialog.local_models_list).height()
     dialog.local_models_list.setFixedHeight(row_height * 4)
-    dialog._refresh_local_models_list(["small"])
+    dialog._refresh_local_models_list(["large-v3"])
     dialog.show()
     app.processEvents()
 
@@ -4143,7 +4151,7 @@ def test_local_model_refresh_preserves_current_selection_and_scroll():
     scroll_bar.setValue(scroll_bar.maximum())
     scroll_before = scroll_bar.value()
 
-    dialog._refresh_local_models_list(["small"])
+    dialog._refresh_local_models_list(["large-v3"])
 
     restored_items = [
         dialog.local_models_list.item(index)
@@ -4165,7 +4173,7 @@ def test_model_dir_change_triggers_single_rescan(monkeypatch):
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda model_dir="": calls.append(model_dir) or ["small"],
+        lambda model_dir="": calls.append(model_dir) or ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -4371,7 +4379,7 @@ def test_import_language_selection_is_independent_from_general_settings(
         # (Parakeet) offers only automatic detection -- so an explicit
         # language is only selectable with a model that has languages.
         settings_store=_FakeSettingsStore(
-            AppSettings(language_mode="de", model_size="small")
+            AppSettings(language_mode="de", model_size="large-v3")
         ),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
@@ -4394,7 +4402,7 @@ def test_import_language_options_follow_import_model_constraints():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(
-            AppSettings(language_mode="de", model_size="small")
+            AppSettings(language_mode="de", model_size="large-v3")
         ),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
@@ -4411,10 +4419,10 @@ def test_import_language_options_follow_import_model_constraints():
 
 def _import_dialog_with_a_failed_last_recording(language: str, **settings):
     """An Import tab opened over a failed last recording made in `language`
-    ("" for a state that stores none), on the faster-whisper model `small`."""
+    ("" for a state that stores none), on the faster-whisper model `large-v3`."""
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(
-            AppSettings(language_mode="de", model_size="small", **settings)
+            AppSettings(language_mode="de", model_size="large-v3", **settings)
         ),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
@@ -4544,7 +4552,7 @@ def test_local_model_lists_use_compact_item_spacing():
 def test_settings_dialog_logs_local_tab_timing(caplog, monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
-    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = ["small"]
+    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = ["large-v3"]
 
     monkeypatch.setattr(
         "stt_app.settings_dialog.threading.Thread",
@@ -4617,7 +4625,10 @@ def test_settings_dialog_show_respects_screen_bounds_and_remote_tab_width():
 def _models_tab_dialog(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
-    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = ["small", "large-v3"]
+    settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE[""] = [
+        "large-v3-turbo",
+        "large-v3",
+    ]
     monkeypatch.setattr("stt_app.settings_dialog.threading.Thread", _IdleThread)
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(AppSettings()),
@@ -4676,7 +4687,7 @@ def test_local_models_list_follows_the_row_count(monkeypatch):
     """The list's bounds follow the roster, few models and many: at least six
     rows (fewer if the roster is shorter) up to all of them."""
     monkeypatch.setattr(
-        "stt_app.settings_dialog_local.VALID_MODEL_SIZES", ["tiny", "base", "small"]
+        "stt_app.settings_dialog_local.VALID_MODEL_SIZES", ["tiny", "base", "large-v3"]
     )
     app, dialog = _models_tab_dialog(monkeypatch)
     try:
@@ -4725,7 +4736,16 @@ def test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar
     path) used to push the page past its viewport: a scroll bar appeared, the
     page narrowed by its width and everything reflowed sideways. The page is
     sized to fit the idle group with every row and nothing to spare, which a
-    fixed-height list could not survive; the list gives rows up instead."""
+    fixed-height list could not survive; the list gives rows up instead.
+
+    Twelve rows, not the real roster: with the nine models offered since
+    2026-12-07 the list can give up four rows above its five-row floor, less
+    than this four-line error path needs, and the guarantee under test is the
+    list yielding, not a row count."""
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_local.VALID_MODEL_SIZES",
+        [f"model-{index}" for index in range(12)],
+    )
     app, dialog = _models_tab_dialog(monkeypatch)
     try:
         page = dialog.tabs.currentWidget()
@@ -4804,7 +4824,7 @@ def test_nothing_clickable_moves_when_the_download_area_comes_and_goes(
         idle = tops()
         _start_a_download(dialog, app)
         assert tops() == idle, "starting a download moved something clickable"
-        dialog.local_models_action_label.setText("Downloading 'small': approx. 40%")
+        dialog.local_models_action_label.setText("Downloading 'large-v3': approx. 40%")
         assert tops() == idle, "a shorter status line moved something"
         _end_the_download(dialog, app)
         assert tops() == idle, "the area collapsing moved something"
@@ -5205,7 +5225,7 @@ def test_history_import_engine_selection_applies_without_switching_main_engine()
             return True, "ok"
 
     controller = _Controller()
-    store = _FakeSettingsStore(AppSettings(engine="local", model_size="small"))
+    store = _FakeSettingsStore(AppSettings(engine="local", model_size="large-v3"))
     dialog = SettingsDialog(
         settings_store=store,
         secret_store=_FakeSecretStore(),
@@ -5226,7 +5246,7 @@ def test_history_import_engine_selection_applies_without_switching_main_engine()
     assert controller.received_engine == "openai"
     assert controller.received_model == "gpt-transcribe"
     assert dialog.engine_combo.currentData() == "local"
-    assert dialog.model_combo.currentData() == "small"
+    assert dialog.model_combo.currentData() == "large-v3"
     _ = app
 
 
@@ -5549,7 +5569,7 @@ def test_import_does_not_send_a_replacement_for_the_selected_recording(
     )
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(
-            AppSettings(engine="local", model_size="small")
+            AppSettings(engine="local", model_size="large-v3")
         ),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
@@ -5696,13 +5716,13 @@ def test_waiting_downloads_show_their_place_in_the_queue():
         dialog._local_model_download_active = ("large-v3-turbo", "")
         dialog._local_model_download_worker_running = True
         dialog._local_model_download_queue.extend(
-            [("small", ""), ("distil-large-v3.5", ""), ("large-v3", "")]
+            [("parakeet-tdt-0.6b-v3", ""), ("distil-large-v3.5", ""), ("large-v3", "")]
         )
 
     dialog._refresh_local_models_list([])
 
     assert "Downloading" in _local_model_row_text(dialog, "large-v3-turbo")
-    assert "Queued, 1 of 3" in _local_model_row_text(dialog, "small")
+    assert "Queued, 1 of 3" in _local_model_row_text(dialog, "parakeet-tdt-0.6b-v3")
     assert "Queued, 2 of 3" in _local_model_row_text(dialog, "distil-large-v3.5")
     assert "Queued, 3 of 3" in _local_model_row_text(dialog, "large-v3")
 
@@ -5721,11 +5741,11 @@ def test_a_single_waiting_download_shows_no_place_number():
     with dialog._local_model_download_lock:
         dialog._local_model_download_active = ("large-v3-turbo", "")
         dialog._local_model_download_worker_running = True
-        dialog._local_model_download_queue.append(("small", ""))
+        dialog._local_model_download_queue.append(("large-v3", ""))
 
     dialog._refresh_local_models_list([])
 
-    row = _local_model_row_text(dialog, "small")
+    row = _local_model_row_text(dialog, "large-v3")
     assert "Queued" in row
     assert "of 1" not in row
 
@@ -5744,17 +5764,17 @@ def test_the_delete_prompt_names_every_folder_it_will_remove(monkeypatch, tmp_pa
     """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     model_dir = tmp_path / "models"
-    in_model_dir = model_dir / "models--Systran--faster-whisper-small"
+    in_model_dir = model_dir / "models--Systran--faster-whisper-large-v3"
     in_model_dir.mkdir(parents=True)
     shared = tmp_path / "shared-cache"
-    in_shared = shared / "models--Systran--faster-whisper-small"
+    in_shared = shared / "models--Systran--faster-whisper-large-v3"
     in_shared.mkdir(parents=True)
 
     shown: list[str] = []
 
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
@@ -5779,8 +5799,8 @@ def test_the_delete_prompt_names_every_folder_it_will_remove(monkeypatch, tmp_pa
     )
     dialog.model_dir_edit.setText(str(model_dir))
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    _wait_for_local_models(dialog, "small", cached=True)
-    _select_local_model_names(dialog, "small")
+    _wait_for_local_models(dialog, "large-v3", cached=True)
+    _select_local_model_names(dialog, "large-v3")
 
     dialog._delete_selected_cached_model()
 
@@ -5805,7 +5825,7 @@ def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     model_dir = tmp_path / "models"
-    model_folder = "models--Systran--faster-whisper-small"
+    model_folder = "models--Systran--faster-whisper-large-v3"
     declared = model_dir / model_folder
     declared.mkdir(parents=True)
     newly_discovered = tmp_path / "default" / model_folder
@@ -5815,7 +5835,8 @@ def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
         lambda: str(newly_discovered.parent),
     )
     monkeypatch.setattr(
-        "stt_app.settings_dialog._scan_cached_models", lambda _model_dir="": ["small"]
+        "stt_app.settings_dialog._scan_cached_models",
+        lambda _model_dir="": ["large-v3"],
     )
     monkeypatch.setattr("stt_app.settings_dialog.threading.Thread", _ImmediateThread)
     coordinator = model_download_coordinator()
@@ -5824,7 +5845,7 @@ def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
         assert str(declared) in prompt
         assert str(newly_discovered) not in prompt
         if download_still_running:
-            coordinator.acquire("small", str(model_dir), explicit=False)
+            coordinator.acquire("large-v3", str(model_dir), explicit=False)
         else:
             newly_discovered.mkdir(parents=True)
         return QtWidgets.QMessageBox.Yes
@@ -5837,8 +5858,8 @@ def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
     )
     try:
         dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-        _wait_for_local_models(dialog, "small", cached=True)
-        _select_local_model_names(dialog, "small")
+        _wait_for_local_models(dialog, "large-v3", cached=True)
+        _select_local_model_names(dialog, "large-v3")
 
         dialog._delete_selected_cached_model()
 
@@ -5851,7 +5872,7 @@ def test_delete_preserves_folders_when_the_cache_changes_during_confirmation(
             assert "folders changed" in feedback and "try again" in feedback
     finally:
         if download_still_running:
-            coordinator.release("small", str(model_dir), succeeded=False)
+            coordinator.release("large-v3", str(model_dir), succeeded=False)
         dialog.deleteLater()
     _ = app
 
@@ -6430,7 +6451,7 @@ def test_shutdown_delivers_a_finished_download_without_starting_a_scan(
     dialog._active_local_model_download_thread = _post_from_a_worker(
         dialog,
         lambda: dialog.local_model_download_finished.emit(
-            token, True, "Downloaded: small"
+            token, True, "Downloaded: large-v3"
         ),
     )
 
@@ -6566,7 +6587,7 @@ def test_a_language_the_user_picks_replaces_the_remembered_one():
     ("engine", "model_size", "expected"),
     [
         ("local", NEMOTRON_MODEL_SIZE, "Streaming"),
-        ("local", "small", "Streaming (Experimental)"),
+        ("local", "large-v3", "Streaming (Experimental)"),
         ("local", "large-v3-turbo", "Streaming (Experimental)"),
         ("assemblyai", "", "Streaming (Experimental)"),
         ("deepgram", "", "Streaming (Experimental)"),
@@ -6591,7 +6612,7 @@ def test_the_streaming_label_says_experimental_only_where_it_is_true(
 
 def test_the_streaming_label_follows_the_selected_engine_and_model():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _dialog_for(AppSettings(engine="local", model_size="small"))
+    dialog = _dialog_for(AppSettings(engine="local", model_size="large-v3"))
     index = dialog.mode_combo.findData("streaming")
     assert dialog.mode_combo.itemText(index) == "Streaming (Experimental)"
 

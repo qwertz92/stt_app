@@ -104,7 +104,7 @@ def _build_pcm16_chunk(sample_count=320):
 def test_local_transcriber_transcribe_batch_from_bytes():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: model,
     )
@@ -219,7 +219,7 @@ class _GeneratorModel:
 def test_transcribe_batch_aborts_between_segments_on_cancel():
     model = _GeneratorModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: model,
     )
@@ -257,7 +257,7 @@ def test_a_cancel_before_the_run_does_not_load_the_model():
         return FakeModel()
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=_factory,
     )
@@ -274,7 +274,7 @@ def test_a_cancel_before_the_run_does_not_load_the_model():
 def test_transcribe_batch_completes_when_cancel_check_stays_false():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: model,
     )
@@ -286,7 +286,7 @@ def test_transcribe_batch_completes_when_cancel_check_stays_false():
 def test_local_transcriber_sets_language_when_explicit():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="de",
         model_factory=lambda *args, **kwargs: model,
     )
@@ -298,7 +298,7 @@ def test_local_transcriber_sets_language_when_explicit():
 
 def test_local_transcriber_rejects_non_whisper_language_hint():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="ast",
     )
 
@@ -307,7 +307,7 @@ def test_local_transcriber_rejects_non_whisper_language_hint():
 
 def test_local_transcriber_wraps_model_errors():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: ExplodingModel(),
     )
@@ -318,7 +318,7 @@ def test_local_transcriber_wraps_model_errors():
 
 def test_local_transcriber_missing_dependency_message_contains_fix_hint():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: MissingDependencyModel(),
     )
@@ -340,7 +340,7 @@ def test_local_transcriber_reuses_model_instance_between_calls():
         return model
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=factory,
     )
@@ -354,7 +354,7 @@ def test_local_transcriber_reuses_model_instance_between_calls():
 def test_local_transcriber_streaming_roundtrip_with_partial_callback():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         model_factory=lambda *args, **kwargs: model,
@@ -372,7 +372,7 @@ def test_local_transcriber_streaming_roundtrip_with_partial_callback():
 
 def test_local_transcriber_streaming_requires_active_session():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         model_factory=lambda *args, **kwargs: FakeModel(),
     )
 
@@ -385,7 +385,7 @@ def test_local_transcriber_streaming_requires_active_session():
 
 def test_local_transcriber_streaming_cannot_start_twice():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         model_factory=lambda *args, **kwargs: FakeModel(),
     )
     transcriber.start_stream()
@@ -398,7 +398,7 @@ def test_local_transcriber_streaming_cannot_start_twice():
 
 def test_local_transcriber_abort_stream_ends_session_without_error():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=10.0,
         stream_partial_min_audio_s=10.0,
         model_factory=lambda *args, **kwargs: FakeModel(),
@@ -418,7 +418,7 @@ def test_timed_out_stale_stream_worker_cannot_mutate_next_session(monkeypatch):
     first_partials = []
     second_partials = []
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         model_factory=lambda *args, **kwargs: FakeModel(),
@@ -460,7 +460,7 @@ def test_timed_out_stale_stream_worker_cannot_mutate_next_session(monkeypatch):
 
 def test_local_transcriber_streaming_reports_runtime_error_immediately():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         model_factory=lambda *args, **kwargs: ExplodingModel(),
@@ -494,7 +494,7 @@ def test_a_failing_partial_callback_is_logged_once_and_keeps_the_stream_alive(ca
     merged text again, so one lost delivery costs nothing.
     """
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         model_factory=lambda *args, **kwargs: FakeModel(),
@@ -534,7 +534,7 @@ def test_a_failing_partial_callback_is_logged_once_and_keeps_the_stream_alive(ca
 
 def test_stream_partial_uses_configured_window(monkeypatch):
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_partial_window_s=2.5,
@@ -562,7 +562,7 @@ def test_stream_partial_uses_configured_window(monkeypatch):
 
 def test_local_streaming_fast_finalize_merges_live_text(monkeypatch):
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_partial_window_s=2.5,
@@ -594,7 +594,7 @@ def test_local_streaming_fast_finalize_merges_live_text(monkeypatch):
 
 def test_local_streaming_fast_finalize_without_partials_uses_tail(monkeypatch):
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=10.0,
         stream_partial_min_audio_s=10.0,
         stream_partial_window_s=2.5,
@@ -620,7 +620,7 @@ def test_local_streaming_fast_finalize_without_partials_uses_tail(monkeypatch):
 
 def test_transcribe_current_stream_buffer_trims_to_window_size(monkeypatch):
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_sample_rate=16_000,
         model_factory=lambda *args, **kwargs: FakeModel(),
     )
@@ -654,7 +654,7 @@ def test_the_stream_window_is_wrapped_in_the_wav_it_always_was(
     another, so a wrapper that took the app's 16 kHz instead fails here."""
     pcm = _build_pcm16_chunk(sample_count=4_000)
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_sample_rate=stream_sample_rate,
         model_factory=lambda *args, **kwargs: FakeModel(),
     )
@@ -695,7 +695,7 @@ class HubOfflineModel:
 
 def test_local_transcriber_hub_offline_message_is_actionable():
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: HubOfflineModel(),
     )
@@ -718,7 +718,7 @@ def test_offline_mode_passes_local_files_only():
         return FakeModel()
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=capturing_factory,
         offline_mode=True,
@@ -737,7 +737,7 @@ def test_model_dir_passes_download_root():
         return FakeModel()
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=capturing_factory,
         model_dir="/tmp/my-models",
@@ -756,7 +756,7 @@ def test_default_model_dir_omits_download_root():
         return FakeModel()
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=capturing_factory,
         model_dir="",
@@ -767,10 +767,15 @@ def test_default_model_dir_omits_download_root():
 
 
 def _write_whisper_snapshot(cache, revision, *, complete=True):
-    root = local_faster_whisper.download_destination_dir("small", str(cache))
+    root = local_faster_whisper.download_destination_dir("large-v3", str(cache))
     snapshot = root / "snapshots" / revision
     snapshot.mkdir(parents=True)
-    for name in ("config.json", "model.bin", "vocabulary.txt"):
+    for name in (
+        "config.json",
+        "model.bin",
+        "vocabulary.txt",
+        "preprocessor_config.json",
+    ):
         (snapshot / name).write_bytes(b"fixture")
     if complete:
         (snapshot / "tokenizer.json").write_bytes(b"fixture")
@@ -806,7 +811,7 @@ def test_whisper_opens_the_resolved_complete_snapshot(
         unexpected_download,
     )
     LocalFasterWhisperTranscriber(
-        model_size="small", model_dir=str(tmp_path), offline_mode=offline
+        model_size="large-v3", model_dir=str(tmp_path), offline_mode=offline
     ).preload_model()
 
     path, kwargs = calls[0]
@@ -835,7 +840,7 @@ def test_whisper_rechecks_the_snapshot_after_the_download(
         incomplete_download,
     )
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small", model_dir=str(tmp_path)
+        model_size="large-v3", model_dir=str(tmp_path)
     )
 
     with pytest.raises(TranscriptionError, match="no complete"):
@@ -845,7 +850,7 @@ def test_whisper_rechecks_the_snapshot_after_the_download(
 def test_custom_vocabulary_passes_initial_prompt_to_batch_transcribe():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: model,
         custom_vocabulary="Kubernetes, Splunk SOAR",
@@ -859,7 +864,7 @@ def test_custom_vocabulary_passes_initial_prompt_to_batch_transcribe():
 def test_custom_vocabulary_passes_initial_prompt_to_streaming_transcribe():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         model_factory=lambda *args, **kwargs: model,
@@ -879,7 +884,7 @@ def test_custom_vocabulary_passes_initial_prompt_to_streaming_transcribe():
 def test_empty_custom_vocabulary_omits_initial_prompt():
     model = FakeModel()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         language_mode="auto",
         model_factory=lambda *args, **kwargs: model,
         custom_vocabulary="",
@@ -912,7 +917,7 @@ def test_streaming_silence_after_speech_cannot_overwrite_the_transcript():
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -978,7 +983,7 @@ def test_streaming_partial_callback_receives_the_merged_transcript():
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1023,7 +1028,7 @@ def test_a_transient_after_a_long_pause_cannot_replace_or_extend_the_transcript(
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1086,7 +1091,7 @@ def test_only_real_speech_after_a_pause_extends_the_transcript(
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1127,7 +1132,7 @@ def test_the_post_pause_gate_uses_the_fine_bucket_end_to_end():
     "speech" run and authorises appending a hallucinated window.
     """
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1172,7 +1177,7 @@ def test_the_segment_floor_is_wired_into_the_real_stream_worker():
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1243,7 +1248,7 @@ def test_a_noise_floor_above_the_gate_is_reported(
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1271,7 +1276,7 @@ def _stream_with(model_texts, *, silence_gate_enabled=True):
             return [segment], info
 
     return LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1364,7 +1369,7 @@ def test_hallucinated_windows_cannot_grow_the_transcript_without_bound():
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1530,7 +1535,7 @@ def _slow_decode_stream(model_texts):
             return [segment], info
 
     return LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=3600.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,
@@ -1795,7 +1800,7 @@ def test_a_stream_rate_the_graph_cannot_score_keeps_the_energy_answer(real_siler
     """The graph takes 16 kHz only and answers None for any other rate, which
     must read as "cannot tell", not as "no speech"."""
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_sample_rate=8000,
         stream_partial_interval_s=3600.0,
         stream_partial_min_audio_s=0.0,
@@ -1843,7 +1848,7 @@ def test_the_real_stream_worker_appends_speech_after_a_pause_and_not_a_thump(
             return [segment], info
 
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         stream_partial_interval_s=0.0,
         stream_partial_min_audio_s=0.0,
         stream_final_full_pass=False,

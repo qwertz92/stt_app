@@ -615,7 +615,6 @@ def approximate_model_size_text(model_name: str) -> str:
 # entry is the display name plus the notes that are not the size; the size is
 # derived above.
 _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
-    "small": ("small", ""),
     "large-v3": ("large-v3", "multilingual"),
     "large-v3-turbo": ("large-v3-turbo", "multilingual, fast"),
     "distil-large-v3.5": ("distil-large-v3.5", "English only, improved"),
@@ -643,7 +642,8 @@ _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
 
 # Retired models (Granite 4.1 Plus/NAR on 2026-08-26, see
 # docs/granite-speech-4.1-onnx-variants.md; the English-only TurboCTC and
-# Canary on 2026-11-26; the others on 2026-11-25). They are
+# Canary on 2026-11-26; Whisper `small` on 2026-12-07; the others on
+# 2026-11-25). They are
 # not in VALID_MODEL_SIZES, so they appear in no picker; these entries exist
 # only so a history row recorded with one, and the notice that its saved
 # selection moved on, read as a model name instead of a raw identifier.
@@ -659,6 +659,7 @@ _RETIRED_MODEL_LABELS: dict[str, str] = {
     ),
     "tiny": "tiny (removed)",
     "base": "base (removed)",
+    "small": "small (removed)",
     "medium": "medium (removed)",
 }
 

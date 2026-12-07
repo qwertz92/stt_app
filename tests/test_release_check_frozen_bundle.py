@@ -31,10 +31,20 @@ def test_the_default_model_is_one_of_the_preferred_models():
     assert DEFAULT_MODEL_SIZE in script.PREFERRED
 
 
-def test_plan_models_runs_the_cached_ones_and_names_the_missing_ones():
-    models, missing = script.plan_models(["small", "parakeet-tdt-0.6b-v3"])
+def test_every_preferred_model_is_still_offered():
+    """A retired model is no longer listed by the scan, so the check would
+    skip its runtime for good: `small` was the only CTranslate2 model here."""
+    from stt_app.config import FASTER_WHISPER_MODEL_SIZES, VALID_MODEL_SIZES
 
-    assert models == ["parakeet-tdt-0.6b-v3", "small"]
+    assert set(script.PREFERRED) <= set(VALID_MODEL_SIZES)
+    assert set(script.WHISPER_SIZES) <= set(FASTER_WHISPER_MODEL_SIZES)
+    assert set(script.WHISPER_SIZES) <= set(script.PREFERRED)
+
+
+def test_plan_models_runs_the_cached_ones_and_names_the_missing_ones():
+    models, missing = script.plan_models(["large-v3-turbo", "parakeet-tdt-0.6b-v3"])
+
+    assert models == ["parakeet-tdt-0.6b-v3", "large-v3-turbo"]
     assert missing == [
         "nemotron-3.5-asr-streaming-0.6b-int4",
         "cohere-transcribe-03-2026",
@@ -53,7 +63,7 @@ def test_a_missing_default_model_is_reported_and_not_silently_dropped(
     clip.write_bytes(b"RIFF")
     report = tmp_path / "report.json"
     ran: list[list[str]] = []
-    monkeypatch.setattr(script, "scan_pass", lambda *_a, **_k: ["small"])
+    monkeypatch.setattr(script, "scan_pass", lambda *_a, **_k: ["large-v3-turbo"])
     monkeypatch.setattr(
         script,
         "run_benchmark_pass",
@@ -79,7 +89,7 @@ def test_a_missing_default_model_is_reported_and_not_silently_dropped(
     script.main()
 
     out = capsys.readouterr().out
-    assert ran == [["small"]]
+    assert ran == [["large-v3-turbo"]]
     assert "granite-5.0-470m-turboctc-multi is not on this PC" in out
     skipped = [
         item["name"]
@@ -87,7 +97,7 @@ def test_a_missing_default_model_is_reported_and_not_silently_dropped(
         if item["ok"] is None
     ]
     assert "frozen.benchmark.granite-5.0-470m-turboctc-multi" in skipped
-    assert "frozen.benchmark.small" not in skipped
+    assert "frozen.benchmark.large-v3-turbo" not in skipped
 
 
 def test_gui_smoke_pass_disables_the_apps_startup_update_timer(monkeypatch, tmp_path):

@@ -142,7 +142,8 @@ DEFAULT_MODEL_SIZE = GRANITE_CTC_MODEL_SIZE
 # What `LocalFasterWhisperTranscriber` loads when its caller names no model.
 # Separate from `DEFAULT_MODEL_SIZE` since that one is no longer a
 # faster-whisper size, and passing it would build a model that cannot load.
-DEFAULT_FASTER_WHISPER_MODEL_SIZE = "small"
+# Also the benchmark CLI's fallback. `small` until it was retired (2026-12-07).
+DEFAULT_FASTER_WHISPER_MODEL_SIZE = "large-v3-turbo"
 DEFAULT_LANGUAGE_MODE = "auto"
 DEFAULT_ENGINE = "local"
 DEFAULT_MODE = "batch"
@@ -245,14 +246,14 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 #      -> Uses it directly as the model (must contain: config.json, model.bin,
 #         tokenizer.json, and vocabulary.txt or vocabulary.json).
 #
-#   2. Otherwise, maps the short name (e.g. "small") to a HuggingFace repo ID
-#      (e.g. "Systran/faster-whisper-small") and calls
+#   2. Otherwise, maps the short name (e.g. "large-v3") to a HuggingFace repo ID
+#      (e.g. "Systran/faster-whisper-large-v3") and calls
 #      huggingface_hub.snapshot_download(repo_id, cache_dir=download_root).
 #      The default cache directory is:
 #        Windows: %USERPROFILE%\.cache\huggingface\hub\
 #        Linux:   ~/.cache/huggingface/hub/
 #      Inside that, models are stored in HF's internal structure:
-#        models--Systran--faster-whisper-small/
+#        models--Systran--faster-whisper-large-v3/
 #          refs/main          (text file with commit hash)
 #          snapshots/<hash>/  (actual model files)
 #          blobs/             (SHA256-named raw files)
@@ -265,14 +266,14 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 #
 # For fully offline / manual setup, point DEFAULT_MODEL_DIR to a folder
 # containing flat model subdirectories:
-#   C:\whisper-models\faster-whisper-small\
+#   C:\whisper-models\faster-whisper-large-v3\
 #     config.json
 #     model.bin
 #     tokenizer.json
 #     vocabulary.txt
 # Then use the download script, which handles the layout itself:
 #   python scripts/download_model.py            # the default model
-#   python scripts/download_model.py --model small
+#   python scripts/download_model.py --model large-v3-turbo
 #
 # The two layouts are not interchangeable. The faster-whisper models use the
 # HuggingFace models--<repo>/snapshots/<id> structure above; the ONNX models,
@@ -282,7 +283,6 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 DEFAULT_MODEL_DIR = ""
 
 FASTER_WHISPER_MODEL_SIZES = (
-    "small",
     "large-v3",
     "large-v3-turbo",  # Multilingual, ~1.6 GB, pruned large-v3 (4 decoder layers)
     "distil-large-v3.5",  # English-only, ~1.5 GB, improved v3 (98k h training data)
@@ -516,8 +516,13 @@ RETIRED_LOCAL_MODEL_SUCCESSORS: dict[str, str] = {
     "parakeet-tdt-0.6b-v3-ultra": FLUID_SPEECH_PRO_MODEL_SIZE,
     "granite-speech-5.0-470m-turboctc": GRANITE_CTC_MODEL_SIZE,
     "canary-1b-v2": FLUID_SPEECH_PRO_MODEL_SIZE,
-    "tiny": "small",
-    "base": "small",
+    # Whisper `small` (2026-12-07) moves within its family to the size with the
+    # same languages; a smaller successor would drop languages. `tiny` and
+    # `base` moved to `small` on 2026-11-25 and now go there directly: a chain
+    # would leave their saved choice on a model nobody offers.
+    "tiny": "large-v3-turbo",
+    "base": "large-v3-turbo",
+    "small": "large-v3-turbo",
     "medium": "large-v3-turbo",
 }
 
@@ -532,13 +537,13 @@ RETIRED_LOCAL_MODEL_REPOS: dict[str, str] = {
     "canary-1b-v2": "istupakov/canary-1b-v2-onnx",
     "tiny": "Systran/faster-whisper-tiny",
     "base": "Systran/faster-whisper-base",
+    "small": "Systran/faster-whisper-small",
     "medium": "Systran/faster-whisper-medium",
 }
 
 # Short model name → HuggingFace repo ID.
 # Single source of truth used by local transcribers, download script, and settings.
 MODEL_REPO_MAP: dict[str, str] = {
-    "small": "Systran/faster-whisper-small",
     "large-v3": "Systran/faster-whisper-large-v3",
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
@@ -567,7 +572,6 @@ LOCAL_MODEL_RUNTIME: dict[str, str] = {
 # its CTranslate2 `model.bin` is 1513 MB, so the download bar reached "approx.
 # 100%" at half the transfer and then kept counting.
 MODEL_ESTIMATED_SIZE_MB: dict[str, int] = {
-    "small": 486,
     "large-v3": 3_091,
     "large-v3-turbo": 1_622,
     "distil-large-v3.5": 1_516,

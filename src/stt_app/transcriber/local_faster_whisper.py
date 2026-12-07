@@ -755,7 +755,9 @@ def _download_faster_whisper_via_modelscope(
 _SNAPSHOT_REQUIRED_FILES = frozenset({"config.json", "model.bin", "tokenizer.json"})
 _SNAPSHOT_VOCABULARY_PREFIX = "vocabulary."
 # The repositories that ship `preprocessor_config.json` (their Hugging Face
-# file listings, read 2026-09-27); `small` ships none and needs none.
+# file listings, read 2026-09-27). Since `small`, which shipped none, was
+# retired (2026-12-07) every offered Whisper size is here; the set stays its
+# own because a future size may not need the file.
 # `scripts/import_model.py` validates an import against the same set.
 PREPROCESSOR_CONFIG_MODELS = frozenset(
     {"large-v3", "large-v3-turbo", "distil-large-v3.5"}
@@ -827,7 +829,7 @@ def resolve_cached_whisper_snapshot(
 def find_cached_models(model_dir: str = "") -> list[str]:
     """Scan HF cache (and optional custom model_dir) for cached models.
 
-    Returns short model names (e.g. ``["small", "parakeet-tdt-0.6b-v3"]``) in
+    Returns short model names (e.g. ``["large-v3", "parakeet-tdt-0.6b-v3"]``) in
     the canonical order of ``VALID_MODEL_SIZES``.
 
     The two families answer the question differently, because they *load*

@@ -215,14 +215,14 @@ def test_the_vocabulary_note_moves_nothing_below_it(dialog: SettingsDialog) -> N
 
     # One model per local runtime, plus every engine.
     selections: list[tuple[str, str]] = [
-        ("local", "small"),  # faster-whisper
+        ("local", "large-v3"),  # faster-whisper
         ("local", "cohere-transcribe-03-2026"),  # Transformers.js
         ("local", "nemotron-3.5-asr-streaming-0.6b-int4"),  # ORT GenAI
         ("local", "parakeet-tdt-0.6b-v3"),  # onnx-asr
         ("local", "granite-5.0-470m-turboctc-multi"),  # Granite CTC
     ]
     selections.extend((engine, "") for engine in VALID_ENGINES)
-    selections.append(("local", "small"))
+    selections.append(("local", "large-v3"))
 
     watched = {
         "mode": dialog.mode_combo,
@@ -339,7 +339,7 @@ def test_dynamic_engine_hints_keep_general_rows_stationary(
         ("azure", None),
         ("funasr", None),
         ("custom", None),
-        ("local", "small"),
+        ("local", "large-v3"),
     )
     for engine, model in selections:
         dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData(engine))
@@ -1291,7 +1291,7 @@ def test_onnx_device_row_never_moves_the_fields_below_it(dialog):
         ).y()
         return dialog.local_onnx_device_combo.isEnabled(), below_y
 
-    faster_whisper_enabled, y_faster_whisper = probe("local", "small")
+    faster_whisper_enabled, y_faster_whisper = probe("local", "large-v3")
     granite_enabled, y_granite = probe("local", "granite-speech-5.0-2b")
     nemotron_enabled, y_nemotron = probe(
         "local", "nemotron-3.5-asr-streaming-0.6b-int4"
@@ -1407,9 +1407,9 @@ def test_the_local_download_bar_appearing_moves_nothing_above_it(dialog) -> None
     assert bar.isHidden()
     idle_status = dialog.local_models_action_label.text()
     bar.setValue(42)
-    bar.setFormat("small: 210/486 MB (43%)")
+    bar.setFormat("large-v3: 210/486 MB (43%)")
     bar.setVisible(True)
-    dialog.local_models_action_label.setText("Downloading 'small': approx. 43%")
+    dialog.local_models_action_label.setText("Downloading 'large-v3': approx. 43%")
     assert geometry() == hidden, "starting a download moved the controls"
 
     bar.setVisible(False)
@@ -1533,7 +1533,7 @@ def test_a_plain_message_keeps_a_plain_tooltip():
     assert label.toolTip() == "Saved."
 
 
-@pytest.mark.parametrize("downloaded", [1, 8, 9])
+@pytest.mark.parametrize("downloaded", [1, 7, 8])
 def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     dialog: SettingsDialog,
     downloaded: int,
@@ -1550,7 +1550,7 @@ def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     where the separator falls outside the first ten entries so the popup is a
     full 300 px while its last ten entries measure 272 px.
 
-    The roster has 11 models since 2026-11-25 and the popup shows 12 entries
+    The roster has 9 models since 2026-12-07 and the popup shows 10 entries
     unscrolled, so the test lowers `maxVisibleItems` to 8: the guard is about
     any list longer than the popup, and the roster may grow again.
     """
@@ -1820,14 +1820,14 @@ def test_the_full_final_checkbox_is_enabled_only_where_it_acts(
 
     try:
         pick(dialog.engine_combo, "local")
-        pick(dialog.model_combo, "small")
+        pick(dialog.model_combo, "large-v3")
         pick(dialog.mode_combo, "batch")
         assert check.isEnabled() is False
         pick(dialog.mode_combo, "streaming")
         assert check.isEnabled() is True
         pick(dialog.model_combo, "nemotron-3.5-asr-streaming-0.6b-int4")
         assert check.isEnabled() is False
-        pick(dialog.model_combo, "small")
+        pick(dialog.model_combo, "large-v3")
         assert check.isEnabled() is True
         pick(dialog.engine_combo, "deepgram")
         assert check.isEnabled() is False
@@ -2017,7 +2017,7 @@ def test_the_onnx_device_note_names_the_selected_model(dialog: SettingsDialog) -
 
     dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("local"))
     checked = 0
-    for model in ("small", "parakeet-tdt-0.6b-v3", "granite-speech-5.0-2b"):
+    for model in ("large-v3", "parakeet-tdt-0.6b-v3", "granite-speech-5.0-2b"):
         index = dialog.model_combo.findData(model)
         if index < 0:
             continue
@@ -2079,7 +2079,7 @@ def test_download_all_missing_asks_first_and_names_the_size(
 ) -> None:
     from stt_app.config import MODEL_ESTIMATED_SIZE_MB
 
-    missing = ["small", "large-v3"]
+    missing = ["large-v3-turbo", "large-v3"]
     monkeypatch.setattr(dialog, "_missing_downloadable_models", lambda: list(missing))
     started: list[list[str]] = []
     monkeypatch.setattr(
@@ -2170,10 +2170,10 @@ def test_hotkey_fields_are_as_wide_as_a_hotkey(dialog: SettingsDialog) -> None:
 @pytest.mark.parametrize(
     ("engine", "model", "mode", "enabled"),
     [
-        ("local", "small", "streaming", True),
-        ("local", "small", "batch", False),
+        ("local", "large-v3", "streaming", True),
+        ("local", "large-v3", "batch", False),
         ("local", "parakeet-tdt-0.6b-v3", "batch", False),
-        ("groq", "small", "batch", False),
+        ("groq", "large-v3", "batch", False),
     ],
 )
 def test_the_full_final_checkbox_opens_enabled_only_where_it_acts(

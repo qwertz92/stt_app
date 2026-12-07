@@ -99,7 +99,7 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path, monke
     # list says so before the run; pinned so the expected value does not
     # depend on the machine running the test.
     monkeypatch.setattr(local_runtime_support, "_cuda_driver_installed", lambda: False)
-    dialog, app = _dialog(tmp_path, ["small", "cohere-transcribe-03-2026"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "cohere-transcribe-03-2026"])
     table = dialog.benchmark_plan_table
 
     assert [
@@ -107,7 +107,7 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path, monke
         for column in range(table.columnCount())
     ] == _PLAN_HEADERS
     assert _plan(dialog) == [
-        ("1", "small", "cpu", "int8", "Pending"),
+        ("1", "large-v3", "cpu", "int8", "Pending"),
         ("2", "Cohere Transcribe 03-2026", "auto", "onnx-q4", "Pending"),
     ]
     assert dialog.benchmark_plan_caption_label.text().startswith("2 cases will run")
@@ -120,7 +120,7 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path, monke
     # "All explicit targets" is webgpu/dml/cpu, and only the ONNX model runs
     # once per target; faster-whisper keeps the standard device.
     assert [row[1:3] for row in _plan(dialog)] == [
-        ("small", "cpu"),
+        ("large-v3", "cpu"),
         ("Cohere Transcribe 03-2026", "webgpu"),
         ("Cohere Transcribe 03-2026", "dml"),
         ("Cohere Transcribe 03-2026", "cpu"),
@@ -157,7 +157,8 @@ def test_the_german_refusal_names_only_the_english_only_models_that_were_selecte
     appears nowhere on screen). The multilingual TurboCTC in the same
     selection is not the problem."""
     dialog, app = _dialog(
-        tmp_path, ["small", "distil-large-v3.5", "granite-5.0-470m-turboctc-multi"]
+        tmp_path,
+        ["large-v3-turbo", "distil-large-v3.5", "granite-5.0-470m-turboctc-multi"],
     )
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"RIFF")
@@ -172,19 +173,19 @@ def test_the_german_refusal_names_only_the_english_only_models_that_were_selecte
     assert dialog._active_benchmark_thread is None
     assert "deselect distil-large-v3.5." in status
     assert "Granite" not in status
-    assert "small" not in status
+    assert "large-v3-turbo" not in status
     _ = app
 
 
 def test_a_selection_of_one_model_is_announced_in_the_singular(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
 
     assert dialog.benchmark_plan_caption_label.text().startswith("1 case will run")
     _ = app
 
 
 def test_a_run_marks_each_case_running_then_done_or_error(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._set_benchmark_progress(0, 2)
 
@@ -192,12 +193,12 @@ def test_a_run_marks_each_case_running_then_done_or_error(tmp_path):
     assert dialog.benchmark_progress_bar.value() == 0
     assert dialog.benchmark_progress_bar.maximum() == 2
 
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
 
     assert _statuses(dialog) == ["Running...", "Pending"]
 
     dialog._current_benchmark_cases = []
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
 
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Pending"]
     assert dialog.benchmark_progress_bar.value() == 1
@@ -214,13 +215,13 @@ def test_a_run_marks_each_case_running_then_done_or_error(tmp_path):
 
 
 def test_a_canceled_run_marks_every_unfinished_case_skipped(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
-    dialog._current_benchmark_options = _options(["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
+    dialog._current_benchmark_options = _options(["large-v3", "large-v3-turbo"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._set_benchmark_progress(0, 2)
     dialog._current_benchmark_cases = []
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
     dialog._on_benchmark_progress("[Case 2/2] tiny (auto/int8)")
 
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Running..."]
@@ -229,8 +230,8 @@ def test_a_canceled_run_marks_every_unfinished_case_skipped(tmp_path):
         True,
         "Benchmark summary:\ncanceled",
         {
-            "cases": [_case("small", "cpu")],
-            "options": _options(["small", "large-v3-turbo"]),
+            "cases": [_case("large-v3", "cpu")],
+            "options": _options(["large-v3", "large-v3-turbo"]),
             "status": "canceled",
         },
     )
@@ -245,17 +246,17 @@ def test_a_canceled_run_marks_every_unfinished_case_skipped(tmp_path):
 def test_a_finished_run_leaves_the_case_list_alone_until_the_selection_changes(
     tmp_path,
 ):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._current_benchmark_cases = []
-    dialog._on_benchmark_progress("[Case 1/1] small (auto/int8)")
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_progress("[Case 1/1] large-v3 (auto/int8)")
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
     dialog._on_benchmark_finished(
         True,
-        "Benchmark summary:\nsmall",
+        "Benchmark summary:\nlarge-v3",
         {
-            "cases": [_case("small", "cpu")],
-            "options": _options(["small"]),
+            "cases": [_case("large-v3", "cpu")],
+            "options": _options(["large-v3"]),
             "status": "completed",
         },
     )
@@ -277,15 +278,15 @@ def test_a_finished_run_leaves_the_case_list_alone_until_the_selection_changes(
 
 def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
     """The plan comes from the options snapshotted at the run's start."""
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._current_benchmark_cases = []
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
     dialog._active_benchmark_thread = threading.Thread(target=lambda: None)
 
     dialog._refresh_benchmark_model_list(
-        cached=["small", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
     )
     app.processEvents()
 
@@ -296,18 +297,18 @@ def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
     # changed, and the newly available model is not in it until selected.
     dialog._active_benchmark_thread = None
     dialog._refresh_benchmark_model_list(
-        cached=["small", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
     )
     app.processEvents()
 
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Pending"]
-    assert [row[1] for row in _plan(dialog)] == ["small", "large-v3-turbo"]
+    assert [row[1] for row in _plan(dialog)] == ["large-v3", "large-v3-turbo"]
 
     dialog.benchmark_select_all_button.click()
     app.processEvents()
 
     assert [row[1] for row in _plan(dialog)] == [
-        "small",
+        "large-v3",
         "large-v3-turbo",
         "distil-large-v3.5",
     ]
@@ -315,7 +316,7 @@ def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
 
 
 def test_the_progress_bar_keeps_its_space_while_it_is_hidden(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
     dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
     dialog.show()
     app.processEvents()
@@ -354,7 +355,7 @@ def test_the_progress_bar_keeps_its_space_while_it_is_hidden(tmp_path):
 
 
 def test_the_header_button_caption_swap_moves_nothing(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
     dialog.show()
     app.processEvents()
@@ -384,7 +385,7 @@ def test_the_header_button_caption_swap_moves_nothing(tmp_path):
 
 
 def test_both_captions_open_the_same_run_window(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
 
     dialog.open_benchmark_window_button.click()
     app.processEvents()
@@ -432,17 +433,17 @@ def test_starting_a_run_arms_the_case_list_and_the_progress_bar(monkeypatch, tmp
     seen: list[tuple[str, list[str]]] = []
 
     def _fake_run(**kwargs):
-        kwargs["progress_callback"]("[Case 1/2] small (auto/int8)")
+        kwargs["progress_callback"]("[Case 1/2] large-v3 (auto/int8)")
         seen.append(("running", _statuses(dialog)))
-        kwargs["case_callback"](_case("small", "cpu"))
+        kwargs["case_callback"](_case("large-v3", "cpu"))
         seen.append(("first done", _statuses(dialog)))
         kwargs["progress_callback"]("[Case 2/2] tiny (auto/int8)")
         kwargs["case_callback"](_case("large-v3-turbo", "cpu"))
         seen.append(("second done", _statuses(dialog)))
-        return [_case("small", "cpu"), _case("large-v3-turbo", "cpu")]
+        return [_case("large-v3", "cpu"), _case("large-v3-turbo", "cpu")]
 
     monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
-    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3", "large-v3-turbo"])
 
     assert _statuses(dialog) == ["Pending", "Pending"]
     assert dialog.benchmark_progress_bar.isVisible() is False
@@ -463,7 +464,7 @@ def test_starting_a_run_arms_the_case_list_and_the_progress_bar(monkeypatch, tmp
 
 
 def test_a_run_that_cannot_start_leaves_nothing_counting(monkeypatch, tmp_path):
-    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3", "large-v3-turbo"])
 
     class _RefusingThread:
         def __init__(self, *_args, **_kwargs):
@@ -493,19 +494,19 @@ def test_reopening_the_run_window_keeps_a_finished_runs_case_states(tmp_path):
     Skipped states of a run that had just ended, although the plan they
     redrew was the one already on screen; only a changed plan redraws.
     """
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
-    dialog._current_benchmark_options = _options(["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
+    dialog._current_benchmark_options = _options(["large-v3", "large-v3-turbo"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._set_benchmark_progress(0, 2)
     dialog._current_benchmark_cases = []
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
     dialog._on_benchmark_finished(
         True,
         "Benchmark summary:\ncanceled",
         {
-            "cases": [_case("small", "cpu")],
-            "options": _options(["small", "large-v3-turbo"]),
+            "cases": [_case("large-v3", "cpu")],
+            "options": _options(["large-v3", "large-v3-turbo"]),
             "status": "canceled",
         },
     )
@@ -513,7 +514,7 @@ def test_reopening_the_run_window_keeps_a_finished_runs_case_states(tmp_path):
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Skipped"]
 
     # The inventory the reopen's list rebuild reads, as the app has it.
-    dialog._cached_local_models = ["small", "large-v3-turbo"]
+    dialog._cached_local_models = ["large-v3", "large-v3-turbo"]
     dialog._cached_local_models_dir = dialog.model_dir_edit.text().strip()
     dialog._cached_local_models_available = True
     dialog._open_benchmark_window()
@@ -522,7 +523,7 @@ def test_reopening_the_run_window_keeps_a_finished_runs_case_states(tmp_path):
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Skipped"]
 
     dialog._refresh_benchmark_model_list(
-        cached=["small", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
     )
     app.processEvents()
 
@@ -545,7 +546,7 @@ def test_quitting_during_a_run_still_saves_what_it_measured(monkeypatch, tmp_pat
     reached = threading.Event()
 
     def _fake_run(**kwargs):
-        kwargs["case_callback"](_case("small", "cpu"))
+        kwargs["case_callback"](_case("large-v3", "cpu"))
         reached.set()
         while not kwargs["cancel_check"]():
             time.sleep(0.005)
@@ -556,7 +557,7 @@ def test_quitting_during_a_run_still_saves_what_it_measured(monkeypatch, tmp_pat
         "stt_app.settings_dialog_benchmark.collect_benchmark_environment",
         lambda: BenchmarkEnvironment.from_dict(None),
     )
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"RIFF")
     dialog._set_benchmark_audio_path(str(audio_path))
@@ -571,7 +572,7 @@ def test_quitting_during_a_run_still_saves_what_it_measured(monkeypatch, tmp_pat
     entries = dialog._benchmark_history_store.recent_entries(5)
     assert [
         (entry.status, [case.model for case in entry.cases]) for entry in entries
-    ] == [("canceled", ["small"])]
+    ] == [("canceled", ["large-v3"])]
     assert _statuses(dialog) == ["Done (RTF 0.043)"]
     _ = app
 
@@ -580,13 +581,13 @@ def test_a_run_that_measured_nothing_does_not_claim_a_save(tmp_path):
     """The history arm skips an empty case list, and the completion line
     still said "finished and saved to history" over a store that had never
     been written (measured: the line painted, 0 entries, no file)."""
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     dialog._current_benchmark_cases = []
 
     dialog._on_benchmark_finished(
         True,
         "Benchmark summary:\n",
-        {"cases": [], "options": _options(["small"]), "status": "completed"},
+        {"cases": [], "options": _options(["large-v3"]), "status": "completed"},
     )
     app.processEvents()
 
@@ -604,7 +605,7 @@ def test_a_dropped_case_event_does_not_shift_the_done_marks(tmp_path):
     deliveries, so the next result landed on the dropped case's row: Done
     with another model's numbers, while the model that was measured read
     Skipped at the end."""
-    models = ["large-v3-turbo", "distil-large-v3.5", "small"]
+    models = ["large-v3-turbo", "distil-large-v3.5", "large-v3"]
     dialog, app = _dialog(tmp_path, models)
     dialog._current_benchmark_options = _options(models)
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
@@ -614,8 +615,8 @@ def test_a_dropped_case_event_does_not_shift_the_done_marks(tmp_path):
     dialog._on_benchmark_case_finished(_case("large-v3-turbo", "cpu"))
     dialog._on_benchmark_progress("[Case 2/3] base (auto/int8)")
     # base's case event was malformed: the parent logged it and moved on.
-    dialog._on_benchmark_progress("[Case 3/3] small (auto/int8)")
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_progress("[Case 3/3] large-v3 (auto/int8)")
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
 
     assert _statuses(dialog) == [
         "Done (RTF 0.043)",
@@ -628,7 +629,7 @@ def test_a_dropped_case_event_does_not_shift_the_done_marks(tmp_path):
         True,
         "Benchmark summary:\ncompleted",
         {
-            "cases": [_case("large-v3-turbo", "cpu"), _case("small", "cpu")],
+            "cases": [_case("large-v3-turbo", "cpu"), _case("large-v3", "cpu")],
             "options": _options(models),
             "status": "completed",
         },
@@ -648,7 +649,7 @@ def test_the_model_list_is_a_list_of_checkboxes(tmp_path):
     and nothing on screen said a highlighted row meant "will run"."""
     from PySide6 import QtCore
 
-    dialog, app = _dialog(tmp_path, ["small", "cohere-transcribe-03-2026"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "cohere-transcribe-03-2026"])
     models = dialog.benchmark_models_list
 
     for row in range(models.count()):
@@ -656,7 +657,7 @@ def test_the_model_list_is_a_list_of_checkboxes(tmp_path):
         assert item.flags() & QtCore.Qt.ItemIsUserCheckable
         assert item.checkState() == QtCore.Qt.Checked
     assert dialog._selected_benchmark_model_names() == [
-        "small",
+        "large-v3",
         "cohere-transcribe-03-2026",
     ]
 
@@ -667,7 +668,9 @@ def test_the_model_list_is_a_list_of_checkboxes(tmp_path):
     assert [row[1] for row in _plan(dialog)] == ["Cohere Transcribe 03-2026"]
 
     # A rebuild of the list keeps the choice.
-    dialog._refresh_benchmark_model_list(cached=["small", "cohere-transcribe-03-2026"])
+    dialog._refresh_benchmark_model_list(
+        cached=["large-v3", "cohere-transcribe-03-2026"]
+    )
     assert dialog._selected_benchmark_model_names() == ["cohere-transcribe-03-2026"]
 
     # Space on the current row toggles it: the list takes no selection, so
@@ -678,7 +681,7 @@ def test_the_model_list_is_a_list_of_checkboxes(tmp_path):
     QtTest.QTest.keyClick(models, QtCore.Qt.Key_Space)
     app.processEvents()
     assert dialog._selected_benchmark_model_names() == [
-        "small",
+        "large-v3",
         "cohere-transcribe-03-2026",
     ]
     assert len(_plan(dialog)) == 2
@@ -692,7 +695,7 @@ def test_the_model_list_is_a_list_of_checkboxes(tmp_path):
 
 
 def test_an_empty_benchmark_history_says_how_to_start(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     dialog._refresh_benchmark_history_list()
 
     overview = dialog.benchmark_summary_text.overview_table
@@ -715,12 +718,12 @@ def test_the_running_case_shows_how_long_it_has_been_running(monkeypatch, tmp_pa
     monkeypatch.setattr(
         "stt_app.settings_dialog_benchmark.time.monotonic", lambda: clock[0]
     )
-    dialog, app = _dialog(tmp_path, ["small", "large-v3-turbo"])
-    dialog._current_benchmark_options = _options(["small", "large-v3-turbo"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
+    dialog._current_benchmark_options = _options(["large-v3", "large-v3-turbo"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._current_benchmark_cases = []
 
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
 
     assert _statuses(dialog) == ["Running...", "Pending"]
     assert dialog._benchmark_case_timer.isActive() is True
@@ -730,7 +733,7 @@ def test_the_running_case_shows_how_long_it_has_been_running(monkeypatch, tmp_pa
 
     assert _statuses(dialog) == ["Running... 1:05", "Pending"]
 
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
 
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Pending"]
     assert dialog._benchmark_case_timer.isActive() is False
@@ -742,8 +745,8 @@ def test_the_running_case_shows_how_long_it_has_been_running(monkeypatch, tmp_pa
         True,
         "Benchmark summary:\ncanceled",
         {
-            "cases": [_case("small", "cpu")],
-            "options": _options(["small", "large-v3-turbo"]),
+            "cases": [_case("large-v3", "cpu")],
+            "options": _options(["large-v3", "large-v3-turbo"]),
             "status": "canceled",
         },
     )
@@ -755,7 +758,7 @@ def test_the_running_case_shows_how_long_it_has_been_running(monkeypatch, tmp_pa
 
 
 def test_the_case_caption_says_what_run_benchmark_still_needs(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3"])
     caption = dialog.benchmark_plan_caption_label
 
     assert caption.text() == "1 case will run. To run, choose an audio file."

@@ -331,8 +331,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     pure Python. Since 2026-11-26 it is the multilingual TurboCTC ("Default
     model of 2026-11-26" below). Batch-only, matching `DEFAULT_MODE` `batch`.
     First-run only (`SettingsStore.load` defaults absent keys).
-    `DEFAULT_FASTER_WHISPER_MODEL_SIZE` (`small`) stays the in-runtime default
-    (`LocalFasterWhisperTranscriber`, benchmark CLI).
+    `DEFAULT_FASTER_WHISPER_MODEL_SIZE` stays the in-runtime default
+    (`LocalFasterWhisperTranscriber`, benchmark CLI); `large-v3-turbo` since
+    `small` was retired (2026-12-07).
   - The roster of 2026-11-25 is the next top-level entry below.
 - **Roster of 2026-11-25** (owner rule: only the newest generation; measured
   on 25 + 25 FLEURS clips, `docs/benchmarks/local-model-roster-2026-11-25.md`,
@@ -377,10 +378,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - Added: Granite 5.0 2B (de 3.46 against 10.57 for 4.1 2B as shipped) and
     Fluid Speech Pro (de 3.25 / en 3.57 against Parakeet v3's 6.50 / 4.89,
     about three times slower at RTF 0.2).
-  - Kept: Whisper `small` (the one Whisper that
-    keeps the rolling-window streaming usable on a CPU-only laptop, RTF about
-    0.19 against 0.55 to 0.6 for the large ones), `large-v3`,
-    `large-v3-turbo`, `distil-large-v3.5`.
+  - Kept then: Whisper `small` (the one Whisper that kept the rolling-window
+    streaming usable on a CPU-only laptop, RTF about 0.19 against 0.55 to 0.6
+    for the large ones), `large-v3`, `large-v3-turbo`, `distil-large-v3.5`.
+  - **Whisper `small` retired (2026-12-07, owner decision)** -> `large-v3-turbo`;
+    `tiny` and `base` now point at `large-v3-turbo` directly (no chains: every
+    successor is an offered model, which the parametrized move test checks).
+    Its one reason to stay was the faster-whisper streaming, removed the same
+    day (`docs/agents/streaming.md`); in batch it measured 6.10 / 5.64 % WER
+    (de / en) against 2.64 / 3.38 % for `large-v3-turbo` on the roster test.
+    The successor is the same family with the same languages; a smaller one
+    (Granite TurboCTC, 7 languages; Parakeet, 25) would drop languages. The
+    cost: a 1.62 GB download instead of 486 MB and RTF 0.48 / 0.73 instead of
+    0.18 / 0.38 on the same CPU. `scripts/release_check_frozen_bundle.py` checks the CTranslate2
+    runtime with `large-v3-turbo` now.
   - Files of a removed model are never touched by the app. The Models tab
     lists each removed model whose folder still exists as a grey row "No
     longer offered, still on disk", after the offered models, with Delete as

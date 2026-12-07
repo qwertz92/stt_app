@@ -315,7 +315,6 @@ Approximate current downloads:
 
 | Model | Runtime | Approximate download |
 | --- | --- | ---: |
-| `small` | CTranslate2 | 486 MB |
 | `large-v3-turbo` | CTranslate2 | 1622 MB |
 | `cohere-transcribe-03-2026` | q4 ONNX | 2.13 GB |
 | `granite-speech-5.0-2b` | q4 Transformers.js ONNX | 1.73 GB |

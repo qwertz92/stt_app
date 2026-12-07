@@ -1195,13 +1195,13 @@ def test_a_stored_model_is_never_replaced_by_the_new_default(tmp_path):
     """Changing `DEFAULT_MODEL_SIZE` must not touch an existing install.
 
     The default is only a fallback for an absent key, so someone who chose
-    faster-whisper `small` keeps it across the version that moved the default
+    faster-whisper `large-v3` keeps it across the version that moved the default
     to the multilingual TurboCTC, and so does someone who chose Parakeet v3,
     the earlier default.
     """
     from stt_app.config import DEFAULT_MODEL_SIZE
 
-    for model in ("small", "parakeet-tdt-0.6b-v3"):
+    for model in ("large-v3", "parakeet-tdt-0.6b-v3"):
         assert model != DEFAULT_MODEL_SIZE, "pick a different stand-in below"
         settings_path = tmp_path / f"{model}.json"
         store = SettingsStore(settings_path)
@@ -1491,7 +1491,7 @@ _NEMOTRON = "nemotron-3.5-asr-streaming-0.6b-int4"
             {"parakeet-tdt-0.6b-v3": "cpu"},
             {},
         ),
-        ("faster-whisper is not in the picker", {"small": "cpu"}, {}),
+        ("faster-whisper is not in the picker", {"large-v3": "cpu"}, {}),
         ("an unknown model name", {"made-up": "cpu"}, {}),
         ("a device no case can report", {_A_WEBGPU_MODEL: "cuda"}, {}),
         ("an empty device", {_A_WEBGPU_MODEL: ""}, {}),
@@ -1509,7 +1509,7 @@ _NEMOTRON = "nemotron-3.5-asr-streaming-0.6b-int4"
         ("the map itself is a boolean", True, {}),
         (
             "one good entry survives beside garbage",
-            {_A_WEBGPU_MODEL: "dml", "small": "cpu", 7: "cpu"},
+            {_A_WEBGPU_MODEL: "dml", "large-v3": "cpu", 7: "cpu"},
             {_A_WEBGPU_MODEL: "dml"},
         ),
     ],
@@ -1627,7 +1627,7 @@ def test_a_damaged_measured_device_map_does_not_fail_the_load(tmp_path):
             {"parakeet-tdt-0.6b-v3": "cpu"},
             "",
         ),
-        ("faster-whisper has no device", "small", "auto", {"small": "cpu"}, ""),
+        ("faster-whisper has no device", "large-v3", "auto", {"large-v3": "cpu"}, ""),
     ],
 )
 def test_the_preferred_device_answers_for_the_selected_model(
@@ -2139,7 +2139,7 @@ def test_a_retired_id_with_stray_blanks_is_treated_alike_everywhere(tmp_path):
     )
     store = SettingsStore(path)
 
-    assert store.load().model_size == "small"
+    assert store.load().model_size == "large-v3-turbo"
     assert [m["from"] for m in store.load().pending_model_moves] == ["base"]
 
 
@@ -2325,6 +2325,40 @@ def test_a_retired_local_model_moves_once_saved_and_announced(tmp_path, old, new
     assert again.load().pending_model_moves == []
 
 
+def test_whisper_small_is_retired_and_its_old_predecessors_skip_it(tmp_path):
+    """Whisper `small` moves to `large-v3-turbo`, the same family with the same
+    languages; `tiny` and `base`, which moved to `small` before, move there in
+    one step (a chain would leave a saved `tiny` on a model nobody offers)."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        MODEL_REPO_MAP,
+        RETIRED_LOCAL_MODEL_REPOS,
+    )
+
+    assert "small" not in FASTER_WHISPER_MODEL_SIZES
+    assert "small" not in MODEL_REPO_MAP
+    # The Models tab finds the folder still on disk by this name.
+    assert RETIRED_LOCAL_MODEL_REPOS["small"] == "Systran/faster-whisper-small"
+    for old in ("tiny", "base", "small"):
+        assert RETIRED_LOCAL_MODEL_SUCCESSORS[old] == "large-v3-turbo"
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "model_size": "small",
+        },
+    )
+
+    store = SettingsStore(path)
+
+    assert store.load().model_size == "large-v3-turbo"
+    assert _notice(store).startswith(
+        "Local (on this PC): small is no longer offered, your choice is now "
+        "large-v3-turbo."
+    )
+
+
 def test_a_retired_local_model_under_a_remote_engine_moves_without_a_notice(tmp_path):
     path = _write_settings(
         tmp_path,
@@ -2359,7 +2393,7 @@ def test_a_local_and_a_remote_retirement_share_one_notice(tmp_path):
     lines = _notice(store).split("\n")
     assert len(lines) == 2
     assert lines[0].startswith("Local (on this PC): base is no longer offered")
-    assert "small" in lines[0]
+    assert "large-v3-turbo" in lines[0]
     assert lines[1].startswith("OpenAI: whisper-1 is no longer offered")
 
 
@@ -2405,7 +2439,7 @@ def test_the_new_models_are_classified_for_the_streaming_filter():
 
     for model in ("fluid-speech-pro", "granite-speech-5.0-2b"):
         assert supports_streaming("local", model) is False
-    for model in ("small", "large-v3", "large-v3-turbo", "distil-large-v3.5"):
+    for model in ("large-v3", "large-v3-turbo", "distil-large-v3.5"):
         assert supports_streaming("local", model) is True
 
 
@@ -2414,7 +2448,7 @@ def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary
     path = tmp_path / "settings.json"
     good = AppSettings().to_dict()
     good["pending_model_moves"] = [
-        {"engine": "local", "from": "tiny", "to": "small", "extra": ""}
+        {"engine": "local", "from": "tiny", "to": "large-v3-turbo", "extra": ""}
     ]
     backup_path(path).write_text(json.dumps(good), encoding="utf-8")
     if primary == "damaged":

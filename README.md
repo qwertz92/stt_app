@@ -48,7 +48,7 @@ check exercises installation and the packaged Node runtime on a Windows ARM64
 runner. GPU inference performance on ARM64 has not been measured. To run
 from source in a native ARM64 Python instead,
 use `uv` (the pip route cannot skip CTranslate2): CTranslate2 has no ARM64
-build, so the faster-whisper models (`small` to `distil-large-v3.5`) show as
+build, so the faster-whisper models (`large-v3` to `distil-large-v3.5`) show as
 `[unavailable]` and are never downloaded. The default model (Granite
 TurboCTC), Parakeet, Fluid Speech Pro, Nemotron and every cloud engine need
 nothing that lacks an ARM64 build. Cohere and Granite also need [Node.js](https://nodejs.org/en/download)
@@ -123,8 +123,7 @@ also support streaming.
 | High accuracy on a GPU | `cohere-transcribe-03-2026` | ONNX/WebGPU q4 | ~2.13 GB |
 | 25 European languages, no GPU or Node.js | `parakeet-tdt-0.6b-v3` | onnx-asr int8 | ~670 MB |
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` | ORT GenAI int4 | ~793 MB |
-| Whisper on CPU, multilingual, supports streaming | `small` | CTranslate2 | ~486 MB |
-| Better Whisper quality, still fast | `large-v3-turbo` | CTranslate2 | ~1.62 GB |
+| Whisper, multilingual, fast for its quality | `large-v3-turbo` | CTranslate2 | ~1.62 GB |
 | English only, fast Whisper | `distil-large-v3.5` | CTranslate2 | ~1.52 GB |
 | Zero-setup default: accurate, fast, seven languages, punctuated, no GPU or Node.js | `granite-5.0-470m-turboctc-multi` (default) | ONNX Runtime int8 CTC | ~552 MB |
 

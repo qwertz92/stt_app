@@ -19,14 +19,21 @@ from stt_app.model_download_progress import (
     report_unknown_download_progress,
 )
 
-# `small` is 486 MB in MODEL_ESTIMATED_SIZE_MB; the tests use it as the table
-# figure a reported total has to beat.
-_SMALL_TABLE_BYTES = 486_000_000
+# The table figure a reported total has to beat, pinned for `large-v3` so the
+# arithmetic below does not follow edits to MODEL_ESTIMATED_SIZE_MB (it was
+# Whisper `small`'s real 486 MB until that model was retired).
+_TABLE_MB = 486
+_TABLE_BYTES = _TABLE_MB * 1_000_000
+
+
+@pytest.fixture(autouse=True)
+def _pinned_table_figure(monkeypatch):
+    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", _TABLE_MB)
 
 
 def test_measure_model_download_progress_calculates_percent_and_speed():
     progress = measure_model_download_progress(
-        "small",
+        "large-v3",
         242_000_000,
         previous_bytes=142_000_000,
         previous_at=10.0,
@@ -39,7 +46,7 @@ def test_measure_model_download_progress_calculates_percent_and_speed():
 
 def test_measure_model_download_progress_clamps_estimated_percent():
     progress = measure_model_download_progress(
-        "small",
+        "large-v3",
         700_000_000,
     )
 
@@ -49,16 +56,16 @@ def test_measure_model_download_progress_clamps_estimated_percent():
 def test_a_reported_total_replaces_the_table_and_drops_approx():
     """The downloader's own figure is not an estimate, and the text says so."""
     reported = measure_model_download_progress(
-        "small",
+        "large-v3",
         100_000_000,
         reported_total_bytes=500_000_000,
     )
-    estimated = measure_model_download_progress("small", 100_000_000)
+    estimated = measure_model_download_progress("large-v3", 100_000_000)
 
     assert reported.estimated_total_bytes == 500_000_000
     assert reported.total_is_reported is True
     assert "approx." not in format_model_download_progress(reported)
-    assert estimated.estimated_total_bytes == _SMALL_TABLE_BYTES
+    assert estimated.estimated_total_bytes == _TABLE_BYTES
     assert estimated.total_is_reported is False
     assert "approx." in format_model_download_progress(estimated)
 
@@ -71,22 +78,22 @@ def test_the_table_is_the_floor_while_the_reported_total_is_still_growing():
     then collapses when the weight file's metadata arrives.
     """
     early = measure_model_download_progress(
-        "small",
+        "large-v3",
         1_100_000,
         reported_total_bytes=1_148_000,
     )
 
-    assert early.estimated_total_bytes == _SMALL_TABLE_BYTES
+    assert early.estimated_total_bytes == _TABLE_BYTES
     assert early.percent == 0
     assert early.total_is_reported is False
 
 
 def test_the_percentage_never_goes_backwards_within_one_download():
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, now=10.0)
+    tracker.reset("large-v3", 0, now=10.0)
 
-    high = tracker.measure("small", 240_000_000, now=11.0)
-    dipped = tracker.measure("small", 120_000_000, now=12.0)
+    high = tracker.measure("large-v3", 240_000_000, now=11.0)
+    dipped = tracker.measure("large-v3", 120_000_000, now=12.0)
 
     assert high.percent == 49
     assert dipped.percent == 49
@@ -337,11 +344,11 @@ def test_switching_to_the_worker_keeps_what_the_directory_already_showed():
     missing: directory growth said 100%, the worker's first event said 0%.
     """
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 480_000_000, now=10.0)
-    tracker.measure("small", 480_000_000, now=11.0)
+    tracker.reset("large-v3", 480_000_000, now=10.0)
+    tracker.measure("large-v3", 480_000_000, now=11.0)
 
-    reported = tracker.measure("small", 480_000_000, from_downloader=True, now=12.0)
-    dipped = tracker.measure("small", 1_000, from_downloader=True, now=13.0)
+    reported = tracker.measure("large-v3", 480_000_000, from_downloader=True, now=12.0)
+    dipped = tracker.measure("large-v3", 1_000, from_downloader=True, now=13.0)
 
     assert reported.percent == 99
     assert dipped.percent == 99
@@ -365,21 +372,24 @@ def test_a_restarted_download_moves_with_the_first_new_bytes(tmp_path):
     )
 
     completed_files = 2_280_516
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "config", completed_files)
     _write(destination / "blobs" / "model.1a2b3c4d.incomplete", 33_700_000)
     tracker = ModelDownloadSpeedTracker()
 
-    remove_orphaned_hub_partials("small", str(tmp_path))
+    remove_orphaned_hub_partials("large-v3", str(tmp_path))
 
     directory = tracker.measure(
-        "small", estimate_cached_model_bytes("small", str(tmp_path)), now=0.0
+        "large-v3", estimate_cached_model_bytes("large-v3", str(tmp_path)), now=0.0
     )
-    baseline = completed_download_bytes("small", destination)
-    first_event = tracker.measure("small", baseline, from_downloader=True, now=0.5)
+    baseline = completed_download_bytes("large-v3", destination)
+    first_event = tracker.measure("large-v3", baseline, from_downloader=True, now=0.5)
     growing = [
         tracker.measure(
-            "small", baseline + step * 4_000_000, from_downloader=True, now=step * 1.0
+            "large-v3",
+            baseline + step * 4_000_000,
+            from_downloader=True,
+            now=step * 1.0,
         ).percent
         for step in range(1, 5)
     ]
@@ -397,13 +407,13 @@ def test_the_rate_is_measured_inside_one_source_and_never_across_the_switch():
     measured.
     """
     tracker = ModelDownloadSpeedTracker(window_seconds=5.0)
-    tracker.reset("small", 0, now=0.0)
-    tracker.measure("small", 10_000_000, now=1.0)
-    before = tracker.measure("small", 20_000_000, now=2.0)
+    tracker.reset("large-v3", 0, now=0.0)
+    tracker.measure("large-v3", 10_000_000, now=1.0)
+    before = tracker.measure("large-v3", 20_000_000, now=2.0)
     assert before.speed_bytes_per_second == 10_000_000
 
-    tracker.measure("small", 20_000_000, from_downloader=True, now=2.5)
-    after = tracker.measure("small", 100_000_000, from_downloader=True, now=3.0)
+    tracker.measure("large-v3", 20_000_000, from_downloader=True, now=2.5)
+    after = tracker.measure("large-v3", 100_000_000, from_downloader=True, now=3.0)
 
     # Half a second of the new source is less than `_MIN_RATE_SPAN_SECONDS`,
     # so the last honest rate stands. Reading across the switch would have
@@ -420,14 +430,14 @@ def test_a_burst_after_a_flat_stretch_is_not_reported_as_its_own_rate():
     "measuring speed" for the flat stretch after it.
     """
     tracker = ModelDownloadSpeedTracker(window_seconds=5.0)
-    tracker.reset("small", 0, now=0.0)
+    tracker.reset("large-v3", 0, now=0.0)
     at = 0.0
     seen: list[float | None] = []
     for step in range(1, 41):
         at = step * 0.5
         # 64 MB lands every 4 s, nothing in between.
         landed = (step // 8) * 64_000_000
-        seen.append(tracker.measure("small", landed, now=at).speed_bytes_per_second)
+        seen.append(tracker.measure("large-v3", landed, now=at).speed_bytes_per_second)
 
     measured = [rate for rate in seen if rate is not None]
     assert measured, "no rate was ever published"
@@ -444,33 +454,33 @@ def test_a_burst_after_a_flat_stretch_is_not_reported_as_its_own_rate():
 
 def test_measuring_speed_only_ever_precedes_the_first_growth():
     tracker = ModelDownloadSpeedTracker(window_seconds=5.0)
-    tracker.reset("small", 0, now=0.0)
+    tracker.reset("large-v3", 0, now=0.0)
 
     # Eight seconds of metadata and reconstruction set-up: nothing arrives.
     quiet = [
-        tracker.measure("small", 0, now=step * 0.5).speed_bytes_per_second
+        tracker.measure("large-v3", 0, now=step * 0.5).speed_bytes_per_second
         for step in range(1, 17)
     ]
     assert quiet == [None] * 16, "invented a 0.0 B/s rate before anything arrived"
 
-    tracker.measure("small", 10_000_000, now=8.5)
-    running = tracker.measure("small", 20_000_000, now=9.5)
+    tracker.measure("large-v3", 10_000_000, now=8.5)
+    running = tracker.measure("large-v3", 20_000_000, now=9.5)
     assert running.speed_bytes_per_second is not None
 
     # A stall after that is 0.0 B/s, which is the honest answer and not the
     # same sentence as "no measurement yet".
-    stalled = tracker.measure("small", 20_000_000, now=16.0)
+    stalled = tracker.measure("large-v3", 20_000_000, now=16.0)
     assert stalled.speed_bytes_per_second == 0.0
 
 
 def test_the_tracker_publishes_an_eta_from_the_windowed_rate():
     tracker = ModelDownloadSpeedTracker(window_seconds=5.0)
-    tracker.reset("small", 0, now=0.0)
+    tracker.reset("large-v3", 0, now=0.0)
     for step in range(1, 11):
         progress = tracker.measure(
-            "small",
+            "large-v3",
             step * 10_000_000,
-            # Above `small`'s 486 MB table figure, or the table would win as
+            # Above the pinned 486 MB table figure, or the table would win as
             # the floor and the remaining bytes would be a different number.
             reported_total_bytes=600_000_000,
             now=step * 1.0,
@@ -491,7 +501,7 @@ def test_format_eta_is_coarse_and_silent_when_it_would_be_noise():
 
 def test_format_model_download_progress_includes_rate_and_queue():
     progress = measure_model_download_progress(
-        "small",
+        "large-v3",
         242_000_000,
         previous_bytes=142_000_000,
         previous_at=10.0,
@@ -523,7 +533,7 @@ def test_format_model_download_progress_names_the_model_as_the_screen_does():
 
 
 def test_format_model_download_progress_can_include_text_bar():
-    progress = measure_model_download_progress("small", 242_000_000)
+    progress = measure_model_download_progress("large-v3", 242_000_000)
 
     text = format_model_download_progress(progress, include_progress_bar=True)
 
@@ -534,7 +544,7 @@ def test_format_download_queue_line_names_what_comes_next():
     assert format_download_queue_line([]) == ""
     assert format_download_queue_line(["Parakeet"]) == "Next: Parakeet"
     assert (
-        format_download_queue_line(["Parakeet", "Fluid Speech Pro", "small"])
+        format_download_queue_line(["Parakeet", "Fluid Speech Pro", "large-v3"])
         == "Next: Parakeet (+2 more)"
     )
 
@@ -578,12 +588,12 @@ def test_the_baseline_skips_partial_blobs(tmp_path):
     and huggingface_hub resumes it and reports its bytes through the per-file
     bar's `initial=`.
     """
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "aaa", 3_000_000)
     _write(destination / "blobs" / "bbb.incomplete", 500_000)
     _write(destination / "refs" / "main", 40)
 
-    assert completed_download_bytes("small", destination) == 3_000_040
+    assert completed_download_bytes("large-v3", destination) == 3_000_040
 
 
 def test_the_baseline_counts_a_blob_copied_into_the_snapshot_once(tmp_path):
@@ -603,12 +613,12 @@ def test_the_baseline_counts_a_blob_copied_into_the_snapshot_once(tmp_path):
     files of exactly the same size under-count one of them, which is the safe
     direction.
     """
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "aaa", 3_000_000)
     _write(destination / "snapshots" / "rev" / "model.bin", 3_000_000)
     _write(destination / "snapshots" / "rev" / "config.json", 1_148)
 
-    assert completed_download_bytes("small", destination) == 3_001_148
+    assert completed_download_bytes("large-v3", destination) == 3_001_148
 
 
 def test_the_baseline_counts_two_blobs_of_one_size_beside_one_copy(tmp_path):
@@ -618,12 +628,12 @@ def test_the_baseline_counts_two_blobs_of_one_size_beside_one_copy(tmp_path):
     often are), and skipping every snapshot entry that matches any blob would
     lose the second file's bytes for good.
     """
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "aaa", 1_000)
     _write(destination / "blobs" / "bbb", 1_000)
     _write(destination / "snapshots" / "rev" / "vocabulary.txt", 1_000)
 
-    assert completed_download_bytes("small", destination) == 2_000
+    assert completed_download_bytes("large-v3", destination) == 2_000
 
 
 def test_the_baseline_does_not_follow_a_snapshot_symlink_into_its_blob(tmp_path):
@@ -637,7 +647,7 @@ def test_the_baseline_does_not_follow_a_snapshot_symlink_into_its_blob(tmp_path)
     it did not just fetch is copied rather than moved, which is the case the
     test above covers.
     """
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     blob = _write(destination / "blobs" / "aaa", 3_000_000)
     snapshot = destination / "snapshots" / "rev"
     snapshot.mkdir(parents=True)
@@ -646,7 +656,7 @@ def test_the_baseline_does_not_follow_a_snapshot_symlink_into_its_blob(tmp_path)
     except OSError as exc:
         pytest.skip(f"this machine cannot create symlinks: {exc}")
 
-    assert completed_download_bytes("small", destination) == 3_000_000
+    assert completed_download_bytes("large-v3", destination) == 3_000_000
 
 
 def test_the_baseline_never_exceeds_the_models_own_size(tmp_path, monkeypatch):
@@ -663,17 +673,17 @@ def test_the_baseline_never_exceeds_the_models_own_size(tmp_path, monkeypatch):
     cheaper, 1.9 s, so a sparse file is not an option).
     """
     table_bytes = 1_000_000
-    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "small", 1)
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", 1)
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "old-revision", table_bytes)
     _write(destination / "blobs" / "older-revision", table_bytes)
 
-    assert completed_download_bytes("small", destination) == table_bytes
+    assert completed_download_bytes("large-v3", destination) == table_bytes
 
 
 def test_the_baseline_of_a_destination_that_is_not_there_yet_is_zero(tmp_path):
-    assert completed_download_bytes("small", None) == 0
-    assert completed_download_bytes("small", tmp_path / "nothing") == 0
+    assert completed_download_bytes("large-v3", None) == 0
+    assert completed_download_bytes("large-v3", tmp_path / "nothing") == 0
 
 
 def test_the_offset_hook_adds_the_baseline_to_both_numbers():
@@ -959,7 +969,7 @@ def test_download_model_snapshot_counts_the_files_already_on_disk(
 
     from stt_app.transcriber import local_faster_whisper
 
-    destination = tmp_path / "models--Systran--faster-whisper-small"
+    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
     _write(destination / "blobs" / "weights", 40_000_000)
     _write(destination / "blobs" / "tokenizer.incomplete", 7_000)
     monkeypatch.setattr(
@@ -970,7 +980,7 @@ def test_download_model_snapshot_counts_the_files_already_on_disk(
     report = _Recorder()
 
     local_faster_whisper.download_model_snapshot(
-        "small", str(tmp_path), progress_hook=report
+        "large-v3", str(tmp_path), progress_hook=report
     )
 
     # The complete blob is the baseline; the partial one is hub's `initial=`
@@ -1029,7 +1039,7 @@ def test_a_download_with_no_hook_installs_nothing_and_scans_nothing(
         lambda *_args: pytest.fail("scanned the destination with no hook"),
     )
 
-    local_faster_whisper.download_model_snapshot("small", str(tmp_path))
+    local_faster_whisper.download_model_snapshot("large-v3", str(tmp_path))
 
     assert "tqdm_class" not in seen[0]
 

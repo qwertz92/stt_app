@@ -10,7 +10,7 @@ Usage examples:
     python scripts/download_model.py --model large-v3-turbo
 
     # Download into a custom directory:
-    python scripts/download_model.py --model small --output-dir C:\\whisper-models
+    python scripts/download_model.py --model large-v3 --output-dir C:\\whisper-models
 
     # Download all available models:
     python scripts/download_model.py --all

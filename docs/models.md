@@ -62,7 +62,6 @@ language handling, see [Local ONNX Runtime Guide](local-onnx-runtime.md).
 
 | Model | Runtime | Size | Languages | Best for |
 |-------|---------|------|-----------|----------|
-| `small` | CTranslate2 | ~486 MB | Multilingual | The Whisper that streams on a CPU-only laptop; modest accuracy |
 | `large-v3` | CTranslate2 | ~3.09 GB | Multilingual | Best Whisper quality (NVIDIA GPU recommended) |
 | `large-v3-turbo` | CTranslate2 | ~1.62 GB | Multilingual | Fast + high quality — pruned version of large-v3 |
 | `distil-large-v3.5` | CTranslate2 | ~1.52 GB | **English only** | Fastest high-quality English transcription |
@@ -101,11 +100,10 @@ hardware.
 | High accuracy, fastest on GPU | `cohere-transcribe-03-2026` (GPU) |
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` |
 | 25 European languages, no GPU and no Node.js | `parakeet-tdt-0.6b-v3` (CPU) |
-| Whisper on CPU, German + English, supports streaming | `small` |
-| Better Whisper quality on CPU | `large-v3-turbo` |
+| Whisper on CPU, broadest language coverage | `large-v3-turbo` |
 | English only, punctuated text at Whisper quality | `distil-large-v3.5` |
 | Zero setup: accurate, fast, seven languages, punctuated, no GPU and no Node.js | `granite-5.0-470m-turboctc-multi` (default, CPU) |
-| Very limited resources | `small` |
+| Very limited resources | `granite-5.0-470m-turboctc-multi` (the smallest download, ~552 MB) |
 
 > **Real-time factor (RTF)** measures speed: processing time ÷ audio length.
 > RTF 0.1 means a 10-second clip transcribes in ~1 second — lower is faster, and
@@ -124,7 +122,6 @@ Lower is better. These are published benchmark values — your results depend on
 
 | Model | WER (%) |
 |-------|--------:|
-| small | 10.2 |
 | large-v3 | ~4.5 (est. from large-v2) |
 | large-v3-turbo | similar to large-v3 |
 
@@ -132,7 +129,6 @@ Lower is better. These are published benchmark values — your results depend on
 
 | Model | WER (%) |
 |-------|--------:|
-| small | 3.3 |
 | large-v3 | ~2.5 (est. from large-v2) |
 | large-v3-turbo | ~2.5 |
 | distil-large-v3.5 | ~2.5 |
@@ -200,7 +196,7 @@ laptop performance and German dictation quality still need real user samples.
 
 The Transcription tab's **Custom vocabulary** field biases transcription
 toward names, product terms, and jargon you type in — but only some engines
-and models read it. It is sent to the Whisper models (`small` through
+and models read it. It is sent to the Whisper models (`large-v3` through
 `distil-large-v3.5`), OpenAI, Groq, AssemblyAI, Deepgram, Speechmatics
 Enhanced, Mistral, Meta, Soniox, OpenRouter (only some of the models behind it), and a custom endpoint. It is **ignored**
 by Parakeet, Nemotron, Cohere, every Granite model (Granite Speech 5.0
@@ -347,7 +343,7 @@ runtime wheel.
 
 ## First-time model download
 
-On first use, the app downloads the selected model automatically from HuggingFace Hub. The default `granite-5.0-470m-turboctc-multi` (~552 MB) takes a minute or two (44 s measured on one connection, 2026-11-26); `small` (~486 MB) takes about a minute. After that, it loads from cache in seconds.
+On first use, the app downloads the selected model automatically from HuggingFace Hub. The default `granite-5.0-470m-turboctc-multi` (~552 MB) takes a minute or two (44 s measured on one connection, 2026-11-26). After that, it loads from cache in seconds.
 
 The model is stored in the HuggingFace cache (`%USERPROFILE%\.cache\huggingface\hub\` on Windows) and persists across restarts, reboots, and updates.
 
@@ -444,7 +440,7 @@ uv run python scripts/download_model.py --model cohere-transcribe-03-2026
 uv run python scripts/download_model.py --model nemotron-3.5-asr-streaming-0.6b-int4
 
 # Download into a custom directory (USB stick, network share):
-uv run python scripts/download_model.py --model small --output-dir C:\whisper-models
+uv run python scripts/download_model.py --model large-v3-turbo --output-dir C:\whisper-models
 
 # Download all models:
 uv run python scripts/download_model.py --all
@@ -460,8 +456,8 @@ uv run python scripts/download_model.py --list
 # Create and activate a venv
 ...\stt_app> python -m venv .venv
 ...\stt_app> .\.venv\Scripts\Activate.ps1
-# Download the model (small in this case)
-python scripts/download_model.py --model small
+# Download the model (large-v3-turbo in this case)
+python scripts/download_model.py --model large-v3-turbo
 ```
 
 </details>
@@ -503,13 +499,13 @@ If git traffic is allowed through your proxy:
 
 ```bash
 git lfs install           # one-time setup (skip if already done)
-git clone https://huggingface.co/Systran/faster-whisper-small
+git clone https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo
 ```
 
 Then import CTranslate2/faster-whisper models into the app's cache structure:
 
 ```powershell
-uv run python scripts/import_model.py C:\Downloads\faster-whisper-small
+uv run python scripts/import_model.py C:\Downloads\faster-whisper-large-v3-turbo
 ```
 
 The import script is intentionally CTranslate2-only. For Cohere and Granite,
@@ -523,7 +519,6 @@ symlink privilege errors.
 
 ```bash
 git lfs install           # one-time setup (skip if already done)
-git clone https://huggingface.co/Systran/faster-whisper-small
 git clone https://huggingface.co/Systran/faster-whisper-large-v3
 git clone https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo
 git clone https://huggingface.co/distil-whisper/distil-large-v3.5-ct2
@@ -597,18 +592,17 @@ Download these files from the HuggingFace model page: `config.json`, `model.bin`
 
 | Model | Download page |
 |-------|---------------|
-| small | [Systran/faster-whisper-small](https://huggingface.co/Systran/faster-whisper-small/tree/main) |
 | large-v3 | [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/main) |
 | large-v3-turbo | [mobiuslabsgmbh/faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/tree/main) |
 | distil-large-v3.5 | [distil-whisper/distil-large-v3.5-ct2](https://huggingface.co/distil-whisper/distil-large-v3.5-ct2/tree/main) |
 
-Place the files in a folder (e.g. `C:\Downloads\faster-whisper-small\`) and run the import script:
+Place the files in a folder (e.g. `C:\Downloads\faster-whisper-large-v3-turbo\`) and run the import script:
 
 ```powershell
-uv run python scripts/import_model.py C:\Downloads\faster-whisper-small
+uv run python scripts/import_model.py C:\Downloads\faster-whisper-large-v3-turbo
 # or if uv doesn't work
 .\.venv\Scripts\Activate.ps1
-python.exe .\scripts\import_model.py C:\Downloads\faster-whisper-small
+python.exe .\scripts\import_model.py C:\Downloads\faster-whisper-large-v3-turbo
 ```
 
 ### Transfer to target machine
@@ -638,11 +632,11 @@ python main.py
 
 ## How model loading works (technical)
 
-When you select e.g. `small` in Settings, faster-whisper resolves the model in this order:
+When you select e.g. `large-v3` in Settings, faster-whisper resolves the model in this order:
 
-1. **Is the model name a directory path?** → If `model_size_or_path` points to an existing folder on disk (e.g. `C:\models\faster-whisper-small\`), it uses that folder directly.
+1. **Is the model name a directory path?** → If `model_size_or_path` points to an existing folder on disk (e.g. `C:\models\faster-whisper-large-v3\`), it uses that folder directly.
 
-2. **Is the model in the cache?** → The app maps the short name (`small`) to its Hugging Face repository and opens an existing complete snapshot directly. It prefers the snapshot named by `refs/main` when available.
+2. **Is the model in the cache?** → The app maps the short name (`large-v3`) to its Hugging Face repository and opens an existing complete snapshot directly. It prefers the snapshot named by `refs/main` when available.
 
 3. **Download from HuggingFace Hub** → If no cache hit, the model is downloaded and cached. This only happens once per model.
 
@@ -654,7 +648,7 @@ The cache uses HuggingFace's internal directory format, not flat files:
 
 ```
 %USERPROFILE%\.cache\huggingface\hub\
-  models--Systran--faster-whisper-small\
+  models--Systran--faster-whisper-large-v3\
     refs\main                              ← commit hash reference
     snapshots\abc123...\                   ← actual model files
       config.json
@@ -681,12 +675,13 @@ never touches it). The retired models and the files they leave:
 | Parakeet v3 Ultra (2026-11-25) | Fluid Speech Pro | `parakeet-tdt-0.6b-v3-ultra-onnx` | ~668 MB |
 | Canary 1B v2 (2026-11-26) | Fluid Speech Pro | `canary-1b-v2-onnx` | ~1.03 GB |
 | Granite 5.0 470M TurboCTC, English-only export (2026-11-26) | Granite 5.0 470M TurboCTC (multilingual) | `granite-speech-5.0-470m-turboctc-onnx` | ~552 MB |
-| Whisper `tiny` (2026-11-25) | `small` | `models--Systran--faster-whisper-tiny` | ~78 MB |
-| Whisper `base` (2026-11-25) | `small` | `models--Systran--faster-whisper-base` | ~148 MB |
+| Whisper `tiny` (2026-11-25) | `large-v3-turbo` | `models--Systran--faster-whisper-tiny` | ~78 MB |
+| Whisper `base` (2026-11-25) | `large-v3-turbo` | `models--Systran--faster-whisper-base` | ~148 MB |
+| Whisper `small` (2026-12-07) | `large-v3-turbo` | `models--Systran--faster-whisper-small` | ~486 MB |
 | Whisper `medium` (2026-11-25) | `large-v3-turbo` | `models--Systran--faster-whisper-medium` | ~1.53 GB |
 | Granite 4.1 Plus and NAR (2026-08-26) | | see below | up to 3.8 GB each |
 
-The sizes of the 2026-11-25 rows are the app's own download estimates, not a
+The sizes of the Whisper and 2026-11-25 rows are the app's own download estimates, not a
 measurement of any disk. They sit in the **Model Dir** you set, or under
 `%USERPROFILE%\.cache\huggingface\hub` (the ONNX models as a plain folder
 named like the repository, the Whisper models as `models--...` entries). Keep a

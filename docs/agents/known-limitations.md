@@ -101,7 +101,7 @@ History layout and native runtime cleanup in its
   (docs/agents/remote-providers.md).
 - **Windows on ARM64 runs the app, but not the faster-whisper models.**
   CTranslate2 has no `win_arm64` wheel in any release (and no sdist for 4.8.2),
-  so the four Whisper models (`small` to `distil-large-v3.5`) cannot run in a
+  so the three Whisper models (`large-v3` to `distil-large-v3.5`) cannot run in a
   native ARM64 Python; the picker marks them `[unavailable]`, the Models tab
   skips them in every download, and a transcription refuses with the reason
   before fetching anything (`local_runtime_support.py`). Everything else has an
@@ -747,7 +747,7 @@ History layout and native runtime cleanup in its
     model. A half-downloaded model never counts as present.
   - Two Settings saves within about 0.2 s, away from the successor and back
     to it, while its download runs with "Keep ONNX model loaded" off: the
-    model picked in between (486 MB for Whisper small) is downloaded although
+    model picked in between (1.62 GB for Whisper large-v3-turbo) is downloaded although
     nothing selects it, and the successor is fetched by the first dictation
     (`_retirement_download` is cleared by the ending worker, one poll late).
   - A Nemotron stream whose connect thread finds the model missing in

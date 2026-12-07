@@ -45,7 +45,7 @@ def test_benchmark_csv_writer_creates_run_and_summary_rows(tmp_path):
         language_probability=0.98,
     )
     case = module.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -58,12 +58,12 @@ def test_benchmark_csv_writer_creates_run_and_summary_rows(tmp_path):
 
     rows = list(csv.DictReader(out_path.read_text(encoding="utf-8").splitlines()))
     assert rows[0]["row_type"] == "run"
-    assert rows[0]["model"] == "small"
+    assert rows[0]["model"] == "large-v3"
     assert rows[0]["device"] == "cpu"
     assert rows[0]["compute_type"] == "int8"
     assert rows[0]["run_index"] == "1"
     assert rows[1]["row_type"] == "summary"
-    assert rows[1]["model"] == "small"
+    assert rows[1]["model"] == "large-v3"
 
 
 def test_benchmark_csv_writer_neutralizes_spreadsheet_formulas(tmp_path):
@@ -90,7 +90,7 @@ def test_benchmark_csv_writer_neutralizes_spreadsheet_formulas(tmp_path):
 
 def _csv_case(module):
     return module.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -173,7 +173,7 @@ def test_the_cli_csv_leaves_an_unknown_core_count_empty(tmp_path):
 def test_successful_cases_filters_errors():
     module = _load_benchmark_module()
     ok_case = module.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -460,7 +460,7 @@ def test_benchmark_summary_lists_individual_runs_when_multiple():
         )
 
     case = local_benchmark.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -476,7 +476,7 @@ def test_benchmark_summary_lists_individual_runs_when_multiple():
 
 def test_benchmark_summary_omits_run_list_for_single_run():
     case = local_benchmark.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -628,7 +628,7 @@ class TestBenchmarkDownloadSeconds:
     def test_case_from_dict_parses_download_seconds(self):
         module = _load_benchmark_module()
         data = {
-            "model": "small",
+            "model": "large-v3",
             "device": "cpu",
             "compute_type": "int8",
             "download_seconds": 5.5,
@@ -641,7 +641,7 @@ class TestBenchmarkDownloadSeconds:
     def test_case_from_dict_defaults_download_to_zero(self):
         module = _load_benchmark_module()
         data = {
-            "model": "small",
+            "model": "large-v3",
             "device": "cpu",
             "compute_type": "int8",
             "load_seconds": 2.0,
@@ -761,13 +761,13 @@ def test_an_english_only_model_is_not_run_in_another_language(tmp_path, monkeypa
 
     cases = local_benchmark.run_benchmark_cases(
         audio_path=audio,
-        model_names=[*LOCAL_ENGLISH_ONLY_MODELS, "small"],
+        model_names=[*LOCAL_ENGLISH_ONLY_MODELS, "large-v3"],
         runs=1,
         device="cpu",
         language="de",
     )
 
-    assert called == ["small"]
+    assert called == ["large-v3"]
     refused = cases[: len(LOCAL_ENGLISH_ONLY_MODELS)]
     assert [case.model for case in refused] == list(LOCAL_ENGLISH_ONLY_MODELS)
     for case in refused:
@@ -811,7 +811,7 @@ def test_a_blank_language_is_no_language(tmp_path, monkeypatch, given, received)
 
     local_benchmark.run_benchmark_cases(
         audio_path=audio,
-        model_names=["small"],
+        model_names=["large-v3"],
         runs=1,
         device="cpu",
         language=given,
@@ -926,7 +926,7 @@ def test_a_case_failure_is_reported_from_the_worker_thread():
 
     module._run_case = _fake_run_case
     with pytest.raises(RuntimeError, match="model load failed"):
-        module._run_case_threaded({"model_name": "small"})
+        module._run_case_threaded({"model_name": "large-v3"})
 
 
 def test_the_case_hands_its_cancel_check_to_the_benchmark_run(tmp_path):
@@ -1066,7 +1066,7 @@ def test_a_long_faster_whisper_run_can_be_canceled_between_segments(
     with pytest.raises(local_benchmark.BenchmarkCancelled):
         local_benchmark._run_case(
             audio_path=audio_path,
-            model_name="small",
+            model_name="large-v3",
             device="cpu",
             compute_type="int8",
             runs=1,
@@ -1156,7 +1156,7 @@ def test_a_case_that_finished_as_the_interrupt_arrived_is_kept():
     module = _load_benchmark_module()
     module._cancel_requested.clear()
     finished = local_benchmark.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -1183,7 +1183,7 @@ def test_a_case_that_finished_as_the_interrupt_arrived_is_kept():
 
     threading.Thread.join = _join_that_interrupts
     try:
-        case = module._run_case_threaded({"model_name": "small"})
+        case = module._run_case_threaded({"model_name": "large-v3"})
     finally:
         threading.Thread.join = real_join
         release.set()
@@ -1218,7 +1218,7 @@ def test_the_isolated_worker_reports_a_cancel_as_an_interrupt():
             self.items.append(item)
 
     queue = Queue()
-    module._run_case_worker({"model_name": "small"}, queue)
+    module._run_case_worker({"model_name": "large-v3"}, queue)
 
     assert queue.items == [{"ok": False, "error": "Interrupted by user."}]
 
@@ -1242,7 +1242,7 @@ def test_the_cli_model_fallback_follows_the_faster_whisper_default():
     source = Path(module.__file__).read_text(encoding="utf-8")
 
     assert "fallback=[DEFAULT_FASTER_WHISPER_MODEL_SIZE]" in source
-    assert '_parse_csv(args.models, fallback=["small"])' not in source
+    assert '_parse_csv(args.models, fallback=["large-v3"])' not in source
     assert module._parse_csv(None, fallback=[DEFAULT_FASTER_WHISPER_MODEL_SIZE]) == [
         DEFAULT_FASTER_WHISPER_MODEL_SIZE
     ]
@@ -1282,7 +1282,7 @@ def test_an_interrupt_right_after_start_still_cancels_the_worker():
     threading.Thread.start = _start_then_interrupt
     try:
         with pytest.raises(KeyboardInterrupt):
-            module._run_case_threaded({"model_name": "small"})
+            module._run_case_threaded({"model_name": "large-v3"})
     finally:
         threading.Thread.start = real_start
         module._cancel_requested.clear()
@@ -1428,7 +1428,7 @@ def test_a_size_in_MB_means_the_same_thing_in_both_branches_of_the_column():
 
 def _one_case(module, transcript: str):
     return module.BenchmarkCase(
-        model="small",
+        model="large-v3",
         device="cpu",
         compute_type="int8",
         download_seconds=0.0,
@@ -1495,7 +1495,7 @@ def test_a_csv_export_that_fails_leaves_the_previous_file_untouched(tmp_path):
     out_path.write_bytes(precious)
 
     class _Exploding:
-        model = "small"
+        model = "large-v3"
         device = "cpu"
         compute_type = "int8"
         download_seconds = 0.0
@@ -1583,10 +1583,10 @@ def _planned_by_running(monkeypatch, tmp_path, **kwargs):
 @pytest.mark.parametrize(
     ("model_names", "webgpu_devices", "device"),
     [
-        (["small", "large-v3-turbo"], "auto", "auto"),
-        (["small"], "all", "cpu"),
+        (["large-v3", "large-v3-turbo"], "auto", "auto"),
+        (["large-v3"], "all", "cpu"),
         (["cohere-transcribe-03-2026"], "all", "auto"),
-        (["cohere-transcribe-03-2026", "small"], "gpu,cpu", "auto"),
+        (["cohere-transcribe-03-2026", "large-v3"], "gpu,cpu", "auto"),
         (["nemotron-3.5-asr-streaming-0.6b-int4"], "all", "auto"),
         (["nemotron-3.5-asr-streaming-0.6b-int4"], "gpu,cpu", "auto"),
         (["parakeet-tdt-0.6b-v3"], "all", "auto"),
@@ -1619,7 +1619,7 @@ def test_the_planned_cases_are_the_ones_the_runner_measures(
 
 def test_planning_rejects_an_unsupported_device_target_before_anything_runs():
     with pytest.raises(ValueError, match="Unsupported ONNX device target"):
-        local_benchmark.planned_benchmark_cases(["small"], "quantum", "auto", "int8")
+        local_benchmark.planned_benchmark_cases(["large-v3"], "quantum", "auto", "int8")
 
 
 def _case_with_rtf(model: str, rtf: float) -> local_benchmark.BenchmarkCase:
@@ -1668,10 +1668,14 @@ def test_a_download_requires_confirmation(monkeypatch, answer):
     module = _load_benchmark_module()
     downloaded = []
     monkeypatch.setattr("builtins.input", lambda _prompt: answer)
-    monkeypatch.setattr(module, "find_cached_models", lambda _directory: ["small"])
+    monkeypatch.setattr(
+        module, "find_cached_models", lambda _directory: ["large-v3-turbo"]
+    )
     monkeypatch.setattr(module, "download_model_snapshot", downloaded.append)
 
-    assert module._ensure_models_available(["small", "large-v3"]) == {"small": 0.0}
+    assert module._ensure_models_available(["large-v3-turbo", "large-v3"]) == {
+        "large-v3-turbo": 0.0
+    }
     assert downloaded == []
 
 
@@ -1840,7 +1844,7 @@ def test_explicit_auto_does_not_send_a_language_code_to_faster_whisper(
 
     cases = local_benchmark.run_benchmark_cases(
         audio_path=tmp_path / "sample.wav",
-        model_names=["small"],
+        model_names=["large-v3"],
         language=" Auto ",
     )
 

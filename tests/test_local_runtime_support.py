@@ -125,7 +125,7 @@ def test_the_default_model_does_not_depend_on_ctranslate2(monkeypatch):
 
 def test_a_picker_row_of_an_unavailable_model_is_marked(monkeypatch):
     _without_the_runtime(monkeypatch)
-    assert local_model_label("small").endswith(
+    assert local_model_label("large-v3").endswith(
         local_runtime_support.UNAVAILABLE_LABEL_SUFFIX
     )
     assert not local_model_label(DEFAULT_MODEL_SIZE).endswith(
@@ -149,7 +149,7 @@ def test_a_transcription_refuses_before_it_downloads_anything(monkeypatch):
         "_coordinated_download_if_missing",
         lambda self: downloads.append(self.model_size),
     )
-    transcriber = LocalFasterWhisperTranscriber(model_size="small")
+    transcriber = LocalFasterWhisperTranscriber(model_size="large-v3")
 
     with pytest.raises(TranscriptionError, match="cannot run on this test machine"):
         transcriber.transcribe_batch(b"\x00\x00" * 1600)
@@ -172,7 +172,7 @@ def test_a_factory_handed_in_by_the_caller_is_not_second_guessed(monkeypatch):
     )
     marker = object()
     transcriber = LocalFasterWhisperTranscriber(
-        model_size="small", model_factory=lambda *_a, **_k: marker
+        model_size="large-v3", model_factory=lambda *_a, **_k: marker
     )
     assert transcriber._ensure_model() is marker
 
@@ -181,7 +181,7 @@ def test_the_default_factory_is_what_the_guard_recognises():
     # The guard compares against this name; a rename that left the guard
     # comparing against nothing would silently drop it.
     assert (
-        LocalFasterWhisperTranscriber(model_size="small")._model_factory
+        LocalFasterWhisperTranscriber(model_size="large-v3")._model_factory
         is local_faster_whisper._default_model_factory
     )
 
@@ -189,7 +189,7 @@ def test_the_default_factory_is_what_the_guard_recognises():
 def test_a_benchmark_case_reports_the_reason_not_a_missing_module(monkeypatch):
     _without_the_runtime(monkeypatch)
     cases = local_benchmark.run_benchmark_cases(
-        audio_path="unused.wav", model_names=["small"]
+        audio_path="unused.wav", model_names=["large-v3"]
     )
     assert len(cases) == 1
     assert cases[0].error == _REASON
@@ -241,7 +241,7 @@ def test_the_settings_dialog_marks_explains_and_never_downloads_them(
     tmp_path, monkeypatch, _qt_app
 ):
     _without_the_runtime(monkeypatch)
-    dialog, _store, _app = _dialog(tmp_path, AppSettings(model_size="small"))
+    dialog, _store, _app = _dialog(tmp_path, AppSettings(model_size="large-v3"))
     started: list[list[str]] = []
     monkeypatch.setattr(
         dialog, "_start_local_model_download", lambda names: started.append(names)
@@ -249,8 +249,8 @@ def test_the_settings_dialog_marks_explains_and_never_downloads_them(
 
     # The stored selection is still there as itself, marked, and the note
     # under the picker says why instead of describing a working model.
-    assert str(dialog.model_combo.currentData()) == "small"
-    assert _combo_row(dialog.model_combo, "small").endswith("[unavailable]")
+    assert str(dialog.model_combo.currentData()) == "large-v3"
+    assert _combo_row(dialog.model_combo, "large-v3").endswith("[unavailable]")
     assert dialog.local_model_runtime_warning_label.text() == _REASON
 
     # The Models tab says so on the row, and no download button reaches them.
@@ -259,15 +259,15 @@ def test_the_settings_dialog_marks_explains_and_never_downloads_them(
         dialog.local_models_list.item(i).data(0x100): dialog.local_models_list.item(i)
         for i in range(dialog.local_models_list.count())
     }
-    assert "cannot run on this PC" in rows["small"].text()
-    assert _REASON in rows["small"].toolTip()
+    assert "cannot run on this PC" in rows["large-v3"].text()
+    assert _REASON in rows["large-v3"].toolTip()
     assert "cannot run on this PC" not in rows[DEFAULT_MODEL_SIZE].text()
 
     missing = dialog._missing_downloadable_models()
     assert DEFAULT_MODEL_SIZE in missing
     assert not set(missing) & set(FASTER_WHISPER_MODEL_SIZES)
 
-    rows["small"].setSelected(True)
+    rows["large-v3"].setSelected(True)
     dialog._download_selected_local_models()
     assert started == []
     assert dialog.local_models_action_label.text() == _REASON

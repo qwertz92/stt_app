@@ -221,6 +221,22 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   it is capped at 99 until completion. Lesson: check the premise of a suggested
   fix against the data before building on it.
 
+## 2026-12-07: Whisper `small` retired
+
+- Owner decision: `small` leaves the roster and a saved choice moves once to
+  `large-v3-turbo`, the same family with the same languages. On the roster
+  test of 2026-11-25 `small` measured 6.10 / 5.64 % WER (German / English)
+  against 2.64 / 3.38 % for `large-v3-turbo`; its one reason to stay was the
+  faster-whisper streaming, which is removed in the same round.
+- `tiny` and `base` pointed at `small`. Retiring a model that is itself a
+  successor means rewriting its predecessors' entries too, or their saved
+  choice lands on a model the app no longer offers; the parametrized move
+  test catches that (`new in VALID_MODEL_SIZES`).
+- The frozen-bundle release check ran CTranslate2 only through `small`; a
+  retired model is no longer listed by the scan, so the check would have
+  skipped that runtime without a failure. A test now pins every preferred
+  model of the check to the offered roster.
+
 ## 2026-12-02: release follow-up verification
 
 - Test an elapsed network deadline with actual loopback TLS, incomplete
