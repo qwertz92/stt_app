@@ -1151,3 +1151,75 @@ def test_pressing_enter_in_history_search_does_not_open_the_recordings_folder(tm
     assert clicked.count() == 0
     assert dialog._search_edit.text() == "alpha"
     assert dialog.isVisible()
+
+
+def _long_entry(text: str, *, model: str = "small") -> TranscriptHistoryEntry:
+    return TranscriptHistoryEntry.new(
+        text=text, engine="custom", model=model, mode="batch"
+    )
+
+
+def _history_dialog(tmp_path, entries) -> HistoryDialog:
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(path=tmp_path / "history.json")
+    history_store.save(entries)
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=20))
+    return HistoryDialog(history_store=history_store, settings_store=settings_store)
+
+
+def test_a_long_model_id_does_not_squeeze_the_text_column(tmp_path):
+    long_id = "mistralai/voxtral-small-24b-2507-instruct-chat-template-q4_k_m"
+    dialog = _history_dialog(tmp_path, [_long_entry("hallo welt", model=long_id)])
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+
+    model_cell = dialog._table.item(0, 2)
+    assert model_cell.text() != long_id
+    assert len(model_cell.text()) <= 32
+    assert model_cell.toolTip() == f"Custom endpoint / {long_id}"
+    # The column is as wide as the capped label, not the whole id.
+    metrics = dialog._table.fontMetrics()
+    assert dialog._table.columnWidth(2) < metrics.horizontalAdvance(long_id)
+    assert dialog._table.columnWidth(3) > dialog._table.columnWidth(2)
+
+
+def test_a_reload_keeps_the_detail_pane_where_the_reader_scrolled_it(tmp_path):
+    """Switching back to the window reloads the list and re-selects the same
+    entry; the detail pane used to jump to the top, losing the reader's place
+    in a long transcript."""
+    text = "\n".join(f"line {number}" for number in range(400))
+    dialog = _history_dialog(tmp_path, [_long_entry(text)])
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    bar = dialog._detail.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum() // 2)
+    scrolled = bar.value()
+
+    dialog.reload(force=True)
+    QtWidgets.QApplication.processEvents()
+
+    assert dialog._detail.toPlainText() == text
+    assert bar.value() == scrolled
+
+
+def test_a_different_text_in_the_detail_pane_starts_at_the_top(tmp_path):
+    long_text = "\n".join(f"line {number}" for number in range(400))
+    dialog = _history_dialog(
+        # Newest first: the long one is row 0 and selected at the start.
+        tmp_path,
+        [_long_entry("another transcript"), _long_entry(long_text)],
+    )
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    bar = dialog._detail.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    assert bar.value() > 0
+
+    dialog._table.selectRow(1)
+    assert dialog._detail.toPlainText() == "another transcript"
+    dialog._table.selectRow(0)
+
+    assert dialog._detail.toPlainText() == long_text
+    assert bar.value() == 0

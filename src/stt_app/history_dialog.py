@@ -26,13 +26,15 @@ from .history_ui_actions import (
     add_history_search,
     format_history_count_label,
     history_engine_label,
+    history_entry_tooltip,
     history_import_dialog_dir,
-    history_model_label,
+    history_model_column_label,
     notify_history_edit,
     prompt_import_overflow,
     run_history_clear,
     run_history_export,
     run_history_import,
+    show_history_detail_text,
     visible_history_entries,
 )
 from .retranscribe_dialog import RetranscribeDialog
@@ -350,14 +352,15 @@ class HistoryDialog(QtWidgets.QDialog):
                 format_history_timestamp(entry.created_at, self._display_timezone)
             ),
         )
-        self._table.setItem(
-            row, 1, QtWidgets.QTableWidgetItem(history_engine_label(entry.engine))
+        tooltip = history_entry_tooltip(entry)
+        engine_item = QtWidgets.QTableWidgetItem(history_engine_label(entry.engine))
+        engine_item.setToolTip(tooltip)
+        self._table.setItem(row, 1, engine_item)
+        model_item = QtWidgets.QTableWidgetItem(
+            history_model_column_label(entry.engine, entry.model)
         )
-        self._table.setItem(
-            row,
-            2,
-            QtWidgets.QTableWidgetItem(history_model_label(entry.engine, entry.model)),
-        )
+        model_item.setToolTip(tooltip)
+        self._table.setItem(row, 2, model_item)
         self._table.setItem(
             row,
             3,
@@ -474,7 +477,17 @@ class HistoryDialog(QtWidgets.QDialog):
                     previous_selected_rows[0] if previous_selected_rows else 0
                 )
                 rows_to_select = [min(fallback_row, len(self._entries) - 1)]
+            # Silent: `clearSelection` alone announced "nothing selected",
+            # which cleared the detail pane (and its scroll position) before
+            # the same rows were selected again. The pane is refreshed once,
+            # below, and `show_history_detail_text` keeps it if the text is
+            # the same.
+            selection_model = self._table.selectionModel()
+            blocker = QtCore.QSignalBlocker(selection_model)
             self._select_rows(rows_to_select)
+            del blocker
+            # The view repaints a selection from the signal held back above.
+            self._table.viewport().update()
             restore_vertical_scrollbar(self._table, previous_scroll_value)
             self._on_selection_changed()
         else:
@@ -496,14 +509,14 @@ class HistoryDialog(QtWidgets.QDialog):
             self._reset_copy_feedback()
             return
         if len(entries) == 1:
-            self._detail.setPlainText(entries[0].text)
+            show_history_detail_text(self._detail, entries[0].text)
             self._copy_button.setEnabled(bool(entries[0].text))
             self._edit_button.setEnabled(bool(entries[0].text))
             self._set_audio_actions_enabled(
                 self._entry_audio_path(entries[0]) is not None
             )
         else:
-            self._detail.setPlainText(f"{len(entries)} entries selected.")
+            show_history_detail_text(self._detail, f"{len(entries)} entries selected.")
             self._copy_button.setEnabled(any(bool(entry.text) for entry in entries))
             self._edit_button.setEnabled(False)
             # Both actions act on exactly one recording.

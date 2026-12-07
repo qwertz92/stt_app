@@ -122,6 +122,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   limit's name, the empty-state text and the engine/model names the lists show
   (`history_engine_label`, `history_model_label`: the pickers' names, not the
   stored ids; the stored entry keeps its ids).
+- **A History row's model id is capped, and the detail pane keeps its place**
+  (2026-12-07, one implementation for both views in `history_ui_actions.py`).
+  `history_model_column_label` shortens an id to `HISTORY_MODEL_LABEL_MAX_CHARS`
+  (32) characters with its middle cut ("mistralai/...-q4_k_m"), because a custom
+  or OpenRouter id of 60 characters widened the History dialog's Model column
+  (sized to its content) and squeezed the Text column, and pushed the preview
+  out of the Settings list row. The whole id is the tooltip of the row's cells
+  (`history_entry_tooltip`: "Engine / model"); the detail pane shows the
+  transcript only, so the tooltip is the one place the full id is read.
+  `show_history_detail_text` leaves the pane alone when it already shows the
+  text: `setPlainText` scrolls to the top even for identical text, and switching
+  back to the window, a refresh, or an edit or delete elsewhere re-selects the
+  same entry, so the reader lost their place in a long transcript. A different
+  text still starts at the top.
 - **History export/import/clear exists once, in `history_ui_actions.py`**,
   for both views (incl. "import only free slots" vs "import all and set
   unlimited"). The Settings tab persists a switch to unlimited at once (via

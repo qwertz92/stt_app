@@ -49,6 +49,49 @@ def history_model_label(engine: str, model: str) -> str:
     return local_model_short_label(model) if engine == _LOCAL_ENGINE else model
 
 
+# The widest a model id gets in a History row. A custom endpoint's or an
+# OpenRouter id runs to 60 characters; in the History dialog's Model column
+# (sized to its content) it widened the column and squeezed the Text column,
+# and in the Settings list it pushed the preview out of the row.
+HISTORY_MODEL_LABEL_MAX_CHARS = 32
+_ELLIPSIS = "…"
+
+
+def history_model_column_label(engine: str, model: str) -> str:
+    """`history_model_label` for a row: at most `HISTORY_MODEL_LABEL_MAX_CHARS`.
+
+    A longer id keeps both ends and loses its middle, because the end of an id
+    carries what tells two apart (a quantisation, a version) and the start the
+    vendor. The whole id is `history_entry_tooltip`.
+    """
+    label = history_model_label(engine, model)
+    if len(label) <= HISTORY_MODEL_LABEL_MAX_CHARS:
+        return label
+    tail = (HISTORY_MODEL_LABEL_MAX_CHARS - 1) // 2
+    head = HISTORY_MODEL_LABEL_MAX_CHARS - 1 - tail
+    return f"{label[:head]}{_ELLIPSIS}{label[len(label) - tail :]}"
+
+
+def history_entry_tooltip(entry: TranscriptHistoryEntry) -> str:
+    """Engine and the whole model id, for the row whose model id is shortened."""
+    engine = history_engine_label(entry.engine)
+    model = history_model_label(entry.engine, entry.model)
+    return f"{engine} / {model}" if model else engine
+
+
+def show_history_detail_text(detail: QtWidgets.QPlainTextEdit, text: str) -> None:
+    """Put `text` in a History detail pane, leaving the pane alone when it
+    already shows it.
+
+    Switching back to the window, a refresh, an edit or a delete elsewhere in
+    the list re-select the same entry and ask for its text again; `setPlainText`
+    scrolls the pane to the top even for identical text, so the reader lost
+    their place in a long transcript.
+    """
+    if detail.toPlainText() != text:
+        detail.setPlainText(text)
+
+
 def notify_history_edit(
     controller: object | None, entry: TranscriptHistoryEntry, text: str
 ) -> None:

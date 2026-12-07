@@ -27,13 +27,15 @@ from .history_ui_actions import (
     add_history_search,
     format_history_count_label,
     history_engine_label,
+    history_entry_tooltip,
     history_import_dialog_dir,
-    history_model_label,
+    history_model_column_label,
     notify_history_edit,
     prompt_import_overflow,
     run_history_clear,
     run_history_export,
     run_history_import,
+    show_history_detail_text,
     visible_history_entries,
 )
 from .settings_dialog_helpers import (
@@ -438,9 +440,10 @@ class _HistoryTabMixin:
         )
         timestamp = format_history_timestamp(entry.created_at, display_timezone)
         engine = history_engine_label(entry.engine)
-        model = history_model_label(entry.engine, entry.model)
+        model = history_model_column_label(entry.engine, entry.model)
         label = f"{timestamp} | {engine}/{model} | {preview}"
         item = QtWidgets.QListWidgetItem(label)
+        item.setToolTip(history_entry_tooltip(entry))
         item.setData(QtCore.Qt.UserRole, entry)
         self._apply_compact_list_item_size(self.history_list, item)
         return item
@@ -541,6 +544,7 @@ class _HistoryTabMixin:
             return
         replacement = self._history_list_item(entry)
         item.setText(replacement.text())
+        item.setToolTip(replacement.toolTip())
         item.setData(QtCore.Qt.UserRole, entry)
         item.setSizeHint(replacement.sizeHint())
 
@@ -623,7 +627,7 @@ class _HistoryTabMixin:
             self.history_edit_button.setEnabled(bool(text))
             self.history_retranscribe_button.setEnabled(has_audio)
             self.history_show_audio_button.setEnabled(has_audio)
-            self.history_detail.setPlainText(text)
+            show_history_detail_text(self.history_detail, text)
         else:
             has_text = any(str(getattr(e, "text", "") or "") for e in entries)
             self.history_copy_button.setEnabled(has_text)
@@ -631,7 +635,9 @@ class _HistoryTabMixin:
             self.history_edit_button.setEnabled(False)
             self.history_retranscribe_button.setEnabled(False)
             self.history_show_audio_button.setEnabled(False)
-            self.history_detail.setPlainText(f"{len(entries)} entries selected.")
+            show_history_detail_text(
+                self.history_detail, f"{len(entries)} entries selected."
+            )
         self.history_delete_button.setEnabled(True)
         self._reset_history_copy_feedback()
 

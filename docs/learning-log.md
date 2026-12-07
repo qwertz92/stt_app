@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-07: History rows cap the model id, and the detail pane keeps its place
+
+Structurally: both History views share `history_model_column_label`, `history_entry_tooltip` and
+`show_history_detail_text` from `history_ui_actions.py`. A 60-character custom or OpenRouter model id
+widened the dialog's content-sized Model column and squeezed the Text column (and pushed the preview
+out of the Settings list row); it is now at most 32 characters with the middle cut and the whole id
+in the row's tooltip. The detail pane does not show the model, so the tooltip is the only place the
+whole id is read. The detail pane used to jump to the top whenever the same entry was selected again
+(window activation, refresh, Edit, Delete); two causes, found only by running the dialog test: the
+Settings tab called `setPlainText` with identical text, and the History dialog's `_select_rows`
+called `clearSelection()` with signals live, which announced "nothing selected" and cleared the pane
+before the rows were selected again. Both now leave the pane alone when the text is unchanged.
+
 ## 2026-12-07: the retranscribe dialog's status line moved into the button row
 
 Structurally: `_status_label` is an `ElidingLabel` in the button row in place of the stretch, not a

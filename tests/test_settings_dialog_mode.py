@@ -1177,6 +1177,80 @@ def test_settings_history_edit_updates_item_without_rebuilding_others(
     _ = app
 
 
+def _history_tab_dialog(tmp_path, entries):
+    history_store = TranscriptHistoryStore(path=tmp_path / "history.json")
+    history_store.save(entries)
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog._history_store = history_store
+    dialog.tabs.setCurrentIndex(dialog.tabs.indexOf(dialog._history_tab))
+    dialog.show()
+    dialog._refresh_history_list()
+    QtWidgets.QApplication.processEvents()
+    return dialog
+
+
+def test_settings_history_row_shortens_a_long_model_id_and_keeps_it_in_the_tooltip(
+    tmp_path,
+):
+    long_id = "mistralai/voxtral-small-24b-2507-instruct-chat-template-q4_k_m"
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = _history_tab_dialog(
+        tmp_path,
+        [
+            TranscriptHistoryEntry.new(
+                text="hallo welt", engine="custom", model=long_id, mode="batch"
+            )
+        ],
+    )
+
+    item = dialog.history_list.item(0)
+
+    assert long_id not in item.text()
+    assert item.text().endswith("| hallo welt")
+    assert item.toolTip() == f"Custom endpoint / {long_id}"
+    # An edit rebuilds the row's text in place: the tooltip must follow it.
+    dialog._history_store.save(
+        [
+            TranscriptHistoryEntry.new(
+                text="hallo welt", engine="groq", model="whisper-large-v3", mode="batch"
+            )
+        ]
+    )
+    dialog._refresh_history_list(force=True)
+    assert dialog.history_list.item(0).toolTip() == "Groq / whisper-large-v3"
+
+
+def test_settings_history_refresh_keeps_the_detail_pane_where_it_was_scrolled(
+    tmp_path,
+):
+    text = "\n".join(f"line {number}" for number in range(400))
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = _history_tab_dialog(
+        tmp_path,
+        [
+            TranscriptHistoryEntry.new(
+                text=text, engine="local", model="small", mode="batch"
+            )
+        ],
+    )
+    dialog.history_list.item(0).setSelected(True)
+    QtWidgets.QApplication.processEvents()
+    bar = dialog.history_detail.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum() // 2)
+    scrolled = bar.value()
+
+    dialog._refresh_history_list(force=True)
+    QtWidgets.QApplication.processEvents()
+
+    assert dialog.history_detail.toPlainText() == text
+    assert bar.value() == scrolled
+
+
 def test_settings_history_edit_tells_the_controller(monkeypatch, tmp_path):
     """A result that was not inserted pastes the edited text, which the
     controller only knows when the editor tells it (owner's rule 2026-10-09)."""
