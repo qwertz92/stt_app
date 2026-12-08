@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_icon import load_app_icon
@@ -441,7 +442,10 @@ def _keep_vertical_scrollbar_beside_rows(table: QtWidgets.QTableView) -> None:
     )
 
     def match_header() -> None:
-        cap.setFixedHeight(header.sizeHint().height())
+        # The header still signals while its table is torn down, after one
+        # of the two C++ objects is gone (a RuntimeError at test teardown).
+        if shiboken6.isValid(header) and shiboken6.isValid(cap):
+            cap.setFixedHeight(header.sizeHint().height())
 
     match_header()
     header.geometriesChanged.connect(match_header)
