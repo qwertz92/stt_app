@@ -931,7 +931,9 @@ def test_the_columns_scroll_together():
     QtTest.QTest.qWait(20)
     assert_scroll_shares(0.5)
     source = others[-1].verticalScrollBar()
-    source.setValue(round(0.6 * source.maximum()))
+    # A range update can still be queued when the reader moves the slider.
+    pane._scroll_restore.start()
+    source.setSliderPosition(round(0.6 * source.maximum()))
     QtTest.QTest.qWait(20)
     assert_scroll_shares(0.6)
     view.close_transcript_comparison()

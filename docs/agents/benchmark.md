@@ -61,8 +61,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   its full text in the tooltip and can be copied. A short window scrolls
   the rows vertically. Within each view, scroll position is a share of
   length, restored across reflow and applied again when Qt updates the
-  scroll ranges as it lays out wrapped lines. On
-  Windows at 9 pt, a 1100 × 720 px window gives eight columns two rows of
+  scroll ranges as it lays out wrapped lines. A new slider action can
+  replace that share during a range update. On Windows at 9 pt, a
+  1100 × 720 px window gives eight columns two rows of
   four, each column 264 px wide and 299 px tall including headings. At
   the 601 × 312 px minimum it gives rows of 3, 3 and 2, with a 362 px
   vertical scroll range and zero horizontal range (2026-12-09). The
@@ -101,9 +102,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   column keeps plain text and shows `Comparing...` after 100 ms. Shorter
   waits show only the key figures until the count is ready. If a thread
   cannot start or a comparison raises, the affected column keeps plain
-  text and shows `Comparison failed`. The alignment
-  strategy stays the same, so repeated words can still take several seconds
-  to compare even while the window can process input.
+  text and shows `Comparison failed`. On Windows (2026-12-09), a
+  constructed 5,000-word text against "und dann" repeated 2,500 times
+  produced 9,413 differing words in both versions. The longest gap between
+  callbacks of a 10 ms Qt timer fell from 7,589 ms to 359 ms. The result
+  still took about 7 s to arrive because the alignment strategy stays the
+  same.
 - **The Results view is one widget, `BenchmarkResultsPanel`**, in the tab and
   in pop-outs: results table, `_BenchmarkDetailsView`, splitter, row height,
   stylesheet, headers. The tab's `benchmark_results_table`,

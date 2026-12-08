@@ -525,6 +525,7 @@ class TranscriptComparePane(QtWidgets.QWidget):
         for column in self._columns:
             bar = column.view.verticalScrollBar()
             bar.valueChanged.disconnect()
+            bar.actionTriggered.disconnect()
             bar.rangeChanged.disconnect(self._schedule_scroll_restore)
         self._columns = [_CompareColumn(transcript) for transcript in ticked]
         self._row_sizes = ()
@@ -535,7 +536,10 @@ class TranscriptComparePane(QtWidgets.QWidget):
         for column in self._columns:
             bar = column.view.verticalScrollBar()
             bar.valueChanged.connect(
-                lambda _value, source=column.view: self._sync_scroll(source)
+                lambda _value, source=bar: self._sync_scroll(source)
+            )
+            bar.actionTriggered.connect(
+                lambda _action, source=bar: self._sync_scroll(source, action=True)
             )
             bar.rangeChanged.connect(self._schedule_scroll_restore)
         self._arrange_columns()
@@ -599,18 +603,23 @@ class TranscriptComparePane(QtWidgets.QWidget):
                     widget.show()
                 grid.setColumnStretch(index, 1)
 
-    def _sync_scroll(self, source: TranscriptTextView) -> None:
+    def _sync_scroll(
+        self, source: QtWidgets.QScrollBar, *, action: bool = False
+    ) -> None:
         """Keep every column at the same place, as a share of its length.
 
         A share, not a line number: the texts differ in length, and the same
         sentence sits at about the same share of each transcript.
         """
-        if self._syncing_scroll or self._scroll_restore.isActive():
+        if self._syncing_scroll or (self._scroll_restore.isActive() and not action):
             return
-        bar = source.verticalScrollBar()
-        if bar.maximum() > 0:
-            self._scroll_share = bar.value() / bar.maximum()
-            self._restore_scroll()
+        if source.maximum() > 0:
+            self._scroll_share = source.sliderPosition() / source.maximum()
+            if action:
+                # Qt emits actionTriggered before applying the new value.
+                self._scroll_restore.start()
+            else:
+                self._restore_scroll()
 
     def _schedule_scroll_restore(self, _minimum: int, _maximum: int) -> None:
         # Qt can clamp a value or discover more wrapped lines when the range
