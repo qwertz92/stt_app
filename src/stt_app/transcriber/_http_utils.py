@@ -824,29 +824,34 @@ def open_request(
                 # status line may say `400 Bad key <key>`, and this error is
                 # what every engine chains its redacted one from, so a logged
                 # traceback must hold no text the server chose.
-                raise urllib.error.HTTPError(
+                failure = urllib.error.HTTPError(
                     error.url,
                     error.code,
                     http.client.responses.get(error.code, _UNKNOWN_STATUS_PHRASE),
                     error.headers,
                     io.BytesIO(payload),
-                ) from None
+                )
         except (OSError, http.client.HTTPException) as error:
             # urllib wraps timeouts during connection setup as URLError. A
             # Windows wait can time out just before the monotonic deadline.
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
             if isinstance(reason, TimeoutError):
                 raise TimeoutError(timeout_message) from error
-            # An interrupted socket can signal EOF, not a TimeoutError.
-            deadline.remaining()
             # `BadStatusLine(line)` and `UnknownProtocol(version)` hold the
             # bytes the server wrote, as a status line may echo the key: the
-            # same class with a fixed text, the raw one not chained. (A
-            # `RemoteDisconnected` has a fixed text of its own.)
+            # same class with a fixed text. (A `RemoteDisconnected` has a
+            # fixed text of its own.) Nothing in the handler may raise first
+            # (the deadline check would make the raw error its context).
             if isinstance(error, http.client.BadStatusLine) and not isinstance(
                 error, http.client.RemoteDisconnected
             ):
-                raise http.client.BadStatusLine(_MALFORMED_STATUS_LINE) from None
-            if isinstance(error, http.client.UnknownProtocol):
-                raise http.client.UnknownProtocol(_UNKNOWN_HTTP_VERSION) from None
-            raise
+                failure = http.client.BadStatusLine(_MALFORMED_STATUS_LINE)
+            elif isinstance(error, http.client.UnknownProtocol):
+                failure = http.client.UnknownProtocol(_UNKNOWN_HTTP_VERSION)
+            else:
+                # An interrupted socket can signal EOF, not a TimeoutError.
+                deadline.remaining()
+                raise
+        # Raised outside the handlers: the raw error the server's bytes came
+        # in is neither the cause nor the context of what the caller gets.
+        raise failure from None

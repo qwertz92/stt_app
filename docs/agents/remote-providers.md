@@ -452,8 +452,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   last branch). `http.client.BadStatusLine(line)` and `UnknownProtocol(version)`
   hold the bytes the server wrote (`HTTP/1.1 Bad key <key>` put the key into
   the traceback, checked 2026-12-08 against a loopback socket); they are
-  re-raised as the same class with a fixed text, `from None`, so every
-  engine's handling by class is unchanged. The user-facing message was
+  re-raised as the same class with a fixed text, so every engine's handling
+  by class is unchanged. Both replacements (this and the HTTP error's) are
+  raised after the handler has ended, `from None`: raised inside it, the raw
+  error stays their `__context__` (and the deadline check that used to run
+  first made it the context of a `TimeoutError`), which a traceback or
+  `base._chain` still reaches. No exception leaving `open_request` has a raw
+  server-text error as cause or context (`test_nothing_that_leaves_open_
+  request_has_a_raw_server_error_behind_it`, with the deadline over exactly
+  when the answer is read). The user-facing message was
   "Google Gemini transcription failed: HTTP/1.1 Bad key [hidden]" and is now
   "Google Gemini transcription failed: the server answered with a malformed
   HTTP status line (not valid HTTP; a proxy or an endpoint that is not this

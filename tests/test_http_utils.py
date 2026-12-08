@@ -639,7 +639,53 @@ def test_a_transport_error_holds_no_text_the_server_sent(answer, kind):
     assert key not in str(caught.value)
     assert key not in "".join(traceback.format_exception(caught.value))
     assert caught.value.__cause__ is None
-    assert caught.value.__suppress_context__
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize("malformed", [True, False], ids=["bad-status", "http-error"])
+def test_nothing_that_leaves_open_request_has_a_raw_server_error_behind_it(
+    monkeypatch, malformed
+):
+    """The deadline check that follows a malformed answer used to run inside
+    the handler: when it raised, the raw `BadStatusLine` was its context and a
+    traceback printed the server's line. Here the deadline is over exactly when
+    the answer was read, which a race could only hit now and then."""
+    key = "AIzaSy-0123456789-secret"
+    expired = []
+
+    original_begin = http.client.HTTPResponse.begin
+
+    def begin(self):
+        try:
+            return original_begin(self)
+        finally:
+            expired.append(True)
+
+    def remaining(self):
+        if expired:
+            raise TimeoutError("deadline over")
+        return 5.0
+
+    monkeypatch.setattr(http.client.HTTPResponse, "begin", begin)
+    monkeypatch.setattr(_http_utils.SocketDeadline, "remaining", remaining)
+    answer = (
+        f"HTTP/1.1 Bad key {key}\r\n\r\n"
+        if malformed
+        else f"HTTP/1.1 400 Bad key {key}\r\nContent-Length: 0\r\n\r\n"
+    )
+    with raw_answer_server(answer.encode()) as base:
+        request = urllib.request.Request(
+            f"{base}/v1/models", headers={"x-goog-api-key": key}
+        )
+        with pytest.raises(Exception) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+    link = caught.value
+    while link is not None:
+        assert key not in str(link), type(link)
+        assert key not in repr(getattr(link, "reason", "")), type(link)
+        link = link.__cause__ or link.__context__
+    assert key not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_remote_disconnect_keeps_its_own_text_and_class():
