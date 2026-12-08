@@ -3,6 +3,94 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: review fixes for the small-limits branch
+
+Structurally: four defects an independent review found in the three fixes of 2026-12-07 are fixed on
+the same branch, each with a test that fails without it.
+
+- **The stereo mix clipped.** Moving non-16 kHz WAV imports onto PyAV's resampler (the "one
+  resampler" entry below) asked it for layout `mono`, which mixes at 0.707 * (L + R); the reader it
+  replaced took the mean. Two identical channels at 0.9 in a 44.1 kHz file came out at 1.27 and
+  6,600 of 16,000 samples sat at +-1.0 (the review's figure). `_normalized_blocks` now resamples in
+  the file's own layout as planar float and averages the channels, in the one place every container
+  and the Meta provider share, so FLAC and MP3 are covered by the same code (a stereo FLAC has its
+  own test; MP3 shares the decoder path and has no separate test). A file with one silent channel
+  comes out at half amplitude, as the mean says.
+- **A status line drew HTML.** `ElidingLabel` kept `Qt.AutoText`, so a provider's
+  `<h1>502 Bad Gateway</h1>` was a heading in the retranscribe status line and `<br><br><br>` made
+  it taller than its buttons. Both `ElidingLabel` and `WrappedStatusLabel` (the Providers tab's
+  connection-test line, the same risk) are plain text now, and a tooltip that looks like HTML is
+  escaped, because Qt reads a tooltip as HTML too. No caller set rich text (checked in `src`).
+- **The detail pane's scroll followed the text, not the entry.** The first version kept the place
+  when the text was equal, so an Edit of the shown entry jumped to the top and another entry with the
+  same text kept the previous entry's place. `HistoryDetailPane` now keys on the entry (all fields
+  but the text, plus its ordinal among rows with the same fields).
+- **The Meta error for a header below 8 kHz** said "the local models need 8000 Hz or more", the
+  decoder's shared message; it now names the decoder's own limit and fits a cloud provider.
+
+Left as is (the review's call): a WAV of 0 to 10 frames now raises "contains no decodable audio". Two limits are newly recorded in `known-limitations.md`: the
+retranscribe status line elides its own messages at 13.5 pt and the minimum width, and the History
+Model column is capped by characters, not pixels.
+
+## 2026-12-07: the duplicate-History-entry limitation was already fixed
+
+The known-limitations entry ("two history entries equal in every field are one entry to Edit and
+Delete") described an Edit that landed on the first of two identical rows. Checked in the code:
+`TranscriptHistoryStore.update_entry` refuses when `current.count(original) > 1` ("This transcript
+has identical copies in History. Remove a duplicate before editing it."), all three callers (the
+History dialog, the Settings History tab and the controller's Edit offer) show the refusal, and
+`test_edit_refuses_identical_history_entries_without_an_unambiguous_target` pins the store. What is
+left is a Delete of either row, which leaves the same list, so it is no defect. Added
+`test_an_edit_of_one_of_two_identical_entries_is_refused_with_the_reason` for the dialog's side and
+removed the entry. Lesson: an entry that says "fixing needs a schema field" should be re-read when a
+cheaper guard is added; this one went stale unnoticed.
+
+## 2026-12-07: one resampler for every import format
+
+Structurally: a PCM WAV whose rate is not 16 kHz now goes through PyAV's `AudioResampler`
+(`decode_normalized_audio`) for Granite CTC, Nemotron and the Meta provider, the path MP3, M4A and
+FLAC imports already took; `_pcm_audio.resample_linear` (linear interpolation, no filter) is deleted.
+Its callers were exactly those three and no streaming or microphone path (microphone chunks arrive
+at 16 kHz and are never resampled). onnx-asr (Parakeet, Fluid Speech Pro) keeps the file's own rate,
+because it resamples inside its own runtime. The 2026-10-03 reason for waiting (a filter changes
+every imported file, with no word-error-rate measurement) no longer held: only non-16 kHz WAV
+changes, and the other formats already had the filter. A 12 kHz tone in a 48 kHz WAV came out of the
+linear resampler as a full-strength 4 kHz tone (RMS 0.21) and comes out below 0.01 now.
+Transcription check (LibriSpeech dev-clean 1272-141231-0022, 10 s, from Hugging Face
+`hf-internal-testing/librispeech_asr_dummy`, Granite CTC on the CPU, offline): the 16 kHz original,
+the clip upsampled to 48 kHz and the clip with synthetic noise above 9 kHz at -30 dB all gave "There
+appeared to be an immediate association with the death drama, as if the two were inextricably linked
+into one." (word error rate 0.05 against the reference, "trauma" heard as "drama") before and after,
+except that the noisy variant lost its comma before the change. So the gain is
+not measurable in words on a clean clip; it is the removal of a known aliasing path and of a second
+resampler. Not measured: wideband real recordings with fricative-heavy speech.
+
+## 2026-12-07: History rows cap the model id, and the detail pane keeps its place
+
+Structurally: both History views share `history_model_column_label`, `history_entry_tooltip` and
+`show_history_detail_text` from `history_ui_actions.py`. A 60-character custom or OpenRouter model id
+widened the dialog's content-sized Model column and squeezed the Text column (and pushed the preview
+out of the Settings list row); it is now at most 32 characters with the middle cut and the whole id
+in the row's tooltip. The detail pane does not show the model, so the tooltip is the only place the
+whole id is read. The detail pane used to jump to the top whenever the same entry was selected again
+(window activation, refresh, Edit, Delete); two causes, found only by running the dialog test: the
+Settings tab called `setPlainText` with identical text, and the History dialog's `_select_rows`
+called `clearSelection()` with signals live, which announced "nothing selected" and cleared the pane
+before the rows were selected again. Both now leave the pane alone when the text is unchanged.
+
+## 2026-12-07: the retranscribe dialog's status line moved into the button row
+
+Structurally: `_status_label` is an `ElidingLabel` in the button row in place of the stretch, not a
+reserved line of its own above it. The 2026-11-26 entry (accepted as a known limitation) estimated
+150 lines and many tests; the change is a dozen lines, because no test pinned the layout. Before: a
+blank 24 px strip above the buttons on every open (16 px label plus 8 px spacing at 9 pt). After:
+the transcript panes end one layout spacing above the buttons, and no button rectangle changes when
+the text changes, at 9, 11.25 and 13.5 pt (`test_the_retranscribe_status_line_costs_no_height_and_moves_no_button`).
+The cost is width: a long provider error is shortened with an ellipsis (tooltip, Ctrl+C and the
+context menu keep the whole text); the dialog's own messages fit at the default width at all three
+sizes. Lesson: a limitation estimated from the shape of the code ("moving the widgets below it")
+should be re-estimated before it is accepted; the cheaper layout was one row up.
+
 ## 2026-12-08: the first live model list was refused as python-urllib
 
 - Groq's "Refresh list" passed every test and two reviews and failed on the

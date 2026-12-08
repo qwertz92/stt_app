@@ -99,13 +99,6 @@ History layout and native runtime cleanup in its
   `[no text returned for ...]` if the provider answers the part with nothing.
   Deliberate: the error direction is a marker to delete, not lost speech
   (docs/agents/remote-providers.md).
-- **Non-16 kHz WAV is resampled linearly** (`_pcm_audio.resample_linear`,
-  Nemotron and Granite CTC): no anti-aliasing (2026-09-19). Not added on
-  2026-10-03: a low-pass filter changes the samples every imported file feeds
-  the models, with no word-error-rate measurement behind it. App recordings are
-  16 kHz; only imports and benchmark samples reach it. Kept (2026-10-03,
-  owner decision needed): the filter is an hour of work, the word-error-rate
-  comparison on resampled imports that would justify it about half a day.
 - **Windows on ARM64 runs the app, but not the faster-whisper models.**
   CTranslate2 has no `win_arm64` wheel in any release (and no sdist for 4.8.2),
   so the four Whisper models (`small` to `distil-large-v3.5`) cannot run in a
@@ -432,15 +425,6 @@ History layout and native runtime cleanup in its
   `_CANCEL_DRAIN_SECONDS`** if a grandchild keeps the pipe open. A child
   surviving every kill arm is logged (`benchmark_worker_survived_termination`)
   and left running.
-- **Two history entries equal in every field are one entry to Edit and
-  Delete**: `update_entry` / `delete_entries` use `list.index` on the
-  `TranscriptHistoryEntry` dataclass. The app never writes such a pair (every
-  recording has an id); fixing needs an id in the schema. Left on cost
-  versus effect (2026-10-03, about 4 hours: schema field, migration of the
-  stored file, every dialog and store call): two entries equal in every field
-  are indistinguishable on screen. Read from the code on 2026-10-09: a delete
-  of either (or both) leaves the same list, so only an Edit of the second row
-  differs -- the edited text lands at the first one's position.
 - **The readiness probe cannot see a browser renderer's delay**: for
   `Chrome_RenderWidgetHostHWND` the `WM_NULL` round trip answers for the UI
   thread, not the renderer. `CLIPBOARD_RESTORE_DELAY_S` (1.5 s) bounds it;
@@ -754,16 +738,6 @@ History layout and native runtime cleanup in its
     the final "is is is" type "der" and then freeze (the same input with "."
     already did before). It needs a partial that drops the dictation's
     head, which providers that send the whole session's text do not send.
-- **The retranscribe dialog reserves an empty band for its status line**
-  (accepted 2026-11-26, cosmetic, `retranscribe_dialog.py`). Under the two
-  text panes the dialog keeps one fixed-height line for "Transcribing...",
-  "Done" and errors, and that line is empty until a run starts, so the user
-  sees a blank strip above the buttons: measured 16 px for the label, 24 px
-  with the 8 px layout spacing (100 % scaling, Segoe UI). It stays because the
-  line is reserved on purpose so the buttons do not move when a run starts
-  (`_status_label` is fixed-height); showing it on demand means moving the
-  widgets below it and updating the layout tests that pin them, estimated at
-  about 150 lines with many tests, for a dialog that is open for seconds.
 - **Edge cases of the move from a retired local model to its successor**
   (accepted 2026-11-26 after five review rounds, P3/P4, `controller.py`,
   `settings_dialog_local.py`):
@@ -822,3 +796,26 @@ History layout and native runtime cleanup in its
   model whose chunks are already cached. Plain HTTP (a repository without
   Xet) also steps once per 10 MiB in the hub itself, which no reading of the
   transfer can refine (`docs/agents/local-models-and-downloads.md`).
+- **The History Model column is capped by characters, not pixels** (accepted
+  2026-12-08, review of the small-limits branch, P4). `history_model_column_label`
+  keeps at most `HISTORY_MODEL_LABEL_MAX_CHARS` (32) characters of a model id,
+  and the History dialog sizes the column to its content, so the cap bounds the
+  width only for typical ids: 32 wide letters ("W" and "M") took 452 to 547 px
+  in the review's measurement, ordinary lowercase ids 237 to 279 px. A custom
+  endpoint's id of 32 capitals is not realistic, so the Text column is squeezed
+  only for such an id. Closing it means eliding by pixel width
+  (`QFontMetrics.elidedText` per row, redone on a font change) or a fixed-width
+  column with the tooltip as it is now; about an hour for a case no real id
+  reaches.
+- **The retranscribe dialog's status line elides a long message** (accepted
+  2026-12-08, review of the small-limits branch, P4). The line shares the button
+  row, so at the 560 px minimum width its label is 536 px wide at 9 pt and at
+  13.5 pt (measured), whatever the font size. A message longer than that, in
+  practice a provider error ("Failed: <reason>"), is shortened with an ellipsis;
+  the whole text is the tooltip and Ctrl+C / the context menu's Copy yield it.
+  The review reported that the dialog's own standard messages elide at 13.5 pt
+  and that width; the four measured here ("Transcribing... (123s)", "Done. Saved
+  to history as a new entry.", "The audio file is no longer available.",
+  "Failed: connection timed out") fit at both sizes, so that part is **not
+  reproduced** (another font or display scale may differ). Giving the line its
+  own row again would bring back the 24 px blank band the move removed.

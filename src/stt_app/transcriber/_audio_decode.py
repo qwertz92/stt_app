@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..config import AUDIO_SAMPLE_RATE
-from ._pcm_audio import MIN_SOURCE_SAMPLE_RATE_HZ
 from .base import TranscriptionError
 
 if TYPE_CHECKING:
@@ -24,6 +23,12 @@ _FORMATS = "wav,mp3,mov,flac,ogg,matroska,webm"
 _RIFF_PCM_CODECS = frozenset(
     {"pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le"}
 )
+# The lowest source rate accepted. 8 kHz is telephony's rate: the lowest speech
+# is recorded at, and the lowest the onnx-asr runtime accepts as well, so this
+# refuses no file a recorder writes. A header below it is damage (measured on
+# 2026-09-19 with the former linear resampler, a 3 KB WAV declaring 1 Hz became
+# 25.6 million samples, 1,600 s of "audio").
+_MIN_SOURCE_SAMPLE_RATE_HZ = 8_000
 # Size limits for decoded imports. A container's reported duration must never
 # determine an allocation. The Node runner limits WAV data to 512 MiB.
 _MAX_NORMALIZED_SECONDS = 8 * 60 * 60
@@ -60,10 +65,10 @@ def _audio_stream(
 
 
 def _validate_rate(rate: int) -> None:
-    if rate < MIN_SOURCE_SAMPLE_RATE_HZ:
+    if rate < _MIN_SOURCE_SAMPLE_RATE_HZ:
         raise TranscriptionError(
             f"Could not read the audio: the file declares a sample rate of {rate} Hz, "
-            f"and the local models need {MIN_SOURCE_SAMPLE_RATE_HZ} Hz or more."
+            f"and the lowest the decoder accepts is {_MIN_SOURCE_SAMPLE_RATE_HZ} Hz."
         )
 
 
@@ -76,7 +81,13 @@ def _normalized_blocks(
         import av
 
         _validate_rate(stream.codec_context.sample_rate)
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=target_rate)
+        # Planar float in the file's own channel layout: asking the resampler
+        # for "mono" mixes at 0.707 * (L + R), so two identical channels at 0.9
+        # came out at 1.27 and clipped. The mono signal is the mean of the
+        # channels below, which stays inside the source's own range. Every
+        # container goes through here, so WAV, FLAC, MP3, M4A, Ogg and the
+        # Node runner's converted WAV mix alike.
+        resampler = av.AudioResampler(format="fltp", rate=target_rate)
         total = 0
 
         def resampled_frames() -> Iterator[av.AudioFrame]:
@@ -94,7 +105,7 @@ def _normalized_blocks(
             total += frame.samples
             if total > _MAX_NORMALIZED_SECONDS * target_rate:
                 raise TranscriptionError("The decoded audio exceeds eight hours.")
-            samples = frame.to_ndarray()[0]
+            samples = frame.to_ndarray().mean(axis=0, dtype=np.float32)
             np.nan_to_num(samples, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             np.clip(samples, -1.0, 1.0, out=samples)
             yield samples

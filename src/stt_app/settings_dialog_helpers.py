@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -133,7 +134,21 @@ class _FullTextCopyMixin:
     (`WrappedStatusLabel`). The whole message, the one worth pasting into a bug
     report, must come back as written, so Copy goes through `copy_message`.
     Expects `self._full_text`.
+
+    Both labels show text as written: a provider's error can carry markup
+    (`<h1>502 Bad Gateway</h1>` from a proxy), and a `QLabel` left on
+    `Qt.AutoText` drew such a message as HTML -- a heading in a status line,
+    or `<br>` tags that made it taller than the buttons beside it. No caller
+    sets rich text, so the format is plain for every caller.
     """
+
+    def _show_full_text_tooltip(self) -> None:
+        """The whole text as the tooltip. Qt reads a tooltip that looks like HTML
+        as HTML, so such a text is escaped and keeps its line breaks."""
+        text = self._full_text
+        if QtGui.Qt.mightBeRichText(text):
+            text = f'<span style="white-space:pre-wrap">{html.escape(text)}</span>'
+        self.setToolTip(text)
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
         if event.matches(QtGui.QKeySequence.Copy):
@@ -208,6 +223,7 @@ class ElidingLabel(_FullTextCopyMixin, QtWidgets.QLabel):
     def __init__(self, text: str = "", parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._full_text = ""
+        self.setTextFormat(QtCore.Qt.PlainText)
         self.setWordWrap(False)
         # Ignored, not Expanding: the layout must give this label the space that
         # is left over, never widen the window to fit the text.
@@ -216,7 +232,7 @@ class ElidingLabel(_FullTextCopyMixin, QtWidgets.QLabel):
 
     def setText(self, text: str) -> None:
         self._full_text = str(text)
-        self.setToolTip(self._full_text)
+        self._show_full_text_tooltip()
         self._apply_elide()
 
     def text(self) -> str:
@@ -271,12 +287,13 @@ class WrappedStatusLabel(_FullTextCopyMixin, QtWidgets.QLabel):
     def __init__(self, text: str = "", parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._full_text = ""
+        self.setTextFormat(QtCore.Qt.PlainText)
         self.setText(text)
 
     def setText(self, text: str) -> None:
         self._full_text = str(text)
         super().setText(breakable(self._full_text))
-        self.setToolTip(self._full_text)
+        self._show_full_text_tooltip()
 
     def text(self) -> str:
         return self._full_text

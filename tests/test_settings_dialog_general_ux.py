@@ -19,6 +19,7 @@ from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import (
     _DEFAULT_SETTINGS_DIALOG_SIZE,
     ElidingLabel,
+    WrappedStatusLabel,
 )
 from stt_app.settings_store import AppSettings, SettingsStore
 
@@ -1492,6 +1493,44 @@ def test_copying_an_elided_status_yields_the_message_as_written(monkeypatch):
     copy_action.trigger()
     assert copied[-1] == message
     _ = app
+
+
+@pytest.mark.parametrize("label_class", [ElidingLabel, WrappedStatusLabel])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Failed: <h1>502 Bad Gateway</h1><p>nginx",
+        "Failed: <br><br><br>x",
+        "5 < 6 & 7 > 3",
+    ],
+)
+def test_a_status_label_shows_markup_as_text_in_the_line_and_the_tooltip(
+    label_class, message
+):
+    """A provider's error can carry markup; `Qt.AutoText` drew it as HTML."""
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    label = label_class(message)
+    label.resize(600, 40)
+
+    assert label.textFormat() == QtCore.Qt.PlainText
+    assert label.text() == message
+    # What is painted is the message with its tags, not what HTML makes of it.
+    assert "".join(QtWidgets.QLabel.text(label).split()) == "".join(message.split())
+    # Qt reads a tooltip that looks like HTML as HTML, so such a message is
+    # escaped; read back as HTML it is the message again.
+    tooltip = label.toolTip()
+    if QtGui.Qt.mightBeRichText(tooltip):
+        document = QtGui.QTextDocument()
+        document.setHtml(tooltip)
+        assert document.toPlainText() == message
+    else:
+        assert tooltip == message
+
+
+def test_a_plain_message_keeps_a_plain_tooltip():
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    label = ElidingLabel("Saved.")
+    assert label.toolTip() == "Saved."
 
 
 @pytest.mark.parametrize("downloaded", [1, 8, 9])

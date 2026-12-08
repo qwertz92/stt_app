@@ -40,7 +40,7 @@ from ..config import (
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     language_modes_for_selection,
 )
-from ._pcm_audio import resample_linear, split_into_passes
+from ._pcm_audio import split_into_passes
 from .base import (
     AudioInput,
     ITranscriber,
@@ -357,10 +357,13 @@ class LocalGraniteCtcTranscriber(ITranscriber, ProgressReporter):
     # -- transcription ----------------------------------------------------
 
     def _waveform_from(self, audio_source: AudioInput) -> np.ndarray:
-        waveform, sample_rate = read_local_audio(
-            audio_source, check_canceled=self._raise_if_canceled
+        waveform, _rate = read_local_audio(
+            audio_source,
+            target_rate=AUDIO_SAMPLE_RATE,
+            normalize_rate=True,
+            check_canceled=self._raise_if_canceled,
         )
-        return resample_linear(waveform, sample_rate, AUDIO_SAMPLE_RATE)
+        return waveform
 
     def _transcribe_window(
         self,

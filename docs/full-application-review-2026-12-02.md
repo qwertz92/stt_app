@@ -95,9 +95,6 @@ transcripts, clipboard content, settings, or an existing file.
 - **P3, overwriting an existing export.** The application compares the
   destination's file metadata after confirmation. Another writer can still
   change an existing file between the comparison and its replacement.
-- **P3, existing UI friction.** History can reset detail scroll on
-  activation. Long model IDs can dominate the History columns. These were
-  observed in Qt with an offscreen desktop.
 - **P3, environment and maintenance.** Running external model consumers
   can still hold a cache the app does not own. Native ONNX runtime calls
   that never return cannot be safely interrupted from Python.

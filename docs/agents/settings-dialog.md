@@ -300,6 +300,27 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     with stretch 1 (not beside an `addStretch(1)`), right-aligned. Ctrl+C and
     the context-menu Copy go through `copy_message`, yielding the full
     message unless a part is selected.
+  - The Retranscribe dialog's status line is such an `ElidingLabel` **in the
+    button row**, between Copy result and Retranscribe, with stretch 1
+    (2026-12-07). It used to be a reserved fixed-height line of its own above
+    the buttons: a blank 24 px strip (16 px label, 8 px spacing at 9 pt) on
+    every open. In the row it costs no height, since the row is as tall as its
+    buttons, and no button moves whatever the text says. Measured at 9, 11.25
+    and 13.5 pt by `test_the_retranscribe_status_line_costs_no_height_and_moves_no_button`.
+    Trade-off: the row's free width is what is left of the dialog after three
+    buttons, so a long provider error is shortened with an ellipsis (tooltip,
+    Ctrl+C and the context menu hold the whole text); the label is
+    536 px wide at the 560 px minimum width at 9 pt and at 13.5 pt (measured
+    2026-12-08), which holds the dialog's four standard messages ("Transcribing...
+    (123s)", "Done. Saved to history as a new entry.", "The audio file is no longer
+    available.", "Failed: connection timed out") but not a longer provider error
+    (`known-limitations.md`).
+  - **`ElidingLabel` and `WrappedStatusLabel` show plain text** (2026-12-08):
+    both set `Qt.PlainText` and escape a tooltip that looks like HTML. Left on
+    `Qt.AutoText`, a provider error such as `<h1>502 Bad Gateway</h1>` drew a
+    heading in the retranscribe status line and `<br>` tags made it taller than
+    the buttons beside it. No caller sets rich text. Tests:
+    `test_a_provider_error_with_markup_is_shown_as_text_and_moves_nothing`.
 - **A widget that appears mid-interaction keeps its space while hidden only
   when its appearance would move something the user is pointing at**
   (`retainSizeWhenHidden`). The Models tab's download bar, queue line and

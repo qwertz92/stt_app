@@ -735,7 +735,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     is not interruptible; same for onnx-asr.
   - Shared, not copied: `resolve_or_download_onnx_model` (module level,
     imports inside so monkeypatch targets resolve), `_read_wav_float32`
-    (refuses header rate 0), `_pcm_audio.resample_linear`.
+    (refuses header rate 0) and `read_local_audio`.
   - `_read_wav_float32` decodes block-wise (`_WAV_BLOCK_FRAMES`) straight into
     one preallocated mono float32 buffer sized by what the file can hold, not
     by the header's frame count. Peak is the result plus one block: 1.01x the
@@ -745,17 +745,31 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     block is also capped at `_WAV_BLOCK_MAX_BYTES` (the bytes six channels
     take), so a header declaring thousands of channels reads fewer frames per
     block instead of a block that many times larger.
-  - `resample_linear` interpolates in blocks of 65,536 target samples
-    (`_RESAMPLE_BLOCK`), bit-identical to the former whole-array version:
-    `np.interp` only reads the two samples around a position, so each block
-    gets its own slice of the integer grid. Peak is the float32 result plus
-    about 4 MB (30.9 MB for a 26.7 MB result); the whole-array version held
-    float64 position arrays, 427 MB for 416 s of 48 kHz audio (3.7 GB an
-    hour). No anti-aliasing: see known-limitations.
-  - `resample_linear` refuses rates below `MIN_SOURCE_SAMPLE_RATE_HZ` (8 kHz,
-    also onnx-asr's `WrongSampleRateError` limit): a 1 Hz header turned 3 KB
-    into 25.6 M samples. The readers' `<= 0` guards stay; `transcribe_batch`
-    wraps the decode so an oversized recording is not a raw `MemoryError`.
+  - **One resampler for every import** (2026-12-07). `read_local_audio(...,
+    normalize_rate=True)`, which Granite CTC and Nemotron call, sends a PCM WAV
+    whose header rate is not the target (16 kHz) through
+    `_audio_decode.decode_normalized_audio`, PyAV's `AudioResampler` with its
+    anti-aliasing filter, the path MP3, M4A, FLAC, Ogg and WebM already took.
+    The fast reader refuses such a file from its header (`required_rate`), so
+    nothing is read twice, and a WAV already at 16 kHz (every recording the app
+    makes) keeps it. The decoder resamples in the file's own channel layout and
+    takes the **mean** of the channels (`_normalized_blocks`, 2026-12-08): asking
+    PyAV for layout `mono` mixes at 0.707 * (L + R), which turned two identical
+    channels at 0.9 into 1.27, clipped (6,600 of 16,000 samples at +-1.0 in a
+    44.1 kHz test), where the former reader's mean kept 0.9. WAV, FLAC, MP3, M4A,
+    Ogg, WebM, the Meta provider and the Node runner's converted WAV all go
+    through that one place, so they mix alike; a file with one silent channel
+    comes out at half amplitude (that is the mean). `_wav_for_meta` converts through the same decoder. The
+    former `_pcm_audio.resample_linear` (linear interpolation, no filter, 8 kHz
+    floor, block-wise) had these three callers and no other: nothing resamples
+    microphone chunks, which arrive at 16 kHz, so it was deleted. The 8 kHz
+    floor lives in `_audio_decode` (`_MIN_SOURCE_SAMPLE_RATE_HZ`, also
+    onnx-asr's `WrongSampleRateError` limit): a 1 Hz header turned 3 KB into
+    25.6 M samples with the linear resampler. onnx-asr (Parakeet, Fluid Speech
+    Pro) keeps getting the file's own rate, because it resamples inside its own
+    runtime with a graph of its own. `transcribe_batch` wraps the decode so an
+    oversized recording is not a raw `MemoryError`. Evidence: see the learning
+    log of 2026-12-07.
   - Not device-aware (absent from `DEVICE_AWARE_LOCAL_MODELS`): the ONNX
     Device row is disabled, `benchmark_device_targets` yields one `auto` case,
     `onnx_auto_preferred_devices` never reaches it, identity reads onnx-asr's

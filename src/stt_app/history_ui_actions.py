@@ -10,6 +10,7 @@ limit persistence, limit widget updates).
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unicodedata import normalize
@@ -47,6 +48,85 @@ def history_model_label(engine: str, model: str) -> str:
     what its picker shows.
     """
     return local_model_short_label(model) if engine == _LOCAL_ENGINE else model
+
+
+# The widest a model id gets in a History row. A custom endpoint's or an
+# OpenRouter id runs to 60 characters; in the History dialog's Model column
+# (sized to its content) it widened the column and squeezed the Text column,
+# and in the Settings list it pushed the preview out of the row.
+HISTORY_MODEL_LABEL_MAX_CHARS = 32
+_ELLIPSIS = "…"
+
+
+def history_model_column_label(engine: str, model: str) -> str:
+    """`history_model_label` for a row: at most `HISTORY_MODEL_LABEL_MAX_CHARS`.
+
+    A longer id keeps both ends and loses its middle, because the end of an id
+    carries what tells two apart (a quantisation, a version) and the start the
+    vendor. The whole id is `history_entry_tooltip`.
+    """
+    label = history_model_label(engine, model)
+    if len(label) <= HISTORY_MODEL_LABEL_MAX_CHARS:
+        return label
+    tail = (HISTORY_MODEL_LABEL_MAX_CHARS - 1) // 2
+    head = HISTORY_MODEL_LABEL_MAX_CHARS - 1 - tail
+    return f"{label[:head]}{_ELLIPSIS}{label[len(label) - tail :]}"
+
+
+def history_entry_tooltip(entry: TranscriptHistoryEntry) -> str:
+    """Engine and the whole model id, for the row whose model id is shortened."""
+    engine = history_engine_label(entry.engine)
+    model = history_model_label(entry.engine, entry.model)
+    return f"{engine} / {model}" if model else engine
+
+
+def history_entry_key(
+    entries: list[TranscriptHistoryEntry], row: int
+) -> tuple[TranscriptHistoryEntry, int]:
+    """What tells one History row from another, whatever its text says.
+
+    The row's entry with the text blanked (an edit changes only the text, so the
+    edited entry is still the same entry), plus how many rows above it carry the
+    same remaining fields: two dictations in one second with one engine and
+    model are otherwise the same, text apart, and are not the same entry.
+    """
+    blank = replace(entries[row], text="")
+    earlier = sum(1 for other in entries[:row] if replace(other, text="") == blank)
+    return (blank, earlier)
+
+
+class HistoryDetailPane(QtWidgets.QPlainTextEdit):
+    """The read-only transcript pane under a History list.
+
+    It remembers which entry it shows, not which text. Showing the same entry
+    again keeps the reader's place in a long transcript: switching back to the
+    window, a refresh, or a delete elsewhere in the list select the entry anew,
+    and `setPlainText` scrolls to the top even for identical text. An edit of
+    the shown entry changes its text and keeps the place as far as the new text
+    reaches. Another entry starts at the top, also when its text is identical.
+    """
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._shown_key: object = None
+
+    def show_text(self, key: object, text: str) -> None:
+        """Show `text` as the transcript of the entry named by `key`."""
+        if key != self._shown_key:
+            self._shown_key = key
+            self.setPlainText(text)
+            return
+        if self.toPlainText() == text:
+            return
+        bar = self.verticalScrollBar()
+        scrolled = bar.value()
+        self.setPlainText(text)
+        bar.setValue(min(scrolled, bar.maximum()))
+
+    def clear(self) -> None:
+        """Show nothing, and forget the entry so the next one starts at the top."""
+        self._shown_key = None
+        super().clear()
 
 
 def notify_history_edit(

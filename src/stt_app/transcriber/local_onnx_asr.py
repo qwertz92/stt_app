@@ -210,16 +210,23 @@ def _source_size(source: str | Path | io.BytesIO) -> int:
 
 
 class _UnsupportedPcmWav(TranscriptionError):
-    """The fast PCM reader cannot identify the input's audio encoding."""
+    """The fast PCM reader cannot identify the input's audio encoding, or the
+    caller asked for another sample rate than the file's."""
 
 
 def _read_wav_float32(
     source: str | Path | io.BytesIO,
     *,
     extra_pcm_widths: bool = False,
+    required_rate: int | None = None,
     check_canceled: Callable[[], None] | None = None,
 ) -> tuple[np.ndarray, int]:
     """Decode a PCM WAV from a path or an in-memory buffer to mono float32.
+
+    With `required_rate`, a file at another rate is refused (as
+    `_UnsupportedPcmWav`) from its header, before any audio is read: this
+    reader does not resample, and the caller sends such a file to the decoder
+    that does.
 
     Both the path and the bytes branch go through here so they cannot drift on
     validation; an earlier copy of this logic omitted the sample-width check and
@@ -242,6 +249,10 @@ def _read_wav_float32(
                 raise TranscriptionError(
                     "Could not read WAV audio: the file declares a sample rate of "
                     f"{sample_rate} Hz."
+                )
+            if required_rate is not None and sample_rate != required_rate:
+                raise _UnsupportedPcmWav(
+                    f"This reader does not resample {sample_rate} Hz audio."
                 )
             if sample_width != 2 and not (extra_pcm_widths and sample_width in (1, 4)):
                 raise _UnsupportedPcmWav(
@@ -305,9 +316,20 @@ def read_local_audio(
     *,
     target_rate: int = AUDIO_SAMPLE_RATE,
     allow_raw_pcm: bool = True,
+    normalize_rate: bool = False,
     check_canceled: Callable[[], None] | None = None,
 ) -> tuple[np.ndarray, int]:
-    """Read app recordings and normalize other supported file encodings."""
+    """Read app recordings and normalize other supported file encodings.
+
+    Returns mono float32 samples and their rate. Every container but PCM WAV
+    comes back at `target_rate`; a PCM WAV keeps the file's own rate, which the
+    onnx-asr runtime resamples itself. With `normalize_rate` a PCM WAV at
+    another rate than `target_rate` goes through the decoder too, so the rate
+    returned is always `target_rate` and one resampler (PyAV's, with its
+    anti-aliasing filter) serves every import format. A WAV already at
+    `target_rate`, which is every recording the app makes, keeps the fast
+    reader.
+    """
     if isinstance(audio_source, (str, Path)):
         source = Path(audio_source)
     elif isinstance(audio_source, (bytes, bytearray)):
@@ -320,7 +342,10 @@ def read_local_audio(
 
     try:
         return _read_wav_float32(
-            source, extra_pcm_widths=True, check_canceled=check_canceled
+            source,
+            extra_pcm_widths=True,
+            required_rate=target_rate if normalize_rate else None,
+            check_canceled=check_canceled,
         )
     except _UnsupportedPcmWav:
         if isinstance(source, io.BytesIO):

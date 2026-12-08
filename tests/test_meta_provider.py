@@ -165,6 +165,29 @@ def test_an_import_in_another_format_is_converted_to_what_the_vendor_takes(recor
     assert seconds_of(body) == pytest.approx(2.0, abs=0.01)
 
 
+def test_a_conversion_to_16_khz_filters_what_the_lower_rate_cannot_hold(recorder):
+    """A 12 kHz tone in a 48 kHz import is above the 8 kHz of the 16 kHz Meta
+    gets. Linear interpolation folded it back as a full-strength 4 kHz tone
+    (RMS 0.21); the decoder's resampler, the one every other import format
+    goes through, removes it."""
+    frames = 48_000
+    tone = 0.3 * np.sin(np.arange(frames) * (2 * np.pi * 12_000 / frames))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(frames)
+        handle.writeframes((tone * 32767).astype("<i2").tobytes())
+
+    MetaTranscriber("k").transcribe_batch(buffer.getvalue())
+
+    with wave.open(io.BytesIO(sent_file(recorder.requests[0])[2]), "rb") as handle:
+        sent = np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2")
+    assert sent.size == pytest.approx(16_000, abs=64)
+    rms = float(np.sqrt(np.mean((sent[1_000:-1_000] / 32768.0) ** 2)))
+    assert rms < 0.01
+
+
 def test_a_24_khz_mono_recording_is_sent_as_it_is(recorder):
     audio = _wav(1.0, rate=24_000)
     MetaTranscriber("k").transcribe_batch(audio)
@@ -420,3 +443,43 @@ def test_the_connection_test_reports_an_invalid_key(recorder):
     ok, message = MetaTranscriber("k").test_connection()
     assert not ok
     assert "401" in message
+
+
+def _stereo_44_1_khz(left: float, right: float) -> bytes:
+    frames = 44_100
+    phase = np.sin(np.arange(frames) * (2 * np.pi * 1_000 / frames))
+    pcm = np.stack(
+        [(left * phase * 32767).astype("<i2"), (right * phase * 32767).astype("<i2")],
+        axis=1,
+    )
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(frames)
+        handle.writeframes(pcm.tobytes())
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("left", "right", "peak"), [(0.9, 0.9, 0.9), (0.8, 0.0, 0.4)])
+def test_a_stereo_import_is_sent_as_the_channel_mean_and_never_clips(left, right, peak):
+    """The mono mix of a stereo import is the mean of the channels, from the
+    same decoder as the local models: identical channels at 0.9 were sent 27 %
+    louder, 6,600 of 16,000 samples at full scale, with PyAV's 0.707 mix."""
+    sent = provider_module._wav_for_meta(_stereo_44_1_khz(left, right), "talk.wav")
+
+    with wave.open(io.BytesIO(sent), "rb") as handle:
+        samples = (
+            np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2") / 32768.0
+        )
+    middle = np.abs(samples[1_000:-1_000])
+    assert float(middle.max()) == pytest.approx(peak, abs=0.01)
+    assert int((middle >= 0.999).sum()) == 0
+
+
+def test_a_header_below_8_khz_is_refused_in_words_that_fit_a_cloud_provider():
+    """The shared decoder's refusal named "the local models"; Meta is a service."""
+    with pytest.raises(TranscriptionError, match=r"7999 Hz") as refused:
+        provider_module._wav_for_meta(_wav(0.1, rate=7_999), "talk.wav")
+
+    assert "local" not in str(refused.value).lower()
