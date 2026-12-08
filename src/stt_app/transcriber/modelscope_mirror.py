@@ -978,8 +978,9 @@ def _validate_content_range(response, *, start: int, total: int) -> int:
     actual_total = match.group(3)
     if (
         actual_start != start
-        or actual_end < actual_start
-        or actual_end >= total
+        # The whole rest was asked for (`bytes=<start>-`): a span that ends
+        # before the last byte is as unusable as one that starts elsewhere.
+        or actual_end != total - 1
         or actual_total == "*"
         or int(actual_total) != total
     ):

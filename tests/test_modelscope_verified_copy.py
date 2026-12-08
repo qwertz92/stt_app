@@ -136,7 +136,9 @@ class _FakeModelScope:
     def misrange(self, endpoint: str, name: str, how: str) -> None:
         """Every resume of `name` from `endpoint` is answered wrongly: "from 0"
         (a 206 with the whole file), "total *" (the same with an unknown
-        total), "unreadable" (a 206 without Content-Range) or "416"."""
+        total), "unreadable" (a 206 without Content-Range), "short" (a 206
+        from the byte asked for that stops one byte before the end) or
+        "416"."""
         self._misranges[(endpoint, name)] = how
 
     def heal(self) -> None:
@@ -217,6 +219,13 @@ class _FakeModelScope:
                 if how == "416":
                     raise urllib.error.HTTPError(
                         url, 416, "Range Not Satisfiable", {}, None
+                    )
+                if how == "short":
+                    end = len(body) - 2
+                    return _Response(
+                        body[start:-1],
+                        status=206,
+                        headers={"Content-Range": f"bytes {start}-{end}/{len(body)}"},
                     )
                 ranges = {
                     "from 0": f"bytes 0-{len(body) - 1}/{len(body)}",
@@ -1125,12 +1134,16 @@ def test_the_fetch_loop_is_bounded_by_max_fetches_per_copy(monkeypatch, tmp_path
     assert calls == [{"Range": "bytes=40-"}]
 
 
-@pytest.mark.parametrize("how", ["from 0", "total *", "unreadable", "416"])
+@pytest.mark.parametrize("how", ["from 0", "total *", "unreadable", "short", "416"])
 def test_a_resume_no_copy_can_serve_is_fetched_again_from_byte_0(
     hosts, blocked_hub, fluid, how
 ):
     """A good partial of the weights waits, and both hosts answer its resume
-    with a 206 for another range, one without a readable range, or a 416.
+    with a 206 for another range, one without a readable range, one that
+    stops short of the end although the whole rest was asked for, or a 416.
+    Every resume is answered so and the fetch from byte 0 asks no range, so
+    the file is fetched exactly twice (`MAX_FETCHES_PER_COPY`), never in a
+    loop.
     Neither copy can resume this file, so the first sends it once from byte
     0 and the download finishes in this run; keeping the partial would end
     every later run the same way."""

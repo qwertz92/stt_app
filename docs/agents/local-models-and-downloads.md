@@ -442,17 +442,22 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
       a resume answered with a 416, or with a 206 whose Content-Range cannot
       be read, does not start at the byte asked for, has the total `*` or
-      another total than the file's size, or ends past the file's last byte
-      (`_ResumeRefused`; nothing of
+      another total than the file's size, or ends anywhere but the file's
+      last byte (`_ResumeRefused`; nothing of
       that answer is written, log `modelscope_partial_resume_refused`).
       Until the third review of round 41 this kept the partial and failed
       the copy, so a host that always answers resumes that way left the
       download stuck for good: every run asked both copies and kept the
-      partial (reviewer's `probe3 badseed`).
+      partial (reviewer's `probe3 badseed`). A 206 that starts at the right
+      byte and ends short of the last one was a wrong file until the final
+      review (2026-12-08): its partial was deleted and the copy failed, so a
+      good partial on a host that answers every resume that way cost the copy
+      instead of one fetch. The fetch from byte 0 asks no range, so it cannot
+      be answered that way again, and `MAX_FETCHES_PER_COPY` (2) bounds the
+      file at two fetches per copy either way.
     - Deleted (a wrong file, "failed"): a 200 announcing another length than
       the file's, also when it answers a resume request (a proxy's page); all
-      announced bytes received but the final size is wrong, also a 206 that
-      starts at the right byte and sends a shorter span than asked; more
+      announced bytes received but the final size is wrong; more
       bytes than the file has; an answer with no length that ends short (it
       cannot be told from a cut one, and this is the side on which nothing
       is glued); a finished file whose SHA-256 differs (if it was resumed,

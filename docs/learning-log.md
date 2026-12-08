@@ -46,6 +46,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   each rename on a held file, its roll-back killed, failed once or held at
   each of its own renames, then a repair: 315 cases, 28 mixed (and 28 new
   files lost, to be fetched again) on 79271b7, none of either after.
+- A 206 that starts at the byte asked for and ends short of the last one is
+  now a refused resume (one fetch from byte 0 on the same copy), not a wrong
+  file: it used to delete a good partial and fail the copy.
 - A crash probe seeded at the start of a step cannot show what a crash
   inside the undo of that step leaves. Break every rename of the undo too,
   with a kill, a single failure and a file held open (a failure that sticks
