@@ -13,10 +13,12 @@ from __future__ import annotations
 import hashlib
 import http.client
 import io
+import itertools
 import json
 import logging
 import os
 import re
+import shutil
 import socket
 import urllib.error
 import urllib.parse
@@ -1288,3 +1290,188 @@ def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypa
 
     assert _installed(fluid) == _FILES
     assert hosts.requests == []
+
+
+# --------------------------------------------------------------------------
+# Undoing a publication survives a failure of its own: a rename that fails,
+# a file held open, or the process killed inside the roll-back or inside the
+# repair. Whatever happened, after the next repair the final names never hold
+# old and new files of one publication side by side.
+
+# Three files an older install holds and one it lacks (`d.txt`, the smallest,
+# so `_publish_all` moves it last). The repair walks `expected` in this order,
+# the largest file first: `_publish_all` moves it in last of the replaced
+# ones, so a repair that put files back one after the other restored it
+# before it reached the new files beside it (the external review's trigger A).
+_PUB_NEW = {
+    "c.onnx.data": b"new weights " * 16,
+    "a.json": b'{"new": 1}',
+    "b.onnx": b"new graph bytes",
+    "d.txt": b"n",
+}
+_PUB_OLD = {name: b"old " + data for name, data in _PUB_NEW.items() if name != "d.txt"}
+_PUB_EXPECTED = _pinned(_PUB_NEW).files
+
+
+class _Killed(BaseException):
+    """The process died at a rename: no `except OSError` sees it."""
+
+
+class _Renames:
+    """`os.replace` that counts the renames and breaks the ones in `faults`:
+    "kill" (`_Killed`, and every later rename raises it too: the roll-back in
+    `_publish_all`'s `except BaseException` would otherwise run, which a
+    killed process never does), "fail" (one `OSError`) or "held" (the file
+    being moved is held open from then on: this rename and every later one
+    that touches it fail, as on Windows while a scanner or a runtime holds
+    it)."""
+
+    def __init__(self, faults: dict[int, str]) -> None:
+        self.faults, self.count, self.held = faults, 0, set()
+        self.dead = False
+        self.real = os.replace
+
+    def __call__(self, src, dst) -> None:
+        self.count += 1
+        how = self.faults.get(self.count)
+        if self.dead or how == "kill":
+            self.dead = True
+            raise _Killed
+        if how == "held":
+            self.held.add(Path(src))
+        if how == "fail" or {Path(src), Path(dst)} & self.held:
+            raise PermissionError(13, "The file is in use", str(src))
+        self.real(src, dst)
+
+
+def _broken(monkeypatch, action, faults: dict[int, str]):
+    """Run `action` with `faults`; returns the renames and what it raised."""
+    renames = _Renames(faults)
+    raised: BaseException | None = None
+    with monkeypatch.context() as patch:
+        patch.setattr(ms.os, "replace", renames)
+        try:
+            action()
+        except (_Killed, ms.PublishBlocked) as exc:
+            raised = exc
+    return renames, raised
+
+
+def _seed_publication(folder: Path) -> list[tuple[str, Path, Path, int]]:
+    """The old install and the verified new files at their `.ms-part` names;
+    returns `_publish_all`'s list, smallest first like
+    `_download_verified_files`."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    for name, data in _PUB_OLD.items():
+        (folder / name).write_bytes(data)
+    staged = []
+    for name, data in sorted(_PUB_NEW.items(), key=lambda item: len(item[1])):
+        part = folder / f"{name}{ms._PARTIAL_SUFFIX}"
+        part.write_bytes(data)
+        staged.append((name, part, folder / name, len(data)))
+    return staged
+
+
+def _repair(folder: Path) -> None:
+    ms.restore_interrupted_publication(folder, _PUB_EXPECTED)
+
+
+def _assert_one_install(folder: Path, where: str) -> dict[str, bytes]:
+    """The final names hold the old install exactly, or new files only; no
+    set-aside file is left; every new file waits at its final or `.ms-part`
+    name, so nothing verified is lost."""
+    files = _installed(folder)
+    finals = {name: files[name] for name in _PUB_NEW if name in files}
+    new_only = all(data == _PUB_NEW[name] for name, data in finals.items())
+    assert finals == _PUB_OLD or new_only, (where, files)
+    set_aside = [name for name in files if name.endswith(ms._SET_ASIDE_SUFFIX)]
+    assert not set_aside, (where, files)
+    for name, data in _PUB_NEW.items():
+        staged = files.get(f"{name}{ms._PARTIAL_SUFFIX}")
+        assert data in (finals.get(name), staged), (where, name, files)
+    return files
+
+
+@pytest.mark.parametrize("how", ["kill", "fail", "held"])
+def test_a_repair_cut_short_is_finished_by_the_next_without_mixing(
+    monkeypatch, tmp_path, how
+):
+    """A publication killed at each of its renames, then a repair broken at
+    each of its renames, then one more repair: old and new files never stand
+    side by side, and a further repair changes nothing (idempotent). A repair
+    that put the files back one after the other left an old file beside a new
+    one whose set-aside copy the next repair then deleted for good."""
+    folder = tmp_path / "model"
+    checked = 0
+    for crash in itertools.count(1):
+        renames, _ = _broken(
+            monkeypatch,
+            lambda: ms._publish_all(_seed_publication(folder)),
+            {crash: "kill"},
+        )
+        if renames.count < crash:
+            break  # the publication has no rename left to kill
+        for fault in itertools.count(1):
+            if fault > 1:
+                _broken(
+                    monkeypatch,
+                    lambda: ms._publish_all(_seed_publication(folder)),
+                    {crash: "kill"},
+                )
+            renames, _ = _broken(monkeypatch, lambda: _repair(folder), {fault: how})
+            if renames.count < fault:
+                break  # the repair has no rename left to break
+            _repair(folder)
+            where = f"publication killed at rename {crash}, repair {how} at {fault}"
+            files = _assert_one_install(folder, where)
+            _repair(folder)
+            assert _installed(folder) == files, where
+            checked += 1
+    assert checked > 10
+
+
+@pytest.mark.parametrize("how", ["kill", "fail", "held"])
+def test_a_roll_back_cut_short_is_finished_by_the_next_repair(
+    monkeypatch, tmp_path, how
+):
+    """A publication fails at each of its renames because the file is held
+    open, and its roll-back breaks at each of its own renames. After the next
+    repair the folder is one install, and `PublishBlocked` says that the
+    installed files were not changed only when the folder is the old install
+    again. The old roll-back went on putting set-aside files back after a new
+    file refused to leave, so a held file kept its new copy and its set-aside
+    one, and the next repair deleted the set-aside copy beside old files."""
+    folder = tmp_path / "model"
+    untouched = {
+        **_PUB_OLD,
+        **{f"{name}{ms._PARTIAL_SUFFIX}": data for name, data in _PUB_NEW.items()},
+    }
+    checked = 0
+    for failed in itertools.count(1):
+        renames, _ = _broken(
+            monkeypatch,
+            lambda: ms._publish_all(_seed_publication(folder)),
+            {failed: "held"},
+        )
+        if renames.count < failed:
+            break  # the publication has no rename left to fail
+        for fault in itertools.count(failed + 1):
+            renames, raised = _broken(
+                monkeypatch,
+                lambda: ms._publish_all(_seed_publication(folder)),
+                {failed: "held", fault: how},
+            )
+            if renames.count < fault:
+                break  # the roll-back has no rename left to break
+            where = f"publication held at rename {failed}, roll-back {how} at {fault}"
+            if how != "kill":
+                assert isinstance(raised, ms.PublishBlocked), where
+                unchanged = _installed(folder) == untouched
+                text = str(raised)
+                assert ("were not changed" in text) == unchanged, (where, text)
+                assert unchanged or "incomplete" in text, (where, text)
+            _repair(folder)
+            _assert_one_install(folder, where)
+            checked += 1
+    assert checked > 10

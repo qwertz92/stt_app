@@ -3,7 +3,27 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
-## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
+## 2026-12-08: ModelScope final review: undoing a publication survives its own failure
+
+- The repair of a killed publication put the files back one after the
+  other: a new file to its `.ms-part` name, then its set-aside copy to its
+  name, file by file. A crash, or a rename that failed (logged and skipped),
+  between two files left restored old files beside a new one that still had
+  its set-aside copy; the next repair saw every set-aside name filled, took
+  the publication for finished and deleted the old copy, so old and new
+  files stood side by side for good (external review, trigger A). The
+  roll-back in `_publish_all` had the same flaw once a new file refused to
+  leave and its set-aside copy then could not return onto it either (a file
+  held open, trigger B). Both now use one undo in two phases: every new file
+  leaves first, and only when none is left does any old file return; a new
+  file that cannot leave stops the undo, and the next repair continues it.
+  `PublishBlocked` no longer says the installed files were not changed when
+  the undo could not put every file back.
+- A crash probe seeded at the start of a step cannot show what a crash
+  inside the undo of that step leaves. Break every rename of the undo too,
+  with a kill, a single failure and a file held open (a failure that sticks
+  to its file is what Windows produces, and the old roll-back survived the
+  single failure but not the held file).
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for
   another range, one without a readable range, a 416) left a download stuck

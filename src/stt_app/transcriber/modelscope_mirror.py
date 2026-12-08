@@ -116,8 +116,9 @@ class _ResumeRefused(ModelScopeError):
 
 class PublishBlocked(ModelScopeError):
     """Every file was verified, but one could not be put in place (on Windows,
-    a file a loaded model holds open). No installed file was changed and the
-    verified files stay staged, so the next run publishes without fetching."""
+    a file a loaded model holds open). The verified files stay, so the next
+    run publishes without fetching. No installed file was changed, unless
+    the undo could not put every file back; the text then says so."""
 
 
 # The most requests for one file one copy can cost within one attempt, and
@@ -1077,41 +1078,87 @@ def _set_aside_name(target: Path) -> Path:
     return target.with_name(f"{target.name}{_SET_ASIDE_SUFFIX}")
 
 
+def _undo_publication(
+    moved_in: Iterable[tuple[Path, Path]], set_aside: Iterable[tuple[Path, Path]]
+) -> bool:
+    """Make a publication's folder the old install again; True when it is.
+
+    The one undo, for the roll-back of a failed publication (`_publish_all`)
+    and for the repair after a crash (`restore_interrupted_publication`).
+    `moved_in` holds `(final name, staged name)` of the new files at final
+    names, in the order to move them back; `set_aside` holds `(set-aside
+    name, final name)` of the old files.
+
+    Two phases, in this order, because the repair tells a new file only by
+    the set-aside copy beside it: first every new file leaves its final name
+    (back to its `.ms-part` name), and only when none is left does any
+    set-aside file return. A new file that cannot be moved stops the undo
+    before any old file returns, so no old file ever stands beside a new one
+    that still has its set-aside copy: a later repair would take that for a
+    finished publication and delete the set-aside copy for good. Instead the
+    repair finds a set-aside file whose name is empty and finishes the undo.
+    A set-aside file that cannot return is skipped; the others still return.
+    """
+    for target, staged in moved_in:
+        try:
+            os.replace(target, staged)
+        except OSError:
+            logger.warning("modelscope_unpublish_failed path=%s", target.name)
+            return False
+    restored = True
+    for aside, target in set_aside:
+        try:
+            os.replace(aside, target)
+        except OSError:
+            logger.warning("modelscope_set_aside_not_restored path=%s", target.name)
+            restored = False
+    return restored
+
+
 def restore_interrupted_publication(
     dest_dir: str | Path, expected: Mapping[str, PinnedFile]
 ) -> None:
     """Finish or undo a publication (`_publish_all`) a crash cut short.
 
-    A set-aside file whose name is empty means the new files had not all
-    moved in: every set-aside file goes back, and a new file already at its
-    name returns to its `.ms-part` name first, so the folder is the old
-    install again (deleting only the set-aside copies of the replaced files
-    would leave old and new files side by side). When every set-aside file's
-    name holds its new file, the crash came while the old copies were being
-    deleted, and they are deleted now.
+    While a set-aside file exists, its final name holds the new file or
+    nothing: the old file left that name in one rename and returns in one
+    rename that also removes the set-aside name. So a set-aside file whose
+    name is empty means the new files had not all moved in, and the
+    publication is undone (`_undo_publication`): every new file beside a
+    set-aside copy returns to its `.ms-part` name, then every set-aside file
+    returns. When every set-aside file's name holds its new file, the crash
+    came while the old copies were being deleted, or before a file the
+    folder lacked moved in, and the old copies are deleted now.
+
+    Idempotent: an undo cut short by a crash or a failed rename leaves a
+    set-aside file whose name is empty, so the next call continues it.
 
     Called first in every download of a pinned model, whatever its source,
     before any request; only under the download slot, never from the
     inventory scan, because another process may be publishing right then.
     """
     dest = Path(dest_dir)
-    aside_files = []
+    set_aside = []
     for path in expected:
         target = _contained_destination(dest, path)
         aside = _set_aside_name(target)
         if aside.exists():
-            aside_files.append((path, target, aside))
-    finished = all(target.exists() for _path, target, _aside in aside_files)
-    for path, target, aside in aside_files:
-        try:
-            if finished:
+            set_aside.append((aside, target))
+    if all(target.exists() for _aside, target in set_aside):
+        for aside, _target in set_aside:
+            try:
                 aside.unlink()
-                continue
-            if target.exists():
-                os.replace(target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
-            os.replace(aside, target)
-        except OSError:
-            logger.warning("modelscope_set_aside_not_restored path=%s", path)
+            except OSError:
+                logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
+        return
+    _undo_publication(
+        [
+            (target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
+            for _aside, target in set_aside
+            if target.exists()
+        ],
+        set_aside,
+    )
 
 
 def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
@@ -1129,6 +1176,12 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
     first, it stayed beside the restored old files; moved in last, a crash
     before it is undone to exactly the old folder, and a crash after it
     leaves only new files.
+
+    A failed rename undoes the publication (`_undo_publication`), the files
+    that moved in last leaving first. If one of them cannot leave, the undo
+    stops there: the replaced files keep their new copies and set-aside ones,
+    which the next repair settles as a finished publication, so a new file
+    at a name the folder lacked never stays beside restored old files.
     """
     set_aside: list[tuple[Path, Path]] = []
     published: list[tuple[Path, Path]] = []
@@ -1148,24 +1201,22 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
             _publish_verified(incomplete, target, size)
             published.append((target, incomplete))
     except BaseException as exc:  # put back what moved, then report or re-raise
-        for target, incomplete in reversed(published):
-            try:
-                os.replace(target, incomplete)
-            except OSError:
-                logger.warning("modelscope_unpublish_failed path=%s", target.name)
-        for aside, target in reversed(set_aside):
-            try:
-                os.replace(aside, target)
-            except OSError:
-                logger.warning("modelscope_set_aside_not_restored path=%s", target.name)
+        restored = _undo_publication(reversed(published), reversed(set_aside))
         if not isinstance(exc, OSError):
             raise
+        outcome = (
+            ", and the installed files were not changed."
+            if restored
+            else ". Not every installed file could be put back either, so the "
+            "model is incomplete until the next download, which repairs the "
+            "folder first."
+        )
         raise PublishBlocked(
             f"Every file was downloaded and its SHA-256 matched, but '{current}' "
             f"could not be replaced ({_error_text(exc)}). It is most likely in use: "
             "close what has the model loaded (a transcription, the benchmark) and "
             "download again. The verified files are kept, so nothing is fetched "
-            "again, and the installed files were not changed."
+            f"again{outcome}"
         ) from exc
     for aside, _target in set_aside:
         try:

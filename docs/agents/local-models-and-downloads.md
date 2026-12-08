@@ -435,10 +435,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     any new file moves; on Windows a file a loaded model holds open cannot be
     renamed, and finding that out first keeps the folder from mixing two
     downloads. Then the verified files move in and the set-aside ones are
-    deleted. If a rename fails, what moved is put back, and `PublishBlocked`
-    ends the attempt (the next copy would end the same way) and says which
-    file and to close what uses the model; the verified files stay staged,
-    so the next run publishes without fetching. Measured on Windows: a file
+    deleted. If a rename fails, what moved is put back (the undo below), and
+    `PublishBlocked` ends the attempt (the next copy would end the same way)
+    and says which file and to close what uses the model; the verified files
+    stay staged, so the next run publishes without fetching. It says the
+    installed files were not changed only when the undo put every file back;
+    otherwise it says the model is incomplete until the next download, which
+    repairs the folder first. Measured on Windows: a file
     held open by `open()` blocks the publication and leaves the folder
     unchanged (test and the reviewer's `lockprobe`); a file mapped the way
     a runtime maps weights, with its handle closed, did not block it, and
@@ -446,9 +449,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     by ONNX Runtime was not tried.
   - **A publication killed midway is repaired at the start of the next
     download** (`restore_interrupted_publication`). If any set-aside file's
-    name is empty, the new files had not all moved in: every set-aside file
-    goes back and a new file already at its name returns to its `.ms-part`
-    name, so the folder is the old install again. If every name holds its
+    name is empty, the new files had not all moved in: every new file beside
+    a set-aside copy returns to its `.ms-part` name, then every set-aside
+    file goes back (in that order, next bullet), so the folder is the old
+    install again. If every name holds its
     new file, the crash came while the old copies were deleted, and they are
     deleted now. The first version only deleted the set-aside copy of a
     replaced file; once the repair ran before any request, a run in which no
@@ -468,6 +472,34 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     Hugging Face download leaves no `.ms-old`. It runs only there, under the
     download slot; never from the inventory scan or any path outside the
     slot, because another process may be publishing at that moment.
+  - **Undoing a publication survives a failure of its own**
+    (`_undo_publication`, the one undo for the roll-back in `_publish_all`
+    and for the repair; 2026-12-08, external review of round 41). Two
+    phases, in this order: every new file at a final name returns to its
+    `.ms-part` name, and only when none is left does any set-aside file
+    return. A new file that cannot be moved (a failed rename, a file held
+    open) stops the undo before any old file returns; a set-aside file that
+    cannot return is skipped and the others still return. Why: while a
+    set-aside file exists, its final name holds the new file or nothing, and
+    the repair recognises a new file only by the set-aside copy beside it.
+    The first repair put the files back one after the other, so a crash or
+    a failed rename between two files left old files restored beside a new
+    one that still had its set-aside copy; the next repair saw every
+    set-aside name filled, took the publication for finished and deleted
+    the old copy, leaving old and new files side by side for good. The
+    roll-back went on putting set-aside files back after a new file refused
+    to leave, which a file held open turned into the same state. Now an undo
+    cut short leaves a set-aside file whose name is empty, so the next repair
+    continues it (idempotent), and no set-aside copy is deleted while an old
+    file stands at a final name. The roll-back moves the files that moved
+    in last out first, so a new file at a name the folder lacked that
+    cannot leave stops the undo with every replaced file still new: the next
+    repair settles that as a finished publication instead of restoring old
+    files beside it. Tested by killing, failing once and holding open every
+    rename of the publication, the roll-back and the repair
+    (`test_a_repair_cut_short_is_finished_by_the_next_without_mixing`,
+    `test_a_roll_back_cut_short_is_finished_by_the_next_repair`) and probed
+    with real processes against the fake mirror (learning log).
   - **Texts name only the hosts really asked, by host name only**.
     `CopyAttempt.host` is `host_label(endpoint)`, never the endpoint as
     given, so an override's credentials, query or fragment never reach a
