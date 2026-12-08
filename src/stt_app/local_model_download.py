@@ -333,6 +333,11 @@ class _NoSample:
 _NO_SAMPLE = _NoSample()
 
 
+def _is_count(value: object) -> bool:
+    """A JSON integer; `true` and `false` are Python ints but not byte counts."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
     try:
         event = json.loads(payload)
@@ -349,7 +354,7 @@ def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
         return _log_malformed(state, model_name, payload)
     done = event.get("done")
     total = event.get("total")
-    if not isinstance(done, int) or not isinstance(total, int):
+    if not _is_count(done) or not _is_count(total):
         return _log_malformed(state, model_name, payload)
     if done == DOWNLOAD_PROGRESS_UNKNOWN:
         # The worker handed the download to a path it cannot measure.
@@ -363,7 +368,7 @@ def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
         measured_at=time.monotonic(),
         # A damaged figure costs only the rate's better source, not the sample.
         transferred_bytes=(
-            transferred if isinstance(transferred, int) and transferred >= 0 else None
+            transferred if _is_count(transferred) and transferred >= 0 else None
         ),
     )
 

@@ -183,15 +183,21 @@ def test_the_mirror_takes_over_from_the_network_count_with_its_own_figures():
 _CHUNK = 10 * 1024 * 1024  # huggingface_hub.constants.DOWNLOAD_CHUNK_SIZE
 
 
-def _stepped_polls(*, until: float, stop_after: float | None = None):
-    """A plain HTTP download at 4 MB/s as the Models tab reads it.
+def _stepped_polls(
+    *,
+    until: float,
+    stop_after: float | None = None,
+    bytes_per_second: float = 4_000_000,
+):
+    """A plain HTTP download as the Models tab reads it.
 
-    The count grows by one 10 MiB chunk each 2.62 s and the tab polls every
-    0.5 s; each reading carries the moment its chunk completed.
+    The count grows by one 10 MiB chunk at a time (2.62 s apart at 4 MB/s) and
+    the tab polls every 0.5 s; each reading carries the moment its chunk
+    completed.
     """
     tracker = ModelDownloadSpeedTracker()
     tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
-    step_s = _CHUNK / 4_000_000
+    step_s = _CHUNK / bytes_per_second
     polls = []
     for index in range(1, int(until / 0.5) + 1):
         now = index * 0.5
@@ -226,6 +232,55 @@ def test_a_count_that_moves_in_chunks_reads_the_rate_of_the_line():
     assert all(rate == pytest.approx(4_000_000, rel=0.06) for rate in settled)
 
 
+def test_a_step_longer_than_the_window_keeps_the_rate_between_steps():
+    """10 MiB every 6.0 s (1.75 MB/s) is a step longer than the 5 s window:
+    the window dropped the older point and the last gap with it, the grace
+    shrank to 1 s and the rate read 0.0 B/s for the last second of every step
+    although the next chunk was not yet late (reviewer's finding, 2026-12-08)."""
+    polls = _stepped_polls(until=60.0, bytes_per_second=_CHUNK / 6.0)
+
+    settled = [rate for now, rate in polls if now >= 13.0]
+    assert settled
+    assert all(rate == pytest.approx(_CHUNK / 6.0, rel=0.06) for rate in settled)
+
+
+def test_a_gap_of_minutes_does_not_keep_a_rate_alive_for_a_quarter_of_an_hour():
+    """4 MB/s for 20 s, nothing until 600 s, one chunk at 600 s, then a real
+    stop. The 580 s gap must not give 1.5 times its length as grace: the rate
+    would have stayed above zero until about 1,470 s (reviewer's series)."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
+    step_s = _CHUNK / 4_000_000
+    early_steps = int(20.0 // step_s)
+    rates = {}
+    for index in range(1, 3001):
+        now = index * 0.5
+        if now <= 20.0:
+            steps = int(now // step_s)
+            changed_at = steps * step_s
+        elif now < 600.0:
+            steps = early_steps
+            changed_at = steps * step_s
+        else:
+            steps = early_steps + 1
+            changed_at = 600.0
+        count = steps * _CHUNK
+        progress = tracker.measure(
+            "large-v3",
+            count,
+            reported_total_bytes=_TABLE_BYTES,
+            from_downloader=True,
+            rate_bytes=count,
+            reading_at=changed_at if steps else None,
+            now=now,
+        )
+        rates[now] = progress.speed_bytes_per_second
+
+    assert rates[600.0] > 0
+    assert rates[1000.0] == 0.0
+    assert rates[1500.0] == 0.0
+
+
 def test_a_chunked_count_that_stops_still_pulls_the_rate_down():
     polls = _stepped_polls(until=40.0, stop_after=20.0)
 
@@ -238,6 +293,33 @@ def test_a_chunked_count_that_stops_still_pulls_the_rate_down():
         later <= earlier * (1 + 1e-9)
         for earlier, later in itertools.pairwise(after_stop)
     )
+
+
+def test_a_series_that_starts_at_a_source_switch_begins_when_its_count_changed():
+    """The count was already 100 MB when the poll at 10.0 s noticed it, and
+    had changed at 8.0 s. Starting the series at the poll doubled the first
+    rate (10 MB in 2 s instead of in 4 s: 5.0 against 2.5 MB/s)."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=False, now=0.0)
+    tracker.measure(
+        "small",
+        100_000_000,
+        from_downloader=True,
+        rate_bytes=100_000_000,
+        reading_at=8.0,
+        now=10.0,
+    )
+
+    later = tracker.measure(
+        "small",
+        110_000_000,
+        from_downloader=True,
+        rate_bytes=110_000_000,
+        reading_at=12.0,
+        now=12.5,
+    )
+
+    assert later.speed_bytes_per_second == pytest.approx(2_500_000)
 
 
 def test_the_percentage_restarts_when_the_mirror_starts_over():
@@ -897,8 +979,9 @@ def test_without_a_transfer_bar_the_file_bytes_are_the_throughput():
     assert report.transferred[-1] == 300_000
 
 
-def test_a_file_served_from_the_local_chunk_cache_still_has_a_rate():
-    """Nothing crossed the network, but the file did fill up."""
+def test_a_file_served_from_the_local_chunk_cache_has_no_network_bytes():
+    """Nothing crossed the network, but the file did fill up: the file count
+    moves, the transfer count stays at zero (it is the rate's own series)."""
     report = _Recorder()
     driver = _HubDriver(hub_progress_tqdm_class(report), with_transfer_bar=True)
     driver.start_file(1_000_000)
@@ -906,7 +989,7 @@ def test_a_file_served_from_the_local_chunk_cache_still_has_a_rate():
     driver.reconstructed(400_000)
 
     assert report.seen[-1] == (400_000, 1_000_000)
-    assert report.transferred[-1] == 400_000
+    assert report.transferred[-1] == 0
 
 
 def test_a_resumed_file_starts_at_the_bytes_already_on_disk():

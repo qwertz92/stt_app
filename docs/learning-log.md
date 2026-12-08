@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: the final review of the download progress code
+
+- Two findings of a reader from another model family, each reproduced with
+  numbers before a change. (1) After "progress unknown" (Hugging Face gave up,
+  a ModelScope copy takes over) the worker could still write Hugging Face's last
+  sample: the armed timer of the previous fix, a hook thread that had taken its
+  sample before the mark, and the final `flush()` each did. The reporter now
+  retires at the mark and writes under its lock. The timer that publishes a
+  held-back sample was the new path: every new asynchronous path needs the
+  question "what does it write after the state it belongs to has ended".
+  (2) Four sub-items of one finding: a step longer than the 5 s window lost its
+  gap with the evicted sample (0.0 B/s for the last second of every 6 s step),
+  a series started at a source switch used the poll's time instead of the
+  count's, bytes served from Xet's chunk cache were counted as transferred, and
+  `true` read as one byte. Fixed. Not changed: the percentage that can fall once
+  when the reported total passes the table size (cannot occur for a roster model
+  in the real callback order) and the first call ignoring the network count
+  (one 0.5 s poll). Real downloads of the 78 MB faster-whisper `tiny` on
+  huggingface-hub 2.6.0 through the app's worker: see the area file.
+
 ## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for

@@ -214,3 +214,31 @@ def test_plain_http_percentage_never_goes_backwards_and_ends_at_one_hundred(
     assert percents == sorted(percents)
     assert percents[-1] == 100
     assert all(percent < 100 for percent in percents[:-1])
+
+
+def test_bytes_served_from_the_local_chunk_cache_are_not_network_bytes(monkeypatch):
+    """A file satisfied from hf_xet's chunk cache appears in the file count at
+    once and never crosses the network. The rate is measured on the network
+    count alone: counting the cached 200 MB as transferred left the real
+    transfer that followed at 0 B/s until it had passed 200 MB (reviewer's
+    finding; simulated at 7 MB/s, the figure was 15 s of "measuring speed")."""
+    screen = _Screen(monkeypatch)
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    driver = _HubDriver(
+        hub_progress_tqdm_class(reporter.report), with_transfer_bar=True
+    )
+    driver.start_file(553_000_000)
+    driver.reconstructed(200_000_000)
+    now = 0.0
+    network = 0
+    while network < 150_000_000:
+        now += _STEP_S
+        screen.now = now
+        driver.network(700_000)
+        network += 700_000
+        if round(now / _STEP_S) % 5 == 0:
+            screen.poll(now)
+
+    settled = [rate for at, _percent, rate in screen.polls if at >= 3.0]
+    assert settled
+    assert all(rate == pytest.approx(7_000_000, rel=0.15) for rate in settled)

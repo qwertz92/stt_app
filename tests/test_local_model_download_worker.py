@@ -186,6 +186,96 @@ def test_the_unknown_sentinel_reaches_the_parent(capsys):
     ]
 
 
+_UNKNOWN = {
+    "event": "bytes",
+    "done": DOWNLOAD_PROGRESS_UNKNOWN,
+    "total": DOWNLOAD_PROGRESS_UNKNOWN,
+}
+
+
+def _retire(reporter):
+    reporter.report(
+        DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN
+    )
+
+
+def test_a_pending_publication_does_not_outlive_the_unknown_mark(monkeypatch):
+    """Hugging Face gave up with a sample held back by the throttle; the timer
+    that would publish it must not fire after the mark and bring the old
+    percentage back while the mirror downloads."""
+    events: list[dict] = []
+    monkeypatch.setattr(worker, "_emit", events.append)
+    reporter = worker.ProgressReporter(min_interval_s=0.2)
+    reporter.report(110_000_000, 552_000_000, 110_000_000)
+    reporter.report(111_000_000, 552_000_000, 111_000_000)  # held back, timer armed
+
+    _retire(reporter)
+    threading.Event().wait(0.5)  # longer than the interval the timer waits for
+
+    assert events[-1] == _UNKNOWN
+    assert [event["done"] for event in events] == [110_000_000, -1]
+
+
+def test_a_sample_taken_before_the_unknown_mark_is_never_written_after_it(
+    monkeypatch,
+):
+    """A hook thread that took its sample and is still writing it when the mark
+    arrives: the mark waits, so the two stay in order."""
+    events: list[dict] = []
+    inside = threading.Event()
+    gate = threading.Event()
+
+    def slow_emit(event):
+        if event["done"] != DOWNLOAD_PROGRESS_UNKNOWN:
+            inside.set()
+            assert gate.wait(timeout=5.0)
+        events.append(event)
+
+    monkeypatch.setattr(worker, "_emit", slow_emit)
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    writer = threading.Thread(
+        target=reporter.report, args=(110_000_000, 552_000_000, 110_000_000)
+    )
+    writer.start()
+    assert inside.wait(timeout=5.0)
+    marker = threading.Thread(target=_retire, args=(reporter,))
+    marker.start()
+    marker.join(timeout=0.3)  # the mark must not overtake the sample
+    gate.set()
+    writer.join(timeout=5.0)
+    marker.join(timeout=5.0)
+
+    assert [event["done"] for event in events] == [110_000_000, -1]
+
+
+def test_the_final_flush_after_the_mirror_leaves_the_parent_on_unknown(
+    monkeypatch,
+):
+    """`main` flushes when the download ends; after a mirror download that
+    reported nothing it must not publish Hugging Face's last sample."""
+    events: list[dict] = []
+    monkeypatch.setattr(worker, "_emit", events.append)
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    reporter.report(110_000_000, 552_000_000, 110_000_000)
+    _retire(reporter)
+
+    reporter.flush()
+
+    assert events[-1] == _UNKNOWN
+    assert [event["done"] for event in events] == [110_000_000, -1]
+
+
+def test_a_late_report_from_the_failed_download_is_ignored(monkeypatch):
+    events: list[dict] = []
+    monkeypatch.setattr(worker, "_emit", events.append)
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    _retire(reporter)
+
+    reporter.report(1_000, 552_000_000, 1_000)
+
+    assert events == [_UNKNOWN]
+
+
 def test_a_failing_stdout_never_breaks_the_download(monkeypatch):
     """`report` runs inside huggingface_hub's and hf_xet's own callbacks, and
     the parent may have closed its read end of the pipe."""

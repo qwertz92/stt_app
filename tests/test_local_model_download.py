@@ -194,11 +194,24 @@ def test_a_damaged_network_figure_is_ignored_and_the_sample_stands():
         _worker_stdout(
             {"event": "bytes", "done": 7, "total": 9, "transferred": "x"},
             {"event": "bytes", "done": 8, "total": 9, "transferred": -3},
+            {"event": "bytes", "done": 9, "total": 9, "transferred": True},
         )
     )
 
-    assert state.get().downloaded_bytes == 8
+    # JSON `true` is a Python int: it must not read as one byte.
+    assert state.get().downloaded_bytes == 9
     assert state.get().transferred_bytes is None
+
+
+def test_a_boolean_is_not_a_byte_count():
+    state = _drain(
+        _worker_stdout(
+            {"event": "bytes", "done": 5, "total": 9},
+            {"event": "bytes", "done": True, "total": 9},
+        )
+    )
+
+    assert state.get().downloaded_bytes == 5
 
 
 def test_library_noise_on_stdout_is_not_a_sample():

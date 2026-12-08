@@ -71,19 +71,17 @@ class ProgressReporter:
         self._emitted_at = 0.0
         self._emitted: tuple[int, int, int] | None = None
         self._pending: threading.Timer | None = None
+        self._retired = False
 
     def report(self, done: int, total: int, transferred: int) -> None:
         now = time.monotonic()
+        # Every write happens under the lock, so a sample measured before the
+        # "unknown" mark can never be written after it.
         with self._lock:
             if done == DOWNLOAD_PROGRESS_UNKNOWN:
-                self._emitted = None
-                self._emitted_at = now
-                payload = {
-                    "event": "bytes",
-                    "done": DOWNLOAD_PROGRESS_UNKNOWN,
-                    "total": DOWNLOAD_PROGRESS_UNKNOWN,
-                }
-                _emit(payload)
+                self._retire(now)
+                return
+            if self._retired:
                 return
             self._done = max(self._done, int(done))
             self._total = max(self._total, int(total))
@@ -103,7 +101,31 @@ class ProgressReporter:
                 return
             self._emitted = sample
             self._emitted_at = now
-        _emit(_bytes_event(sample))
+            _emit(_bytes_event(sample))
+
+    def _retire(self, now: float) -> None:
+        """Hold the lock. Hugging Face gave up; a mirror without a hook takes over.
+
+        Nothing measured before this point may be written again: the pending
+        timer is cancelled, the counts are dropped (so the final `flush` of a
+        mirror download that reported nothing stays silent) and later reports
+        are ignored. The parent keeps the "unknown" mark and measures the
+        directory.
+        """
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
+        self._retired = True
+        self._done = self._total = self._transferred = 0
+        self._emitted = None
+        self._emitted_at = now
+        _emit(
+            {
+                "event": "bytes",
+                "done": DOWNLOAD_PROGRESS_UNKNOWN,
+                "total": DOWNLOAD_PROGRESS_UNKNOWN,
+            }
+        )
 
     def _publish_when_the_interval_ends(self, now: float) -> None:
         """Hold the lock. Make sure a held-back sample is not left waiting.
@@ -137,7 +159,7 @@ class ProgressReporter:
                 return
             self._emitted = sample
             self._emitted_at = time.monotonic()
-        _emit(_bytes_event(sample))
+            _emit(_bytes_event(sample))
 
 
 def build_parser() -> argparse.ArgumentParser:
