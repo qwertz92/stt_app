@@ -3,6 +3,35 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: review fixes for the small-limits branch
+
+Structurally: four defects an independent review found in the three fixes of 2026-12-07 are fixed on
+the same branch, each with a test that fails without it.
+
+- **The stereo mix clipped.** Moving non-16 kHz WAV imports onto PyAV's resampler (the "one
+  resampler" entry below) asked it for layout `mono`, which mixes at 0.707 * (L + R); the reader it
+  replaced took the mean. Two identical channels at 0.9 in a 44.1 kHz file came out at 1.27 and
+  6,600 of 16,000 samples sat at +-1.0 (the review's figure). `_normalized_blocks` now resamples in
+  the file's own layout as planar float and averages the channels, in the one place every container
+  and the Meta provider share, so FLAC and MP3 are covered by the same code (a stereo FLAC has its
+  own test; MP3 shares the decoder path and has no separate test). A file with one silent channel
+  comes out at half amplitude, as the mean says.
+- **A status line drew HTML.** `ElidingLabel` kept `Qt.AutoText`, so a provider's
+  `<h1>502 Bad Gateway</h1>` was a heading in the retranscribe status line and `<br><br><br>` made
+  it taller than its buttons. Both `ElidingLabel` and `WrappedStatusLabel` (the Providers tab's
+  connection-test line, the same risk) are plain text now, and a tooltip that looks like HTML is
+  escaped, because Qt reads a tooltip as HTML too. No caller set rich text (checked in `src`).
+- **The detail pane's scroll followed the text, not the entry.** The first version kept the place
+  when the text was equal, so an Edit of the shown entry jumped to the top and another entry with the
+  same text kept the previous entry's place. `HistoryDetailPane` now keys on the entry (all fields
+  but the text, plus its ordinal among rows with the same fields).
+- **The Meta error for a header below 8 kHz** said "the local models need 8000 Hz or more", the
+  decoder's shared message; it now names the decoder's own limit and fits a cloud provider.
+
+Left as is (the review's call): a WAV of 0 to 10 frames now raises "contains no decodable audio". Two limits are newly recorded in `known-limitations.md`: the
+retranscribe status line elides its own messages at 13.5 pt and the minimum width, and the History
+Model column is capped by characters, not pixels.
+
 ## 2026-12-07: the duplicate-History-entry limitation was already fixed
 
 The known-limitations entry ("two history entries equal in every field are one entry to Edit and

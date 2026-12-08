@@ -776,3 +776,26 @@ History layout and native runtime cleanup in its
     refusal text, because `_display_url` drops only the query. A server would
     have to write the key into its own `Location` header. Hypothetical; the
     fix is one scrub of the shown address (about 5 lines).
+- **The History Model column is capped by characters, not pixels** (accepted
+  2026-12-08, review of the small-limits branch, P4). `history_model_column_label`
+  keeps at most `HISTORY_MODEL_LABEL_MAX_CHARS` (32) characters of a model id,
+  and the History dialog sizes the column to its content, so the cap bounds the
+  width only for typical ids: 32 wide letters ("W" and "M") took 452 to 547 px
+  in the review's measurement, ordinary lowercase ids 237 to 279 px. A custom
+  endpoint's id of 32 capitals is not realistic, so the Text column is squeezed
+  only for such an id. Closing it means eliding by pixel width
+  (`QFontMetrics.elidedText` per row, redone on a font change) or a fixed-width
+  column with the tooltip as it is now; about an hour for a case no real id
+  reaches.
+- **The retranscribe dialog's status line elides a long message** (accepted
+  2026-12-08, review of the small-limits branch, P4). The line shares the button
+  row, so at the 560 px minimum width its label is 536 px wide at 9 pt and at
+  13.5 pt (measured), whatever the font size. A message longer than that, in
+  practice a provider error ("Failed: <reason>"), is shortened with an ellipsis;
+  the whole text is the tooltip and Ctrl+C / the context menu's Copy yield it.
+  The review reported that the dialog's own standard messages elide at 13.5 pt
+  and that width; the four measured here ("Transcribing... (123s)", "Done. Saved
+  to history as a new entry.", "The audio file is no longer available.",
+  "Failed: connection timed out") fit at both sizes, so that part is **not
+  reproduced** (another font or display scale may differ). Giving the line its
+  own row again would bring back the 24 px blank band the move removed.
