@@ -55,6 +55,19 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
   offers a way to switch the zero fill off any more, released or pending; #33855 can only be fixed
   upstream in the allocator itself.
 
+## Upstream support we wait for -- check it together with the bugs above
+
+- **Cohere Transcribe 2 and 2 Nano** (`CohereLabs/cohere-transcribe-2.0`, `-2.0-nano`; released
+  2026-12-07, Apache-2.0), the successors of `cohere-transcribe-03-2026`. Not offered yet:
+  Transformers.js has no class for their model type `cohere_asr_v2` (4.3.2 and 4.4.0-next.1) and
+  `onnx-community` has no export; third-party exports are not used. huggingface/transformers.js#1995
+  (open since 2026-12-08, 30 files) adds the class. Check: `gh pr view 1995 --repo
+  huggingface/transformers.js`, `npm view @huggingface/transformers dist-tags`,
+  https://huggingface.co/onnx-community?search=cohere. Once a released Transformers.js loads them
+  and an `onnx-community` export exists: add both, measure them against 03-2026 on the owner's
+  GPU and CPU, then retire 03-2026 by the roster pattern ("Local roster changes" below). Detail:
+  `docs/ROADMAP.md`. Last checked: 2026-12-08.
+
 ## Quality principle
 
 Quality has the highest priority. Take as much time as needed.
