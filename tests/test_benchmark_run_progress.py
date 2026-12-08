@@ -179,9 +179,16 @@ def test_a_run_marks_each_case_running_then_done_or_error(tmp_path):
 
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Running..."]
 
-    dialog._on_benchmark_case_finished(_case("large-v3-turbo", "cpu", error="it broke"))
+    dialog._on_benchmark_case_finished(
+        _case("large-v3-turbo", "cpu", error="CUDA out of memory\n  at load")
+    )
 
-    assert _statuses(dialog) == ["Done (RTF 0.043)", "Error"]
+    # The reason in the cell, on one line: "Error" alone sent the reader to
+    # the Results table to learn why.
+    assert _statuses(dialog) == [
+        "Done (RTF 0.043)",
+        "Failed: CUDA out of memory at load",
+    ]
     assert dialog.benchmark_progress_bar.value() == 2
     _ = app
 
@@ -746,4 +753,148 @@ def test_the_case_caption_says_what_run_benchmark_still_needs(tmp_path):
 
     assert caption.text() == "0 cases will run. To run, tick a model."
     assert not dialog.run_benchmark_button.isEnabled()
+    _ = app
+
+
+def test_the_running_case_names_its_phase(monkeypatch, tmp_path):
+    """The cell read "Running..." from the model load to the last run, so a
+    long warm-up and a stuck load looked the same; the runner already writes
+    a line for each phase."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_benchmark.time.monotonic", lambda: clock[0]
+    )
+    dialog, app = _dialog(tmp_path, ["large-v3", "cohere-transcribe-03-2026"])
+    dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
+    dialog._current_benchmark_cases = []
+
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
+    assert _statuses(dialog)[0] == "Running..."
+    dialog._on_benchmark_progress("Loading model...")
+    assert _statuses(dialog)[0] == "Loading model..."
+    dialog._on_benchmark_progress("Model loaded on cpu (1.20s)")
+    assert _statuses(dialog)[0] == "Loading model..."
+    dialog._on_benchmark_progress("[1/3] Warmup transcription...")
+    assert _statuses(dialog)[0] == "Warm-up..."
+    dialog._on_benchmark_progress("[2/3] large-v3: run 1/2...")
+    clock[0] += 65.4
+    dialog._tick_benchmark_running_case()
+    assert _statuses(dialog)[0] == "Run 1 of 2... 1:05"
+
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
+    dialog._on_benchmark_progress("[Case 2/2] cohere-transcribe-03-2026 (auto/onnx-q4)")
+    dialog._on_benchmark_progress("Loading local ONNX model...")
+
+    assert _statuses(dialog) == ["Done (RTF 0.043)", "Loading model..."]
+    _ = app
+
+
+def test_the_run_window_counts_the_whole_run(monkeypatch, tmp_path):
+    """The tab had a progress bar and the Run window, where the cases are,
+    had none, and nothing said how long the run had taken so far."""
+    clock = [1000.0]
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_benchmark.time.monotonic", lambda: clock[0]
+    )
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_benchmark.collect_benchmark_environment",
+        lambda: BenchmarkEnvironment.from_dict(None),
+    )
+    seen: list[tuple[str, int, int, bool]] = []
+
+    def _window_state() -> tuple[str, int, int, bool]:
+        bar = dialog.benchmark_window_progress_bar
+        return (
+            dialog.benchmark_plan_caption_label.text(),
+            bar.value(),
+            bar.maximum(),
+            bar.isHidden(),
+        )
+
+    def _fake_run(**kwargs):
+        clock[0] += 3
+        kwargs["progress_callback"]("[Case 1/2] large-v3 (auto/int8)")
+        kwargs["progress_callback"]("[1/1] large-v3: run 1/1...")
+        clock[0] += 70
+        dialog._tick_benchmark_running_case()
+        seen.append(_window_state())
+        kwargs["case_callback"](_case("large-v3", "cpu"))
+        seen.append(_window_state())
+        kwargs["progress_callback"]("[Case 2/2] large-v3-turbo (auto/int8)")
+        kwargs["case_callback"](_case("large-v3-turbo", "cpu"))
+        return [_case("large-v3", "cpu"), _case("large-v3-turbo", "cpu")]
+
+    monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3", "large-v3-turbo"])
+    assert dialog.benchmark_window_progress_bar.isHidden() is True
+
+    dialog._run_local_benchmark()
+    app.processEvents()
+
+    assert seen == [
+        ("Case 1 of 2: Run 1 of 1 · 1:13 elapsed", 0, 2, False),
+        ("1 of 2 cases done · 1:13 elapsed", 1, 2, False),
+    ]
+    # Over: the bar is hidden in place and the caption describes the plan.
+    assert _window_state() == ("2 cases will run", 2, 2, True)
+    assert dialog._benchmark_case_timer.isActive() is False
+    _ = app
+
+
+def test_the_case_table_brings_the_starting_case_into_view(tmp_path):
+    # Ten cases: four single-device models, then two measured on three devices.
+    models = [
+        "large-v3",
+        "large-v3-turbo",
+        "parakeet-tdt-0.6b-v3",
+        "granite-5.0-470m-turboctc-multi",
+        "cohere-transcribe-03-2026",
+        "granite-speech-5.0-2b",
+    ]
+    dialog, app = _dialog(tmp_path, models)
+    dialog.benchmark_webgpu_device_combo.setCurrentIndex(
+        dialog.benchmark_webgpu_device_combo.findData("all")
+    )
+    window = dialog.benchmark_window
+    window.show()
+    window.resize(window.minimumSize())
+    app.processEvents()
+    table = dialog.benchmark_plan_table
+    assert table.rowCount() == 10
+    assert table.verticalScrollBar().maximum() > 0, "all rows fit; no test"
+
+    dialog._on_benchmark_progress("[Case 9/10] granite-speech-5.0-2b (dml/onnx)")
+    app.processEvents()
+
+    rect = table.visualItemRect(table.item(8, 0))
+    assert table.viewport().rect().contains(rect), (rect, table.viewport().rect())
+    window.hide()
+
+
+def test_a_starting_run_sizes_the_model_column_for_its_planned_models(
+    monkeypatch, tmp_path
+):
+    """The Model column is content-sized, so a longer name arriving mid-run
+    would widen it and move every column to its right; the start sizes it for
+    the longest planned name instead."""
+    models = ["large-v3", "granite-5.0-470m-turboctc-multi"]
+    widths: list[int] = []
+
+    def _fake_run(**kwargs):
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        kwargs["case_callback"](_case("large-v3", "cpu"))
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        kwargs["case_callback"](_case(models[1], "cpu"))
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        return [_case("large-v3", "cpu"), _case(models[1], "cpu")]
+
+    monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, models)
+
+    dialog._run_local_benchmark()
+    app.processEvents()
+
+    assert len(set(widths)) == 1, widths
+    table = dialog.benchmark_results_table
+    assert widths[0] >= table.fontMetrics().horizontalAdvance(models[1]), widths
     _ = app

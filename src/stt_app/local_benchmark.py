@@ -25,6 +25,8 @@ from .benchmark_environment import (
 )
 from .config import (
     DEFAULT_LANGUAGE_MODE,
+    DEVICE_AWARE_LOCAL_MODELS,
+    FASTER_WHISPER_MODEL_SIZES,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_MODEL_RUNTIME,
     LOCAL_NEMOTRON_MODEL_SIZES,
@@ -32,6 +34,7 @@ from .config import (
     LOCAL_ONNX_MODEL_PRECISION,
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
     MEASURED_DEVICE_MIN_GAIN,
+    language_modes_for_selection,
     nemotron_provider_order,
     onnx_auto_device_order,
 )
@@ -693,6 +696,30 @@ def _run_onnx_case(
 def _run_webgpu_case(**kwargs) -> BenchmarkCase:
     """Compatibility entry point for existing WebGPU benchmark callers."""
     return _run_onnx_case(**kwargs)
+
+
+def benchmark_option_applies(option: str, model_name: str) -> bool:
+    """Whether a Run option of the dialog changes how *model_name* is run.
+
+    Read from the two case runners: `_run_case` (faster-whisper) passes the
+    compute type, the beam size and VAD; `_run_onnx_case` passes the device to
+    the device-aware models only (`benchmark_device_targets`), VAD to
+    Nemotron only, and the language to every model, of which only those with
+    more than Auto act on it. Runs and warm-up reach every model and are not
+    asked about.
+    """
+    if option in {"compute_type", "beam_size"}:
+        return model_name in FASTER_WHISPER_MODEL_SIZES
+    if option == "onnx_device":
+        return model_name in DEVICE_AWARE_LOCAL_MODELS
+    if option == "vad_filter":
+        return (
+            model_name in FASTER_WHISPER_MODEL_SIZES
+            or model_name in LOCAL_NEMOTRON_MODEL_SIZES
+        )
+    if option == "language":
+        return len(language_modes_for_selection("local", model_name)) > 1
+    raise ValueError(f"Unknown benchmark option '{option}'.")
 
 
 def benchmark_device_targets(

@@ -11,21 +11,27 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_icon import load_app_icon
 from .benchmark_environment import (
     BenchmarkEnvironment,
     collect_benchmark_environment,
+    framework_groups,
 )
 from .benchmark_history import (
     BenchmarkHistoryEntry,
     BenchmarkOptions,
     export_benchmark_entry,
 )
+from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
+    RETIRED_LOCAL_MODEL_SUCCESSORS,
+    VALID_MODEL_SIZES,
 )
 from .dialog_style import make_label_selectable
 from .local_benchmark import (
@@ -35,6 +41,7 @@ from .local_benchmark import (
     _format_number,
     _format_seconds,
     benchmark_compute_type_label,
+    benchmark_option_applies,
     benchmark_request_note,
     benchmark_run_cpu_clock,
     format_benchmark_summary,
@@ -221,15 +228,28 @@ _BENCHMARK_SORT_TOOLTIP = "Click to sort; a third click restores the run order."
 # measure, and how far a running benchmark has got through it.
 _BENCHMARK_PLAN_COLUMNS = ("#", "Model", "Device", "Compute", "Status")
 _BENCHMARK_PLAN_STATUS_COLUMN = len(_BENCHMARK_PLAN_COLUMNS) - 1
-_BENCHMARK_PLAN_VISIBLE_ROWS = 6
+# The case table is the part of the Run Benchmark window that takes its
+# height: never fewer rows than the minimum (the content scrolls instead), and
+# a first window tall enough for the default number when the screen allows.
+_BENCHMARK_PLAN_MINIMUM_ROWS = 4
+_BENCHMARK_PLAN_DEFAULT_ROWS = 10
 _BENCHMARK_PLAN_STATUS_PENDING = "Pending"
-_BENCHMARK_PLAN_STATUS_RUNNING = "Running..."
+# The running case's phase, as its Status cell names it ("Warm-up... 0:12");
+# "Running" until the runner's first line about the case says more.
+_BENCHMARK_PLAN_PHASE_STARTING = "Running"
 _BENCHMARK_RUNNING_TICK_MS = 1000
-_BENCHMARK_PLAN_STATUS_ERROR = "Error"
+_BENCHMARK_PLAN_STATUS_FAILED = "Failed"
 _BENCHMARK_PLAN_STATUS_SKIPPED = "Skipped"
 _BENCHMARK_PROGRESS_BAR_WIDTH_PX = 170
 _BENCHMARK_RUN_BUTTON_IDLE_TEXT = "Run Benchmark..."
 _BENCHMARK_RUN_BUTTON_BUSY_TEXT = "Show Progress..."
+# One caption and one explanation for the tab's and every results window's
+# button: both call `_run_benchmark_again`.
+_BENCHMARK_RUN_AGAIN_TEXT = "Run Again..."
+_BENCHMARK_RUN_AGAIN_TOOLTIP = (
+    "Open Run Benchmark with this run's audio file, models and options filled "
+    "in. Nothing starts until you click Run Benchmark there."
+)
 # Both captions of the tab's header button. The width for both is reserved
 # once, from `SettingsDialog._reserve_feedback_button_widths`, because only
 # there is the button a polished child of the styled dialog: measured right
@@ -245,21 +265,61 @@ _BENCHMARK_RUN_BUTTON_TEXTS = (
 # `_run_local_benchmark` starts.
 _BENCHMARK_STANDARD_DEVICE = "auto"
 _BENCHMARK_CASE_PROGRESS_PATTERN = re.compile(r"^\[Case (\d+)/(\d+)\]")
+# The lines `local_benchmark` writes inside one case (`_run_case`,
+# `_run_onnx_case`): every runtime loads, may warm up, then runs n times.
+_BENCHMARK_LOADING_PROGRESS_PREFIX = "Loading "
+_BENCHMARK_WARMUP_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] Warmup transcription")
+_BENCHMARK_RUN_PROGRESS_PATTERN = re.compile(r"^\[\d+/\d+\] .+: run (\d+)/(\d+)\.\.\.$")
 
 
-def _benchmark_running_text(elapsed_seconds: float) -> str:
-    """The running case's Status cell: "Running... 1:05" once it has a count."""
+class _BenchmarkOptionScope(NamedTuple):
+    """One Run option that reaches only some runtimes, and its note.
+
+    `about` is what the option does; `unused` is why no selected model uses
+    it, shown with the control disabled. `others`, when set, says what the
+    runtimes the option does not reach do instead; it ends `unused` and is
+    added when only some selected models are affected.
+    """
+
+    control: QtWidgets.QWidget
+    note: QtWidgets.QLabel
+    about: str
+    unused: str
+    others: str = ""
+
+
+def _benchmark_elapsed_text(elapsed_seconds: float) -> str:
     seconds = int(max(0.0, elapsed_seconds))
-    if seconds <= 0:
-        return _BENCHMARK_PLAN_STATUS_RUNNING
-    return f"{_BENCHMARK_PLAN_STATUS_RUNNING} {seconds // 60}:{seconds % 60:02d}"
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _benchmark_running_text(phase: str, elapsed_seconds: float) -> str:
+    """The running case's Status cell: "Run 2 of 3... 1:05" once it has a count."""
+    if int(max(0.0, elapsed_seconds)) <= 0:
+        return f"{phase}..."
+    return f"{phase}... {_benchmark_elapsed_text(elapsed_seconds)}"
+
+
+def _benchmark_progress_phase(text: str) -> str | None:
+    """The phase a progress line inside a case announces, if it is one."""
+    line = str(text or "")
+    if line.startswith(_BENCHMARK_LOADING_PROGRESS_PREFIX):
+        return "Loading model"
+    if _BENCHMARK_WARMUP_PROGRESS_PATTERN.match(line):
+        return "Warm-up"
+    match = _BENCHMARK_RUN_PROGRESS_PATTERN.match(line)
+    if match is not None:
+        return f"Run {match.group(1)} of {match.group(2)}"
+    return None
 
 
 def _benchmark_plan_done_status(case: BenchmarkCase) -> str:
     """A finished case's Status in the case list: "Done (RTF 0.05)", plus
-    any explicit choice the runtime did not honour, in words."""
+    any explicit choice the runtime did not honour, in words; a failed case
+    says why on one line (the cell's tooltip and the Results table's Status
+    column hold the reason whole)."""
     if case.error:
-        return _BENCHMARK_PLAN_STATUS_ERROR
+        return f"{_BENCHMARK_PLAN_STATUS_FAILED}: {' '.join(case.error.split())}"
     status = f"Done (RTF {_format_number(case.avg_rtf)})"
     note = benchmark_request_note(case)
     return f"{status}, {note}" if note else status
@@ -364,6 +424,51 @@ def _details_page(content: QtWidgets.QWidget) -> QtWidgets.QWidget:
     layout.setSpacing(0)
     layout.addWidget(content)
     return page
+
+
+def _keep_vertical_scrollbar_beside_rows(table: QtWidgets.QTableView) -> None:
+    """Start the table's vertical bar under its header, beside the rows.
+
+    Qt lays the bar out beside the header and the rows together: in the
+    Cases table it started 33 px above the first row, next to the column
+    titles, and read as a bar that belonged to something else. A widget the
+    height of the header, painted like it, now sits above the bar; it exists
+    only while the bar does (it lives in the bar's own container).
+    """
+    header = table.horizontalHeader()
+    cap = QtWidgets.QWidget()
+    cap.setObjectName("benchmarkScrollBarHeaderCap")
+    cap.setAttribute(QtCore.Qt.WA_StyledBackground, True)
+    cap.setStyleSheet(
+        f"QWidget#benchmarkScrollBarHeaderCap {{"
+        f" background-color: {_BENCHMARK_SURFACE_HEADER_BG};"
+        f" border-bottom: 1px solid {_BENCHMARK_SURFACE_BORDER}; }}"
+    )
+
+    def match_header() -> None:
+        # The header still signals while its table is torn down, after one
+        # of the two C++ objects is gone (a RuntimeError at test teardown).
+        if shiboken6.isValid(header) and shiboken6.isValid(cap):
+            cap.setFixedHeight(header.sizeHint().height())
+
+    match_header()
+    header.geometriesChanged.connect(match_header)
+    table.addScrollBarWidget(cap, QtCore.Qt.AlignTop)
+
+
+class _MinimumPreferringTable(QtWidgets.QTableWidget):
+    """A table whose preferred height is its minimum height.
+
+    It sits in a scroll area whose content is never shorter than the content's
+    preferred height, so a table that preferred more would make the window
+    scroll before the table gave up a single row. With this the table takes
+    whatever height the window has to spare (its size policy is Expanding) and
+    the scroll bar appears only once it is down to its minimum.
+    """
+
+    def sizeHint(self) -> QtCore.QSize:
+        hint = super().sizeHint()
+        return QtCore.QSize(hint.width(), self.minimumHeight())
 
 
 def _benchmark_plan_sequence(
@@ -505,6 +610,69 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         if first is not None:
             self.setCurrentItem(first)
 
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        # Enter activates the current row and ends there. Qt's view emits
+        # `activated` and then ignores the key, which hands it to the dialog,
+        # and a dialog presses its default button on Enter.
+        if (
+            event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter)
+            and self.currentIndex().isValid()
+        ):
+            self.activated.emit(self.currentIndex())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+_ZERO_WIDTH_SPACE = "\u200b"
+# Where a value may break besides a space: after a path or name separator.
+_BREAK_AFTER_CHARACTERS = frozenset("\\/_.-:")
+# A stretch longer than this with no break opportunity gets one every
+# `_UNBROKEN_STRETCH_STEP` characters (a hash, a run of letters).
+_UNBROKEN_STRETCH_LIMIT = 24
+_UNBROKEN_STRETCH_STEP = 12
+
+
+def _breakable_display_text(text: str) -> str:
+    """*text* with zero-width spaces where a line may also break.
+
+    Qt wraps a cell only where a line may break, and a path has no space: the
+    Audio value of a stored run read "C:" and then a clipped rest. Only the
+    drawing uses this; the item keeps the value, so copying gives it exactly.
+    """
+    marked = "".join(
+        f"{char}{_ZERO_WIDTH_SPACE}"
+        if char in _BREAK_AFTER_CHARACTERS and index < len(text) - 1
+        else char
+        for index, char in enumerate(text)
+    )
+    pieces = re.split(f"(\\s+|{_ZERO_WIDTH_SPACE})", marked)
+    return "".join(
+        _ZERO_WIDTH_SPACE.join(
+            piece[start : start + _UNBROKEN_STRETCH_STEP]
+            for start in range(0, len(piece), _UNBROKEN_STRETCH_STEP)
+        )
+        if len(piece) > _UNBROKEN_STRETCH_LIMIT
+        else piece
+        for piece in pieces
+    )
+
+
+class _BreakableTextDelegate(QtWidgets.QStyledItemDelegate):
+    """Draws and measures a cell with `_breakable_display_text`.
+
+    The item's own text stays the value, so nothing read from the table (a
+    copy, a test, a screen reader) ever carries a zero-width space.
+    """
+
+    def initStyleOption(
+        self,
+        option: QtWidgets.QStyleOptionViewItem,
+        index: QtCore.QModelIndex,
+    ) -> None:
+        super().initStyleOption(option, index)
+        option.text = _breakable_display_text(option.text)
+
 
 class _BenchmarkDetailsView(QtWidgets.QTabWidget):
     """Rendered benchmark context and clickable per-run transcripts."""
@@ -524,6 +692,31 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         self.overview_table.horizontalHeader().setSectionResizeMode(
             1, QtWidgets.QHeaderView.Stretch
         )
+        # Every value whole: a long one wraps and its row grows, and re-wraps
+        # when the window is resized. A one-line row cut "Frameworks" to its
+        # first 1100 px and left the rest to the tooltip.
+        self.overview_table.setWordWrap(True)
+        self.overview_table.setTextElideMode(QtCore.Qt.ElideNone)
+        # A value without spaces (a path) breaks after its separators too.
+        self.overview_table.setItemDelegateForColumn(
+            1, _BreakableTextDelegate(self.overview_table)
+        )
+        self.overview_table.verticalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
+        # Values can be selected and copied (Ctrl+C or the context menu).
+        self.overview_table.setSelectionMode(
+            QtWidgets.QAbstractItemView.ExtendedSelection
+        )
+        self.overview_table.setSelectionBehavior(
+            QtWidgets.QAbstractItemView.SelectItems
+        )
+        copy_action = QtGui.QAction("Copy", self.overview_table)
+        copy_action.setShortcut(QtGui.QKeySequence.Copy)
+        copy_action.setShortcutContext(QtCore.Qt.WidgetShortcut)
+        copy_action.triggered.connect(self.copy_selected_overview)
+        self.overview_table.addAction(copy_action)
+        self.overview_table.setContextMenuPolicy(QtCore.Qt.ActionsContextMenu)
         self.addTab(_details_page(self.overview_table), "Details")
 
         transcript_page = QtWidgets.QWidget()
@@ -629,13 +822,14 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             ("Standard device", options.device),
             ("ONNX targets", ", ".join(options.webgpu_devices) or "-"),
         ]
-        rows.extend(
-            (name, value)
-            for name, value in entry.environment.summary_details(
-                benchmark_run_cpu_clock(entry.cases)
-            ).items()
-            if value not in (None, "", [], {})
-        )
+        for name, value in entry.environment.summary_details(
+            benchmark_run_cpu_clock(entry.cases)
+        ).items():
+            if name == "Frameworks":
+                # One row per kind, so each reads at a glance.
+                rows.extend(framework_groups(entry.environment.frameworks))
+            elif value not in (None, "", [], {}):
+                rows.append((name, value))
         self._set_overview_rows(rows)
         self._set_transcript_rows(entry.cases)
 
@@ -673,9 +867,22 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 display = ", ".join(str(item) for item in value)
             else:
                 display = str(value)
-            item = QtWidgets.QTableWidgetItem(display)
-            item.setToolTip(display)
-            self.overview_table.setItem(row, 1, item)
+            self.overview_table.setItem(row, 1, QtWidgets.QTableWidgetItem(display))
+
+    def copy_selected_overview(self) -> None:
+        """Copy the selected Details cells: a row's cells by tab, rows by line."""
+        table = self.overview_table
+        cells: dict[int, dict[int, str]] = {}
+        for index in table.selectedIndexes():
+            cells.setdefault(index.row(), {})[index.column()] = str(index.data() or "")
+        if not cells:
+            return
+        copy_text(
+            "\n".join(
+                "\t".join(cells[row][column] for column in sorted(cells[row]))
+                for row in sorted(cells)
+            )
+        )
 
     def _set_transcript_rows(self, cases: list[BenchmarkCase]) -> None:
         transcript_rows: list[tuple[BenchmarkCase, object, str, int]] = []
@@ -811,6 +1018,27 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             )
 
 
+class BenchmarkResultsColumnLayout:
+    """The results columns' widths and order as the user last arranged them.
+
+    One instance per settings dialog, shared by the tab's panel and every
+    results window it opens, as a template: a view copies it once, when it is
+    built, and writes its own whole arrangement back on every drag or move.
+    So the next window starts like the view arranged last, and no view that
+    is already open changes because another was arranged (a width dragged in
+    one window reached the others at their next redraw, a sort click or a
+    live case). Kept for the session only: the app has no store for window or
+    header state, and the dialog lives as long as the app does.
+    """
+
+    def __init__(self) -> None:
+        # Logical column -> width, only for the columns the user resized; the
+        # others keep following their content.
+        self.widths: dict[int, int] = {}
+        # Logical columns in visual order, once the user moved one.
+        self.order: list[int] = []
+
+
 class BenchmarkResultsPanel(QtWidgets.QWidget):
     """The Results view: the sortable case table over the details tabs.
 
@@ -821,13 +1049,29 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
     the tab and a pop-out cannot drift apart.
     """
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        *,
+        column_layout: BenchmarkResultsColumnLayout | None = None,
+    ) -> None:
         super().__init__(parent)
         # The cases currently shown, always in run order; the sort state only
         # decides how they are laid out, so it survives a live run appending a
         # case and a history entry being loaded.
         self._benchmark_results_cases: list[BenchmarkCase] = []
         self._benchmark_results_sort: tuple[int, QtCore.Qt.SortOrder] | None = None
+        self._column_layout = column_layout or BenchmarkResultsColumnLayout()
+        # This view's own arrangement, from the template as it is now.
+        self._column_widths = dict(self._column_layout.widths)
+        self._column_order = list(self._column_layout.order)
+        # True while the panel itself sizes or moves columns, so only what the
+        # user does is remembered as their arrangement.
+        self._arranging_columns = False
+        # The model names a running benchmark will show (`begin_run`): the
+        # Model column is sized for them from the start, so a case arriving
+        # mid-run never widens it and moves the columns right of it.
+        self._reserved_model_names: list[str] = []
 
         # Expanding, because the group box that hosts the panel in the tab
         # gives its extra height to whichever child asks for it -- the splitter
@@ -880,30 +1124,30 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
             QtWidgets.QAbstractItemView.ScrollPerPixel
         )
         results_header = self._results_table.horizontalHeader()
-        # Model takes the room; every other column is as wide as its header.
-        # They were 100 px each with Status stretching, which left "OK" a
-        # 190 px cell and cut `granite-speech-5.0-470m-turboctc` (183 px of
-        # text) to 100 px. The headers, sort arrow included, are wider than
-        # any value those columns hold ("Device" over "webgpu", "Load" over
-        # "99.99s"), so a case arriving mid-run cannot widen one. "Device",
-        # not "Resolved Device" (its tooltip says resolved): the long caption
-        # alone took 54 px from the model names.
-        for column in range(len(_BENCHMARK_RESULT_COLUMNS)):
-            results_header.setSectionResizeMode(
-                column,
-                QtWidgets.QHeaderView.Stretch
-                if column == _BENCHMARK_RESULT_MODEL_COLUMN
-                else QtWidgets.QHeaderView.ResizeToContents,
-            )
+        # Every column is as wide as its content and the user may drag or move
+        # it; nothing stretches, so the spare width of a wide window lies after
+        # the last column. With Model stretching, a maximised window put the
+        # model names at the far left and their figures at the far right.
+        # `_fit_result_columns` sizes the columns the user has not resized.
+        # "Device", not "Resolved Device" (its tooltip says resolved): the
+        # long caption alone took 54 px.
+        results_header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        results_header.setStretchLastSection(False)
+        results_header.setSectionsMovable(True)
+        results_header.sectionResized.connect(self._remember_column_width)
+        results_header.sectionMoved.connect(self._remember_column_order)
         results_header.setSectionsClickable(True)
-        # Switched on once and left on: `setSortIndicatorShown(False)` shrinks
-        # every ResizeToContents column by the space the arrow would need
-        # (measured on the `#` column: 56 -> 32 px), so toggling it per state
-        # would move the table on every third click. The "no sort" state uses
-        # section -1 instead, which paints no arrow at all.
+        # Switched on once and left on: every header's content width includes
+        # the arrow's space only while the flag is on (measured on the `#`
+        # column: 56 against 32 px), so with the flag off the arrow would not
+        # fit a content-sized column. The "no sort" state uses section -1
+        # instead, which paints no arrow at all.
         results_header.setSortIndicatorShown(True)
         results_header.sectionClicked.connect(self._on_header_clicked)
         self._apply_sort_indicator()
+        _keep_vertical_scrollbar_beside_rows(self._results_table)
+        self._apply_column_order()
+        self._fit_result_columns(grow_only=False)
         self._splitter.addWidget(self._results_table)
 
         self._details_view = _BenchmarkDetailsView()
@@ -927,8 +1171,23 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
 
     def show_entry(self, entry: BenchmarkHistoryEntry) -> None:
         """Show a stored run: its cases plus its full context and transcripts."""
-        self.show_cases(entry.cases)
+        self._benchmark_results_cases = list(entry.cases)
+        self._reserved_model_names = []
+        # Another run: its own content decides the widths, not the last one's.
+        self._render(grow_only=False)
         self._details_view.set_entry(entry)
+
+    def begin_run(self, summary: str, model_names: list[str]) -> None:
+        """Empty the table for a run that will measure *model_names*.
+
+        The columns are fitted afresh, with the Model column already as wide
+        as the longest of those names: the other columns size to headers
+        wider than any value, so no finishing case moves a column.
+        """
+        self._benchmark_results_cases = []
+        self._reserved_model_names = list(dict.fromkeys(model_names))
+        self._render(grow_only=False)
+        self._details_view.set_live_results(summary, [])
 
     def show_live(self, summary: str, cases: list[BenchmarkCase]) -> None:
         """Show the cases a running benchmark has finished so far."""
@@ -936,13 +1195,100 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._details_view.set_live_results(summary, cases)
 
     def show_cases(self, cases: list[BenchmarkCase]) -> None:
-        """Fill the table only, keeping whatever sort the reader chose."""
+        """Fill the table only, keeping whatever sort the reader chose.
+
+        Columns only widen here: a case finishing mid-run must not narrow a
+        column and move the ones right of it while the reader looks at them.
+        """
         self._benchmark_results_cases = list(cases)
-        self._render()
+        self._render(grow_only=True)
 
     def clear(self) -> None:
-        self.show_cases([])
+        self._benchmark_results_cases = []
+        self._reserved_model_names = []
+        self._render(grow_only=False)
         self._details_view.clear()
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        # Measured again once polished: the header's padding comes from the
+        # stylesheet, and widths taken before the first show came out short.
+        super().showEvent(event)
+        self._fit_result_columns(grow_only=True)
+
+    def _fit_result_columns(self, *, grow_only: bool) -> None:
+        """Size each column the user has not resized to its content.
+
+        The content is the wider of the header (sort arrow included) and the
+        widest cell; for the Model column also the names a running benchmark
+        reserved. A column the user dragged keeps the width they gave it.
+        """
+        table = self._results_table
+        header = table.horizontalHeader()
+        self._arranging_columns = True
+        try:
+            for column in range(table.columnCount()):
+                width = self._column_widths.get(column)
+                if width is None:
+                    width = max(
+                        header.sectionSizeFromContents(column).width(),
+                        table.sizeHintForColumn(column),
+                    )
+                    if column == _BENCHMARK_RESULT_MODEL_COLUMN:
+                        width = max(width, self._reserved_model_names_width())
+                    if grow_only:
+                        width = max(width, header.sectionSize(column))
+                header.resizeSection(column, width)
+        finally:
+            self._arranging_columns = False
+
+    def _reserved_model_names_width(self) -> int:
+        """The Model cells the reserved names will need, measured as cells.
+
+        A hidden one-column table with the same stylesheet and font holds the
+        names, so the cell padding is the style's own, not a guessed constant.
+        """
+        names = self._reserved_model_names
+        if not names:
+            return 0
+        # Parentless and Python-owned: destroyed when this returns.
+        probe = QtWidgets.QTableWidget(len(names), 1)
+        probe.setStyleSheet(self._results_table.styleSheet())
+        probe.setFont(self._results_table.font())
+        for row, name in enumerate(names):
+            probe.setItem(row, 0, QtWidgets.QTableWidgetItem(name))
+        probe.ensurePolished()
+        return probe.sizeHintForColumn(0)
+
+    def _apply_column_order(self) -> None:
+        order = self._column_order
+        if sorted(order) != list(range(self._results_table.columnCount())):
+            return
+        header = self._results_table.horizontalHeader()
+        self._arranging_columns = True
+        try:
+            for visual, logical in enumerate(order):
+                header.moveSection(header.visualIndex(logical), visual)
+        finally:
+            self._arranging_columns = False
+
+    def _remember_column_width(self, column: int, _old: int, new: int) -> None:
+        if not self._arranging_columns:
+            self._column_widths[int(column)] = int(new)
+            self._publish_column_arrangement()
+
+    def _remember_column_order(self, *_args: int) -> None:
+        if self._arranging_columns:
+            return
+        header = self._results_table.horizontalHeader()
+        self._column_order = [
+            header.logicalIndex(visual) for visual in range(header.count())
+        ]
+        self._publish_column_arrangement()
+
+    def _publish_column_arrangement(self) -> None:
+        """This view's arrangement becomes the one the next view starts from."""
+        self._column_layout.widths = dict(self._column_widths)
+        self._column_layout.order = list(self._column_order)
 
     def set_status_text(self, text: str) -> None:
         """Show an interim line where a complete entry would go."""
@@ -953,7 +1299,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self.show_cases([])
         self._details_view.show_without_results(status, result, summary)
 
-    def _render(self) -> None:
+    def _render(self, *, grow_only: bool = True) -> None:
         cases = self._benchmark_results_cases
         table = self._results_table
         table.setRowCount(len(cases))
@@ -978,9 +1324,10 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
                     if detail:
                         item.setToolTip(detail)
                 elif column == _BENCHMARK_RESULT_MODEL_COLUMN:
-                    # Whole on hover where a narrow dialog still elides it.
+                    # Whole on hover where a column the user narrowed elides it.
                     item.setToolTip(value)
                 table.setItem(row, column, item)
+        self._fit_result_columns(grow_only=grow_only)
 
     def _on_header_clicked(self, column: int) -> None:
         self._benchmark_results_sort = _next_benchmark_sort_state(
@@ -1026,7 +1373,9 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         entry: BenchmarkHistoryEntry,
         *,
         export_entry: Callable[[BenchmarkHistoryEntry], None],
+        run_again: Callable[[BenchmarkHistoryEntry], None],
         available_size: QtCore.QSize | None = None,
+        column_layout: BenchmarkResultsColumnLayout | None = None,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -1049,7 +1398,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(6)
-        self.panel = BenchmarkResultsPanel()
+        self.panel = BenchmarkResultsPanel(column_layout=column_layout)
         self.panel.show_entry(entry)
         layout.addWidget(self.panel, 1)
 
@@ -1061,9 +1410,13 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
             "History either way."
         )
         self.export_button.clicked.connect(self._export)
+        self.run_again_button = QtWidgets.QPushButton(_BENCHMARK_RUN_AGAIN_TEXT)
+        self.run_again_button.setToolTip(_BENCHMARK_RUN_AGAIN_TOOLTIP)
+        self.run_again_button.clicked.connect(lambda: run_again(self._entry))
         self.close_button = QtWidgets.QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
         actions.addStretch(1)
+        actions.addWidget(self.run_again_button)
         actions.addWidget(self.export_button)
         actions.addWidget(self.close_button)
         layout.addLayout(actions)
@@ -1191,6 +1544,14 @@ class _BenchmarkMixin:
         self.export_benchmark_results_button.clicked.connect(
             self._export_benchmark_subject
         )
+        self.run_benchmark_again_button = QtWidgets.QPushButton(
+            _BENCHMARK_RUN_AGAIN_TEXT
+        )
+        self.run_benchmark_again_button.setEnabled(False)
+        self.run_benchmark_again_button.setToolTip(_BENCHMARK_RUN_AGAIN_TOOLTIP)
+        self.run_benchmark_again_button.clicked.connect(
+            self._run_benchmark_subject_again
+        )
         self.clear_benchmark_results_button = QtWidgets.QPushButton("Clear Loaded")
         self.clear_benchmark_results_button.setToolTip(
             "Clear the displayed result without deleting its saved history entry."
@@ -1209,6 +1570,7 @@ class _BenchmarkMixin:
         )
         actions.addWidget(self.open_benchmark_results_window_button)
         actions.addWidget(self.export_benchmark_results_button)
+        actions.addWidget(self.run_benchmark_again_button)
         actions.addWidget(self.clear_benchmark_results_button)
         actions.addStretch(1)
         actions.addWidget(self.delete_benchmark_history_button)
@@ -1279,8 +1641,10 @@ class _BenchmarkMixin:
         self.benchmark_history_list.itemSelectionChanged.connect(
             self._on_benchmark_history_selection_changed
         )
-        self.benchmark_history_list.itemDoubleClicked.connect(
-            self._load_benchmark_history_item
+        # A double-click or Enter opens the run in its own window, as Open in
+        # Window does; the click before it has already shown it on the tab.
+        self.benchmark_history_list.itemActivated.connect(
+            self._open_benchmark_history_item_window
         )
         history_layout.addWidget(self.benchmark_history_list, 1)
 
@@ -1295,7 +1659,11 @@ class _BenchmarkMixin:
         results_layout = QtWidgets.QVBoxLayout(results_box)
         results_layout.setContentsMargins(10, 10, 10, 10)
         results_layout.setSpacing(6)
-        self.benchmark_results_panel = BenchmarkResultsPanel()
+        # One column arrangement for this panel and every results window.
+        self._benchmark_results_column_layout = BenchmarkResultsColumnLayout()
+        self.benchmark_results_panel = BenchmarkResultsPanel(
+            column_layout=self._benchmark_results_column_layout
+        )
         # Aliases, not copies: every seam that addressed these widgets before
         # the panel existed -- the rest of this mixin and the tests -- keeps
         # working, and there is still exactly one of each widget.
@@ -1338,6 +1706,10 @@ class _BenchmarkMixin:
             target_size = target_size.boundedTo(available_size)
         window.resize(target_size)
         window.setMinimumSize(_BENCHMARK_WINDOW_MINIMUM_SIZE)
+        # The first open makes room for the default case rows, and fills in
+        # the options of the newest stored run (`_open_benchmark_window`).
+        self._benchmark_window_fitted = False
+        self._benchmark_window_prefilled = False
 
         outer_layout = QtWidgets.QVBoxLayout(window)
         outer_layout.setContentsMargins(10, 10, 10, 10)
@@ -1518,9 +1890,7 @@ class _BenchmarkMixin:
         self.benchmark_compute_type_combo.setToolTip(
             "int8 is usually fastest and smallest. float16 is useful on capable GPUs. float32 is the most compatible but slowest."
         )
-        compute_type_note = QtWidgets.QLabel(
-            "Controls precision: int8 is usually fastest, float32 is slowest but safest."
-        )
+        compute_type_note = QtWidgets.QLabel()
         compute_type_note.setWordWrap(True)
         self._style_note_label(compute_type_note)
         options_form.addRow(
@@ -1548,17 +1918,7 @@ class _BenchmarkMixin:
             "provider, so every GPU target means DirectML for it and duplicate "
             "targets are measured once."
         )
-        # Names what the other runtimes do instead of pointing at a setting:
-        # the note used to say faster-whisper uses "the standard Device
-        # setting", and the app has no such setting -- the benchmark always
-        # passes device="auto" to CTranslate2, and onnx-asr is CPU only.
-        webgpu_device_note = QtWidgets.QLabel(
-            "Applies to Cohere, Granite 5.0 2B and Nemotron. Whisper models pick "
-            "their device themselves (CUDA if present, otherwise CPU); Parakeet, "
-            "Fluid Speech Pro and Granite Speech 5.0 TurboCTC always run on the "
-            "CPU. A run that measures a model on more than one device also "
-            "decides which one Auto starts with in Settings > Models."
-        )
+        webgpu_device_note = QtWidgets.QLabel()
         webgpu_device_note.setWordWrap(True)
         self._style_note_label(webgpu_device_note)
         options_form.addRow(
@@ -1591,9 +1951,7 @@ class _BenchmarkMixin:
         self.benchmark_beam_size_spin.setToolTip(
             "Beam size controls decoding breadth. Higher values can improve quality but slow the run down."
         )
-        beam_note = QtWidgets.QLabel(
-            "Decoder search width for faster-whisper. Cohere and Granite ignore this setting."
-        )
+        beam_note = QtWidgets.QLabel()
         beam_note.setWordWrap(True)
         self._style_note_label(beam_note)
         options_form.addRow(
@@ -1609,9 +1967,7 @@ class _BenchmarkMixin:
             "Use Auto for supported models on unknown or mixed audio. "
             "Cohere uses German with Auto. Auto-only models ignore a fixed hint."
         )
-        language_note = QtWidgets.QLabel(
-            "Language hint for decoding. Auto uses the model's default."
-        )
+        language_note = QtWidgets.QLabel()
         language_note.setWordWrap(True)
         self._style_note_label(language_note)
         options_form.addRow(
@@ -1645,10 +2001,7 @@ class _BenchmarkMixin:
             "Voice activity detection skips audio without speech where supported, "
             "changing the benchmark workload."
         )
-        vad_note = QtWidgets.QLabel(
-            "Supported by faster-whisper and Nemotron. Filtering can speed up "
-            "recordings with pauses."
-        )
+        vad_note = QtWidgets.QLabel()
         vad_note.setWordWrap(True)
         self._style_note_label(vad_note)
         options_form.addRow(
@@ -1657,8 +2010,56 @@ class _BenchmarkMixin:
         )
         setup_layout.addWidget(self.benchmark_options_box)
         self._set_benchmark_options_visible(False)
+        # The options that reach only some runtimes: each note names the
+        # selected models it changes (`_refresh_benchmark_option_scopes`).
+        # Runs and warm-up reach every model and keep a fixed note.
+        # ONNX Device names what the other runtimes do instead of pointing at
+        # a setting: the benchmark always passes device="auto" to
+        # CTranslate2, and onnx-asr and Granite CTC are CPU only.
+        onnx_device_others = (
+            "Whisper models pick their device themselves (CUDA if present, "
+            "otherwise CPU); Parakeet, Fluid Speech Pro and Granite Speech 5.0 "
+            "TurboCTC always run on the CPU."
+        )
+        self._benchmark_option_scopes = {
+            "compute_type": _BenchmarkOptionScope(
+                self.benchmark_compute_type_combo,
+                compute_type_note,
+                "Precision of the Whisper models: int8 is usually fastest, "
+                "float32 slowest but safest.",
+                "Only Whisper models use it; the ONNX models have a fixed precision.",
+            ),
+            "onnx_device": _BenchmarkOptionScope(
+                self.benchmark_webgpu_device_combo,
+                webgpu_device_note,
+                "A run that measures a model on more than one device also "
+                "decides which one Auto starts with in Settings > Models.",
+                "Only Cohere, Granite 5.0 2B and Nemotron use it. "
+                + onnx_device_others,
+                onnx_device_others,
+            ),
+            "beam_size": _BenchmarkOptionScope(
+                self.benchmark_beam_size_spin,
+                beam_note,
+                "Decoder search width of the Whisper models.",
+                "Only Whisper models use it.",
+            ),
+            "language": _BenchmarkOptionScope(
+                self.benchmark_language_combo,
+                language_note,
+                "Language hint for decoding. Auto uses the model's default.",
+                "The selected models detect the language themselves (Auto only).",
+            ),
+            "vad_filter": _BenchmarkOptionScope(
+                self.benchmark_vad_checkbox,
+                vad_note,
+                "Filtering can speed up recordings with pauses.",
+                "Only Whisper models and Nemotron use it.",
+            ),
+        }
 
-        setup_layout.addWidget(self._build_benchmark_plan_box())
+        # The one stretching item: spare height goes to the case table.
+        setup_layout.addWidget(self._build_benchmark_plan_box(), 1)
 
         outer_layout.addWidget(scroll, 1)
 
@@ -1666,8 +2067,10 @@ class _BenchmarkMixin:
         make_label_selectable(self.benchmark_window_status_label)
         self.benchmark_window_status_label.setWordWrap(True)
         # Reserve the area: every extra wrapped line of a failure message
-        # otherwise took 16 px off the scroll viewport above it. The minimum
-        # width as for the audio line: a path in an error is one long word.
+        # otherwise took 16 px off the scroll viewport above it. Only a note
+        # the reader asked for grows past it (`_set_benchmark_status`). The
+        # minimum width as for the audio line: a path in an error is one
+        # long word.
         self._reserve_dynamic_hint_height(self.benchmark_window_status_label)
         self.benchmark_window_status_label.setMinimumWidth(1)
         outer_layout.addWidget(self.benchmark_window_status_label)
@@ -1687,8 +2090,8 @@ class _BenchmarkMixin:
         self.show_benchmark_results_button = QtWidgets.QPushButton("Show Results")
         self.show_benchmark_results_button.setEnabled(False)
         self.show_benchmark_results_button.setToolTip(
-            "Close this window and show the run that just finished on the "
-            "Benchmark tab."
+            "Open the run that just finished in its results window and "
+            "select it in Benchmark History."
         )
         self.show_benchmark_results_button.clicked.connect(
             self._show_last_benchmark_results
@@ -1714,16 +2117,42 @@ class _BenchmarkMixin:
         cases_layout.setSpacing(6)
 
         self.benchmark_plan_caption_label = QtWidgets.QLabel("0 cases will run")
-        self.benchmark_plan_caption_label.setWordWrap(False)
         self._style_note_label(self.benchmark_plan_caption_label)
-        # One reserved line: the caption changes with every selection, and it
-        # sits above the table and the Run/Cancel row.
-        self.benchmark_plan_caption_label.setFixedHeight(
-            self.benchmark_plan_caption_label.sizeHint().height()
+        # One line's height, measured before word wrap is on: a wrapped
+        # label's size hint is several lines (66 px against 21 at 9 pt), which
+        # made the bar and the caption row that tall.
+        caption_height = self.benchmark_plan_caption_label.sizeHint().height()
+        # Wraps rather than widening the page: on one line at 13.5 pt the
+        # idle caption scrolled the window at its 680 px minimum sideways by
+        # 49 px. Idle, it changes only with the
+        # reader's own clicks; during a run it never gets shorter (see
+        # `_refresh_benchmark_plan_caption`), so the table does not jump.
+        self.benchmark_plan_caption_label.setWordWrap(True)
+        self.benchmark_plan_caption_label.setMinimumWidth(1)
+        # A one-line minimum, so the layout never takes a wrapped label's
+        # minimumSizeHint; a second line comes from the label's height for
+        # its width.
+        self._benchmark_caption_line_height = caption_height
+        self.benchmark_plan_caption_label.setMinimumHeight(caption_height)
+        # The whole run's progress, beside the line that names the running
+        # case and the elapsed time. One line high, so the row is as tall
+        # with the bar hidden as with it shown, and kept in place when hidden.
+        self.benchmark_window_progress_bar = QtWidgets.QProgressBar()
+        self.benchmark_window_progress_bar.setFormat("%v / %m cases")
+        self.benchmark_window_progress_bar.setFixedSize(
+            _BENCHMARK_PROGRESS_BAR_WIDTH_PX, caption_height
         )
-        cases_layout.addWidget(self.benchmark_plan_caption_label)
+        retain = self.benchmark_window_progress_bar.sizePolicy()
+        retain.setRetainSizeWhenHidden(True)
+        self.benchmark_window_progress_bar.setSizePolicy(retain)
+        self.benchmark_window_progress_bar.hide()
+        caption_row = QtWidgets.QHBoxLayout()
+        caption_row.setContentsMargins(0, 0, 0, 0)
+        caption_row.addWidget(self.benchmark_plan_caption_label, 1)
+        caption_row.addWidget(self.benchmark_window_progress_bar)
+        cases_layout.addLayout(caption_row)
 
-        table = QtWidgets.QTableWidget(0, len(_BENCHMARK_PLAN_COLUMNS))
+        table = _MinimumPreferringTable(0, len(_BENCHMARK_PLAN_COLUMNS))
         self.benchmark_plan_table = table
         table.setHorizontalHeaderLabels(list(_BENCHMARK_PLAN_COLUMNS))
         table.setStyleSheet(_BENCHMARK_RESULT_SURFACE_STYLESHEET)
@@ -1735,28 +2164,37 @@ class _BenchmarkMixin:
         table.setTabKeyNavigation(False)
         table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
         table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
-        table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        # By row, not by pixel: per pixel a wheel notch moved 17 px against
+        # 20 px rows, so the list stopped with the top row cut in half.
+        table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerItem)
         plan_header = table.horizontalHeader()
         for column in range(_BENCHMARK_PLAN_STATUS_COLUMN):
             plan_header.setSectionResizeMode(
                 column, QtWidgets.QHeaderView.ResizeToContents
             )
         plan_header.setStretchLastSection(True)
-        # A fixed height for six rows: the list scrolls beyond that instead of
-        # pushing the Run/Cancel row down as models are selected.
-        table.setFixedHeight(
-            plan_header.sizeHint().height()
-            + row_height * _BENCHMARK_PLAN_VISIBLE_ROWS
-            + table.frameWidth() * 2
-            + 2
+        _keep_vertical_scrollbar_beside_rows(table)
+        # The window's flexible part: it grows and shrinks with the window
+        # down to a few rows, and only below that does the content scroll.
+        # It was fixed at six rows (157 px at 9 pt) whatever the window's
+        # size, so eight cases always needed its scroll bar.
+        table.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
         )
-        cases_layout.addWidget(table)
+        table.setMinimumHeight(
+            self._benchmark_plan_table_height(_BENCHMARK_PLAN_MINIMUM_ROWS)
+        )
+        cases_layout.addWidget(table, 1)
 
         # Counts the running case's time in its Status cell. A large model's
         # case takes a minute or more, and a row reading "Running..." all
         # that time could not tell a working run from a stuck one. The cell
-        # is in the stretching last column, so the count moves nothing.
+        # is in the stretching last column, so the count moves nothing. The
+        # same tick counts the whole run's time on the caption line.
         self._benchmark_case_started_at: float | None = None
+        self._benchmark_run_started_at: float | None = None
+        self._benchmark_plan_phase = _BENCHMARK_PLAN_PHASE_STARTING
+        self._benchmark_plan_finished_rows: set[int] = set()
         self._benchmark_case_timer = QtCore.QTimer(self)
         self._benchmark_case_timer.setInterval(_BENCHMARK_RUNNING_TICK_MS)
         self._benchmark_case_timer.timeout.connect(self._tick_benchmark_running_case)
@@ -1774,6 +2212,44 @@ class _BenchmarkMixin:
             lambda _index: self._refresh_benchmark_plan_from_widgets()
         )
         return cases_box
+
+    def _benchmark_plan_table_height(self, rows: int) -> int:
+        """The case table's height when it shows exactly `rows` rows."""
+        table = self.benchmark_plan_table
+        return (
+            table.horizontalHeader().sizeHint().height()
+            + compact_table_row_height(table) * rows
+            + table.frameWidth() * 2
+        )
+
+    def _fit_benchmark_window_to_case_rows(self) -> None:
+        """Make a first-time window tall enough for the default case rows.
+
+        Asked of the laid-out content, not guessed: the model list above the
+        cases is as tall as the installed models, so a fixed default size
+        left room for ten rows with three models and for four with twelve.
+        Never past the screen, never smaller than the window already is.
+        """
+        window = self.benchmark_window
+        window.ensurePolished()
+        window.layout().activate()
+        scroll = self.benchmark_setup_scroll
+        content_layout = self.benchmark_setup_box.layout()
+        content_height = content_layout.totalHeightForWidth(scroll.width())
+        if content_height < 0:
+            content_height = content_layout.totalSizeHint().height()
+        wanted = (
+            window.height()
+            - scroll.height()
+            + content_height
+            + self._benchmark_plan_table_height(_BENCHMARK_PLAN_DEFAULT_ROWS)
+            - self.benchmark_plan_table.minimumHeight()
+        )
+        available = self._available_dialog_size()
+        if available.isValid():
+            wanted = min(wanted, available.height())
+        if wanted > window.height():
+            window.resize(window.width(), wanted)
 
     def _planned_benchmark_cases_from_widgets(self) -> list[PlannedBenchmarkCase]:
         """The cases the current selection would run.
@@ -1818,6 +2294,7 @@ class _BenchmarkMixin:
     ) -> None:
         """The single writer of the case list's rows and its caption."""
         self._benchmark_plan_sequence = _benchmark_plan_sequence(planned)
+        self._benchmark_plan_finished_rows = set()
         self._stop_benchmark_running_case()
         table = self.benchmark_plan_table
         table.setRowCount(len(planned))
@@ -1844,9 +2321,34 @@ class _BenchmarkMixin:
         """The case count, plus what Run Benchmark is still waiting for.
 
         The Run button is greyed without a word of its own, so the line above
-        the case list says what is missing.
+        the case list says what is missing. During a run it names the running
+        case and its phase, and the time the whole run has taken. It gives no
+        remaining time: a case takes from seconds to many minutes depending
+        on the model, its device and the recording, so the cases done so far
+        say nothing honest about the ones left.
         """
         count = getattr(self, "_benchmark_plan_count", 0)
+        started = getattr(self, "_benchmark_run_started_at", None)
+        label = self.benchmark_plan_caption_label
+        if started is None:
+            label.setMinimumHeight(self._benchmark_caption_line_height)
+        elif label.isVisible():
+            # The phase and the seconds change by themselves: a caption that
+            # wrapped once keeps that height until the run ends.
+            label.setMinimumHeight(label.height())
+        if started is not None:
+            elapsed = _benchmark_elapsed_text(time.monotonic() - started)
+            index = self._benchmark_plan_running_index
+            if index is not None:
+                text = (
+                    f"Case {index} of {count}: {self._benchmark_plan_phase} · "
+                    f"{elapsed} elapsed"
+                )
+            else:
+                done = len(self._benchmark_plan_finished_rows)
+                text = f"{done} of {count} cases done · {elapsed} elapsed"
+            self.benchmark_plan_caption_label.setText(text)
+            return
         text = "1 case will run" if count == 1 else f"{count} cases will run"
         if self._active_benchmark_thread is None:
             audio_path = self._benchmark_audio_path()
@@ -1875,21 +2377,16 @@ class _BenchmarkMixin:
     def _skip_unfinished_benchmark_plan_cases(self) -> None:
         """Mark every case that never delivered a result as skipped.
 
-        Every row still reading `Pending` or `Running...`: the case that was
-        running when a cancel or a failure landed delivered no result either,
-        and a row whose case event the parent could not read stayed at
-        `Running...` while the runner moved on. Counting rows past the last
+        Every row without a delivered case, pending or running: the case that
+        was running when a cancel or a failure landed delivered no result
+        either, and a row whose case event the parent could not read stayed
+        running while the runner moved on. Counting rows past the last
         delivered case instead marked the model measured after such a row
-        Skipped.
+        Skipped. Tracked by row, not read back from the cell, whose running
+        text names a phase.
         """
-        table = self.benchmark_plan_table
-        for row in range(table.rowCount()):
-            item = table.item(row, _BENCHMARK_PLAN_STATUS_COLUMN)
-            status = item.text() if item is not None else ""
-            # `startswith`: the running row carries its elapsed time.
-            if status == _BENCHMARK_PLAN_STATUS_PENDING or status.startswith(
-                _BENCHMARK_PLAN_STATUS_RUNNING
-            ):
+        for row in range(self.benchmark_plan_table.rowCount()):
+            if row not in self._benchmark_plan_finished_rows:
                 self._mark_benchmark_plan_case(row + 1, _BENCHMARK_PLAN_STATUS_SKIPPED)
 
     def _pin_benchmark_history_columns(self) -> None:
@@ -1968,39 +2465,35 @@ class _BenchmarkMixin:
         self.benchmark_progress_bar.setFixedHeight(height)
 
     def _set_benchmark_progress(self, done: int, total: int) -> None:
-        """The single writer of the tab's progress bar.
+        """The single writer of the tab's and the Run window's progress bars.
 
-        A total of zero is the idle state: the bar is hidden and its space is
-        kept, so the status label beside it never moves.
+        A total of zero is the idle state: the bars are hidden and their space
+        is kept, so the labels beside them never move.
         """
-        bar = self.benchmark_progress_bar
         total = int(total)
-        if total <= 0:
-            bar.hide()
-            return
-        bar.setMaximum(total)
-        bar.setValue(max(0, min(int(done), total)))
-        bar.show()
+        for bar in (self.benchmark_progress_bar, self.benchmark_window_progress_bar):
+            if total <= 0:
+                bar.hide()
+                continue
+            bar.setMaximum(total)
+            bar.setValue(max(0, min(int(done), total)))
+            bar.show()
 
     def _show_last_benchmark_results(self) -> None:
-        """Show Results: the Benchmark tab with the run that just finished.
+        """Show Results: the run that just finished, in its results window.
 
-        The finish already shows that run (and selects its row) on the tab, but
-        the Run Benchmark window sits above its owner on Windows and may be
-        covering it, and the user may have gone to another tab or another row
-        since. So this raises the dialog on the Benchmark tab, shows the run
-        again if another one replaced it, and closes this window (the "Run
-        Benchmark..." button brings it back with its state).
+        The Run Benchmark window sits above its owner on Windows, so the
+        Benchmark tab behind it is no place to show a result. This opens the
+        run's own results window above both, and selects the run in History
+        on the Benchmark tab (the user may have gone to another tab or row
+        since). The Run window stays open with its state for the next run.
         """
         entry = self._last_finished_benchmark_entry
         if entry is None or self._active_benchmark_thread is not None:
             return
         if self.isMinimized():
+            # A window owned by a minimized one is hidden with it.
             self.showNormal()
-        else:
-            self.show()
-        self.raise_()
-        self.activateWindow()
         self.tabs.setCurrentIndex(self._benchmark_tab_index)
         key = entry.identity_key()
         if not self._benchmark_run_is_shown(key):
@@ -2017,7 +2510,7 @@ class _BenchmarkMixin:
             # shown run here: that can only be the last finished one, which
             # is the run being shown.
             self.benchmark_history_list.setCurrentRow(row)
-        self.benchmark_window.hide()
+        self._open_benchmark_results_window(entry)
 
     def _benchmark_run_is_shown(self, key: tuple[str, str, str]) -> bool:
         shown = self._current_benchmark_entry
@@ -2039,12 +2532,140 @@ class _BenchmarkMixin:
         """Show the benchmark window, raising the existing one if already open."""
         window = self.benchmark_window
         self._refresh_benchmark_model_list()
+        if not self._benchmark_window_prefilled:
+            self._benchmark_window_prefilled = True
+            self._prefill_benchmark_window_from_last_run()
+        if not self._benchmark_window_fitted:
+            # Once: after that the window keeps the size the user gave it.
+            self._benchmark_window_fitted = True
+            self._fit_benchmark_window_to_case_rows()
         if window.isMinimized():
             window.showNormal()
         else:
             window.show()
         window.raise_()
         window.activateWindow()
+
+    def _prefill_benchmark_window_from_last_run(self) -> None:
+        """The first open of a session starts from the newest stored run.
+
+        Benchmark History is already on disk, so it is what carries the
+        choices across a restart; no setting of its own is needed. Only the
+        Run Options and the audio file (when the field is empty and the file
+        still exists): the models keep the first fill's every-model default,
+        and Run Again... is what restores a run's model selection. A run that
+        measured nothing is not in History and so is not what this restores.
+        """
+        if self._active_benchmark_thread is not None:
+            return
+        newest = self._benchmark_history_store.recent_entries(1)
+        if not newest:
+            return
+        options = newest[0].options
+        self._apply_benchmark_run_options(options)
+        if (
+            not self._benchmark_audio_path()
+            and options.audio_path
+            and Path(options.audio_path).is_file()
+        ):
+            self._set_benchmark_audio_path(options.audio_path)
+
+    def _run_benchmark_subject_again(self) -> None:
+        entry = self._benchmark_subject_entry()
+        if entry is not None:
+            self._run_benchmark_again(entry)
+
+    def _run_benchmark_again(self, entry: BenchmarkHistoryEntry) -> None:
+        """Run Again...: the Run window with *entry*'s choices, not started.
+
+        The audio file, the Run Options and the model selection are filled in
+        and stay editable. A model the list does not offer is left out and
+        named on the status line: a retired one with its successor (never
+        substituted, as a selected local model never is), any other as not
+        installed.
+        """
+        if self._active_benchmark_thread is not None:
+            return
+        options = entry.options
+        # The list first: its first fill checks every model and would undo the
+        # selection made below.
+        self._refresh_benchmark_model_list()
+        # And no first-open fill from the newest run over these choices.
+        self._benchmark_window_prefilled = True
+        self._apply_benchmark_run_options(options)
+        if options.audio_path:
+            self._set_benchmark_audio_path(options.audio_path)
+        left_out = self._check_only_benchmark_models(options.model_names)
+        self._set_benchmark_options_visible(True)
+        self._open_benchmark_window()
+        created = _benchmark_created_label(entry.created_at)
+        if left_out:
+            self._set_benchmark_status(
+                f"Filled in from the run of {created}. Left out: "
+                f"{', '.join(left_out)}.",
+                "#b26a00",
+                asked_for=True,
+            )
+        else:
+            self._set_benchmark_status(
+                f"Filled in from the run of {created}. Nothing starts until "
+                "you click Run Benchmark.",
+                "#555",
+                asked_for=True,
+            )
+
+    def _apply_benchmark_run_options(self, options: BenchmarkOptions) -> None:
+        """Set the Run Options controls to what *options* stored.
+
+        A choice no combo offers (an ONNX target list no choice expands to,
+        a language the combo lacks) leaves that combo as it is; a number
+        outside a spin box's range is set to its nearest bound (beam size 99
+        becomes 10, runs 0 becomes 1).
+        """
+        compute_index = self.benchmark_compute_type_combo.findData(options.compute_type)
+        if compute_index >= 0:
+            self.benchmark_compute_type_combo.setCurrentIndex(compute_index)
+        device_combo = self.benchmark_webgpu_device_combo
+        for index in range(device_combo.count()):
+            # Stored expanded ("all" as webgpu, dml, cpu), so compared expanded.
+            if normalize_webgpu_benchmark_devices(
+                str(device_combo.itemData(index))
+            ) == list(options.webgpu_devices):
+                device_combo.setCurrentIndex(index)
+                break
+        self.benchmark_runs_spin.setValue(options.runs)
+        self.benchmark_beam_size_spin.setValue(options.beam_size)
+        language_index = self.benchmark_language_combo.findData(options.language)
+        if language_index >= 0:
+            self.benchmark_language_combo.setCurrentIndex(language_index)
+        self.benchmark_vad_checkbox.setChecked(options.vad_filter)
+        self.benchmark_warmup_checkbox.setChecked(options.warmup)
+        self._refresh_benchmark_plan_from_widgets()
+
+    def _check_only_benchmark_models(self, model_names: list[str]) -> list[str]:
+        """Tick exactly *model_names*; return the ones the list lacks, named.
+
+        "Not installed" only for a model today's roster offers: the others
+        cannot be installed any more, whether or not they have a successor.
+        """
+        wanted = set(model_names)
+        offered = self._set_benchmark_model_checks(lambda name: name in wanted)
+        left_out: list[str] = []
+        for name in model_names:
+            if name in offered:
+                continue
+            successor = RETIRED_LOCAL_MODEL_SUCCESSORS.get(name)
+            label = local_model_short_label(name)
+            if successor is not None:
+                left_out.append(
+                    f"{label} (no longer offered; its successor is "
+                    f"{local_model_short_label(successor)})"
+                )
+            elif name not in VALID_MODEL_SIZES:
+                left_out.append(f"{label} (no longer offered)")
+            else:
+                left_out.append(f"{label} (not installed)")
+        return left_out
 
     def _refresh_benchmark_model_list(
         self,
@@ -2127,18 +2748,31 @@ class _BenchmarkMixin:
 
     def _set_all_benchmark_models_checked(self, checked: bool) -> None:
         """Check or uncheck every model, then refresh the plan once."""
+        self._set_benchmark_model_checks(lambda _name: checked)
+
+    def _set_benchmark_model_checks(self, wanted: Callable[[str], bool]) -> set[str]:
+        """Check the models *wanted* accepts, uncheck the rest, refresh once.
+
+        Returns every model the list offers.
+        """
         models = self.benchmark_models_list
-        state = QtCore.Qt.Checked if checked else QtCore.Qt.Unchecked
+        offered: set[str] = set()
         # Blocked, or every row's `itemChanged` would recompute the plan.
         models.blockSignals(True)
         try:
             for row in range(models.count()):
-                models.item(row).setCheckState(state)
+                item = models.item(row)
+                name = str(item.data(QtCore.Qt.UserRole) or "")
+                offered.add(name)
+                item.setCheckState(
+                    QtCore.Qt.Checked if wanted(name) else QtCore.Qt.Unchecked
+                )
         finally:
             models.blockSignals(False)
         models.viewport().update()
         self._update_benchmark_actions()
         self._refresh_benchmark_plan_from_widgets()
+        return offered
 
     def _set_benchmark_audio_path(self, path: str) -> None:
         self.benchmark_audio_edit.setText(str(path or "").strip())
@@ -2202,7 +2836,9 @@ class _BenchmarkMixin:
             "#555",
         )
 
-    def _set_benchmark_status(self, text: str, color: str) -> None:
+    def _set_benchmark_status(
+        self, text: str, color: str, *, asked_for: bool = False
+    ) -> None:
         """Update every visible benchmark status label from one place.
 
         The tab's header status label is always present; the pop-out
@@ -2210,17 +2846,26 @@ class _BenchmarkMixin:
         built (always true after ``_build_benchmark_window`` runs, but the
         ``hasattr`` guard keeps this safe to call before that or in tests
         that build a bare mixin instance).
+
+        The window's label keeps its two reserved lines, so a run's failure
+        arriving later moves nothing, and the whole text is on hover. A note
+        the reader's own click produced (*asked_for*, Run Again) takes the
+        lines it needs instead: the note of a run with fourteen models
+        needed 168 px at 13.5 pt and got 58.
         """
         style = f"color: {color};"
         if hasattr(self, "benchmark_status_label"):
             self.benchmark_status_label.setText(text)
             self.benchmark_status_label.setStyleSheet(style)
         if hasattr(self, "benchmark_window_status_label"):
-            self.benchmark_window_status_label.setText(text)
-            self.benchmark_window_status_label.setStyleSheet(style)
-            # Its reserved area holds two lines; a failure message can be
-            # longer, so the whole text stays readable on hover.
-            self.benchmark_window_status_label.setToolTip(text)
+            label = self.benchmark_window_status_label
+            label.setText(text)
+            label.setStyleSheet(style)
+            reserved = self._dynamic_hint_height(label, None)
+            label.setMinimumHeight(reserved)
+            # 16777215 is Qt's QWIDGETSIZE_MAX: no maximum.
+            label.setMaximumHeight(16777215 if asked_for else reserved)
+            label.setToolTip("" if asked_for else text)
 
     def _set_benchmark_options_visible(self, visible: bool) -> None:
         if hasattr(self, "benchmark_options_box"):
@@ -2258,13 +2903,9 @@ class _BenchmarkMixin:
         self.benchmark_select_all_button.setEnabled(not busy)
         self.benchmark_deselect_all_button.setEnabled(not busy)
         self.refresh_benchmark_models_button.setEnabled(not busy)
-        self.benchmark_compute_type_combo.setEnabled(not busy)
-        self.benchmark_webgpu_device_combo.setEnabled(not busy)
         self.benchmark_runs_spin.setEnabled(not busy)
-        self.benchmark_beam_size_spin.setEnabled(not busy)
-        self.benchmark_language_combo.setEnabled(not busy)
         self.benchmark_warmup_checkbox.setEnabled(not busy)
-        self.benchmark_vad_checkbox.setEnabled(not busy)
+        self._refresh_benchmark_option_scopes(busy=busy)
         self.run_benchmark_button.setEnabled((not busy) and has_audio and has_models)
         self._refresh_benchmark_plan_caption()
         self.cancel_benchmark_button.setEnabled(
@@ -2276,6 +2917,33 @@ class _BenchmarkMixin:
             (not busy) and self._last_finished_benchmark_entry is not None
         )
         self._update_benchmark_action_row()
+
+    def _refresh_benchmark_option_scopes(self, *, busy: bool) -> None:
+        """Say next to each option which selected models it changes.
+
+        An option none of them uses is disabled and its note says why; with
+        nothing ticked the notes only say what the option does. Rewritten on
+        every tick, so a note's height follows the reader's own click.
+        """
+        selected = self._selected_benchmark_model_names()
+        for option, scope in self._benchmark_option_scopes.items():
+            affected = [
+                local_model_short_label(name)
+                for name in selected
+                if benchmark_option_applies(option, name)
+            ]
+            if not selected:
+                text = scope.about
+            elif not affected:
+                text = f"No selected model uses this. {scope.unused}"
+            elif len(affected) == len(selected):
+                text = f"{scope.about} Affects all selected models."
+            else:
+                text = f"{scope.about} Affects {', '.join(affected)}."
+                if scope.others:
+                    text = f"{text} {scope.others}"
+            scope.note.setText(text)
+            scope.control.setEnabled((not busy) and (not selected or bool(affected)))
 
     def _benchmark_result_is_shown(self) -> bool:
         """Whether Results shows a run: a stored entry or a run's cases."""
@@ -2464,10 +3132,14 @@ class _BenchmarkMixin:
         )
         self._set_benchmark_plan_rows(planned)
         self._set_benchmark_progress(0, len(planned))
+        self._benchmark_run_started_at = time.monotonic()
+        self._benchmark_case_timer.start()
         # The live view from the first moment, as after each case: "Running",
-        # nothing completed yet.
-        self.benchmark_results_panel.show_live(
-            self._benchmark_summary([], status="running", options=options), []
+        # nothing completed yet, the Model column already as wide as the
+        # longest planned name.
+        self.benchmark_results_panel.begin_run(
+            self._benchmark_summary([], status="running", options=options),
+            [planned_case.model for planned_case in planned],
         )
         self._update_benchmark_actions()
 
@@ -2646,6 +3318,8 @@ class _BenchmarkMixin:
             # Nothing will run, so nothing is counted; the plan rows stay as
             # the selection's Pending list.
             self._set_benchmark_progress(0, 0)
+            self._benchmark_run_started_at = None
+            self._stop_benchmark_running_case()
         self._update_benchmark_actions()
 
     def _on_benchmark_progress(self, text: str) -> None:
@@ -2654,24 +3328,45 @@ class _BenchmarkMixin:
         if case_index is not None:
             self._benchmark_plan_running_index = case_index
             self._benchmark_case_started_at = time.monotonic()
-            self._mark_benchmark_plan_case(case_index, _BENCHMARK_PLAN_STATUS_RUNNING)
+            self._benchmark_plan_phase = _BENCHMARK_PLAN_PHASE_STARTING
             self._benchmark_case_timer.start()
+            self._tick_benchmark_running_case()
+            # Brought into view once, when it starts: a reader who scrolls
+            # away during the case is not pulled back every second.
+            item = self.benchmark_plan_table.item(case_index - 1, 0)
+            if item is not None:
+                self.benchmark_plan_table.scrollToItem(item)
+            return
+        phase = _benchmark_progress_phase(text)
+        if phase is not None and self._benchmark_plan_running_index is not None:
+            self._benchmark_plan_phase = phase
+            self._tick_benchmark_running_case()
 
     def _tick_benchmark_running_case(self) -> None:
+        """Redraw the running case's Status cell and the caption's times."""
         index = self._benchmark_plan_running_index
         started = self._benchmark_case_started_at
-        if index is None or started is None:
-            return
-        self._mark_benchmark_plan_case(
-            index, _benchmark_running_text(time.monotonic() - started)
-        )
+        if index is not None and started is not None:
+            self._mark_benchmark_plan_case(
+                index,
+                _benchmark_running_text(
+                    self._benchmark_plan_phase, time.monotonic() - started
+                ),
+            )
+        self._refresh_benchmark_plan_caption()
 
     def _stop_benchmark_running_case(self) -> None:
-        """No case is running: forget it and stop counting."""
+        """No case is running: forget it, and stop counting unless a run is.
+
+        Between two cases the run's elapsed time on the caption still counts.
+        """
         self._benchmark_plan_running_index = None
         self._benchmark_case_started_at = None
         timer = getattr(self, "_benchmark_case_timer", None)
-        if timer is not None:
+        if (
+            timer is not None
+            and getattr(self, "_benchmark_run_started_at", None) is None
+        ):
             timer.stop()
 
     def _on_benchmark_case_finished(self, payload: object) -> None:
@@ -2684,12 +3379,15 @@ class _BenchmarkMixin:
         # skipped, and counting deliveries then put the next result on the
         # dropped case's row -- Done with another model's numbers, while the
         # model that was measured read Skipped at the end.
+        index = self._benchmark_plan_running_index or finished
         self._mark_benchmark_plan_case(
-            self._benchmark_plan_running_index or finished,
+            index,
             _benchmark_plan_done_status(payload),
         )
+        self._benchmark_plan_finished_rows.add(index - 1)
         self._stop_benchmark_running_case()
         self._set_benchmark_progress(finished, self.benchmark_plan_table.rowCount())
+        self._refresh_benchmark_plan_caption()
         summary = self._benchmark_summary(
             self._current_benchmark_cases,
             status="running",
@@ -2707,6 +3405,8 @@ class _BenchmarkMixin:
     ) -> None:
         self._active_benchmark_thread = None
         self._benchmark_cancel_event = None
+        # Before the caption is redrawn below: the run is no longer counted.
+        self._benchmark_run_started_at = None
         self._update_benchmark_actions()
 
         status = "failed" if not success else "completed"
@@ -3056,6 +3756,11 @@ class _BenchmarkMixin:
         self.export_benchmark_results_button.setEnabled(
             (not busy) and subject is not None
         )
+        # Not during a run: it rewrites the Run window's choices, which the
+        # running benchmark's plan was taken from.
+        self.run_benchmark_again_button.setEnabled((not busy) and subject is not None)
+        for window in self._benchmark_result_windows.values():
+            window.run_again_button.setEnabled(not busy)
         self.clear_benchmark_results_button.setEnabled(
             (not busy) and self._benchmark_result_is_shown()
         )
@@ -3123,32 +3828,22 @@ class _BenchmarkMixin:
             table.blockSignals(False)
         self._update_benchmark_action_row()
 
-    def _load_benchmark_history_item(
+    def _open_benchmark_history_item_window(
         self,
         item: QtWidgets.QTableWidgetItem,
     ) -> None:
-        # The same gate the selection carries, and the place that says why
-        # nothing happened. Loading replaces `_current_benchmark_cases`, and
-        # that is the list the next finished case appends to, so a
-        # double-click during a run put the stored run's cases and the live
-        # one's into one results table and one live summary.
-        if self._active_benchmark_thread is not None:
-            self._set_benchmark_status(
-                "A stored run cannot be opened while a benchmark is running.",
-                "#b26a00",
-            )
-            return
-        entry = item.data(QtCore.Qt.UserRole)
-        if not isinstance(entry, BenchmarkHistoryEntry):
-            first = self.benchmark_history_list.item(
-                item.row(), _BENCHMARK_HISTORY_RECORDED_COLUMN
-            )
-            entry = first.data(QtCore.Qt.UserRole) if first is not None else None
+        """A double-click or Enter on a History row: its run in a window.
+
+        Allowed during a run, like Open in Window: the window reads the stored
+        entry and never the case list the running benchmark appends to (a
+        double-click used to load the row into Results, which a run owns).
+        """
+        first = self.benchmark_history_list.item(
+            item.row(), _BENCHMARK_HISTORY_RECORDED_COLUMN
+        )
+        entry = first.data(QtCore.Qt.UserRole) if first is not None else None
         if isinstance(entry, BenchmarkHistoryEntry):
-            if not self._may_replace_shown_benchmark_result():
-                self._deselect_benchmark_history()
-                return
-            self._load_benchmark_history_entry(entry)
+            self._open_benchmark_results_window(entry)
 
     def _load_benchmark_history_entry(self, entry: BenchmarkHistoryEntry) -> None:
         self._benchmark_shown_entry_unsaved = False
@@ -3182,13 +3877,16 @@ class _BenchmarkMixin:
             window = BenchmarkResultsWindow(
                 entry,
                 export_entry=self._export_benchmark_entry,
+                run_again=self._run_benchmark_again,
                 available_size=self._available_dialog_size(),
+                column_layout=self._benchmark_results_column_layout,
                 parent=self,
             )
             self._benchmark_result_windows[key] = window
             window.finished.connect(
                 lambda _result, key=key: self._forget_benchmark_results_window(key)
             )
+            window.run_again_button.setEnabled(self._active_benchmark_thread is None)
         if window.isMinimized():
             window.showNormal()
         else:

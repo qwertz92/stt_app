@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import pytest
 from PySide6 import QtCore, QtWidgets
-from test_benchmark_run_progress import _dialog
+from test_benchmark_run_progress import _armed_dialog, _case, _dialog
 from test_settings_dialog_general_ux import _AppFont
+
+from stt_app.config import VALID_MODEL_SIZES
 
 _MANY_MODELS = [
     "large-v3-turbo",
@@ -49,7 +51,7 @@ def _rect_in(window: QtWidgets.QWidget, widget: QtWidgets.QWidget) -> QtCore.QRe
 
 
 def test_run_and_cancel_stay_put_and_visible_whatever_the_window_shows(tmp_path):
-    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
     buttons = (dialog.run_benchmark_button, dialog.cancel_benchmark_button)
 
     def geometry():
@@ -80,7 +82,7 @@ def test_run_and_cancel_stay_put_and_visible_whatever_the_window_shows(tmp_path)
 def test_a_long_audio_path_moves_nothing_below_it(tmp_path):
     """The status line under the audio field wrapped to a second line, and
     every row below it -- the model list, the case list -- moved down 9 px."""
-    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
     label = dialog.benchmark_audio_status_label
     models = dialog.benchmark_models_list
 
@@ -101,7 +103,7 @@ def test_a_long_audio_path_moves_nothing_below_it(tmp_path):
 def test_the_audio_line_says_why_a_typed_path_cannot_run(tmp_path):
     """Typing a path left the line at "No audio sample selected." while Run
     stayed disabled, so nothing said what was wrong with the path."""
-    dialog, app, _window = _shown_window(tmp_path, ["small"])
+    dialog, app, _window = _shown_window(tmp_path, ["large-v3"])
     label = dialog.benchmark_audio_status_label
 
     assert label.text() == "No audio sample selected."
@@ -143,7 +145,7 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
         "stt_app.settings_dialog_benchmark.collect_benchmark_environment",
         lambda: None,
     )
-    dialog, app, _window = _shown_window(tmp_path, ["small"])
+    dialog, app, _window = _shown_window(tmp_path, ["large-v3"])
     present = tmp_path / "sample.wav"
     present.write_bytes(b"RIFF")
 
@@ -162,6 +164,86 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
     _ = app
 
 
+# The whole local roster, one case each at the default ONNX device.
+_EIGHT_MODELS = list(VALID_MODEL_SIZES)
+assert len(_EIGHT_MODELS) == 8
+
+
+def _whole_rows_in_view(table: QtWidgets.QTableWidget) -> int:
+    """How many case rows the table can show at once, whole."""
+    return table.viewport().height() // table.rowHeight(0)
+
+
+def _first_open(tmp_path, models):
+    """The window as the button opens it the first time, on these models."""
+    dialog, app = _dialog(tmp_path, models)
+    dialog._known_cached_models = lambda cached=None: list(models)
+    dialog._open_benchmark_window()
+    _settle(app)
+    return dialog, app, dialog.benchmark_window
+
+
+@pytest.mark.platform_dependent
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_a_first_window_shows_ten_case_rows_when_the_screen_has_the_room(
+    point_size: float, tmp_path
+):
+    """Owner's screenshot: eight cases in a table fixed at six rows, two of
+    them behind a scroll bar in a window with height to spare."""
+    with _AppFont(point_size):
+        dialog, app, window = _first_open(tmp_path, _EIGHT_MODELS)
+        table = dialog.benchmark_plan_table
+        available = dialog._available_dialog_size().height()
+        rows = _whole_rows_in_view(table)
+        height = window.height()
+        window.hide()
+    if rows < 10 and height >= available:
+        pytest.skip(f"the window reached the screen's {available} px with {rows} rows")
+    assert rows >= 10
+    assert table.verticalScrollBar().isVisible() is False
+    _ = app
+
+
+def test_the_case_table_takes_the_height_the_window_is_given(tmp_path):
+    dialog, app, window = _shown_window(tmp_path, _EIGHT_MODELS)
+    table = dialog.benchmark_plan_table
+    available = dialog._available_dialog_size().height()
+    if available < 1000:
+        pytest.skip(f"the screen allows {available} px of window height")
+    window.resize(860, 800)
+    _settle(app)
+    shorter = table.height()
+    window.resize(860, 1000)
+    _settle(app)
+
+    assert table.height() == shorter + 200
+    assert window.maximumHeight() > available
+    assert window.windowFlags() & QtCore.Qt.WindowMaximizeButtonHint
+    window.hide()
+
+
+def test_the_case_table_scrolls_by_whole_rows_only_when_they_do_not_fit(tmp_path):
+    """Scrolled by pixel, a wheel notch moved 17 px against 20 px rows and
+    left the top row cut; and the bar stood beside the column titles."""
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
+    table = dialog.benchmark_plan_table
+    bar = table.verticalScrollBar()
+
+    assert bar.isVisible() is False
+    assert table.verticalScrollMode() == QtWidgets.QAbstractItemView.ScrollPerItem
+
+    dialog._refresh_benchmark_model_list(cached=_EIGHT_MODELS * 3)
+    window.resize(window.minimumSize())
+    _settle(app)
+
+    assert table.rowCount() > _whole_rows_in_view(table)
+    assert bar.isVisible() is True
+    bar_top = bar.mapTo(table, QtCore.QPoint(0, 0)).y()
+    header = table.horizontalHeader()
+    assert bar_top >= header.mapTo(table, QtCore.QPoint(0, header.height())).y()
+    window.hide()
+
+
 @pytest.mark.pixel_exact
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(
@@ -171,7 +253,7 @@ def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(
     window's minimum size no caption may be cut or overlap a neighbour, and
     enabling the button after a run must move none of the three."""
     with _AppFont(point_size) as app:
-        dialog, _ = _dialog(tmp_path, ["small", "large-v3-turbo"])
+        dialog, _ = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
         window = dialog.benchmark_window
         window.resize(window.minimumSize())
         window.show()
@@ -198,3 +280,57 @@ def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(
         assert rect.width() >= button.sizeHint().width(), button.text()
         assert window.rect().contains(rect), button.text()
     assert after[0].right() < after[1].left() < after[1].right() < after[2].left()
+
+
+def _caption_fits(dialog) -> list[str]:
+    """What is wrong with the Cases caption and the page's width, if anything."""
+    scroll = dialog.benchmark_setup_scroll
+    label = dialog.benchmark_plan_caption_label
+    problems = []
+    sideways = scroll.horizontalScrollBar().maximum()
+    if sideways != 0:
+        problems.append(f"page scrolls sideways {sideways} px")
+    if label.height() < label.heightForWidth(label.width()):
+        problems.append(f"caption {label.text()!r} cut: {label.height()} px high")
+    return problems
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_the_cases_caption_fits_the_minimum_window_in_every_state(
+    point_size: float, monkeypatch, tmp_path
+):
+    """At 13.5 pt and 680x560 the idle caption ("... To run, choose an audio
+    file and tick a model.") needed 477 px beside the progress bar's reserved
+    170 px, and the page scrolled sideways by 49 px."""
+    seen: dict[str, list[str]] = {}
+    models = ["large-v3", "granite-5.0-470m-turboctc-multi"]
+
+    def _fake_run(**kwargs):
+        kwargs["progress_callback"](f"[Case 2/2] {models[1]} (auto/onnx)")
+        kwargs["progress_callback"]("Loading local ONNX model...")
+        _settle(app)
+        seen["running"] = _caption_fits(dialog)
+        return [_case(models[0], "cpu"), _case(models[1], "cpu")]
+
+    monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
+    with _AppFont(point_size) as app:
+        dialog, _ = _armed_dialog(monkeypatch, tmp_path, models)
+        window = dialog.benchmark_window
+        window.resize(window.minimumSize())
+        window.show()
+        audio = dialog._benchmark_audio_path()
+        dialog._set_all_benchmark_models_checked(False)
+        dialog._set_benchmark_audio_path("")
+        _settle(app)
+        seen["idle without selection"] = _caption_fits(dialog)
+        dialog._set_all_benchmark_models_checked(True)
+        dialog._set_benchmark_audio_path(audio)
+        _settle(app)
+        seen["idle with selection"] = _caption_fits(dialog)
+        dialog._run_local_benchmark()
+        _settle(app)
+        seen["finished"] = _caption_fits(dialog)
+        window.hide()
+
+    assert len(seen) == 4, seen
+    assert {state: problems for state, problems in seen.items() if problems} == {}

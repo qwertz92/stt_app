@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark window review fixes
+
+- Word wrap does not help a value without spaces: Qt breaks a line only at a
+  break opportunity, so a file path stayed one line past its cell. A
+  delegate that draws the value with zero-width spaces after path
+  separators (and every 12 characters inside a long unbroken stretch) wraps
+  it; the item keeps the stored text, so nothing that copies or exports the
+  value can pick up the marks.
+- A shared "remembered" layout that every view reads on every fit is not a
+  memory but a remote control: a drag in one results window changed the
+  columns of every open view at its next sort or live case. Each view now
+  copies the remembered arrangement once when it is built and writes its own
+  changes back for views opened later.
+- A fixed two-line status area is right for messages the reader did not ask
+  for (a long failure must not move the page) and wrong for the one they
+  did: Run Again's note listing what it left out was cut to two lines. Only
+  that note grows to its whole text.
+- "Not installed" claims a download would fix it; for a model today's roster
+  no longer lists, it said something false. The roster in `config` decides.
+
 ## 2026-12-08: `distil-large-v3.5` retired, and the English-only rule with it
 
 - Owner decision after a fresh measurement on this PC (25 English FLEURS
@@ -183,6 +203,15 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   Speechmatics); the row says so in one line instead of a button that could
   only fail. Details: `docs/agents/remote-providers.md`.
 
+## 2026-12-08: benchmark windows rebased onto the resolved-device work
+
+- Two branches each kept "no live case moves a column" their own way: one
+  by a stretched Model column, the other by content-sized columns the user
+  arranges. Combined, the run's start sizes the Model column for its planned
+  models' names, which also ends the 13.5 pt cut a stretched column had
+  (250 px against a 265 px name). Run Again repeats a run's options, which
+  are its request, never a case's resolved device or compute type.
+
 ## 2026-12-08: benchmark review follow-up
 
 - A cell that grows with what it explains breaks a table whose columns size
@@ -332,6 +361,32 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   retired model is no longer listed by the scan, so the check would have
   skipped that runtime without a failure. A test now pins every preferred
   model of the check to the offered roster.
+
+## 2026-12-07: Benchmark windows, from the owner's screenshots
+
+- A table fixed at a row count only looks right for that count: the Run
+  Benchmark case table held six rows in any window, so eight cases always
+  scrolled. Per-pixel scrolling with a step that is not the row height
+  (17 against 20 px) stops mid-row; Qt lays a table's vertical bar beside
+  the header too. Measure the bar's rectangle, not a screenshot.
+- A stretching middle column splits a row in a wide window: the Results
+  table's Model column pushed the figures to the far right. Size columns
+  by content and leave the spare width after the last one.
+- A tooltip is not a way to read a value: the Details "Frameworks" row was
+  one line of fourteen entries. Wrap, split by kind, make it copyable.
+- `QAbstractItemView` emits `activated` on Enter and then ignores the key,
+  so a dialog's default button fires as well; the view must accept it.
+- An owned window covers its owner on Windows, so "show the result" from
+  the Run window means a window of its own, not the tab behind it.
+- A store that already persists every choice is the memory for "start
+  where I left off"; a second copy in the settings would need its own
+  save, merge and migration for nothing.
+- State kept in a cell's text is lost when the text gets richer: the
+  Skipped sweep matched "Running..." and would have missed "Warm-up...";
+  track it by row.
+- A note that describes a runtime ("for faster-whisper") is right and still
+  misleads when no such model is selected; say which selected models it
+  changes, and disable the control when that is none.
 
 ## 2026-12-02: release follow-up verification
 

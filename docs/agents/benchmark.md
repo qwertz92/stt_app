@@ -34,16 +34,36 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `setRowCount(0)`. `sorted` is stable (ties keep run order). Unmeasured rows
   stay last both ways: descending negates the value, no `reverse=True`. Run
   order uses indicator section -1 with the indicator left on:
-  `setSortIndicatorShown(False)` re-measures `ResizeToContents` columns and
-  moves the table.
-- **The results table's Model column stretches; every other column is
-  `ResizeToContents`** (2026-10-03). Their headers, sort arrow included, are
-  wider than any value they hold, so a case arriving mid-run widens nothing
-  (a test pins it). The device header reads "Device" (its tooltip says
-  resolved): "Resolved Device" took 54 px from the model names. Before,
-  Status stretched and Model was 100 px, cutting
-  `granite-speech-5.0-470m-turboctc` (183 px); now 191 px at the default
-  860 px, 185 at the 801 px minimum, and the cell's tooltip names it.
+  `setSortIndicatorShown(False)` drops the arrow's space from every header's
+  content width, which the content-sized columns are measured from.
+- **The results table's columns are the user's: content-sized, resizable,
+  movable, none stretching** (2026-12-07, owner: in a maximised window the
+  model names sat at the far left and their figures at the far right). Every
+  column is `Interactive`; `_fit_result_columns` gives each column the user
+  has not dragged the wider of its header (sort arrow included) and its
+  widest cell, so spare width lies after the last column and a narrow window
+  scrolls sideways instead of eliding. A new run (`show_entry`, `clear`) is
+  fitted afresh; a case arriving mid-run (`show_cases`) only widens, so no
+  column right of a longer model name shrinks back under the reader. A run's
+  start (`begin_run`) fits the Model column to its planned models' names
+  (measured in a hidden table with the same stylesheet and font), so with the
+  other columns sized to headers wider than their values no finishing case
+  moves a column (`test_a_live_case_moves_no_results_column`, 9/11.25/13.5 pt).
+  This also settles the stretched column's 13.5 pt cut (250 px at the minimum
+  width against the 265 px a long name needs): the column is the name's
+  width, and a narrow window scrolls sideways. **Each view owns its column
+  widths and order** (2026-12-08 review: a drag in one window changed the
+  open tab and every other window at their next sort or live case, because
+  all of them read one shared object on every fit). The dialog's one
+  `BenchmarkResultsColumnLayout` is a template: a panel copies its widths
+  and order once when it is built, and a drag or move updates that panel
+  and the template, never another open view, so a view opened later starts
+  with the last arrangement. Session only: the app stores no window or
+  header state anywhere, and the dialog lives as long as the app
+  (`test_a_column_arranged_in_one_view_moves_none_that_is_already_open`).
+  Before (2026-10-03) Model stretched and the rest were
+  `ResizeToContents`. The device header reads "Device" (its tooltip says
+  resolved): "Resolved Device" took 54 px.
 - **The Details overview never shows the multi-line text summary in a
   cell** (a cell shows its first line: "No benchmark results available."
   for a run that had just started). A start shows the live rows (Running,
@@ -53,6 +73,31 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `toPlainText()` keeps the summary. "Recorded" uses
   `_benchmark_created_label`, as the History list does (it showed the UTC
   ISO stamp, two hours off the list's local time).
+- **No Details value is readable only in a tooltip** (2026-12-07, owner's
+  screenshot: "Frameworks" cut with an ellipsis). The overview wraps
+  (`ElideNone`, word wrap, rows `ResizeToContents`, so a resize re-wraps),
+  values are selectable and copied by Ctrl+C or the context menu
+  (`copy_selected_overview`, through `clipboard_copy.copy_text`: a row's
+  cells joined by tabs, rows by lines), and cells carry no tooltip.
+  A value without spaces wraps too (2026-12-08 review: an 88-character
+  Audio path drew one 510 px line in the 218 px a 380 px view's cell has
+  for text, and at 13.5 pt in the minimum-width dialog 782 px in 733).
+  Qt wraps only at
+  break opportunities, so the Value column's `_BreakableTextDelegate` draws
+  `_breakable_display_text`: a zero-width space (U+200B) after each of
+  `\ / _ . - :`, and every 12 characters inside a stretch of more than 24
+  without one. Only the drawn text and the row height see the marks; the
+  item keeps the stored value, so a copy, an export or a screen reader gets
+  it unchanged (the review proposed the marked text as the item's text with
+  the original in `Qt.UserRole`; the delegate needs no second copy that a
+  later writer could forget to fill).
+  "Frameworks" is shown as one row per kind, `framework_groups` in
+  `benchmark_environment` (it owns the keys `_framework_versions` writes):
+  App (version, source revision), Python runtimes, Node.js runtimes, CUDA.
+  Any other key is a Python package, so older runs need no migration: runs
+  without an environment, with five framework entries and the fourteen of
+  stt_app 0.6.0 all open (a test per format). Exports keep the one
+  `environment_frameworks` column.
 - **A stored run can open in a `BenchmarkResultsWindow`** (`Open in Window`,
   non-modal `Qt.Window` owned by the dialog, several at once, each sorting
   independently).
@@ -132,8 +177,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **`planned_benchmark_cases` is the single source of the case sequence**:
   `run_benchmark_cases` iterates it, and the Run Benchmark window's "Cases"
   table asks it and marks `Running...` from the runner's `[Case i/N]` line.
-  - The table is fixed at six rows so the window's content never jumps
-    as models are checked.
+  - **The case table is the window's flexible part** (2026-12-07, owner's
+    screenshot: eight cases in a table fixed at six rows, the top row cut,
+    the scroll bar beside the column titles). It was fixed at 157 px (six
+    20 px rows under a 33 px header at 9 pt) whatever the window's size, so
+    eight cases always scrolled. Measured causes: per-pixel scrolling moved
+    17 px per wheel step against 20 px rows, so it stopped mid-row; and Qt
+    lays a table's vertical bar beside header and rows together, so it began
+    33 px above the first row. Now: the Cases group is the only stretching
+    item of the scroll content, the table is `Expanding` with a minimum of
+    four rows and a preferred height equal to that minimum
+    (`_MinimumPreferringTable`; a larger preference would make the content
+    scroll before the table gave up a row), it scrolls by whole rows
+    (`ScrollPerItem`) and `_keep_vertical_scrollbar_beside_rows` puts a
+    header-coloured cap above the bar. The first open sizes the window for
+    ten rows from the laid-out content (`_fit_benchmark_window_to_case_rows`,
+    bounded by the screen; the model list's height varies with the installed
+    models, so a fixed default could not). Checking models changes rows, not
+    the table's height, so nothing below moves.
   - Run/Cancel sit in a fixed footer outside the scroll area, under the
     two-line status (2026-10-03): inside it, "Show Run Options" pushed Run
     295 px down out of the 812 px viewport, a 13th model moved it 20 px,
@@ -145,13 +206,61 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     finish already shows the run and selects its row, but the Run window is an
     owned top-level and Windows keeps it above its owner, so it can cover the
     result; and the user may have changed tab or row since. The click
-    (`_show_last_benchmark_results`) raises the dialog on the Benchmark tab,
-    selects that run's row if another run is shown (no unsaved-result question
-    can arise: an unsaved run is only ever the last finished one, which is the
-    one shown) and hides this window ("Run Benchmark..." reopens it with its
-    state). A run that left History says "That run is no longer available."
+    (`_show_last_benchmark_results`, revised 2026-12-07) opens the run's
+    results window (`_open_benchmark_results_window`, which a window above
+    the Run window reaches), puts the dialog on the Benchmark tab and
+    selects that run's row if another run is shown (no unsaved-result
+    question can arise: an unsaved run is only ever the last finished one,
+    which is the one shown). The Run window stays open: it holds the choices
+    for the next run, and hiding it was what made the result reachable
+    before. A run that left History says "That run is no longer available."
     and disables the button. The caption is fixed, so the footer never moves
     (a test at the 680 px minimum window and 9 / 11.25 / 13.5 pt).
+  - **The Run window starts from a stored run, and nothing starts by
+    itself** (2026-12-07). The first open of a session fills in the Run
+    Options of the newest History entry, and its audio file when the field
+    is empty and the file exists (`_prefill_benchmark_window_from_last_run`);
+    History is on disk, so that holds across a restart and needs no setting
+    of its own (every option a run uses was already stored in
+    `BenchmarkOptions`; `threads` 0 and `device` auto have no control). The
+    models keep the first fill's every-model default.
+    "Run Again..." (tab action row and every results window, disabled
+    during a run, which planned from these controls) fills in that run's
+    audio, options and exact model selection, expands Run Options and opens
+    the window (`_run_benchmark_again`). A stored model the list lacks is
+    left out and named on the status line: a retired one with its
+    successor, never substituted (the strict-model invariant), one in
+    today's roster (`config.VALID_MODEL_SIZES`) as "not installed", any
+    other as "no longer offered" (2026-12-08 review: the 0.9.0 run's two
+    Granite 4.1 variants read "not installed", which no download could
+    fix). A stored choice no combo offers leaves that combo as it is; a
+    number outside a spin box's range is set to its nearest bound (beam size
+    99 becomes 10, runs 0 becomes 1). The status note of Run Again is the
+    one window status that grows to its whole text (`asked_for=True`; the
+    0.9.0 run's note needed 80 / 120 / 168 px at 9 / 11.25 / 13.5 pt and
+    got the reserved 42 / 50 / 58 px); every other status keeps the reserved two lines, so a long
+    failure moves nothing, and carries its whole text as a tooltip. A run
+    that measured nothing is not in History, so the first open restores the
+    run before it.
+  - **Each Run option names the selected models it changes; one that changes
+    none is disabled with the reason** (2026-12-07,
+    `_refresh_benchmark_option_scopes`, from `_update_benchmark_actions` on
+    every tick). Which runtime an option reaches is answered once, in
+    `local_benchmark.benchmark_option_applies`, read from the case runners:
+    Compute Type and Beam Size reach faster-whisper only (`_run_case`);
+    ONNX Device the device-aware models (Cohere, Granite 5.0 2B, Nemotron;
+    `benchmark_device_targets`); VAD faster-whisper and Nemotron
+    (`use_runtime_vad`); Language every model with more than Auto in
+    `language_modes_for_selection` (not Parakeet, Fluid Speech Pro, Granite
+    CTC). Runs and Warm-up reach every model and keep a fixed note. ONNX
+    Device also says what the other runtimes do with the device
+    (`_BenchmarkOptionScope.others`: Whisper picks CUDA or the CPU itself,
+    onnx-asr and Granite CTC run on the CPU), both when it reaches none of
+    the selected models and when it reaches only some. No option
+    had no effect at all, so none was removed. Options the benchmark does not
+    offer: CPU threads (always 0, faster-whisper's `cpu_threads`), the
+    faster-whisper device (always `auto`), and streaming mode (only batch is
+    measured).
   - The audio line is derived from the field on every edit
     (`_update_benchmark_audio_status`: none / "File not found" / "Selected"),
     read through `_benchmark_audio_path`, which strips the double quotes of
@@ -163,14 +272,37 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     is set.
   - The running row counts its time ("Running... 1:05", 1 s
     `_benchmark_case_timer`, 2026-10-03; a minute-long case otherwise read
-    the same as a stuck one). `_stop_benchmark_running_case` is the one
-    place that stops it (case delivered, run end, plan redraw); matching
-    uses `startswith(_BENCHMARK_PLAN_STATUS_RUNNING)`.
+    the same as a stuck one) and, since 2026-12-07, names its phase from the
+    runner's own lines (`_benchmark_progress_phase`: "Loading model...",
+    "Warm-up...", "Run 2 of 3..."; every runtime goes through `_run_case`
+    or `_run_onnx_case`, which write the same three). `_stop_benchmark_running_case`
+    forgets the case (case delivered, run end, plan redraw) and stops the
+    timer only when no run is counted, since the same tick counts the
+    whole run on the caption. A case starting is scrolled into view once
+    (`scrollToItem`), not on every tick, so a reader who scrolls away
+    stays where they went.
+  - During a run the Cases caption reads "Case 2 of 5: Warm-up · 3:12
+    elapsed" (between cases "1 of 5 cases done · ..."), and a cases bar
+    beside it, as high as the caption line, mirrors the tab's
+    (`benchmark_window_progress_bar`, written by `_set_benchmark_progress`
+    with the tab's). The caption wraps (2026-12-08 review: on one line at
+    13.5 pt it pushed the 680 x 560 window's page 49 px sideways); during a run it never gets shorter, so a caption that
+    wrapped once does not move the table on every phase change, and it is
+    released when the run ends. No remaining-time estimate: a case takes seconds to many
+    minutes depending on model, device and recording (load 0.4 s against
+    minutes, RTF 0.04 against above 1), so the cases done say nothing honest
+    about the rest.
+  - What was already shown before 2026-12-07: the raw runner line on both
+    status lines, the tab's "%v / %m cases" bar, Pending / Running... m:ss /
+    Done (RTF x) / Error / Skipped per case. "Error" is now "Failed:
+    <reason>" (one line, whole in the tooltip and the Results Status column).
   - At run end each row without a result reads `Skipped`, including the one
-    `Running...` at a cancel/failure; results go on the row the runner
-    announced (`_benchmark_plan_running_index`), not the nth delivery.
-  - The progress bar keeps its space hidden (`setRetainSizeWhenHidden(True)`,
-    height from the header button; total zero = hidden). Single writers:
+    running at a cancel/failure; tracked by row (`_benchmark_plan_finished_rows`),
+    not read back from a cell whose text names a phase. Results go on the
+    row the runner announced (`_benchmark_plan_running_index`), not the nth
+    delivery.
+  - The progress bars keep their space hidden (`setRetainSizeWhenHidden(True)`,
+    the tab's height from the header button; total zero = hidden). Single writers:
     `_set_benchmark_progress`, `_set_benchmark_plan_rows` /
     `_mark_benchmark_plan_case`, `_set_benchmark_status`.
     `_clear_benchmark_results` must not touch the plan.
@@ -377,11 +509,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **A retraction is a claim and needs the same search**: check
   `docs/learning-log.md` as well as `benchmark_history.json` before calling a
   figure unsourced; "not comparable" differs from "unsourced".
-- **A stored run cannot be opened while one runs, and a finished case does
-  not move the reader.** The selection and the double-click share one busy
-  gate (loading replaces `_current_benchmark_cases`, which
-  `_on_benchmark_case_finished` appends to); only the double-click says
-  why on the status line. `set_live_results` runs per
+- **A stored run cannot be loaded into Results while one runs, and a
+  finished case does not move the reader.** The selection has a busy gate
+  (loading replaces `_current_benchmark_cases`, which
+  `_on_benchmark_case_finished` appends to). A double-click or Enter on a
+  row opens its results window instead, as Open in Window does
+  (2026-12-07): that touches no live state, so it works during a run too.
+  `_BenchmarkHistoryTable` accepts Enter itself, because Qt's view passes
+  the key on after `activated` and the dialog would press its default
+  button. `set_live_results` runs per
   case; `_set_transcript_rows` restores the selection by
   `model / device / run` identity, falling back to row 0.
 - **Benchmark History is a master list: the selected row is the run
@@ -393,7 +529,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   status line and never moves the History/Results splitter (only a run's
   finish resets it: a reset per selection undid every drag on one arrow
   press). A run whose history write failed is in no row, so while it is
-  shown (`_benchmark_shown_entry_unsaved`) a selection, a double-click,
+  shown (`_benchmark_shown_entry_unsaved`) a selection,
   Clear Loaded or a run's start asks before discarding it
   (`_may_replace_shown_benchmark_result`; No keeps it and deselects with
   signals blocked), and Clear History's question says it goes too. A run's start deselects too: the run

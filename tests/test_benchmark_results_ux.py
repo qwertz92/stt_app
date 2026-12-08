@@ -116,9 +116,115 @@ def test_the_results_table_leads_with_the_run_order_of_every_case():
     assert _column(table, 0) == ["1", "2", "3", "4"]
     assert _column(table, 1) == ["beta", "Alpha", "gamma", "Delta"]
     header = table.horizontalHeader()
-    assert header.sectionResizeMode(0) == QtWidgets.QHeaderView.ResizeToContents
-    # The model names take the spare width (see test_benchmark_tab_layout).
-    assert header.sectionResizeMode(1) == QtWidgets.QHeaderView.Stretch
+    # The user sizes and moves the columns; nothing stretches.
+    for column in range(table.columnCount()):
+        assert header.sectionResizeMode(column) == QtWidgets.QHeaderView.Interactive
+    assert header.sectionsMovable() is True
+    assert header.stretchLastSection() is False
+    _ = app
+
+
+def _wide_results_window(entry, layout=None):
+    window = BenchmarkResultsWindow(
+        entry,
+        export_entry=lambda _entry: None,
+        run_again=lambda _entry: None,
+        column_layout=layout,
+    )
+    window.resize(1500, 600)
+    window.show()
+    app = QtWidgets.QApplication.instance()
+    _settle_table(app, window.panel.results_table)
+    return window
+
+
+def test_a_wide_results_table_keeps_the_figures_beside_the_model_name():
+    """With Model stretching, a maximised window put the model names at the
+    far left and Status, RTF and Avg at the far right: a gap inside every
+    row. The spare width now lies after the last column."""
+    entry = _entry([_run(1, "hello")])
+    window = _wide_results_window(entry)
+    table = window.panel.results_table
+    header = table.horizontalHeader()
+    model = _RESULT_HEADERS.index("Model")
+
+    assert header.length() < table.viewport().width() - 300
+    assert header.sectionSize(model) == max(
+        header.sectionSizeFromContents(model).width(), table.sizeHintForColumn(model)
+    )
+    for column in range(table.columnCount()):
+        assert header.sectionSize(column) >= table.sizeHintForColumn(column), column
+    window.close()
+
+
+def test_a_column_the_user_arranged_stays_so_in_the_next_window():
+    """Widths and order are kept for the session: the app stores no window or
+    header state anywhere, and the settings dialog lives as long as the app."""
+    dialog, app = _dialog()
+    layout = dialog._benchmark_results_column_layout
+    entry = _entry([_run(1, "hello")])
+    first = _wide_results_window(entry, layout)
+    header = first.panel.results_table.horizontalHeader()
+    model = _RESULT_HEADERS.index("Model")
+    status = _RESULT_HEADERS.index("Status")
+
+    header.resizeSection(model, 333)
+    header.moveSection(header.visualIndex(status), 0)
+    # A new run shown in the same window keeps what the user set.
+    first.panel.show_entry(entry)
+    assert header.sectionSize(model) == 333
+    assert header.visualIndex(status) == 0
+    first.close()
+
+    second = _wide_results_window(entry, layout)
+    other = second.panel.results_table.horizontalHeader()
+
+    assert other.sectionSize(model) == 333
+    assert other.visualIndex(status) == 0
+    # Columns the user left alone still follow their content.
+    device = _RESULT_HEADERS.index("Device")
+    assert device not in layout.widths
+    second.close()
+    _ = app
+
+
+def test_a_column_arranged_in_one_view_moves_none_that_is_already_open():
+    """A width dragged in window A reached window B and the tab at their next
+    redraw (a sort click, every live case), so a live update could move a
+    column. The arrangement is a template a view reads once, when built."""
+    dialog, app = _dialog()
+    layout = dialog._benchmark_results_column_layout
+    entry = _entry([_run(1, "hello")])
+    first = _wide_results_window(entry, layout)
+    second = _wide_results_window(entry, layout)
+    tab_header = dialog.benchmark_results_table.horizontalHeader()
+    dialog.benchmark_results_panel.begin_run("Running", ["large-v3-turbo"])
+    _settle_table(app, dialog.benchmark_results_table)
+    model = _RESULT_HEADERS.index("Model")
+    status = _RESULT_HEADERS.index("Status")
+    other = second.panel.results_table.horizontalHeader()
+    before = [other.sectionSize(c) for c in range(other.count())]
+    tab_before = [tab_header.sectionSize(c) for c in range(tab_header.count())]
+
+    header = first.panel.results_table.horizontalHeader()
+    header.resizeSection(model, 60)
+    header.moveSection(header.visualIndex(status), 0)
+    other.sectionClicked.emit(_RESULT_HEADERS.index("RTF"))
+    dialog.benchmark_results_panel.show_live(
+        "Running", [_measured_case("large-v3-turbo", 0.1)]
+    )
+    _settle_table(app, second.panel.results_table)
+
+    assert [other.sectionSize(c) for c in range(other.count())] == before
+    assert other.visualIndex(status) == status
+    assert [tab_header.sectionSize(c) for c in range(tab_header.count())] == tab_before
+    # A view opened afterwards starts as the one arranged last.
+    third = _wide_results_window(entry, layout)
+    newest = third.panel.results_table.horizontalHeader()
+    assert newest.sectionSize(model) == 60
+    assert newest.visualIndex(status) == 0
+    for window in (first, second, third):
+        window.close()
     _ = app
 
 
@@ -405,7 +511,10 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     entry = _stored_entry("exported run")
     exported: list[BenchmarkHistoryEntry] = []
-    window = BenchmarkResultsWindow(entry, export_entry=exported.append)
+    again: list[BenchmarkHistoryEntry] = []
+    window = BenchmarkResultsWindow(
+        entry, export_entry=exported.append, run_again=again.append
+    )
 
     assert window.isModal() is False
     assert window.windowFlags() & QtCore.Qt.Window
@@ -419,6 +528,8 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
     window.export_button.click()
 
     assert exported == [entry]
+    window.run_again_button.click()
+    assert again == [entry]
     window.close()
     _ = app
 
@@ -426,7 +537,11 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
 def test_a_results_window_sorts_on_its_own():
     """Two windows are opened to compare runs; one sort must not move another."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = BenchmarkResultsWindow(_stored_entry("one"), export_entry=lambda _e: None)
+    window = BenchmarkResultsWindow(
+        _stored_entry("one"),
+        export_entry=lambda _e: None,
+        run_again=lambda _e: None,
+    )
     window.panel.show_cases(_mixed_cases())
     other = BenchmarkResultsPanel()
     other.show_cases(_mixed_cases())
@@ -544,6 +659,7 @@ def test_history_and_results_share_one_action_row():
     assert _button_row_of(dialog.open_benchmark_results_window_button) == [
         dialog.open_benchmark_results_window_button,
         dialog.export_benchmark_results_button,
+        dialog.run_benchmark_again_button,
         dialog.clear_benchmark_results_button,
         dialog.delete_benchmark_history_button,
         dialog.clear_benchmark_history_button,
@@ -554,6 +670,7 @@ def test_history_and_results_share_one_action_row():
     ] == [
         "Open in Window",
         "Export...",
+        "Run Again...",
         "Clear Loaded",
         "Delete Selected",
         "Clear History",
@@ -774,7 +891,8 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
             f"{point_size} pt and the dialog needs {needed} px"
         )
     # 611 px with four History buttons; 508 since selecting a row shows it
-    # and Load Selected went (2026-10-03). The tab bar's need is above both.
+    # and Load Selected went (2026-10-03); 616 with Run Again... as the sixth
+    # (2026-12-08). The dialog's own minimum (842, Providers) is above all.
     assert needed <= 640, needed
     assert dialog.minimumWidth() >= needed
 
@@ -786,7 +904,7 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
 
     assert dialog.width() == dialog.minimumWidth()
     row = _button_row_of(dialog.open_benchmark_results_window_button)
-    assert len(row) == 5
+    assert len(row) == 6
     for widget in row:
         assert widget.width() >= widget.sizeHint().width(), widget
     dialog.hide()

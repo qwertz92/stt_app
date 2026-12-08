@@ -639,10 +639,12 @@ def test_the_benchmark_device_note_says_what_a_comparison_also_decides(tmp_path)
     dialog._open_benchmark_window()
     QtWidgets.QApplication.processEvents()
 
+    # The note's first sentence, whatever the ticked models add after it
+    # (it names which of them the option affects).
     notes = [
         label.text()
         for label in dialog.benchmark_window.findChildren(QtWidgets.QLabel)
-        if "Whisper models pick their" in label.text()
+        if "decides which one Auto starts with" in label.text()
     ]
 
     assert notes, "the benchmark ONNX Device note was not found"

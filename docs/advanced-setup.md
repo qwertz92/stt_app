@@ -848,14 +848,33 @@ writes that setting.
 
 The **Run Benchmark** window lists every case the current selection will measure
 before anything starts: one row per model, device target, and compute type,
-numbered in the order they run. Each row changes to *Running...* (counting the
-case's elapsed time) and then to its measured status; after a cancel or a failure
-everything that never delivered a result reads *Skipped*. While a run is active
-the Benchmark tab shows a progress bar next to its status line, and the button
+numbered in the order they run. The running row names its phase (*Loading
+model...*, *Warm-up...*, *Run 2 of 3...*) with the case's elapsed time, and then
+shows *Done* with its real-time factor or *Failed:* with the reason; after a
+cancel or a failure everything that never delivered a result reads *Skipped*.
+The line above the cases names the running case and the time the whole run has
+taken, beside a bar of cases done; there is no remaining-time estimate, because
+one model's case can take seconds and the next one's many minutes. While a run
+is active the Benchmark tab shows a progress bar next to its status line, and the button
 beside it changes from **Run Benchmark...** to **Show Progress...**, which brings
 the running window back without stopping the run. When a run has finished with
-results, **Show Results** at the right end of that window's footer closes the
-window and shows the run on the Benchmark tab.
+results, **Show Results** at the right end of that window's footer opens the
+run in its own results window and selects it in Benchmark History; the Run
+Benchmark window stays open with its choices.
+
+Under **Show Run Options**, the note beside Compute Type, ONNX Device, Beam
+Size, Language and VAD names the ticked models that option changes; an option
+none of them uses is greyed out and says why (Compute Type and Beam Size only
+reach Whisper models, ONNX Device only Cohere, Granite 5.0 2B and Nemotron, VAD
+Whisper models and Nemotron, Language every model that offers more than Auto).
+
+The first time **Run Benchmark...** opens in a session, its Run Options (and
+the audio file, if it still exists) are those of the newest run in Benchmark
+History. **Run Again...**, under History and Results and in every results
+window, opens Run Benchmark with that run's audio file, models and options
+filled in; nothing starts until you click **Run Benchmark**. A model the run
+used that is no longer offered or not installed is left out, and the status
+line names it (with its successor, for a retired model).
 
 Benchmark History is a real column-based table rather than a text summary;
 its **Models** column reads like "8 models: large-v3-turbo, large-v3, ..." (the models the
@@ -876,9 +895,15 @@ click sorts ascending, the second descending, and the third restores the run
 order, which the leading **#** column names for every case. Cases without a
 measurement stay at the bottom in both directions. **Open in Window**, in the
 one row of buttons under History and Results, opens the shown run in a window
-of its own, so two runs can be read side by side; several such windows can be
+of its own, so two runs can be read side by side (a double-click or Enter on a
+History row does the same for that row, also while a benchmark runs); several such windows can be
 open at once and each sorts independently. They close with the Settings dialog,
 and with the history entry they show.
+
+Each results column starts as wide as its widest value; drag a header's edge to
+resize a column or the header itself to move it. A changed column applies to
+that view only, and every results view opened afterwards starts with it. The
+arrangement lasts until the app is closed; it is not saved.
 
 Local decoding is normally deterministic for a fixed model, runtime, device,
 audio file, and decoding configuration, but exact repeatability is not a safe
