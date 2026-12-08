@@ -75,12 +75,14 @@ class TestOpenAIProviderInit:
         t = OpenAITranscriber(api_key="k", language_mode="am")
         assert t._language_mode == "auto"
 
-    def test_an_unknown_model_id_falls_back_to_the_default(self):
-        """`gpt-live-transcribe` is the replacement OpenAI's deprecation
-        notice names, and it answers on the realtime endpoint only -- the same
-        shape as any id a newer build could leave in the settings file."""
+    def test_an_unknown_model_id_is_kept_and_a_blank_is_the_default(self):
+        """Since 2026-12-07 an unknown id is one typed in Settings and sent as
+        typed; a vendor refusal then names it (test_remote_typed_models.py).
+        It used to fall to the default, which silently replaced a newer
+        build's choice."""
         t = OpenAITranscriber(api_key="k", model="gpt-live-transcribe")
-        assert t._model == DEFAULT_OPENAI_MODEL
+        assert t._model == "gpt-live-transcribe"
+        assert OpenAITranscriber(api_key="k", model="")._model == DEFAULT_OPENAI_MODEL
 
 
 class TestOpenAIBatchTranscription:

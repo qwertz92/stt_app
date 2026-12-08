@@ -137,8 +137,6 @@ class SettingsDialog(
     QtWidgets.QDialog,
 ):
     connection_test_finished = QtCore.Signal(int, bool, str)
-    # fetch id, ok, model ids (tuple) or the error text
-    models_fetch_finished = QtCore.Signal(int, bool, object)
     import_transcription_finished = QtCore.Signal(bool, str)
     import_transcription_progress = QtCore.Signal(str)
     local_model_scan_finished = QtCore.Signal(int, str, object)
@@ -287,6 +285,11 @@ class SettingsDialog(
         self._openrouter_fetched_models: tuple[str, ...] = listed_models(
             self._loaded_settings, "openrouter"
         )
+        # The roster engines' Refresh lists (`AppSettings.discovered_models`),
+        # replaced per engine only by a Refresh that returned models.
+        self._discovered_models: dict[str, tuple[str, ...]] = dict(
+            self._loaded_settings.discovered_models
+        )
         # The engine the running (or last) Refresh was started for, and the
         # note and its error flag under the Model row, per engine of
         # `LISTED_MODEL_ENGINES`: a Refresh of one engine must not paint its
@@ -354,7 +357,6 @@ class SettingsDialog(
         self.resize(self._default_dialog_size)
 
         self.connection_test_finished.connect(self._on_connection_test_finished)
-        self.models_fetch_finished.connect(self._on_models_fetched)
         self.import_transcription_progress.connect(
             self._on_import_transcription_progress
         )

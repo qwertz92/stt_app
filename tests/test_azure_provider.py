@@ -120,8 +120,11 @@ class TestAzureInit:
         t = AzureLlmSpeechTranscriber(api_key="key", endpoint=_ENDPOINT)
         assert t._model == DEFAULT_AZURE_SPEECH_MODEL
 
-    def test_unknown_model_falls_back_to_default(self):
+    def test_unknown_model_is_kept_and_a_blank_is_the_default(self):
+        # An unknown id is one typed in Settings (test_remote_typed_models.py).
         t = AzureLlmSpeechTranscriber(api_key="key", endpoint=_ENDPOINT, model="nope")
+        assert t._model == "nope"
+        t = AzureLlmSpeechTranscriber(api_key="key", endpoint=_ENDPOINT, model="")
         assert t._model == DEFAULT_AZURE_SPEECH_MODEL
 
     def test_invalid_language_mode_falls_back_to_auto(self):

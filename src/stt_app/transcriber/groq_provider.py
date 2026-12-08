@@ -21,6 +21,7 @@ from ..config import (
     language_modes_for_selection,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import create_ssl_context
 from ..ssl_utils import is_ssl_error as _is_ssl_error
@@ -38,6 +39,9 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    marks_model_refusal,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 _UPLOAD_PROGRESS = "Uploading audio to Groq and waiting for transcription..."
@@ -93,7 +97,9 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model or DEFAULT_GROQ_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("groq", model)
+        self._typed_model_note = typed_model_note("groq", self._model, "Groq")
         # Needs self._model, so this must run after it is assigned above
         # (reordered from the model assignment's original position below it).
         self.set_language_mode(language_mode)
@@ -147,6 +153,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
         if callable(closer):
             closer()
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         """Transcribe audio via Groq batch API.
 
@@ -163,6 +170,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 silence_threshold=self._silence_gate_threshold,
             )
 
+    @marks_model_refusal
     def _transcribe_request(self, audio_source: AudioInput, progress_text: str) -> str:
         """One transcription call, for a whole recording or one part of it."""
         client = self._get_client()

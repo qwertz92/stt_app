@@ -14,10 +14,10 @@ from ..config import (
     DEFAULT_OPENAI_MODEL,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     OPENAI_KEYWORD_FORBIDDEN_CHARACTERS,
-    OPENAI_MODELS,
     language_modes_for_selection,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
@@ -39,6 +39,9 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    marks_model_refusal,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,7 +70,9 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in OPENAI_MODELS else DEFAULT_OPENAI_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("openai", model)
+        self._typed_model_note = typed_model_note("openai", self._model, "OpenAI")
         # Needs self._model, so this must run after it is assigned above.
         self.set_language_mode(language_mode)
         self._request_timeout_s = max(5, int(request_timeout_s))
@@ -144,6 +149,7 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
         fields.append(("response_format", "json"))
         return fields
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,
@@ -154,6 +160,7 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
             silence_threshold=self._silence_gate_threshold,
         )
 
+    @marks_model_refusal
     def _transcribe_request(self, audio_source: AudioInput, progress_text: str) -> str:
         """One request to the transcription endpoint, for a whole recording or
         one part of it."""

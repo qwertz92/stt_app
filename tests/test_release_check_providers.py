@@ -166,3 +166,109 @@ def test_assemblyai_can_be_limited_to_one_batch_and_one_realtime(
             f"SKIP {_SHUTDOWN_CHECK}: --no-shutdown-probe was given"
             in capsys.readouterr().out
         )
+
+
+_LIST_KEY = "gsk-release-check-key-987"
+
+
+class _KeyStore:
+    def get_api_key(self, engine):
+        return _LIST_KEY if engine == "groq" else None
+
+
+@pytest.mark.parametrize(
+    ("listed", "ok"),
+    [
+        (("whisper-large-v3-turbo", "whisper-large-v4"), True),
+        # The default missing means the app's filter or the vendor changed.
+        (("whisper-large-v4",), False),
+        ((), False),
+    ],
+)
+def test_a_model_list_passes_when_it_holds_the_default_model(
+    script, monkeypatch, listed, ok
+):
+    calls = []
+
+    def fake_list(engine, api_key, *, region=""):
+        calls.append((engine, api_key, region))
+        return listed
+
+    monkeypatch.setattr(script, "list_engine_models", fake_list)
+    checks = script.common.Checks("test")
+
+    case = script.listing_case(checks, "groq", _KeyStore(), {})
+
+    assert calls == [("groq", _LIST_KEY, "")]
+    assert case["ok"] is ok
+    assert checks.items[0]["ok"] is ok
+    if "whisper-large-v4" in listed:
+        assert "offered_untested=whisper-large-v4" in checks.items[0]["detail"]
+    assert _LIST_KEY not in repr(case) + repr(checks.items)
+
+
+def test_a_failed_model_list_is_a_failure_without_the_key(script, monkeypatch):
+    def fake_list(engine, api_key, *, region=""):
+        raise TranscriptionError("Groq model list: the API key was refused (HTTP 401).")
+
+    monkeypatch.setattr(script, "list_engine_models", fake_list)
+    checks = script.common.Checks("test")
+
+    case = script.listing_case(checks, "groq", _KeyStore(), {})
+
+    assert case["ok"] is False
+    assert "refused (HTTP 401)" in checks.items[0]["detail"]
+    assert _LIST_KEY not in repr(case) + repr(checks.items)
+
+
+def test_soniox_lists_from_the_saved_region(script, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        script,
+        "list_engine_models",
+        lambda engine, api_key, *, region="": calls.append(region) or ("stt-async-v6",),
+    )
+    checks = script.common.Checks("test")
+
+    script.listing_case(checks, "soniox", _KeyStore(), {"soniox_region": "eu"})
+
+    assert calls == ["eu"]
+
+
+@pytest.mark.parametrize("has_key", [True, False])
+def test_the_model_list_check_runs_once_per_engine_with_a_key(
+    script, monkeypatch, tmp_path, capsys, has_key
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    argv = ["release_check_providers.py", "--engine", "groq", "--clip", str(clip)]
+    argv += ["--clip", str(clip), "--no-streaming", "--no-shutdown-probe"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(script.plan, "real_settings_fields", lambda *_args: {})
+    monkeypatch.setattr(
+        script,
+        "KeyringSecretStore",
+        lambda **_kw: SimpleNamespace(has_api_key=lambda _engine: has_key),
+    )
+    ran = []
+
+    def fake_case(kind):
+        def run(checks, *_args):
+            ran.append(kind)
+            checks.passed(kind)
+            return {}
+
+        return run
+
+    monkeypatch.setattr(script, "batch_case", fake_case("batch"))
+    monkeypatch.setattr(script, "listing_case", fake_case("list"))
+
+    script.main()
+
+    out = capsys.readouterr().out
+    if has_key:
+        assert ran == ["batch", "batch", "list"]
+    else:
+        assert ran == []
+        assert "SKIP groq.model_list: no groq key" in out
+    assert "SKIP openai.model_list: not selected with --engine" in out

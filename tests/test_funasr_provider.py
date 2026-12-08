@@ -402,8 +402,10 @@ class TestFunAsrInit:
     def test_default_model(self):
         assert FunAsrTranscriber(api_key="k")._model == DEFAULT_FUNASR_MODEL
 
-    def test_unknown_model_falls_back(self):
-        assert FunAsrTranscriber(api_key="k", model="nope")._model == (
+    def test_unknown_model_is_kept_and_a_blank_is_the_default(self):
+        # An unknown id is one typed in Settings (test_remote_typed_models.py).
+        assert FunAsrTranscriber(api_key="k", model="nope")._model == "nope"
+        assert FunAsrTranscriber(api_key="k", model=" ")._model == (
             DEFAULT_FUNASR_MODEL
         )
 

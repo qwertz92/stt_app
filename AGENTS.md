@@ -156,6 +156,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `transcriber/openrouter_provider.py` | Batch via OpenRouter's `/audio/transcriptions`: `CustomEndpointTranscriber` with a fixed base URL, transcription style only, its own key, model list from `/models?output_modalities=transcription`, key check through `GET /key` |
 | `transcriber/soniox_stream.py` | One Soniox realtime session: WebSocket with the key in the handshake header, a start message, a sender thread (audio, keepalive), final tokens kept and the provisional tail replaced, bounded wait for `finished` at stop |
 | `transcriber/soniox_provider.py` | Batch via Soniox's async API: upload a file, create a transcription, poll, fetch the text, then delete both; custom vocabulary as `context.terms`; region `us`/`eu`/`jp`/`in` |
+| `transcriber/model_listing.py` | `list_engine_models`: one vendor's speech-to-text model list for Settings' Refresh and the release check (Groq, OpenAI, Deepgram, Mistral, Meta, Soniox), bounded, key redacted, only when asked |
 | `transcriber/_job_poll.py` | Bounded polling of a remote batch job (`poll_job`) and retried result fetch (`fetch_with_retries`): total budget, shutdown flag, job id in every error |
 | `transcriber/custom_endpoint_provider.py` | Batch via a bring-your-own OpenAI-compatible endpoint: `/audio/transcriptions` or chat completions with audio input, static key or a key command, `/models` listing |
 | `process_tree.py` | `run_bounded` (a subprocess with a hard timeout that kills the whole process tree -- a job object on Windows -- and returns once the child exited even if a grandchild holds its pipes) and `kill_process_tree`, shared by the custom endpoint's key command and the benchmark worker |
@@ -331,6 +332,11 @@ Short forms of rules that recur across areas; the area files hold the detail.
   model's files are never deleted by the app; the Models tab lists them as
   "No longer offered" rows with Delete only (`config.RETIRED_LOCAL_MODEL_REPOS`,
   `docs/models.md`, "Reclaiming disk from retired models").
+- **Typed cloud model ids**: every roster engine also takes a hand-typed id,
+  kept and sent as typed with the default model's request shape and never
+  moved; Refresh lists the vendor's models where one is documented
+  (`config.REMOTE_MODEL_LIST_ENGINES`, saved as `discovered_models`) and
+  never selects one (`docs/agents/remote-providers.md`).
 - **Custom endpoint** (`custom`): base URL, free-text model, API style
   (`transcriptions` or `chat`) and an optional key command that prints a
   short-lived Bearer token; the `custom` key is the static fallback.

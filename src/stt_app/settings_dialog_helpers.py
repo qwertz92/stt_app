@@ -12,41 +12,23 @@ from . import local_runtime_support
 from .benchmark_history import BenchmarkHistoryEntry
 from .clipboard_copy import copy_text
 from .config import (
-    ASSEMBLYAI_MODELS,
     ASSEMBLYAI_REGION_AUTO,
     ASSEMBLYAI_REGION_EU,
     ASSEMBLYAI_REGION_US,
-    AZURE_SPEECH_MODELS,
-    DEEPGRAM_MODELS,
     DEEPGRAM_REGION_EU,
     DEEPGRAM_REGION_GLOBAL,
-    DEFAULT_ASSEMBLYAI_MODEL,
-    DEFAULT_AZURE_SPEECH_MODEL,
-    DEFAULT_DEEPGRAM_MODEL,
-    DEFAULT_ELEVENLABS_MODEL,
     DEFAULT_ENGINE,
-    DEFAULT_FUNASR_MODEL,
-    DEFAULT_GROQ_MODEL,
-    DEFAULT_META_MODEL,
-    DEFAULT_MISTRAL_MODEL,
-    DEFAULT_OPENAI_MODEL,
     DEFAULT_OPENROUTER_MODEL,
-    DEFAULT_SONIOX_MODEL,
-    DEFAULT_SPEECHMATICS_MODEL,
-    ELEVENLABS_MODELS,
+    DEFAULT_REMOTE_MODELS,
     ENGINE_LABELS,
-    FUNASR_MODELS,
     GRANITE_CTC_MODEL_SIZE,
-    GROQ_MODELS,
     LOCAL_ONNX_MODEL_PRECISION,
-    META_MODELS,
-    MISTRAL_MODELS,
     MODEL_ESTIMATED_SIZE_MB,
-    OPENAI_MODELS,
-    SONIOX_MODELS,
-    SPEECHMATICS_MODELS,
+    REMOTE_MODEL_ROSTERS,
     TRAY_MESSAGE_MAX_CHARS,
     VALID_MODEL_SIZES,
+    is_typed_remote_model,
+    offered_listed_model,
     streaming_is_experimental,
 )
 from .local_benchmark import _format_seconds
@@ -361,39 +343,8 @@ _REMOTE_MODEL_LABELS: dict[str, str] = {
 
 
 _REMOTE_MODEL_CHOICES: dict[str, tuple[tuple[str, str], ...]] = {
-    "groq": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in GROQ_MODELS
-    ),
-    "openai": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in OPENAI_MODELS
-    ),
-    "deepgram": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in DEEPGRAM_MODELS
-    ),
-    "assemblyai": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in ASSEMBLYAI_MODELS
-    ),
-    "elevenlabs": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in ELEVENLABS_MODELS
-    ),
-    "azure": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in AZURE_SPEECH_MODELS
-    ),
-    "funasr": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in FUNASR_MODELS
-    ),
-    "speechmatics": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in SPEECHMATICS_MODELS
-    ),
-    "mistral": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in MISTRAL_MODELS
-    ),
-    "meta": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in META_MODELS
-    ),
-    "soniox": tuple(
-        (value, _REMOTE_MODEL_LABELS.get(value, value)) for value in SONIOX_MODELS
-    ),
+    engine: tuple((value, _REMOTE_MODEL_LABELS.get(value, value)) for value in roster)
+    for engine, roster in REMOTE_MODEL_ROSTERS.items()
 }
 
 
@@ -804,22 +755,65 @@ def model_move_notices(
     return notices
 
 
+# How a model id outside a cloud engine's roster is labelled in a picker
+# (docs/agents/remote-providers.md, "A typed model id"). Neither says "new":
+# the app cannot know whether a vendor's id is newer than its roster.
+UNTESTED_MODEL_SUFFIX = "not tested with this app version"
+LISTED_MODEL_SUFFIX = "from the vendor's list, not tested with this app version"
+
+
 def model_choices_for_engine(
-    engine: str, custom_models: tuple[str, ...] = ()
+    engine: str,
+    kept_models: tuple[str, ...] = (),
+    listed_models: tuple[str, ...] = (),
 ) -> tuple[tuple[str, str], ...]:
     """``(value, label)`` pairs of the models ``engine`` can transcribe with.
 
     The custom endpoint and OpenRouter have no roster: the service decides what
-    it offers, so their choices are ``custom_models`` -- the stored model and
-    whatever the last Refresh fetched -- in order, blanks and repeats dropped.
+    it offers, so their choices are ``kept_models`` (the stored model) and
+    ``listed_models`` (what the last Refresh fetched), in order, blanks and
+    repeats dropped. A cloud engine with a roster offers it first, then each
+    kept id (the stored choice, a typed one, a history entry's) that is
+    neither current nor retired, then each listed id `offered_listed_model`
+    lets through; both are marked as not tested with this app version.
     """
     normalized = str(engine or "").strip().lower()
     if normalized == DEFAULT_ENGINE:
         return tuple((value, local_model_label(value)) for value in VALID_MODEL_SIZES)
     if normalized in LISTED_MODEL_ENGINES:
-        values = dict.fromkeys(str(model or "").strip() for model in custom_models)
+        values = dict.fromkeys(
+            str(model or "").strip() for model in (*kept_models, *listed_models)
+        )
         return tuple((value, value) for value in values if value)
-    return _REMOTE_MODEL_CHOICES.get(normalized, ())
+    roster = _REMOTE_MODEL_CHOICES.get(normalized, ())
+    if not roster:
+        return ()
+    choices = list(roster)
+    seen = {value.casefold() for value, _label in roster}
+    offered = [
+        str(model or "").strip()
+        for model in listed_models
+        if offered_listed_model(normalized, str(model or ""))
+    ]
+    from_list = {value.casefold() for value in offered}
+    # A kept id the stored vendor list holds (a saved pick from it) keeps
+    # that list's label after a reopen.
+    candidates = [
+        (
+            value,
+            LISTED_MODEL_SUFFIX
+            if value.casefold() in from_list
+            else UNTESTED_MODEL_SUFFIX,
+        )
+        for value in (str(model or "").strip() for model in kept_models)
+        if is_typed_remote_model(normalized, value)
+    ] + [(value, LISTED_MODEL_SUFFIX) for value in offered]
+    for value, suffix in candidates:
+        if value.casefold() in seen:
+            continue
+        seen.add(value.casefold())
+        choices.append((value, f"{value} ({suffix})"))
+    return tuple(choices)
 
 
 # Said where the engine is chosen (the Transcription tab's model note) and in
@@ -940,17 +934,7 @@ _INLINE_FIELD_BUTTON_SPACING_PX = 6
 
 
 _REMOTE_MODEL_DEFAULTS: dict[str, str] = {
-    "groq": DEFAULT_GROQ_MODEL,
-    "openai": DEFAULT_OPENAI_MODEL,
-    "deepgram": DEFAULT_DEEPGRAM_MODEL,
-    "assemblyai": DEFAULT_ASSEMBLYAI_MODEL,
-    "elevenlabs": DEFAULT_ELEVENLABS_MODEL,
-    "azure": DEFAULT_AZURE_SPEECH_MODEL,
-    "funasr": DEFAULT_FUNASR_MODEL,
-    "speechmatics": DEFAULT_SPEECHMATICS_MODEL,
-    "mistral": DEFAULT_MISTRAL_MODEL,
-    "meta": DEFAULT_META_MODEL,
-    "soniox": DEFAULT_SONIOX_MODEL,
+    **DEFAULT_REMOTE_MODELS,
     # Free text, but with a default so that the engine works before the first
     # Refresh.
     "openrouter": DEFAULT_OPENROUTER_MODEL,

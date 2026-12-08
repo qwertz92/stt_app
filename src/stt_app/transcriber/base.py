@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import math
 import re
@@ -11,7 +12,12 @@ from concurrent.futures import Future
 from contextvars import ContextVar
 from pathlib import Path
 
-from ..config import DEFAULT_LANGUAGE_MODE, VALID_LANGUAGE_MODES
+from ..config import (
+    DEFAULT_LANGUAGE_MODE,
+    VALID_LANGUAGE_MODES,
+    is_typed_remote_model,
+    shown_model_id,
+)
 
 _base_logger = logging.getLogger(__name__)
 
@@ -73,6 +79,163 @@ class TranscriptionCanceled(Exception):
     this when it returns True. It is intentionally not a ``TranscriptionError``
     so callers can distinguish a user cancel from a real failure.
     """
+
+
+# The statuses vendors answer an unknown or unsupported model with: 400 and
+# 422 for an invalid request field, 404 for OpenAI's `model_not_found`.
+# 401/403 (key, access), 408/429 (time, rate) and 413 (size) are never about
+# the model.
+MODEL_REFUSAL_STATUSES = frozenset({400, 404, 422})
+# The attribute `model_refusal_marked` sets on a failure of the request that
+# carries the model id; `names_a_typed_model` reads it.
+_REFUSED_MODEL_ATTR = "stt_refused_model"
+_MENTIONS_MODEL = re.compile(r"model", re.IGNORECASE)
+
+
+def typed_model_note(engine: str, model: str, provider_name: str) -> str:
+    """The sentence a refusal of a model id outside the roster carries; ""
+    for a roster id. It may have been typed or picked from a Refresh list,
+    so it says neither."""
+    if not is_typed_remote_model(engine, model):
+        return ""
+    return (
+        f"The model id '{shown_model_id(model)}' is not one this app version was "
+        f"tested with; if {provider_name} does not offer it, pick a listed "
+        "model in Settings."
+    )
+
+
+def _http_status(error: BaseException) -> int | None:
+    """The HTTP status an exception carries: urllib's `code`, an SDK's
+    `status_code`; None for anything else."""
+    for name in ("code", "status_code"):
+        value = getattr(error, name, None)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _chain(error: BaseException):
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def vendor_detail_of(error: BaseException) -> str:
+    """What the vendor said in an HTTP error: the detail
+    `_http_utils.read_http_error_detail` read from its body (kept on the
+    exception, redacted), or an SDK exception's own message."""
+    cached = getattr(error, "stt_vendor_detail", None)
+    if isinstance(cached, str):
+        return cached
+    if isinstance(error, OSError) and _http_status(error) is not None:
+        # urllib's HTTPError before its body was read says only the phrase.
+        return ""
+    return str(error)
+
+
+def mark_model_refusal(error: BaseException, vendor_text: str) -> None:
+    """Mark `error` as the vendor refusing the model when its own words name
+    a model. For a refusal that carries no HTTP status (a WebSocket task
+    failing as its first event)."""
+    if _MENTIONS_MODEL.search(vendor_text or ""):
+        setattr(error, _REFUSED_MODEL_ATTR, True)
+
+
+def _refuses_the_model(error: BaseException) -> bool:
+    for current in _chain(error):
+        status = _http_status(current)
+        if status is not None:
+            return status in MODEL_REFUSAL_STATUSES and bool(
+                _MENTIONS_MODEL.search(vendor_detail_of(current))
+            )
+    return False
+
+
+@contextlib.contextmanager
+def model_refusal_marked():
+    """Wrap the one request that carries the model id (never an upload, a
+    poll, a result fetch or a delete). A failure leaving it is marked as the
+    vendor refusing the model only when it is an HTTP refusal with a status
+    of `MODEL_REFUSAL_STATUSES` and the vendor's own detail is about a model
+    -- "Audio file is too short" on the same request is not. The id itself
+    is never searched for. A timeout or a connection error carries no status
+    and is never marked.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if _refuses_the_model(exc):
+            setattr(exc, _REFUSED_MODEL_ATTR, True)
+        raise
+
+
+def marks_model_refusal(method):
+    """`model_refusal_marked` around a method that sends exactly the request
+    carrying the model id."""
+
+    @functools.wraps(method)
+    def wrapper(*args, **kwargs):
+        with model_refusal_marked():
+            return method(*args, **kwargs)
+
+    return wrapper
+
+
+def is_marked_model_refusal(error: BaseException) -> bool:
+    """Whether `error`, or one it was raised from, is marked as the vendor
+    refusing the model."""
+    return any(getattr(item, _REFUSED_MODEL_ATTR, False) for item in _chain(error))
+
+
+def keep_model_refusal_mark(source: BaseException, target: BaseException) -> None:
+    """Carry the mark onto an exception raised in place of `source` without
+    chaining it (a redacted copy)."""
+    if is_marked_model_refusal(source):
+        setattr(target, _REFUSED_MODEL_ATTR, True)
+
+
+# Starts the text a failure reports as already received
+# (`_http_utils.recovered_text_suffix`); the model note goes before it, right
+# after the vendor's own words.
+RECEIVED_BEFORE_FAILURE = " Received before the failure: "
+
+
+def _with_note(message: str, note: str) -> str:
+    message, marker, received = message.partition(RECEIVED_BEFORE_FAILURE)
+    message = message.rstrip()
+    if message and message[-1] not in ".!?":
+        message += "."
+    return f"{message} {note}{marker}{received}"
+
+
+def names_a_typed_model(method):
+    """Decorate a provider's `transcribe_batch`: a failure marked by
+    `model_refusal_marked` gets `self._typed_model_note` (from
+    `typed_model_note`) appended; anything else passes unchanged.
+
+    Only a plain `TranscriptionError` is reworded: a subclass carries state
+    (recovered text) that its own handler reads.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except TranscriptionError as exc:
+            note = self._typed_model_note
+            if (
+                not note
+                or type(exc) is not TranscriptionError
+                or not is_marked_model_refusal(exc)
+            ):
+                raise
+            raise TranscriptionError(_with_note(str(exc), note)) from exc
+
+    return wrapper
 
 
 @contextlib.contextmanager

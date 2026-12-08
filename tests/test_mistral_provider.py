@@ -79,7 +79,9 @@ def test_the_retired_voxtral_2_model_moves_to_mini_3():
     from stt_app.config import RETIRED_REMOTE_MODELS
 
     assert RETIRED_REMOTE_MODELS["mistral"] == {
-        "voxtral-mini-2602": "voxtral-mini-transcribe-3-0"
+        "voxtral-mini-2602": "voxtral-mini-transcribe-3-0",
+        # The Small model's id in an earlier roster.
+        "voxtral-small-transcribe-3-0": "voxtral-small-transcribe-3",
     }
 
 

@@ -24,12 +24,13 @@ from ..config import (
     SPEECHMATICS_BATCH_MAX_WAIT_S,
     SPEECHMATICS_LANGUAGE_CODES,
     SPEECHMATICS_MELIA_MODEL,
-    SPEECHMATICS_MODELS,
     SPEECHMATICS_POLL_INTERVAL_S,
     language_modes_for_selection,
     normalize_speechmatics_region,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
+    request_shape_model,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
@@ -53,6 +54,9 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    model_refusal_marked,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 _PROVIDER = "Speechmatics"
@@ -96,8 +100,10 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = (
-            model if model in SPEECHMATICS_MODELS else DEFAULT_SPEECHMATICS_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("speechmatics", model)
+        self._typed_model_note = typed_model_note(
+            "speechmatics", self._model, "Speechmatics"
         )
         self._region = normalize_speechmatics_region(region)
         self._base_url = f"https://{SPEECHMATICS_API_HOSTS[self._region]}/v2"
@@ -133,7 +139,8 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             self._language_mode, self._language_mode
         )
         transcription: dict[str, Any] = {"model": self._model}
-        if self._model == SPEECHMATICS_MELIA_MODEL:
+        # A typed id is sent the way the default model, Melia 1, is.
+        if request_shape_model("speechmatics", self._model) == SPEECHMATICS_MELIA_MODEL:
             transcription["language"] = "multi"
             if self._language_mode != DEFAULT_LANGUAGE_MODE:
                 transcription["language_hints"] = [language]
@@ -173,6 +180,7 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             return format_ssl_error_message(_PROVIDER)
         return str(exc)
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,
@@ -208,7 +216,10 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raise TranscriptionError(self._submit_error(exc)) from exc
+            # The job request carries the model; the poll and the fetch
+            # below do not, so only this refusal can be about it.
+            with model_refusal_marked():
+                raise TranscriptionError(self._submit_error(exc)) from exc
         except TranscriptionError:
             raise
         except Exception as exc:

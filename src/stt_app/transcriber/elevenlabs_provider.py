@@ -19,8 +19,8 @@ from pathlib import Path
 from ..config import (
     DEFAULT_ELEVENLABS_MODEL,
     DEFAULT_LANGUAGE_MODE,
-    ELEVENLABS_MODELS,
     language_modes_for_selection,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._http_utils import (
@@ -42,6 +42,9 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    marks_model_refusal,
+    names_a_typed_model,
+    typed_model_note,
 )
 from .elevenlabs_realtime import ElevenLabsRealtimeSession
 
@@ -183,7 +186,11 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in ELEVENLABS_MODELS else DEFAULT_ELEVENLABS_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("elevenlabs", model)
+        self._typed_model_note = typed_model_note(
+            "elevenlabs", self._model, "ElevenLabs"
+        )
         # Needs self._model, so this must run after it is assigned above.
         self.set_language_mode(language_mode)
         self._request_timeout_s = max(5, int(request_timeout_s))
@@ -243,6 +250,8 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
         req.add_header("Content-Type", content_type)
         return req
 
+    @names_a_typed_model
+    @marks_model_refusal
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         try:
             if isinstance(audio_source, bytes):

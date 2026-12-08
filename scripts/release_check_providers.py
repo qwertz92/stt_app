@@ -12,6 +12,16 @@ For every clip given on the command line:
     audio every 100 ms, exactly as the microphone delivers it), partials are counted, and
     `stop_stream()` has to return the final text.
 
+then, once per run, for every engine whose Settings model row has a Refresh
+button (Groq, OpenAI, Deepgram, Mistral, Meta, Soniox, OpenRouter and the
+custom endpoint):
+
+  * the model list Refresh would show, through the app's own listing code. A
+    roster engine passes when its default model is in the list, which shows
+    the filter still keeps the vendor's speech-to-text models; ids this app
+    version does not know are named in the report as "new". A list costs no
+    quota.
+
 and then, once and always last unless `--no-shutdown-probe` is given:
 
   * a quit during the AssemblyAI batch poll. `request_transcription_shutdown`
@@ -111,19 +121,30 @@ common.add_src_to_sys_path()
 from stt_app.config import (  # noqa: E402
     APP_NAME,
     DEFAULT_ENGINE,
+    DEFAULT_REMOTE_MODELS,
     LEGACY_APP_NAME,
+    REMOTE_MODEL_LIST_ENGINES,
+    REMOTE_MODEL_ROSTERS,
     STREAMING_ENGINES,
     VALID_ENGINES,
+    offered_listed_model,
 )
 from stt_app.secret_store import KeyringSecretStore  # noqa: E402
-from stt_app.settings_store import AppSettings  # noqa: E402
+from stt_app.settings_store import LISTED_MODEL_ENGINES, AppSettings  # noqa: E402
 from stt_app.transcriber import base as transcriber_base  # noqa: E402
 from stt_app.transcriber.factory import create_transcriber  # noqa: E402
+from stt_app.transcriber.model_listing import list_engine_models  # noqa: E402
 
 # Every remote engine, in the app's own order; the local one needs no key.
 PROVIDERS = tuple(engine for engine in VALID_ENGINES if engine != DEFAULT_ENGINE)
 STREAMING_PROVIDERS = tuple(
     engine for engine in STREAMING_ENGINES if engine != DEFAULT_ENGINE
+)
+# Every engine whose Refresh button asks the service for its models.
+LISTING_PROVIDERS = tuple(
+    engine
+    for engine in PROVIDERS
+    if engine in REMOTE_MODEL_LIST_ENGINES or engine in LISTED_MODEL_ENGINES
 )
 LANGUAGE_TOKEN = re.compile(r"(?:auto|[A-Za-z]{2}(?:-[A-Za-z]{2})?)\Z")
 PREVIEW_CHARS = 60
@@ -332,6 +353,55 @@ def streaming_case(
     return case
 
 
+def listing_case(
+    checks: common.Checks, engine: str, store, routing: dict[str, str]
+) -> dict[str, object]:
+    """The model list Settings' Refresh shows, from the real service.
+
+    A roster engine passes when the list holds its default model: that is
+    what shows the app's filter still keeps the speech-to-text models of the
+    vendor's current answer. The ids are public names and go to the report;
+    the key is read here and handed on, never printed.
+    """
+    name = f"{engine}.model_list"
+    case: dict[str, object] = {"engine": engine, "scenario": name}
+    started = time.perf_counter()
+    models: tuple[str, ...] = ()
+    try:
+        if engine in REMOTE_MODEL_LIST_ENGINES:
+            models = list_engine_models(
+                engine,
+                store.get_api_key(engine) or "",
+                region=routing.get(f"{engine}_region", ""),
+            )
+        else:
+            transcriber = create_transcriber(
+                settings_for(engine, "auto", routing), secret_store=store
+            )
+            models = tuple(model.id for model in transcriber.list_models())
+            close_quietly(transcriber, case)
+    except Exception as exc:
+        case["error"] = f"{type(exc).__name__}: {exc}"[:600]
+    case["seconds_taken"] = round(time.perf_counter() - started, 2)
+    case["models"] = list(models)
+    roster = REMOTE_MODEL_ROSTERS.get(engine, ())
+    # What the app's Refresh would offer: no current or retired id, no
+    # snapshot or alias of one, no older family (`offered_listed_model`).
+    offered = [model for model in models if offered_listed_model(engine, model)]
+    case["offered_untested"] = offered
+    default = DEFAULT_REMOTE_MODELS.get(engine, "")
+    case["ok"] = bool(models) and (not roster or default in models)
+    detail = f"{case['seconds_taken']}s listed={len(models)}"
+    if "error" in case:
+        detail += f" error={common.ascii_safe(str(case['error']))[:200]}"
+    elif roster and default not in models:
+        detail += f" default model {default} is not in the list"
+    if offered:
+        detail += f" offered_untested={common.ascii_safe(', '.join(offered))[:200]}"
+    checks.verdict(name, bool(case["ok"]), detail)
+    return case
+
+
 def shutdown_case(
     checks: common.Checks, clip: Path, store, routing: dict[str, str]
 ) -> dict[str, object]:
@@ -519,6 +589,18 @@ def main() -> int:
                 )
             except Exception as exc:
                 checks.crashed(name, exc)
+
+    # Once per run, not per clip: a list does not depend on the audio.
+    for engine in LISTING_PROVIDERS:
+        name = f"{engine}.model_list"
+        reason = skip_for(engine)
+        if reason:
+            checks.skipped(name, reason)
+            continue
+        try:
+            cases.append(listing_case(checks, engine, store, routing))
+        except Exception as exc:
+            checks.crashed(name, exc)
 
     # Always last: the flag this sets is process-wide and never cleared.
     shutdown_name = "assemblyai.quit_during_the_batch_poll"

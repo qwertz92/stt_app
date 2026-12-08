@@ -46,6 +46,23 @@ from .settings_store import (
 )
 
 
+def _merged_lists(
+    stored: dict[str, tuple[str, ...]],
+    populated: dict[str, tuple[str, ...]],
+    edited: dict[str, tuple[str, ...]],
+) -> dict[str, tuple[str, ...]]:
+    """The stored per-engine lists with only this dialog's changed engines applied."""
+    merged = dict(stored)
+    for engine in set(populated) | set(edited):
+        if edited.get(engine) == populated.get(engine):
+            continue
+        if engine in edited:
+            merged[engine] = edited[engine]
+        else:
+            merged.pop(engine, None)
+    return merged
+
+
 class _PersistenceMixin:
     def _populate(self, settings: AppSettings) -> None:
         self._populate_setting_widgets(settings)
@@ -212,6 +229,7 @@ class _PersistenceMixin:
         )
         self._custom_fetched_models = listed_custom_models(settings)
         self._openrouter_fetched_models = listed_models(settings, "openrouter")
+        self._discovered_models = dict(settings.discovered_models)
         if hasattr(self, "azure_endpoint_edit"):
             blocker = QtCore.QSignalBlocker(self.azure_endpoint_edit)
             self.azure_endpoint_edit.setText(
@@ -327,6 +345,15 @@ class _PersistenceMixin:
             if getattr(settings, field.name)
             != getattr(self._populated_settings, field.name)
         }
+        if "discovered_models" in edited:
+            # One list per engine, refreshed one engine at a time: only the
+            # engines this dialog refreshed replace the stored lists, so a
+            # list another instance saved meanwhile for another engine stays.
+            edited["discovered_models"] = _merged_lists(
+                stored.discovered_models,
+                self._populated_settings.discovered_models,
+                settings.discovered_models,
+            )
         return replace(stored, **edited) if edited else stored
 
     def _settings_match_stored_values(
@@ -855,6 +882,7 @@ class _PersistenceMixin:
             deepgram_region=self._region_shown("deepgram"),
             speechmatics_region=self._region_shown("speechmatics"),
             soniox_region=self._region_shown("soniox"),
+            discovered_models=dict(self._discovered_models),
         )
 
     def _custom_api_mode_shown(self) -> str:

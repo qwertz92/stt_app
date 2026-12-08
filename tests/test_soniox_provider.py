@@ -195,7 +195,9 @@ class TestSonioxBatch:
     def test_only_the_newest_generation_is_offered(self):
         assert SONIOX_MODELS == ("stt-async-v6",)
         assert DEFAULT_SONIOX_MODEL == "stt-async-v6"
-        assert _transcriber(model="stt-async-v5")._model == "stt-async-v6"
+        # An id the roster lacks is a typed one, kept (test_remote_typed_models).
+        assert _transcriber(model="stt-async-v5")._model == "stt-async-v5"
+        assert _transcriber(model="")._model == "stt-async-v6"
 
     def test_every_language_is_an_app_language(self):
         assert set(SONIOX_LANGUAGE_MODES) <= set(VALID_LANGUAGE_MODES)

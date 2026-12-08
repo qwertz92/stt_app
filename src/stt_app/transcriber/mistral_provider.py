@@ -17,10 +17,10 @@ from ..config import (
     DEFAULT_LANGUAGE_MODE,
     DEFAULT_MISTRAL_MODEL,
     DEFAULT_SILENCE_GATE_THRESHOLD,
-    MISTRAL_MODELS,
     language_modes_for_selection,
     parse_custom_vocabulary,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
@@ -41,6 +41,9 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    marks_model_refusal,
+    names_a_typed_model,
+    typed_model_note,
 )
 
 # The global endpoint. Mistral's regional `api.eu.mistral.ai` lists no audio
@@ -68,7 +71,9 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
             )
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
-        self._model = model if model in MISTRAL_MODELS else DEFAULT_MISTRAL_MODEL
+        # A typed id is kept as typed (docs/agents/remote-providers.md).
+        self._model = remote_model_choice("mistral", model)
+        self._typed_model_note = typed_model_note("mistral", self._model, "Mistral")
         self.set_language_mode(language_mode)
         # "up to 100 words or phrases"; `parse_custom_vocabulary` caps at 100.
         # "Context biasing is optimized for English; support for other
@@ -98,6 +103,7 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
         fields.extend(("context_bias", term) for term in self._context_bias)
         return fields
 
+    @names_a_typed_model
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         return transcribe_in_parts(
             audio_source,
@@ -108,6 +114,7 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
             silence_threshold=self._silence_gate_threshold,
         )
 
+    @marks_model_refusal
     def _transcribe_request(self, audio_source: AudioInput, progress_text: str) -> str:
         """One request, for a whole recording or one part of it."""
         try:
