@@ -18,7 +18,9 @@ from .config import (
     DOC_MODELS_PATH,
     LOCAL_ONNX_MODEL_RUNTIME_LABELS,
     LOCAL_WEBGPU_DEVICE_POLICIES,
+    LOCAL_WEBGPU_MODEL_SIZES,
     MODEL_ESTIMATED_SIZE_MB,
+    MODEL_FOLDER_LABEL,
     NEVER_DOWNLOAD_LABEL,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
@@ -277,7 +279,7 @@ class _LocalModelsMixin:
         model_dir_row = QtWidgets.QWidget()
         model_dir_row.setLayout(model_dir_layout)
         form.addRow(
-            "Model Folder",
+            MODEL_FOLDER_LABEL,
             self._field_with_hint(model_dir_row, self.model_dir_hint_label),
         )
 
@@ -353,15 +355,22 @@ class _LocalModelsMixin:
             "dictation skips the model load. Turn it off if RAM or GPU memory "
             "pressure matters more than the delay before each transcription."
         )
-        # Which models it applies to, and why it is greyed out for the one
-        # selected, is `_update_keep_onnx_model_loaded_row`'s text.
-        self.keep_onnx_model_loaded_note = QtWidgets.QLabel("")
+        # Never greyed out for the selected model: an import or a History
+        # retranscription picks its own engine and model and reads this value
+        # as it stands (docs/agents/settings-dialog.md, "Round 41"). So one
+        # static sentence says where it applies.
+        webgpu_models = " and ".join(
+            local_model_short_label(model) for model in LOCAL_WEBGPU_MODEL_SIZES
+        )
+        self.keep_onnx_model_loaded_note = QtWidgets.QLabel(
+            f"Applies to {webgpu_models}, for dictation, imports and "
+            "retranscriptions alike. On by default. Without it every run "
+            "reloads the model, which can hold several GB of RAM/VRAM while "
+            "loaded. Nemotron and the Whisper sizes stay loaded either way. "
+            "Benchmarks always close each case after measuring it."
+        )
         self.keep_onnx_model_loaded_note.setWordWrap(True)
         self._style_field_hint_label(self.keep_onnx_model_loaded_note)
-        # Three lines whichever sentence it shows: this group sits at the
-        # bottom of the tab, so a note that changed height would move the
-        # checkbox above it when the model changes on another tab.
-        self._reserve_dynamic_hint_height(self.keep_onnx_model_loaded_note, 3)
         runtime_form.addRow(
             unlabelled_row_label(),
             self._field_with_hint(
@@ -369,7 +378,6 @@ class _LocalModelsMixin:
                 self.keep_onnx_model_loaded_note,
             ),
         )
-        self._update_keep_onnx_model_loaded_row()
         layout.addWidget(self.local_runtime_box)
         # One label column for both forms, as on the three form tabs: the
         # offline and keep-loaded checkboxes then line up, 30 px apart before.

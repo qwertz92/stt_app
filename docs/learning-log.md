@@ -53,10 +53,14 @@ Agents and developers: use this as a knowledge base for past issues and solution
   Folder": older entries of this log that use the old names mean these two.
   The first name suggested a machine without network; it only stops model
   downloads, and a cloud engine still uploads recordings.
-- A new note that changes text (the keep-loaded reason) moved the checkbox
-  above it in the Models tab's bottom-anchored group; the existing
-  "device row never moves the fields below" test caught it, and the note now
-  reserves three lines like the device note beside it.
+- Greying "Keep ONNX model loaded" for models that do not use it was built,
+  and a review found its flaw: an import and a History retranscription pick
+  their own engine and model and read the checkbox as it stands, so the
+  greyed box stranded a Cohere import on a value nobody could change. It is
+  always enabled now, with one static hint naming the models and the three
+  uses. The first version's changing note also moved the checkbox above it in
+  the Models tab's bottom-anchored group (the "device row never moves the
+  fields below" test caught it).
 - The silence threshold's readers were found by searching for its settings
   key, not by trusting the old sentence in the docs: the gate and the
   part-splitter for long cloud recordings read it, so it stays editable.

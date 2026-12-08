@@ -79,89 +79,63 @@ def _webgpu_models_phrase() -> str:
     )
 
 
-# --- 3. "Keep ONNX model loaded" follows the selection -----------------------
+# --- 3. "Keep ONNX model loaded" is never greyed out -------------------------
+#
+# Greying it for the selected model was tried and rejected: the Import Audio
+# tab and a History retranscription pick their own engine and model and read
+# the checkbox through `_build_current_settings`, so a Cohere import would run
+# with a value the user could not change while another model was selected.
 
 
 @pytest.mark.parametrize(
-    ("engine", "model", "enabled"),
+    ("engine", "model"),
     [
-        ("local", "cohere-transcribe-03-2026", True),
-        ("local", "granite-speech-5.0-2b", True),
-        ("local", config.DEFAULT_MODEL_SIZE, False),
-        ("local", "nemotron-3.5-asr-streaming-0.6b-int4", False),
-        ("local", "large-v3", False),
-        ("openai", "", False),
+        ("local", "cohere-transcribe-03-2026"),
+        ("local", "granite-speech-5.0-2b"),
+        ("local", config.DEFAULT_MODEL_SIZE),
+        ("local", "nemotron-3.5-asr-streaming-0.6b-int4"),
+        ("local", "large-v3"),
+        ("openai", ""),
     ],
 )
-def test_keep_onnx_loaded_is_greyed_out_for_models_it_does_not_touch(
-    make_dialog, engine: str, model: str, enabled: bool
+def test_keep_onnx_loaded_stays_enabled_whatever_is_selected(
+    make_dialog, engine: str, model: str
 ) -> None:
     dialog = make_dialog()
-    checkbox = dialog.keep_onnx_model_loaded_checkbox
-    was_checked = checkbox.isChecked()
-
     _select_engine(dialog, engine, model)
-
-    assert checkbox.isEnabled() is enabled
-    # The value is the user's, whatever the selection: only its use changes.
-    assert checkbox.isChecked() is was_checked
-    note = dialog.keep_onnx_model_loaded_note.text()
-    assert _webgpu_models_phrase() in note
-    if not enabled and engine == "local":
-        assert local_model_short_label(model) in note
-    if not enabled and engine != "local":
-        assert "local" in note.lower()
-
-
-def test_keep_onnx_loaded_follows_an_unsaved_selection_and_back(make_dialog) -> None:
-    dialog = make_dialog()
-    checkbox = dialog.keep_onnx_model_loaded_checkbox
-    assert not checkbox.isEnabled()
-
-    _select_engine(dialog, "local", "granite-speech-5.0-2b")
-    assert checkbox.isEnabled()
-    assert dialog.has_unsaved_changes()
-
-    _select_engine(dialog, "groq")
-    assert not checkbox.isEnabled()
-
-
-def test_keep_onnx_loaded_is_right_when_the_dialog_opens(make_dialog) -> None:
-    dialog = make_dialog(
-        AppSettings(engine="local", model_size="cohere-transcribe-03-2026")
-    )
     assert dialog.keep_onnx_model_loaded_checkbox.isEnabled()
 
 
-def test_every_keep_onnx_note_fits_its_reserved_lines(make_dialog) -> None:
-    """The Local runtime group sits at the bottom of the Models tab, so a note
-    taller than its reserved area would move the checkbox above it. Measured
-    at the narrowest width the label can have (its hint minimum), through a
-    bare copy because the real label's `heightForWidth` is floored by the
-    reservation."""
+def test_keep_onnx_loaded_says_which_models_and_which_uses(make_dialog) -> None:
     dialog = make_dialog()
-    dialog.show()
-    QtWidgets.QApplication.processEvents()
-    label = dialog.keep_onnx_model_loaded_note
-    width = label.minimumWidth()
-    assert 0 < width <= label.width()
-    reserved = label.height()
-    probe = QtWidgets.QLabel(dialog)
-    probe.setWordWrap(True)
-    probe.setStyleSheet(label.styleSheet())
-    probe.setFont(label.font())
-    probe.ensurePolished()
+    note = dialog.keep_onnx_model_loaded_note.text()
+    assert _webgpu_models_phrase() in note
+    for use in ("dictation", "import", "retranscription"):
+        assert use in note.lower()
+    # One static sentence: nothing about the current selection.
+    _select_engine(dialog, "groq")
+    assert dialog.keep_onnx_model_loaded_note.text() == note
+    _select_engine(dialog, "local", "large-v3")
+    assert dialog.keep_onnx_model_loaded_note.text() == note
 
-    selections = [("local", model) for model in config.VALID_MODEL_SIZES]
-    selections.append(("openai", ""))
-    too_tall: list[str] = []
-    for engine, model in selections:
-        _select_engine(dialog, engine, model)
-        probe.setText(label.text())
-        needed = probe.heightForWidth(width)
-        if needed > reserved:
-            too_tall.append(f"{engine}/{model}: {needed} px > {reserved} px")
-    assert not too_tall, "\n".join(too_tall)
+
+def test_an_import_build_reads_the_keep_loaded_checkbox_as_it_is(
+    make_dialog,
+) -> None:
+    """The reader that made greying wrong: another engine and model for an
+    import, the checkbox's value as the user set it."""
+    dialog = make_dialog()
+    _select_engine(dialog, "groq")
+    dialog.keep_onnx_model_loaded_checkbox.setChecked(False)
+    built = dialog._build_current_settings(
+        engine_override="local", model_override="cohere-transcribe-03-2026"
+    )
+    assert built.keep_onnx_model_loaded is False
+    dialog.keep_onnx_model_loaded_checkbox.setChecked(True)
+    built = dialog._build_current_settings(
+        engine_override="local", model_override="cohere-transcribe-03-2026"
+    )
+    assert built.keep_onnx_model_loaded is True
 
 
 # --- 5. Personal corrections: the count and where they apply ----------------

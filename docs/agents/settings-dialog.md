@@ -12,16 +12,22 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **Round 41: wording and enabled states** (2026-12-08; labels, hints and
   enabled states only: no key, default or behaviour changed).
   - **A greyed-out control says why in text beside it, not in a tooltip.**
-    "Keep ONNX model loaded" follows the live Engine and Model selection (also
-    unsaved) and is enabled only for Cohere and Granite Speech 5.0 2B, the two
-    models that run in the Node runtime the setting keeps alive
-    (`LOCAL_WEBGPU_MODEL_SIZES`); its note names those models and, when
-    greyed, the selected one. "Keep recordings" is greyed while archiving is
-    off, with the reason in its hint. A disabled control keeps its value; the
-    unsaved-changes fingerprint and the save baseline never see the state. The
-    keep-loaded note reserves three lines (`_reserve_dynamic_hint_height`):
-    the Local runtime group sits at the bottom of the Models tab, so a note
-    that changed height moved the checkbox above it.
+    "Keep Recordings" is greyed while archiving is off, with the reason in its
+    hint. A disabled control keeps its value; the unsaved-changes fingerprint
+    and the save baseline never see the state.
+  - **"Keep ONNX model loaded" is never greyed out** (tried first, rejected in
+    review the same day). It is read by Cohere and Granite Speech 5.0 2B
+    (`LOCAL_WEBGPU_MODEL_SIZES`) in dictation, in an import and in a History
+    retranscription alike (`controller._get_or_create_transcriber`, through
+    `transcribe_audio_file`). The Import Audio tab and a retranscription pick
+    their own engine and model and build their settings from the dialog's
+    current values (`_build_current_settings`), so greying the checkbox because
+    another model is selected on the Transcription tab left a Cohere import
+    running with a value the user could not change. One static hint says which
+    models and which uses; it no longer changes with the selection, so it
+    needs no reserved height. A control that a reader outside the selection can
+    still use is not greyed out by the selection. (The ONNX Device picker next
+    to it is greyed by the selection as before; that predates round 41.)
   - **The silence threshold stays editable whenever a reader is active.** It
     has two readers: the batch silence gate (`controller`) and the splitter
     that sends a long recording to a cloud service in parts and skips a part
@@ -49,8 +55,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     that quotes it) because it only stops downloads: a cloud engine still
     uploads the recording and the update check still runs, which its hint
     says. "Model Dir" is "Model Folder", the placeholder shows the real default
-    path. Older docs and learning-log entries that say "Offline mode" or
-    "Model Dir" mean these two. The History tab has a hint under the limit
+    path (`config.MODEL_FOLDER_LABEL`). Every rule and message names them as
+    they are today; only the learning log's dated entries keep the old words
+    ("Offline mode", "Model Dir"), and they mean these two. The History tab has a hint under the limit
     controls. "While Busy" moved into the Text insertion group, because it
     governs what happens to the paste.
   - **Auto-stop, silence gate and personal corrections** each say what they

@@ -212,6 +212,8 @@ DEFAULT_OFFLINE_MODE = False
 # What the `offline_mode` setting is called on screen. A message that points
 # the user at it quotes this name, so a rename is made here once.
 NEVER_DOWNLOAD_LABEL = "Never download models"
+# The Models tab's folder setting, named by messages and scripts.
+MODEL_FOLDER_LABEL = "Model Folder"
 # On by default: the setting only takes effect once a Cohere/Granite model is
 # selected, and a user who selects one wants to dictate with it. Without it
 # every single dictation pays the full Node + ONNX model load, while

@@ -1139,7 +1139,6 @@ class _GeneralTabMixin:
         """
         if not hasattr(self, "local_onnx_device_combo"):
             return
-        self._update_keep_onnx_model_loaded_row()
         engine = str(self.engine_combo.currentData() or DEFAULT_ENGINE)
         model_name = (
             str(self.model_combo.currentData() or "")
@@ -1203,41 +1202,6 @@ class _GeneralTabMixin:
             "CPU, so a model the GPU cannot run errors rather than transcribes "
             "slowly."
         )
-
-    def _update_keep_onnx_model_loaded_row(self) -> None:
-        """Grey out "Keep ONNX model loaded" where it changes nothing.
-
-        Only Cohere and Granite Speech 5.0 2B run in the Node runtime this
-        setting keeps alive (`LOCAL_WEBGPU_MODEL_SIZES`; the controller closes
-        a runtime after each dictation only for those). It follows the
-        selection on the Transcription tab as it is, saved or not, and the
-        note beside the checkbox says which models it applies to and, when
-        it is greyed out, why. The checkbox keeps its value either way.
-        """
-        if not hasattr(self, "keep_onnx_model_loaded_note"):
-            return
-        engine = str(self.engine_combo.currentData() or DEFAULT_ENGINE)
-        model_name = str(self.model_combo.currentData() or "")
-        applies = engine == DEFAULT_ENGINE and model_name in LOCAL_WEBGPU_MODEL_SIZES
-        models = " and ".join(
-            local_model_short_label(model) for model in LOCAL_WEBGPU_MODEL_SIZES
-        )
-        if applies:
-            text = (
-                f"Applies to {models}. On by default. Without it every "
-                "dictation reloads the model, which can hold several GB of "
-                "RAM/VRAM while loaded. Benchmarks always close each case "
-                "after measuring it."
-            )
-        elif engine == DEFAULT_ENGINE:
-            text = (
-                f"{local_model_short_label(model_name) if model_name else 'This model'}"
-                f" is not affected by this setting; it applies to {models} only."
-            )
-        else:
-            text = f"Only used by local models, and only by {models}."
-        self.keep_onnx_model_loaded_checkbox.setEnabled(applies)
-        self.keep_onnx_model_loaded_note.setText(text)
 
     def _auto_device_note(self, model_name: str) -> str:
         """What `auto` will do for this model, and how to change it."""
