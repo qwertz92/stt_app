@@ -3,6 +3,47 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark transcripts compared side by side
+
+- The brief assumed a word-difference figure and a reference text already
+  existed. Neither did: the Transcripts tab only compared each run with run
+  1 by exact string equality, and a run stores no reference. The comparison
+  therefore has its own normalisation (`transcript_diff.py`), and the
+  baseline is always one of the ticked runs.
+- A first timing of `SequenceMatcher(autojunk=False)` on 5,000 words looked
+  like minutes; it had been waiting for the shared test lock. Measured
+  directly it was 0.16 s, 0.56 s at worst, so the anchored two-pass
+  alignment written against it was removed again. Check what a slow
+  command is waiting for before optimising it. Correction from the review:
+  "at worst" covered only the inputs tried. A natural text against "und
+  dann" repeated 2,500 times takes 6.6 to 12.0 s, the shape of a looping
+  transcript, which is the case the anchoring would have helped; recorded
+  in `known-limitations.md`. Try the degenerate input a real model produces
+  before calling a figure the worst case.
+- A marker inserted into a `QPlainTextEdit` is part of what Qt copies.
+  `QTextCursor.selectedText()` has one character per document position
+  (paragraph breaks as U+2029), so recording the markers' document ranges
+  and cutting them out of the selection in `createMimeDataFromSelection` is
+  enough -- once both are counted in UTF-16 code units. A document position
+  is one UTF-16 unit, and Python's `str` counts code points, so slicing the
+  selection as `str` cut one character too far per emoji before a marker
+  ("eins [rei vier"). The review found it.
+- A cache keyed by run and emptied whenever the ticks changed compared every
+  pair again on each tick. A window nobody saw also recomputed on every
+  tick, 0.5 to 1.2 s each. Key a cache by what the result depends on (the
+  two texts and the mode), and do no work for a closed window.
+- A test that closes a Settings dialog and leaves it to the garbage
+  collector let a later test in the same module abort the run ("Fatal
+  Python error: Aborted" during a collection, while the dialog's model
+  scan thread ran). The cause was not isolated: four smaller selections of
+  the module did not abort. Since the test deletes the dialog itself
+  (`deleteLater()` and processing events), the two runs after it did not
+  abort either.
+- The comparison first lived in a pane under the Transcripts list. Measure
+  the room before designing into it: the Settings tab's details area is
+  about 300 px, which left 3.5 to 4.5 lines per text even with the list
+  reduced to three rows, so it moved into a window of its own.
+
 ## 2026-12-08: Details wrap marks only what cannot fit
 
 - A break opportunity is used whenever it is the last one that fits, so

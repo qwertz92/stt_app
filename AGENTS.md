@@ -183,6 +183,8 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `persistence.py` | Atomic file writes, strict JSON booleans, recovery helpers, and shared path-scoped locks |
 | `csv_safety.py` | Spreadsheet-formula neutralization for user-controlled CSV cells |
 | `benchmark_history.py` | Persistent benchmark run history (JSON) with export |
+| `transcript_diff.py` | Pure (no Qt) word comparison of two transcripts: words ignoring case and punctuation (or exact), `SequenceMatcher(autojunk=False)` alignment, the character ranges to mark and the differing-word count |
+| `benchmark_transcript_compare.py` | The Compare transcripts window: the Transcripts tab's ticked runs side by side with baseline, highlight and exact-comparison controls; a copy leaves the `[−N]` markers out |
 | `ui_feedback.py` | Shared Qt button feedback styles, stable feedback widths, scroll restoration helpers |
 | `dialog_style.py` | Shared message-box/dialog colours plus the app-wide filter that makes error text selectable |
 | `local_model_inventory_store.py` | Persistent cache of last-known local model inventories keyed by `model_dir` |

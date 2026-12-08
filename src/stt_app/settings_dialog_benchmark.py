@@ -27,6 +27,14 @@ from .benchmark_history import (
     BenchmarkOptions,
     export_benchmark_entry,
 )
+from .benchmark_transcript_compare import (
+    COMPARE_HINT,
+    COMPARE_NEEDS_TWO_HINT,
+    COMPARE_READY_HINT,
+    ComparedTranscript,
+    TranscriptCompareWindow,
+    compare_button_text,
+)
 from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
@@ -37,6 +45,7 @@ from .dialog_style import make_label_selectable
 from .local_benchmark import (
     BenchmarkCancelled,
     BenchmarkCase,
+    BenchmarkRun,
     PlannedBenchmarkCase,
     _format_number,
     _format_seconds,
@@ -69,7 +78,7 @@ from .settings_dialog_helpers import (
     unlabelled_row_label,
 )
 from .settings_store import auto_first_onnx_device
-from .ui_feedback import restore_vertical_scrollbar
+from .ui_feedback import reserve_button_width_for_texts, restore_vertical_scrollbar
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +92,19 @@ _BENCHMARK_SURFACE_GRID = "#e3e8ef"
 _BENCHMARK_SURFACE_HEADER_BG = "#f2f5f9"
 _BENCHMARK_SURFACE_HEADER_FG = "#33415c"
 _BENCHMARK_NO_TRANSCRIPT_TEXT = "No transcript text is available for this run."
+# A transcript row's key figures, the heading of its comparison column.
+_TRANSCRIPT_FIGURES_ROLE = QtCore.Qt.UserRole + 3
+# The run identity of a benchmark still running (`_BenchmarkDetailsView`).
+_LIVE_RUN = "\x00live"
+
+
+def _benchmark_run_figures(run: BenchmarkRun) -> str:
+    words = "1 word" if run.transcript_words == 1 else f"{run.transcript_words} words"
+    return (
+        f"RTF {_format_number(run.real_time_factor)} · "
+        f"{_format_seconds(run.seconds)} · {words}"
+    )
+
 
 # Every rule is scoped to a widget type on purpose. An unscoped property block
 # is inherited by *all* children, so a bare `border: 1px; border-radius: 4px`
@@ -624,6 +646,34 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         super().keyPressEvent(event)
 
 
+class _TranscriptsTable(QtWidgets.QTableWidget):
+    """The Transcripts list, where Space ticks the current row from any cell.
+
+    Qt toggles a check box only when the current cell is the one holding it,
+    the Model cell. No other cell of this read-only list does anything with
+    Space (it went to the keyboard search), so the row's box takes it.
+    """
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        item = self.item(self.currentRow(), 0) if self.currentRow() >= 0 else None
+        if (
+            event.key() in (QtCore.Qt.Key_Space, QtCore.Qt.Key_Select)
+            and event.modifiers() == QtCore.Qt.NoModifier
+            and self.currentColumn() != 0
+            and item is not None
+            and item.flags() & QtCore.Qt.ItemIsUserCheckable
+            and item.flags() & QtCore.Qt.ItemIsEnabled
+        ):
+            item.setCheckState(
+                QtCore.Qt.Unchecked
+                if item.checkState() == QtCore.Qt.Checked
+                else QtCore.Qt.Checked
+            )
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 _ZERO_WIDTH_SPACE = "\u200b"
 # Where a value may break besides a space: after a path or name separator.
 _BREAK_AFTER_CHARACTERS = frozenset("\\/_.-:")
@@ -762,7 +812,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         transcript_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         transcript_splitter.setChildrenCollapsible(False)
 
-        self.transcripts_table = QtWidgets.QTableWidget(0, 6)
+        self.transcripts_table = _TranscriptsTable(0, 6)
         self.transcripts_table.setHorizontalHeaderLabels(
             ["Model", "Device", "Run", "Consistency", "Words", "Preview"]
         )
@@ -782,6 +832,11 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         self.transcripts_table.itemSelectionChanged.connect(
             self._show_selected_transcript
         )
+        # The keys of the ticked rows, in the order they were ticked: the
+        # comparison's columns follow it and its first entry is the baseline.
+        self._compare_order: list[str] = []
+        self._building_transcript_rows = False
+        self.transcripts_table.itemChanged.connect(self._on_transcript_item_changed)
         transcript_splitter.addWidget(self.transcripts_table)
 
         self.transcript_text = QtWidgets.QPlainTextEdit()
@@ -792,6 +847,33 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         transcript_splitter.addWidget(self.transcript_text)
         transcript_splitter.setSizes([150, 130])
         transcript_layout.addWidget(transcript_splitter)
+
+        # Compare and its hint belong to this view (its ticks, its window)
+        # but sit in the owner's action row under the results, beside the
+        # other buttons that act on the shown run (`add_compare_controls`).
+        # Always there and as wide as its widest label, so a tick moves
+        # nothing; the hint, which takes the row's spare width and elides,
+        # says what the button needs while it is disabled.
+        # Children of this view until placed, so they die with it; hidden,
+        # so an owner that places none never shows them at its corner.
+        self.compare_button = QtWidgets.QPushButton(self)
+        self.compare_button.clicked.connect(self.open_transcript_comparison)
+        self.compare_button.hide()
+        self.compare_hint = ElidingLabel(parent=self)
+        self.compare_hint.hide()
+        # Its width is reserved again when the owner's style sheet or font
+        # reaches it (`eventFilter`): the Settings dialog's padding made
+        # "Compare (13)..." 6 px wider than the width reserved before.
+        self.compare_button.installEventFilter(self)
+        self._compare_button_digits = 0
+        self._compare_markable = 0
+        self.compare_window: TranscriptCompareWindow | None = None
+        self._compare_owner: QtWidgets.QWidget | None = None
+        # Which run the rows show (`_show_run`): a compare window belongs to
+        # one run and closes when another is shown.
+        self._run_identity: str | None = None
+        self._run_title = ""
+        self._update_transcript_comparison()
         self.addTab(transcript_page, "Transcripts")
 
     @staticmethod
@@ -815,6 +897,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
 
     def setPlainText(self, text: str) -> None:
         """Show an interim status before a complete entry is available."""
+        self._show_run(None, "")
         self._plain_text = str(text or "")
         self._set_overview_rows(
             [("Status", self._plain_text or "No benchmark loaded.")]
@@ -822,6 +905,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         self._set_transcript_rows([])
 
     def clear(self) -> None:
+        self._show_run(None, "")
         self._plain_text = ""
         self.overview_table.setRowCount(0)
         self._set_transcript_rows([])
@@ -832,11 +916,13 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         A placeholder, not a result: `toPlainText()` stays empty, so nothing
         that reads the loaded summary mistakes it for one.
         """
+        self._show_run(None, "")
         self._plain_text = ""
         self._set_overview_rows([("Status", text)])
         self._set_transcript_rows([])
 
     def set_entry(self, entry: BenchmarkHistoryEntry) -> None:
+        self._show_run(entry.created_at, _benchmark_results_window_title(entry))
         self._plain_text = entry.summary
         options = entry.options
         rows: list[tuple[str, object]] = [
@@ -866,6 +952,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
 
     def set_live_results(self, summary: str, cases: list[BenchmarkCase]) -> None:
         """Render completed cases while the remaining benchmark is running."""
+        self._show_run(_LIVE_RUN, "Benchmark running")
         self._plain_text = str(summary or "")
         self._set_overview_rows(
             [
@@ -886,6 +973,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         a table cell shows the first ("No benchmark results available.").
         `toPlainText()` still returns the summary.
         """
+        self._show_run(None, "")
         self._plain_text = str(summary or "")
         self._set_overview_rows([("Status", status), ("Result", result)])
         self._set_transcript_rows([])
@@ -916,9 +1004,14 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         )
 
     def _set_transcript_rows(self, cases: list[BenchmarkCase]) -> None:
-        transcript_rows: list[tuple[BenchmarkCase, object, str, int]] = []
+        transcript_rows: list[tuple[BenchmarkCase, BenchmarkRun | None, str, int]] = []
         for case_index, case in enumerate(cases):
-            reference = case.runs[0].transcript if case.runs else ""
+            if not case.runs:
+                # A failed case gets a row too, so the list says why it has
+                # no transcript to read or compare.
+                transcript_rows.append((case, None, "Failed", case_index))
+                continue
+            reference = case.runs[0].transcript
             available = [run.transcript for run in case.runs if run.transcript]
             all_identical = (
                 bool(available)
@@ -959,21 +1052,29 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             else ""
         )
         previous_scroll = self.transcripts_table.verticalScrollBar().value()
+        # A tick survives a rebuild while its row still shows the same text:
+        # a live run rebuilds the list per finished case, and its finish
+        # loads the stored entry, whose rows carry the same keys.
+        ticked = self._ticked_transcripts()
 
+        self._building_transcript_rows = True
         self.transcripts_table.setRowCount(len(transcript_rows))
         for row, (case, run, consistency, case_index) in enumerate(transcript_rows):
-            transcript = run.transcript
+            transcript = run.transcript if run is not None else ""
             preview = " ".join(transcript.split())
             if len(preview) > 140:
                 preview = f"{preview[:137].rstrip()}..."
+            if run is None:
+                reason = " ".join(str(case.error or "no run finished").split())
+                preview = f"Failed: {reason}"
             note = benchmark_request_note(case)
             device = f"{case.device} ({note})" if note else case.device
             values = [
                 case.model,
                 device,
-                str(run.run_index),
+                str(run.run_index) if run is not None else "-",
                 consistency,
-                str(run.transcript_words),
+                str(run.transcript_words) if run is not None else "-",
                 preview or _BENCHMARK_NO_TRANSCRIPT_TEXT,
             ]
             for column, value in enumerate(values):
@@ -981,14 +1082,34 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 item.setToolTip(value)
                 if column == 0:
                     item.setData(QtCore.Qt.UserRole, transcript)
-                    label = f"{case.model} · {device} · run {run.run_index}"
+                    label = f"{case.model} · {device}"
+                    if run is not None:
+                        label = f"{label} · run {run.run_index}"
                     item.setData(QtCore.Qt.UserRole + 1, label)
                     # The selection key, which the label alone cannot be:
                     # `case.device` is the device the runtime *resolved*, so on
                     # a machine with no usable GPU the webgpu and dml targets
                     # of one model both come back as `cpu` and produce two
                     # cases whose rows are identical in every visible column.
-                    item.setData(QtCore.Qt.UserRole + 2, f"{case_index}\x1f{label}")
+                    key = f"{case_index}\x1f{label}"
+                    item.setData(QtCore.Qt.UserRole + 2, key)
+                    # Only a run with text can be compared; the others have
+                    # no box, and their Preview says why. (A table item is
+                    # user-checkable by default, so the flag is set both ways.)
+                    item.setFlags(
+                        item.flags() | QtCore.Qt.ItemIsUserCheckable
+                        if transcript
+                        else item.flags() & ~QtCore.Qt.ItemIsUserCheckable
+                    )
+                    if transcript:
+                        item.setCheckState(
+                            QtCore.Qt.Checked
+                            if ticked.get(key) == transcript
+                            else QtCore.Qt.Unchecked
+                        )
+                        item.setData(
+                            _TRANSCRIPT_FIGURES_ROLE, _benchmark_run_figures(run)
+                        )
                 if column == 3:
                     if consistency.startswith("Differs"):
                         item.setBackground(QtGui.QColor("#fff4cc"))
@@ -997,6 +1118,12 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                     else:
                         item.setBackground(QtGui.QColor("#e8f5e9"))
                 self.transcripts_table.setItem(row, column, item)
+        self._building_transcript_rows = False
+        still_ticked = self._ticked_transcripts()
+        self._compare_order = [
+            key for key in self._compare_order if key in still_ticked
+        ]
+        self._update_transcript_comparison()
 
         if transcript_rows:
             # Identity, not row index: a finished case can insert rows above
@@ -1044,9 +1171,145 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         if transcript:
             self.transcript_text.setPlainText(f"{label}\n\n{transcript}")
         else:
+            # The Preview cell says why there is no text: none was produced
+            # or stored, or the case failed (with its error).
+            preview = self.transcripts_table.item(row, 5)
+            reason = preview.text() if preview is not None else ""
             self.transcript_text.setPlainText(
-                f"{label}\n\n{_BENCHMARK_NO_TRANSCRIPT_TEXT}"
+                f"{label}\n\n{reason or _BENCHMARK_NO_TRANSCRIPT_TEXT}"
             )
+
+    def _ticked_transcripts(self) -> dict[str, str]:
+        """Each ticked row's key and transcript."""
+        ticked: dict[str, str] = {}
+        for row in range(self.transcripts_table.rowCount()):
+            item = self.transcripts_table.item(row, 0)
+            if item is not None and item.checkState() == QtCore.Qt.Checked:
+                ticked[str(item.data(QtCore.Qt.UserRole + 2))] = str(
+                    item.data(QtCore.Qt.UserRole)
+                )
+        return ticked
+
+    def _on_transcript_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
+        if self._building_transcript_rows or item.column() != 0:
+            return
+        key = str(item.data(QtCore.Qt.UserRole + 2) or "")
+        checked = item.checkState() == QtCore.Qt.Checked
+        if checked == (key in self._compare_order):
+            return
+        if checked:
+            self._compare_order.append(key)
+        else:
+            self._compare_order.remove(key)
+        self._update_transcript_comparison()
+
+    def _ticked_for_comparison(self) -> tuple[list[ComparedTranscript], int]:
+        """The ticked runs in tick order, and how many rows could be ticked."""
+        rows: dict[str, QtWidgets.QTableWidgetItem] = {}
+        for row in range(self.transcripts_table.rowCount()):
+            item = self.transcripts_table.item(row, 0)
+            if item is not None and item.flags() & QtCore.Qt.ItemIsUserCheckable:
+                rows[str(item.data(QtCore.Qt.UserRole + 2))] = item
+        ticked = [
+            ComparedTranscript(
+                key=key,
+                title=str(rows[key].data(QtCore.Qt.UserRole + 1)),
+                figures=str(rows[key].data(_TRANSCRIPT_FIGURES_ROLE)),
+                text=str(rows[key].data(QtCore.Qt.UserRole)),
+            )
+            for key in self._compare_order
+        ]
+        return ticked, len(rows)
+
+    def _update_transcript_comparison(self) -> None:
+        ticked, markable = self._ticked_for_comparison()
+        self._fit_compare_button(markable)
+        count = len(ticked)
+        self.compare_button.setText(compare_button_text(count))
+        self.compare_button.setEnabled(count >= 2)
+        if count >= 2:
+            hint = COMPARE_READY_HINT
+        else:
+            hint = COMPARE_HINT if markable >= 2 else COMPARE_NEEDS_TWO_HINT
+        self.compare_button.setToolTip(hint)
+        self.compare_hint.setText("" if count >= 2 else hint)
+        # Only a shown window follows the ticks (a minimised one is shown); a
+        # closed one is brought up to date when it opens again. Comparing for
+        # a closed window took 0.5 to 1.2 s per tick with 5,000-word texts.
+        if self.compare_window is not None and self.compare_window.isVisible():
+            self.compare_window.pane.set_transcripts(ticked, markable)
+
+    def _fit_compare_button(self, markable: int) -> None:
+        """Size the button for its widest label, so a tick never resizes it."""
+        self._compare_markable = markable
+        digits = len(str(max(markable, 99)))
+        if digits <= self._compare_button_digits:
+            return
+        self._compare_button_digits = digits
+        reserve_button_width_for_texts(
+            self.compare_button, (compare_button_text(int("8" * digits)),)
+        )
+
+    def add_compare_controls(self, row: QtWidgets.QHBoxLayout) -> None:
+        """Put Compare and its hint into ``row``; the hint takes the spare
+        width, so the row needs no stretch of its own."""
+        row.addWidget(self.compare_button)
+        row.addWidget(self.compare_hint, 1)
+        self.compare_button.show()
+        self.compare_hint.show()
+
+    def open_transcript_comparison(self) -> None:
+        """Show the ticked runs side by side; raise the window if it is open."""
+        owner = self.window()
+        if self.compare_window is None:
+            self.compare_window = TranscriptCompareWindow(self)
+        if owner is not self._compare_owner:
+            if self._compare_owner is not None:
+                self._compare_owner.removeEventFilter(self)
+            owner.installEventFilter(self)
+            self._compare_owner = owner
+        self.compare_window.set_run_title(self._run_title)
+        self.compare_window.pane.set_transcripts(*self._ticked_for_comparison())
+        self.compare_window.show()
+        self.compare_window.raise_()
+        self.compare_window.activateWindow()
+
+    def close_transcript_comparison(self) -> None:
+        if self.compare_window is not None:
+            self.compare_window.close()
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if watched is self.compare_button and event.type() in (
+            QtCore.QEvent.Polish,
+            QtCore.QEvent.StyleChange,
+            QtCore.QEvent.FontChange,
+        ):
+            self._compare_button_digits = 0
+            self._fit_compare_button(self._compare_markable)
+        # The owning window closed or was hidden by the program (a dialog's
+        # Close hides it); minimising is a spontaneous hide and keeps it.
+        if watched is self._compare_owner and (
+            event.type() == QtCore.QEvent.Close
+            or (event.type() == QtCore.QEvent.Hide and not event.spontaneous())
+        ):
+            self.close_transcript_comparison()
+        return super().eventFilter(watched, event)
+
+    def _show_run(self, identity: str | None, title: str) -> None:
+        """Note which run the rows show; another run closes the comparison.
+
+        A live run's finish loads its stored entry: the same run, so the
+        window stays (its ticks survive the rebuild too).
+        """
+        same_run = identity == self._run_identity or (
+            self._run_identity == _LIVE_RUN and identity not in (None, _LIVE_RUN)
+        )
+        if not same_run:
+            self.close_transcript_comparison()
+        self._run_identity = identity
+        self._run_title = title
+        if self.compare_window is not None:
+            self.compare_window.set_run_title(title)
 
 
 class BenchmarkResultsColumnLayout:
@@ -1446,7 +1709,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         self.run_again_button.clicked.connect(lambda: run_again(self._entry))
         self.close_button = QtWidgets.QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
-        actions.addStretch(1)
+        self.panel.details_view.add_compare_controls(actions)
         actions.addWidget(self.run_again_button)
         actions.addWidget(self.export_button)
         actions.addWidget(self.close_button)
@@ -1603,7 +1866,7 @@ class _BenchmarkMixin:
         actions.addWidget(self.export_benchmark_results_button)
         actions.addWidget(self.run_benchmark_again_button)
         actions.addWidget(self.clear_benchmark_results_button)
-        actions.addStretch(1)
+        self.benchmark_results_panel.details_view.add_compare_controls(actions)
         actions.addWidget(self.delete_benchmark_history_button)
         actions.addWidget(self.clear_benchmark_history_button)
         return actions

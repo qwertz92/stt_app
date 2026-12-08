@@ -653,25 +653,31 @@ def test_history_and_results_share_one_action_row():
     History; Results had Clear Loaded, Open in Window and Export Loaded. With
     one run selected and shown that was two Opens and two Exports for the same
     run, so the tab has one row: what acts on the shown run, then History's
-    own two."""
+    own two. Compare (N)... and its hint, which the shown run's details view
+    owns, sit between them."""
     dialog, app = _dialog()
+    details = dialog.benchmark_results_panel.details_view
 
     assert _button_row_of(dialog.open_benchmark_results_window_button) == [
         dialog.open_benchmark_results_window_button,
         dialog.export_benchmark_results_button,
         dialog.run_benchmark_again_button,
         dialog.clear_benchmark_results_button,
+        details.compare_button,
+        details.compare_hint,
         dialog.delete_benchmark_history_button,
         dialog.clear_benchmark_history_button,
     ]
     assert [
-        button.text()
-        for button in _button_row_of(dialog.open_benchmark_results_window_button)
+        widget.text()
+        for widget in _button_row_of(dialog.open_benchmark_results_window_button)
+        if isinstance(widget, QtWidgets.QPushButton)
     ] == [
         "Open in Window",
         "Export...",
         "Run Again...",
         "Clear Loaded",
+        "Compare (0)...",
         "Delete Selected",
         "Clear History",
     ]
@@ -887,13 +893,14 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
         # it saw instead of failing on a healthy dialog.
         dialog.hide()
         pytest.skip(
-            f"the 640 px budget was measured at 9 pt; this session runs at "
+            f"the 740 px budget was measured at 9 pt; this session runs at "
             f"{point_size} pt and the dialog needs {needed} px"
         )
     # 611 px with four History buttons; 508 since selecting a row shows it
     # and Load Selected went (2026-10-03); 616 with Run Again... as the sixth
-    # (2026-12-08). The dialog's own minimum (842, Providers) is above all.
-    assert needed <= 640, needed
+    # (2026-12-08); 729 with Compare (N)... as the seventh (2026-12-08). The
+    # dialog's own minimum (842, Providers) is above all.
+    assert needed <= 740, needed
     assert dialog.minimumWidth() >= needed
 
     dialog.tabs.setCurrentIndex(0)
@@ -904,9 +911,11 @@ def test_the_dialog_cannot_be_dragged_narrower_than_its_widest_tab():
 
     assert dialog.width() == dialog.minimumWidth()
     row = _button_row_of(dialog.open_benchmark_results_window_button)
-    assert len(row) == 6
+    # Seven buttons and Compare's hint, which elides into the spare width.
+    assert len(row) == 8
     for widget in row:
-        assert widget.width() >= widget.sizeHint().width(), widget
+        if isinstance(widget, QtWidgets.QPushButton):
+            assert widget.width() >= widget.sizeHint().width(), widget
     dialog.hide()
     _ = app
 

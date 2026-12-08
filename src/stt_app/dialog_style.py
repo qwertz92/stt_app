@@ -14,6 +14,11 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
+# The text colour of every dialog below, for code that paints text itself
+# (the benchmark transcript comparison's marked words). A test keeps it equal
+# to the colour the stylesheet gives `QDialog`.
+DIALOG_TEXT_COLOR = "#1f2933"
+
 DIALOG_STYLESHEET = """
 QMessageBox, QDialog {
     background-color: #f7f9fc;

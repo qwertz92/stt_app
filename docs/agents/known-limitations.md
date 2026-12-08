@@ -12,6 +12,22 @@ for Windows paste timing, device identity, existing export targets,
 History layout and native runtime cleanup in its
 [remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
 
+- **The Compare transcripts window compares on the Qt thread, so long
+  transcripts freeze the Settings dialog while it computes** (recorded
+  2026-12-08; the lead kept the work on the Qt thread for round 41). Measured
+  with 5,000-word transcripts at 20 % word error, rendering included: a first
+  open with 2 / 4 / 6 columns takes 0.28 / 0.74 / 1.09 s, a new baseline
+  0.21 / 0.60 / 0.95 s and switching to the exact comparison 0.19 / 0.53 /
+  0.97 s; anything already compared comes from the cache (0.05 to 0.16 s).
+  One pair is far worse: a 5,000-word text against "und dann" repeated 2,500
+  times, the shape of a transcript stuck in a loop, takes 9.5 s (6.6 s exact)
+  with the natural text as baseline and 12.0 s (8.8 s) the other way round,
+  because `SequenceMatcher(autojunk=False)` tries every one of a repeated
+  word's 2,500 positions as a match candidate (not profiled further). Fix
+  sketch: compute each pair in a worker reporting through
+  `gui_thread.GuiThreadReporter` with "Comparing..." in its column, and
+  anchor the alignment on words that occur once in both texts before
+  matching between them.
 - **A signal between "resource held" and "flag set" can strand it.**
   `incremented = True` in `_acquire_transcriber_runtime`, `acquired = True` in
   `_download_local_model_in_subprocess`, and the `try:` after
