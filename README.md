@@ -86,13 +86,14 @@ Right-click the **system tray icon** → **Settings**.
 | Model size | Which local model transcribes. `granite-5.0-470m-turboctc-multi` is fast and accurate in its seven languages and needs no GPU; Parakeet covers 25 European languages; the Whisper sizes trade speed for quality. Streaming mode needs Nemotron; every other local model, Whisper included, is batch-only | `granite-5.0-470m-turboctc-multi` |
 | Engine | Local (on device) or remote: AssemblyAI, OpenAI, Groq, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR, Speechmatics, Mistral (Voxtral), Meta (Muse Voice), OpenRouter, Soniox, Custom endpoint (OpenAI-compatible) | Local |
 | Mode | Batch (after stop) or Streaming (live; experimental except local Nemotron) | Batch |
-| Hotkey | Click and press your preferred key combination | Ctrl+Alt+Space |
+| Recording Hotkey | Click and press your preferred key combination | Ctrl+Alt+Space |
 | Paste mode | How text is inserted (Auto, WM_PASTE, SendInput) | Auto |
-| Offline mode | Prevent any network access for model loading | Off |
+| Never download models | Use only models already on disk; cloud engines and the update check still go online | Off |
 
-In **Transcription → Personal corrections**, add a rule such as
+In **Transcription → Personal Corrections**, add a rule such as
 `Splonk => Splunk` and save Settings. Exact, case-sensitive word or phrase
-replacements run locally after new batch dictations and audio imports.
+replacements run locally after new batch dictations, audio imports and
+History retranscriptions (not while streaming).
 
 Use **Search transcripts** in either History view to find a word or phrase
 anywhere in stored text. Clearing the search restores the normal list.
@@ -152,7 +153,7 @@ If the app cannot reach HuggingFace Hub (firewall, air-gapped machine), download
 uv run python scripts/download_model.py --model large-v3-turbo
 ```
 
-Then transfer the files and enable **Offline mode** in Settings. Full instructions: [Models & Offline Setup](docs/models.md).
+Then transfer the files and enable **Never download models** in Settings. Full instructions: [Models & Offline Setup](docs/models.md).
 
 ## Stop the app
 

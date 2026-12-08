@@ -254,7 +254,7 @@ Get-Content "C:\path\to\corporate-ca.pem" | Add-Content (python -c "import certi
 
 ### Fix 4: Use local engine only
 
-If SSL issues only affect remote providers and you've already downloaded the model, switch to the local engine in Settings and enable **Offline mode**. Local transcription does not need any network access after the initial model download.
+If SSL issues only affect remote providers and you've already downloaded the model, switch to the local engine in Settings and enable **Never download models**. Local transcription does not need any network access after the initial model download.
 
 To download models on a machine without proxy issues:
 

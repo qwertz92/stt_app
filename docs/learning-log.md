@@ -44,6 +44,23 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: Settings wording and enabled states (round 41)
+
+- Thirteen label, hint and enabled-state changes, no key, default or
+  behaviour changed; the decisions are in `docs/agents/settings-dialog.md`,
+  "Round 41".
+- "Offline mode" is now "Never download models" and "Model Dir" is "Model
+  Folder": older entries of this log that use the old names mean these two.
+  The first name suggested a machine without network; it only stops model
+  downloads, and a cloud engine still uploads recordings.
+- A new note that changes text (the keep-loaded reason) moved the checkbox
+  above it in the Models tab's bottom-anchored group; the existing
+  "device row never moves the fields below" test caught it, and the note now
+  reserves three lines like the device note beside it.
+- The silence threshold's readers were found by searching for its settings
+  key, not by trusting the old sentence in the docs: the gate and the
+  part-splitter for long cloud recordings read it, so it stays editable.
+
 ## 2026-12-08: Details wrap marks only what cannot fit
 
 - A break opportunity is used whenever it is the last one that fits, so

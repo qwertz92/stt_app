@@ -413,7 +413,7 @@ ML Applications" category rule (see
   On a network that blocks Hugging Face wholesale these models cannot be
   fetched at all, and the app says so instead of blaming the connection. The
   list lives in `config.MODELS_WITHOUT_MODELSCOPE_MIRROR`. Download them on an
-  unrestricted machine and point **Model Dir** at the result, or have IT allow
+  unrestricted machine and point **Model Folder** at the result, or have IT allow
   `huggingface.co`, `hf.co` and `cas-bridge.xethub.hf.co`.
 
 ## Offline download
@@ -572,8 +572,8 @@ git lfs pull --include "encoder-model.int8.onnx.data,decoder_joint-model.int8.on
 
 A cloned ONNX repository needs no import step (`scripts/import_model.py` is for
 the CTranslate2 models only): move the cloned folder, keeping its name, into
-the folder **Model Dir** points at. The app looks for these models in
-`<Model Dir>\<repository name>`, for example
+the folder **Model Folder** points at. The app looks for these models in
+`<Model Folder>\<repository name>`, for example
 `D:\stt-models\granite-speech-5.0-470m-turboctc-multilingual-onnx`.
 
 </details>
@@ -600,7 +600,7 @@ python.exe .\scripts\import_model.py C:\Downloads\faster-whisper-large-v3-turbo
 
 ### Transfer to target machine
 
-**If you used `--output-dir`:** Copy the entire directory to the target machine and set **Model Dir** in Settings to that path.
+**If you used `--output-dir`:** Copy the entire directory to the target machine and set **Model Folder** in Settings to that path.
 
 **If you used the default cache:** Copy `%USERPROFILE%\.cache\huggingface\` to the same location on the target machine. The app finds models there automatically.
 
@@ -611,8 +611,8 @@ python.exe .\scripts\import_model.py C:\Downloads\faster-whisper-large-v3-turbo
 After transferring model files to the target machine:
 
 1. Open **Settings** (right-click tray icon → Settings).
-2. Check **Offline mode** — prevents any network access.
-3. Set **Model Dir** (only if you used a custom directory, not the default cache).
+2. Check **Never download models** — the app then uses only models on disk.
+3. Set **Model Folder** (only if you used a custom directory, not the default cache).
 
 Alternatively, set an environment variable before launching:
 
@@ -676,7 +676,7 @@ never touches it). The retired models and the files they leave:
 | Granite 4.1 Plus and NAR (2026-08-26) | | see below | up to 3.8 GB each |
 
 The sizes of the Whisper and 2026-11-25 rows are the app's own download estimates, not a
-measurement of any disk. They sit in the **Model Dir** you set, or under
+measurement of any disk. They sit in the **Model Folder** you set, or under
 `%USERPROFILE%\.cache\huggingface\hub` (the ONNX models as a plain folder
 named like the repository, the Whisper models as `models--...` entries). Keep a
 folder only for your own experiments; the app never uses it again.
@@ -693,9 +693,9 @@ development machine:
 | `models--smcleod--ibm-granite-speech-4.1-2b-plus-onnx` | 8 MB |
 | `models--valoomba--granite-speech-4.1-2b-plus-ONNX` | negligible |
 
-### Custom Model Dir
+### Custom Model Folder
 
-Setting **Model Dir** (e.g. `D:\whisper-models`) causes all model downloads and cache lookups to use that directory instead of the default HuggingFace cache. The same internal structure is created there.
+Setting **Model Folder** (e.g. `D:\whisper-models`) causes all model downloads and cache lookups to use that directory instead of the default HuggingFace cache. The same internal structure is created there.
 
 Useful for: USB transfer, network share, keeping models separate from user profile.
 
