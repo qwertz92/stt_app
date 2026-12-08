@@ -1,7 +1,7 @@
 # Streaming: design decisions
 
-Binding rules for `streaming_text.py`, the rolling-window merge, the stream
-handshake/finalize and the remote streaming providers. Read before changing
+Binding rules for `streaming_text.py`, the stream handshake/finalize,
+Nemotron local streaming and the remote streaming providers. Read before changing
 that area. Condensed on 2026-09-30; measurements, earlier versions and
 review history are in `docs/learning-log.md` and git history. Entry order is
 kept, so "above/below" refers to this file; "Known limitations" is
@@ -34,22 +34,6 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   skipped while `_has_pending_streaming_job()` (excludes `aborting`), since
   the finalize delivers it; `_teardown_active_stream_runtime` itself always
   runs, or the mic keeps recording under an Error.
-- **Two rolling windows sharing no audio append, never replace**: a decode
-  as slow as `stream_partial_window_s` makes windows disjoint, and without a
-  pause no `segment_floor` bounds the replace (only the last window
-  survived). `_transcribe_current_stream_buffer` records the decoded range
-  (`last_window_start` / `last_window_end`, from the decode, not the caller)
-  and `_window_shares_no_audio_with_the_last` compares it; disjoint is
-  proven, so pin and append. The gap's speech is lost; log
-  `streaming_decode_slower_than_window` once per session.
-- **The stream worker always records why it stopped**: `_stream_worker`
-  wraps `_run_stream_worker` in `except BaseException`, keeps the first
-  error, does not re-raise (no stderr in a windowed build). Otherwise an
-  exception outside `_maybe_emit_partial` ended the thread silently and the
-  dictation read "No speech detected".
-- **Copy the window, not the recording**: `_trailing_window` returns window
-  and byte range from one read; `bytes(pcm_buffer)` grew with the dictation
-  on a ~350 ms path.
 - **AssemblyAI realtime (v3)**: never reintroduce v2 realtime or
   earlier Universal-Streaming. `assemblyai.streaming.v3.StreamingClient`,
   model `ASSEMBLYAI_STREAMING_MODEL` (`assemblyai-stt-3-7-realtime` since
@@ -152,7 +136,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   downgrade before the tray showed it) drops the `kind` key and shows a
   garbled model line ("streaming is no longer offered, your choice is now
   batch", possibly with "Downloading it now") and downloads nothing; accepted,
-  since it needs a downgrade within one start.
+  since it needs a downgrade within one start. The streaming code went
+  with it: the rolling-window merge, the post-pause speech gates (energy
+  run and Silero), the streaming tunables, and the
+  `streaming_full_final_transcript` setting with its checkbox. That key is
+  dropped from `settings.json` without a warning by the load's own rewrite
+  (`settings_store._REMOVED_SETTING_KEYS`): it acted only on Whisper
+  streaming, so there is nothing for the user to do. Why the rolling window
+  failed: `docs/learning-log.md`, 2026-12-07.
 - **In Settings the mode is chosen first and filters the lists below it**
   (2026-11-24, owner's request): the Mode row heads the Transcription tab;
   in Streaming, engines and local models that cannot stream are hidden and
@@ -171,16 +162,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   the next Save wrote Batch over a stored Streaming.
 - **Streaming text state**: reconciliation lives in `streaming_text.py`; the
   controller only orchestrates. Insertion is append-only.
-  - Local faster-whisper uses `merge_rolling_window_transcript`, not
-    `append_only_stream_partial_candidate` (a window is not a revision; an
-    empty window once wiped the final transcript). Alignment
-    (`_suffix_prefix_overlap_len`) re-anchors up to
-    `_WINDOW_BOUNDARY_SKIP_WORDS` words in, past a boundary-cut word.
-  - **An unalignable window replaces, never appends**, unless the post-pause
-    speech check below passed (caller: `vad.measure_longest_speech_run_s`
-    against `silence_gate_threshold`, then `new_segment=True`).
-    Unconditional append pasted 896 junk words during 2 min of silence. The
-    merge must not become more permissive.
+  - Nemotron and the remote providers hand over whole-session text, which
+    `append_only_stream_partial_candidate` reconciles. The rolling-window
+    merge went with Whisper streaming ("Whisper does not stream" above).
   - **`StreamingTextState` never joins a candidate that lost the
     `committed_text` prefix** (`compute_stream_locked_prefix` then stays
     frozen): joining re-pasted the dictation on a provider revision (86
@@ -191,9 +175,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     words with `_same_words_prefix_len`, which ignores case and the marks
     `_stream_word_key` strips; `committed_text` keeps the words as pasted.
     Stability between two partials stays exact (`common_prefix_len`): with
-    the word test there too, faster-whisper `small` committed words one
-    partial earlier that its later windows revised (127 document word
-    errors against history instead of 112).
+    the word test there too, faster-whisper `small` (its removed rolling
+    window) committed words one partial earlier that its later windows
+    revised (127 document word errors against history instead of 112).
     The exact test froze live insertion and emptied the finalize's tail
     whenever a pasted word later read with other punctuation -- Nemotron
     attaches a comma or period to the word before it one chunk later, so a
@@ -208,44 +192,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     whole-session text whose words equal the previous text's
     (`_same_words_prefix_len`) is taken as it stands; the overlap branch
     kept the previous text and dropped the mark before its word was
-    inserted. This replacement is not used for a rolling window
-    (`current_is_a_trailing_window`); the rolling merge's seam search does
-    use `_stream_word_key`, so since 2026-11-25 it also matches across
-    quotes, brackets and the ellipsis (`„hallo welt“` aligns with `hallo
-    welt`, test `test_a_quoted_window_aligns_with_the_unquoted_text`). Measured by replaying the 11
-    clips: Nemotron's document carries 32 of the final's 32 marks and equals
-    the final in 11 of 11 clips (before: 11 marks and 2 clips; after the
-    word-prefix fix alone: 17 and 2). The faster-whisper sizes are unchanged
-    (base 81 marks against 80 in the final, small 47 of 59, turbo 29 of 29):
-    what they lose are revised words, not marks. A mark added to a word
-    already inserted stays lost: that is the append-only price.
-- **Streaming finalization**: full re-transcription at stop is opt-in
-  (`streaming_full_final_transcript`, default off); otherwise only the
-  trailing window is merged, so stop is fast and history matches.
-- **A seam is scored `overlap - skip`, and the floor's splice searches past
-  `_WINDOW_BOUNDARY_SKIP_WORDS`**: `_join_at_seam` must take neither the
-  first skip clearing the threshold (duplicated six words with
-  `aligned=True`) nor the longest overlap (a deep coincidence dropped a real
-  seam); the floor branch must not fall back to
-  `stream_join_text(protected, current)` after 3 words (re-emits the floor's
-  tail). Past the bound a candidate also needs score >= 0; a refused one
-  welds the whole window (bounded duplication is the safe side). Evidence,
-  20000 synthetic German merges, lost/duplicated words: old 17/74129,
-  longest 29/16712, `overlap - skip` 2/62893.
+    inserted. Measured by replaying the 11 clips: Nemotron's document
+    carries 32 of the final's 32 marks and equals the final in 11 of 11
+    clips (before: 11 marks and 2 clips; after the word-prefix fix alone:
+    17 and 2). A mark added to a word already inserted stays lost: that is
+    the append-only price.
 - **Punctuation is not corroboration**: `_stream_word_key` strips
   `_WORD_EDGE_MARKS` (sentence marks, the ellipsis, brackets, the German,
   English and French quotation marks, inverted ? and !) at both edges of a
-  word, never inside it, so marks match each other. A seam needs at least one real
-  word (`_substantive_word_count` > 0) while the raw count clears the
-  threshold. Do not make marks non-matching in `_stream_words_match`
-  ("hallo ... welt"), nor apply the threshold to the substantive count
-  ("praktisch ..." then failed and a replace lost 11 of 13 words).
-- **Streaming decodes nothing during silence, at either end**: the partial
-  skips an increment below `silence_gate_threshold`; the finalizer checks its
-  own window (`_stream_tail_window_is_silent`). Unmeasurable (`None`) is
-  never silence. The partial gate sees the increment, not the decoded window.
-- **A quiet microphone can gate a streaming dictation to nothing**, as in
-  batch; it surfaces as "No speech detected".
+  word, never inside it, so marks match each other. An overlap of
+  whole-session text therefore counts real words
+  (`_substantive_word_count` >= `min_overlap_words`), not tokens: accepting
+  one real word plus a mark welded a revised-away mark in and froze live
+  insertion (`append_only_stream_partial_candidate`'s docstring). Do not
+  make marks non-matching in `_stream_words_match` ("hallo ... welt").
 - **A focus change suspends live insertion, it does not abort**:
   `_on_stream_focus_poll` sets `_stream_insertion_suspended`; the tail past
   `committed_text` is inserted when the target returns or at stop (with
@@ -281,52 +241,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   result for its window can be waiting, since one would have held the
   first live insert. Detail and the cases that already held:
   `docs/agents/text-insertion.md`.
-- **The post-pause speech measurement buckets at 20 ms**
-  (`STREAMING_SPEECH_RUN_WINDOW_MS`, a required keyword of
-  `measure_longest_speech_run_s`, never defaulted to
-  `SILENCE_GATE_WINDOW_MS`) and takes the longest unbroken run: at 100 ms,
-  120 wpm typing read 1.5 s; at 20 ms a 150 ms word reads 0.16 s against
-  0.02 s for typing. Name the bucket at every call site.
 - **Inline locale markers are stripped by the app's own codes**
   (`transcriber/base.py:strip_language_tags`; Nemotron emits "<de-DE>",
   "<|en|>"): region = two uppercase letters or three digits, script = four
   letters; never a bare `<xx>` (`<tr>`, `<br>`, `<td>`); "<xx-anything>" ate
   `<my-widget>`, `<el-button>`, `<dom-if>`, `<log-2026>`. Never trim (it runs
   per chunk). Nemotron also strips the accumulated text.
-- **An unalignable window replaces only the current segment**
-  (`merge_rolling_window_transcript(protected_prefix=...)`, floor =
-  `segment_floor`). The floor check accepts a raw OR word prefix
-  (`stream_join_text` welds punctuation). The floor advances only when a
-  window ALIGNED and ADDED text, as reported by `merge_rolling_window`, never
-  via `startswith` (growth stops the identical-repeat ratchet: 53 words from
-  4). Pin on alignment, not only at pauses (alignment fails at 7.2-8.0 s of
-  silence, `new_segment` fires at 8.0 s). A replace loses at most one
-  growing window (`STREAMING_PARTIAL_WINDOW_S`); a hallucination pinned
-  before a pause stays (accepted).
-- **A window after a pause is appended only when shown to hold speech**:
-  `_StreamResult.silent_seconds` accumulates skipped audio even with the gate
-  off (reset only in the "slice carried sound" branch). After more than
-  `stream_partial_window_s` of silence, the window to be decoded needs a run
-  of `STREAMING_NEW_SEGMENT_MIN_SPEECH_S` (**0.08 s**; `config.py` and its
-  comment are authoritative); a peak test passes a 5 ms click. Earlier 0.35
-  and 0.18 deleted "Bitte." (0.085 s) / "Stopp." (0.100 s); a key clack
-  measures 0.080 s. Energy cannot separate them, so bound damage with
-  `protected_prefix` and do not move the number on energy or sliced-excerpt
-  evidence. A failing window is not decoded; the finalizer applies the same
-  rule; never fall back to `silent_seconds` alone or unconditional append.
-  **With the silence gate on, the window must also reach
-  `SILERO_STREAM_MIN_PROBABILITY` (0.08) in the Silero speech check, as
-  recorded** (`_stream_window_has_speech(confirm_with_speech_model=...)`,
-  2026-10-01). It runs only where a refusal means "skip this window" (the
-  pause route) or "drop the finalizer's tail" -- never where a refusal would
-  turn an append into a replace -- and a detector that is unavailable never
-  refuses. 0.08 is placed for the speech side: of 2868 owner utterances it
-  refuses 4.5 on average over grid offsets, 1.1 of them heard as words by one
-  of two hearer models and none by both; it refuses most thumps and fast
-  typing and only 3 knocks in 50 (`config.py` has the table). No amplified
-  copy here, unlike the batch check: the quietest words scored 0.51.
-- **The partial callback carries the merged transcript**
-  (`session.result.merged_text`); the controller must not re-merge.
 - **A failed live insert gives its words back, unless it may have landed**:
   `apply_partial_append_only` commits on hand-off; on failure call
   `StreamingTextState.rollback_commit(previous)` and retry next partial.
@@ -410,8 +330,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   drops the buffer under one generation check. Nemotron's stream worker
   does not call `on_error` for an aborted run (`run.result.error` keeps it).
 - **A swallowed partial callback is logged once per session**
-  (`partial_callback_failed`, like `noise_floor_warned`; AssemblyAI/Deepgram
-  `_stream_partial_callback_failed`, cleared in
+  (AssemblyAI/Deepgram `_stream_partial_callback_failed`, cleared in
   `_reset_stream_state_locked`); still swallowed. Their error callback
   (bounded by `_stream_error_reported`), a raising AssemblyAI `disconnect`
   and a refused Deepgram `ws.close()` are logged; an unparseable Deepgram
@@ -425,7 +344,8 @@ Rule (2026-11-26): the Settings mode picker and the docs call streaming
 (2026-11-24, table in `docs/learning-log.md`, entry "streaming review: the end of
 most Nemotron dictations never reached the document") Nemotron's streaming
 document WER is 10.5 % against 10.5 % in its own batch mode, while
-faster-whisper's rolling window gives 22.0 to 44.0 % (tiny 30.4, base 22.0,
-small 44.0, turbo 26.2) against 4.5 to 15.4 % in batch. AssemblyAI, Deepgram, ElevenLabs and
+faster-whisper's rolling window gave 22.0 to 44.0 % (tiny 30.4, base 22.0,
+small 44.0, turbo 26.2) against 4.5 to 15.4 % in batch, which is why it
+was removed ("Whisper does not stream" above). AssemblyAI, Deepgram, ElevenLabs and
 Soniox streaming were not measured (ElevenLabs' and Soniox's were never even run against the
 live service), so they keep the label until someone does.

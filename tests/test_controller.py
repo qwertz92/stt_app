@@ -2296,14 +2296,13 @@ def test_system_resume_reads_the_onnx_model_from_the_cache_key_by_name():
 
 _RUNTIME_BASE_SETTINGS = AppSettings(
     engine="local",
-    model_size="small",
+    model_size="large-v3-turbo",
     hotkey=FALLBACK_HOTKEY,
     vad_enabled=False,
     silence_gate_enabled=True,
     silence_gate_threshold=0.004,
     custom_vocabulary="",
     local_onnx_device="auto",
-    streaming_full_final_transcript=False,
     model_dir="",
     keep_onnx_model_loaded=True,
 )
@@ -2379,6 +2378,10 @@ def _assert_reload_outcome(controller, reloads, *, preloads, closed, cached):
         # these -- they belong to the ONNX runtimes.
         {"local_onnx_device": "cpu"},
         {"keep_onnx_model_loaded": False},
+        # faster-whisper read the silence gate only for its removed
+        # streaming path; batch applies it before the transcriber runs.
+        {"silence_gate_enabled": False},
+        {"silence_gate_threshold": 0.02},
     ],
     ids=lambda change: next(iter(change)),
 )
@@ -2413,11 +2416,8 @@ def test_a_save_that_does_not_change_the_runtime_keeps_the_loaded_model(change):
         {"model_size": "large-v3"},
         {"engine": "groq"},
         {"custom_vocabulary": "Kubernetes, Nemotron"},
-        {"silence_gate_enabled": False},
-        {"silence_gate_threshold": 0.02},
         {"vad_enabled": True},
         {"model_dir": "D:/models"},
-        {"streaming_full_final_transcript": True},
         {"offline_mode": True},
     ],
     ids=lambda change: next(iter(change)),
@@ -2445,12 +2445,12 @@ def test_a_save_that_changes_the_runtime_drops_the_loaded_model(change):
 # reloaded a 670 MB Parakeet model when a faster-whisper-only field changed.
 _LOCAL_RUNTIME_FIELDS = [
     # (model_size, change, must_reload)
-    ("small", {"custom_vocabulary": "Kubernetes"}, True),
-    ("small", {"silence_gate_threshold": 0.02}, True),
-    ("small", {"streaming_full_final_transcript": True}, True),
-    ("small", {"vad_enabled": True}, True),
-    ("small", {"local_onnx_device": "cpu"}, False),
-    ("small", {"keep_onnx_model_loaded": False}, False),
+    ("large-v3-turbo", {"custom_vocabulary": "Kubernetes"}, True),
+    ("large-v3-turbo", {"vad_enabled": True}, True),
+    ("large-v3-turbo", {"silence_gate_threshold": 0.02}, False),
+    ("large-v3-turbo", {"silence_gate_enabled": False}, False),
+    ("large-v3-turbo", {"local_onnx_device": "cpu"}, False),
+    ("large-v3-turbo", {"keep_onnx_model_loaded": False}, False),
     ("parakeet-tdt-0.6b-v3", {"offline_mode": True}, True),
     ("parakeet-tdt-0.6b-v3", {"model_dir": "D:/models"}, True),
     ("parakeet-tdt-0.6b-v3", {"custom_vocabulary": "Kubernetes"}, False),
@@ -2466,11 +2466,6 @@ _LOCAL_RUNTIME_FIELDS = [
     ("nemotron-3.5-asr-streaming-0.6b-int4", {"keep_onnx_model_loaded": False}, False),
     (
         "nemotron-3.5-asr-streaming-0.6b-int4",
-        {"streaming_full_final_transcript": True},
-        False,
-    ),
-    (
-        "nemotron-3.5-asr-streaming-0.6b-int4",
         {"silence_gate_threshold": 0.02},
         False,
     ),
@@ -2481,10 +2476,8 @@ _LOCAL_RUNTIME_FIELDS = [
     ("cohere-transcribe-03-2026", {"model_dir": "D:/models"}, True),
     ("cohere-transcribe-03-2026", {"custom_vocabulary": "Kubernetes"}, False),
     ("cohere-transcribe-03-2026", {"vad_enabled": True}, False),
-    ("cohere-transcribe-03-2026", {"streaming_full_final_transcript": True}, False),
     ("cohere-transcribe-03-2026", {"silence_gate_threshold": 0.02}, False),
     ("cohere-transcribe-03-2026", {"silence_gate_enabled": False}, False),
-    ("parakeet-tdt-0.6b-v3", {"streaming_full_final_transcript": True}, False),
     ("parakeet-tdt-0.6b-v3", {"silence_gate_enabled": False}, False),
     # The Granite CTC graph takes the same four constructor arguments as
     # onnx-asr and reads nothing else.
@@ -2496,11 +2489,6 @@ _LOCAL_RUNTIME_FIELDS = [
     ("granite-5.0-470m-turboctc-multi", {"silence_gate_enabled": False}, False),
     ("granite-5.0-470m-turboctc-multi", {"local_onnx_device": "cpu"}, False),
     ("granite-5.0-470m-turboctc-multi", {"keep_onnx_model_loaded": False}, False),
-    (
-        "granite-5.0-470m-turboctc-multi",
-        {"streaming_full_final_transcript": True},
-        False,
-    ),
     # The device a benchmark measured as fastest decides which device `auto`
     # starts with, so for the two runtimes that read a device it is part of
     # what the runtime was built from.
@@ -2544,7 +2532,11 @@ _LOCAL_RUNTIME_FIELDS = [
     ),
     # The runtimes that take no device at all never see it, whatever a
     # hand-edited file holds for them.
-    ("small", {"onnx_auto_preferred_devices": {"small": "cpu"}}, False),
+    (
+        "large-v3-turbo",
+        {"onnx_auto_preferred_devices": {"large-v3-turbo": "cpu"}},
+        False,
+    ),
     (
         "parakeet-tdt-0.6b-v3",
         {"onnx_auto_preferred_devices": {"parakeet-tdt-0.6b-v3": "cpu"}},

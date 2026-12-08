@@ -178,9 +178,6 @@ class _PersistenceMixin:
             self.local_onnx_device_combo.setCurrentIndex(device_index)
         self._select_combo_data(self.engine_combo, settings.engine)
         self._select_combo_data(self.mode_combo, settings.mode)
-        self.streaming_full_final_check.setChecked(
-            bool(getattr(settings, "streaming_full_final_transcript", False))
-        )
         concurrent_mode = str(
             getattr(
                 settings,
@@ -194,12 +191,6 @@ class _PersistenceMixin:
             concurrent_mode = _CONCURRENT_MODE_IMMEDIATE_UI_VALUE
         self._select_combo_data(self.concurrent_mode_combo, concurrent_mode)
         self._update_mode_availability()
-        # Nothing above is guaranteed to reach it: the model combo is refilled
-        # with its signals blocked, and selecting the value a combo already
-        # shows emits nothing -- so the checkbox that only acts in local
-        # streaming kept the enabled state of the build (enabled) until the
-        # user touched engine, model or mode.
-        self._update_streaming_full_final_availability()
         self._update_language_availability(preferred_mode=settings.language_mode)
         self.custom_vocabulary_edit.setPlainText(
             str(getattr(settings, "custom_vocabulary", DEFAULT_CUSTOM_VOCABULARY))
@@ -825,9 +816,6 @@ class _PersistenceMixin:
             model_dir=self.model_dir_edit.text().strip(),
             engine=str(engine or self.engine_combo.currentData() or DEFAULT_ENGINE),
             mode=str(self.mode_combo.currentData() or DEFAULT_MODE),
-            streaming_full_final_transcript=(
-                self.streaming_full_final_check.isChecked()
-            ),
             concurrent_transcription_mode=(
                 CONCURRENT_TRANSCRIPTION_MODE_INSERT
                 if selected_concurrent_mode == _CONCURRENT_MODE_IMMEDIATE_UI_VALUE

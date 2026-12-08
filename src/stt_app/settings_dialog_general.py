@@ -443,22 +443,6 @@ class _GeneralTabMixin:
         )
         engine_form.addRow("Personal corrections", self.personal_corrections_button)
 
-        self.streaming_full_final_check = QtWidgets.QCheckBox(
-            "Re-transcribe the whole recording after streaming (faster-whisper)"
-        )
-        # Enabled only where it does something (`_update_streaming_full_final
-        # _availability`); the hint that explained that moved in here.
-        self.streaming_full_final_check.setToolTip(
-            "After a local faster-whisper streaming session ends, transcribe "
-            "the whole recording once more so the saved history entry uses "
-            "the highest-quality pass. Stopping takes noticeably longer on "
-            "long dictations. Inserted text is unaffected either way.\n"
-            "Applies to local faster-whisper streaming only. When off, the "
-            "history entry uses the live streaming text and stopping finishes "
-            "faster."
-        )
-        engine_form.addRow(unlabelled_row_label(), self.streaming_full_final_check)
-
         self.concurrent_mode_combo = _WheelPassthroughComboBox()
         for value, label in _CONCURRENT_MODE_UI_CHOICES:
             self.concurrent_mode_combo.addItem(label, value)
@@ -1529,28 +1513,9 @@ class _GeneralTabMixin:
         mode = str(self.mode_combo.currentData() or DEFAULT_MODE)
         self.mode_hint_label.setText(_MODE_HINTS.get(mode, _MODE_HINTS[DEFAULT_MODE]))
 
-    def _update_streaming_full_final_availability(self) -> None:
-        """Enabled only for local faster-whisper streaming, where it acts."""
-        if not hasattr(self, "streaming_full_final_check"):
-            return
-        engine = str(self.engine_combo.currentData() or DEFAULT_ENGINE)
-        model_name = (
-            str(self.model_combo.currentData() or "")
-            if hasattr(self, "model_combo")
-            else ""
-        )
-        applies = (
-            engine == DEFAULT_ENGINE
-            and bool(model_name)
-            and model_name not in LOCAL_ONNX_MODEL_SIZES
-            and self.mode_combo.currentData() == "streaming"
-        )
-        self.streaming_full_final_check.setEnabled(applies)
-
     def _on_engine_changed(self, _index: int = 0) -> None:
         self._update_engine_indicator()
         self._update_mode_availability()
-        self._update_streaming_full_final_availability()
         self._update_language_availability()
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()
@@ -1562,13 +1527,11 @@ class _GeneralTabMixin:
         self._update_mode_availability()
         self._update_language_availability()
         self._update_remote_model_selector()
-        self._update_streaming_full_final_availability()
         self._update_local_model_runtime_warning()
 
     def _on_model_changed(self, _index: int = 0) -> None:
         self._update_engine_indicator()
         self._update_mode_availability()
-        self._update_streaming_full_final_availability()
         self._update_language_availability()
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()

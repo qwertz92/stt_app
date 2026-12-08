@@ -787,7 +787,6 @@ class _TranscriberIdentity(NamedTuple):
     offline_mode: bool = False
     model_dir: str = ""
     keep_onnx_model_loaded: bool = False
-    streaming_full_final_transcript: bool = False
     local_onnx_device: str = ""
     # The device a benchmark measured as fastest for the selected model, which
     # is the device `auto` then starts with. Its own slot rather than folded
@@ -795,7 +794,6 @@ class _TranscriberIdentity(NamedTuple):
     # constructor as two separate arguments.
     onnx_preferred_device: str = ""
     custom_vocabulary: str = ""
-    silence_gate_enabled: bool = False
     silence_gate_threshold: float = 0.0
     # Remote engines only. One slot, because exactly one provider's model is
     # read for a given engine.
@@ -8211,20 +8209,7 @@ class DictationController(QtCore.QObject):
             return _TranscriberIdentity(
                 **common,
                 vad_enabled=settings.vad_enabled,
-                streaming_full_final_transcript=bool(
-                    getattr(settings, "streaming_full_final_transcript", False)
-                ),
                 custom_vocabulary=vocabulary,
-                silence_gate_enabled=bool(
-                    getattr(settings, "silence_gate_enabled", True)
-                ),
-                silence_gate_threshold=float(
-                    getattr(
-                        settings,
-                        "silence_gate_threshold",
-                        DEFAULT_SILENCE_GATE_THRESHOLD,
-                    )
-                ),
             )
         custom_fields = (
             {

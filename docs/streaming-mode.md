@@ -5,11 +5,16 @@ This document explains how streaming mode is implemented in this project, how it
 ## 1) Current implementation status
 
 - `Batch` mode: stable default.
-- `Streaming` mode: implemented for local provider (`faster-whisper` and
-  Nemotron 3.5), AssemblyAI (STT-3.7-Realtime v3 `StreamingClient`), and
-  Deepgram (WebSocket API), and ElevenLabs (Scribe v3 Live realtime WebSocket).
-- Supported streaming engines are defined in `config.py` as `STREAMING_ENGINES`.
-- OpenAI and Groq are batch-only in this app.
+- `Streaming` mode: implemented for the local engine with NVIDIA Nemotron 3.5
+  (the only local model that streams), AssemblyAI (STT-3.7-Realtime v3
+  `StreamingClient`), Deepgram (WebSocket API), ElevenLabs (Scribe v3 Live
+  realtime WebSocket) and Soniox (realtime WebSocket).
+- Supported streaming engines are defined in `config.py` as `STREAMING_ENGINES`,
+  the local models that cannot stream in `LOCAL_BATCH_ONLY_MODELS`.
+- The Whisper sizes (faster-whisper) are batch-only since 2026-12-07: their
+  rolling-window streaming had 1.7 to 6 times the word errors of batch and
+  was removed (`docs/agents/streaming.md`, "Whisper does not stream").
+- The other cloud engines are batch-only in this app.
 
 ## 2) Batch vs Streaming: behavioral difference
 
@@ -34,8 +39,7 @@ Flow:
 1. Start stream session in transcriber.
 2. Audio callback pushes PCM chunks continuously.
 3. The selected transcriber processes new audio on a worker and emits partial text.
-4. For faster-whisper, streaming text state reconciles rolling windows by safe
-   word overlap. Nemotron and remote providers emit incremental session results.
+4. Nemotron and the remote providers emit incremental whole-session results.
 5. Controller inserts only stable append-only text deltas at the current caret.
 6. On stop hotkey, stream is finalized and only a safe remaining tail is appended.
 7. If the target window loses focus during streaming, the session keeps recording but stops pasting; everything captured meanwhile is inserted into the original window when the recording stops.
@@ -49,7 +53,8 @@ Implementation detail:
 Characteristics:
 
 - live partial feedback and append-only live insertion during dictation,
-- higher CPU usage than batch (periodic re-transcription),
+- higher CPU usage during recording than batch (Nemotron decodes as you
+  speak),
 - partial text can be revised in the overlay, but already inserted text is not
   rewritten.
 
@@ -61,9 +66,6 @@ Characteristics:
 - For `streaming`, it calls `transcriber.start_stream(...)` and starts capture with a chunk callback.
 - Partial updates are emitted via `transcription_partial` Qt signal, shown in
   overlay, and appended at caret only after text is stable enough.
-- Local faster-whisper partials can come from a rolling audio window. The pure
-  streaming text state only merges those windows when a safe word overlap is
-  present, and still exposes only append-only insertions to the controller.
 - Runtime stream/provider errors now fail fast: the controller stops capture, aborts the active stream, preserves the current recording for retry, and surfaces an error immediately instead of waiting for the user to press Stop.
 - Live insertion is append-only. The controller may delay insertion until a
   stable prefix is observed, but it must not select, replace, or delete text
@@ -71,7 +73,7 @@ Characteristics:
 - Stop action triggers `transcriber.stop_stream()` in background worker and
   only appends a remaining safe text delta.
 - Focus-signature guard suspends live insertion when the target focus or cursor changes; the recording continues and the rest is delivered at stop.
-- Abort path uses fast stream cancellation (no heavy final re-transcription) to keep abort beep low-latency.
+- Abort path uses fast stream cancellation to keep the abort beep low-latency.
 
 ### AudioCapture
 
@@ -80,28 +82,13 @@ Characteristics:
 
 ### Local transcriber
 
-- `LocalFasterWhisperTranscriber` now implements:
-  - `start_stream(on_partial=...)`
-  - `push_audio_chunk(chunk)`
-  - `stop_stream()`
-- Internally it uses:
-  - queue + worker thread for stream chunk handling,
-  - in-memory PCM16 buffer,
-  - periodic partial re-transcription,
-  - finalization on stop: by default only the trailing partial window is
-    transcribed and merged into the accumulated live text; the full
-    re-transcription of the whole recording is opt-in via the
-    `streaming_full_final_transcript` setting (slower stop, highest-quality
-    history entry).
-
-`LocalNemotronTranscriber` uses a different local streaming contract:
+`LocalNemotronTranscriber` is the one local streaming transcriber:
 
 - ONNX Runtime GenAI keeps the FastConformer/RNNT encoder state between chunks,
 - each published INT4 ONNX chunk contains 8,960 samples, or 560 ms at 16 kHz,
 - audio callback work remains lightweight because inference runs on a queue
   worker,
-- tokens are emitted incrementally without repeatedly transcribing an older
-  rolling audio window,
+- tokens are emitted incrementally; no audio is transcribed twice,
 - the same cache-aware core processes imported/batch WAV files.
 
 ### AssemblyAI transcriber
@@ -167,12 +154,8 @@ Recommended:
 
 ## 6) Models in streaming mode
 
-Local rolling-window streaming supports the faster-whisper/CTranslate2 model choices:
-
-- `small`, `large-v3`, `large-v3-turbo`, `distil-large-v3.5`
-
-Larger models in local streaming increase partial update cost.
-The Cohere/Granite ONNX/WebGPU local models are batch-only in this app.
+Every local model except Nemotron is batch-only in this app: the Whisper sizes
+(faster-whisper), Cohere, the Granite models, Parakeet and Fluid Speech Pro.
 
 Nemotron `nemotron-3.5-asr-streaming-0.6b-int4` provides true cache-aware local
 streaming. Its current ONNX export is fixed to 560 ms latency. The app's normal
@@ -190,9 +173,6 @@ Deepgram streaming uses the selected Deepgram model.
 
 Streaming behavior can be tuned via config:
 
-- `STREAMING_PARTIAL_INTERVAL_S`
-- `STREAMING_PARTIAL_MIN_AUDIO_S`
-- `STREAMING_PARTIAL_WINDOW_S`
 - `STREAMING_STABLE_WORD_GUARD`
 - `STREAMING_REVISION_WORD_WINDOW`
 - `STREAMING_FOCUS_POLL_MS`

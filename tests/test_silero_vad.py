@@ -38,7 +38,6 @@ from stt_app import silero_vad
 from stt_app.config import (
     SILENCE_GATE_THRESHOLD_MIN,
     SILERO_BATCH_MIN_PROBABILITY,
-    SILERO_STREAM_MIN_PROBABILITY,
 )
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
@@ -183,8 +182,8 @@ def test_a_run_that_fails_answers_none(real_silero, monkeypatch):
 
 
 def test_a_failed_load_is_remembered_instead_of_retried(real_silero, monkeypatch):
-    """Every post-pause partial asks the detector; a load retried on each of
-    them would pay the failure -- and log it -- every 350 ms."""
+    """Every silence-gate check asks the detector; a load retried on each of
+    them would pay the failure -- and log it -- at every stop."""
     attempts = []
     monkeypatch.setattr(
         silero_vad, "silero_asset_path", lambda: attempts.append(1) or None
@@ -220,7 +219,7 @@ def test_a_failed_load_is_retried_after_the_backoff(real_silero, monkeypatch):
 
 
 def test_two_threads_share_one_session(real_silero, monkeypatch):
-    """The stream worker and the Qt thread (batch gate) can both be first.
+    """The loader thread and a batch gate's own call can both be first.
     The load is widened with a sleep so the second thread really arrives
     while the first is still building; exactly one session may result, and
     both threads must measure what one thread measures alone."""
@@ -350,17 +349,15 @@ def test_scanning_in_blocks_measures_what_one_pass_measures(real_silero):
 
 
 @pytest.mark.parametrize("name", sorted(speech_excerpts()))
-def test_real_speech_after_a_pause_is_far_above_both_gates(real_silero, name):
+def test_real_speech_after_a_pause_is_far_above_the_batch_gate(real_silero, name):
     """The excerpts scored 0.93-0.99 in the calibration; Silero's own speech
-    threshold (0.5) is more than twice either gate."""
+    threshold (0.5) is more than twice the batch gate."""
     measured = silero_vad.measure_speech_pcm16(
         pcm_bytes(after_a_pause(speech_excerpts()[name])), 16_000
     )
     assert measured is not None
     assert measured.max_probability >= 0.5
-    assert measured.max_probability >= 2 * max(
-        SILERO_STREAM_MIN_PROBABILITY, SILERO_BATCH_MIN_PROBABILITY
-    )
+    assert measured.max_probability >= 2 * SILERO_BATCH_MIN_PROBABILITY
 
 
 @pytest.mark.parametrize(
@@ -382,9 +379,7 @@ def test_synthetic_non_speech_stays_below_the_batch_gate(real_silero, label, sam
     score moves with the noise realisation -- over room-tone seeds 0-49 the
     knock after a pause reaches the cut at 4 and 3 s of room tone at -42 dBFS
     at 1 -- so this pins
-    a margin at fixed seeds, not a rate; config.py has the rates. The
-    streaming check, which scores the trailing window instead, is tested
-    through its production path in test_transcriber.py."""
+    a margin at fixed seeds, not a rate; config.py has the rates."""
     measured = silero_vad.measure_speech_pcm16(pcm_bytes(samples), 16_000)
     assert measured is not None
     assert measured.max_probability < SILERO_BATCH_MIN_PROBABILITY, label

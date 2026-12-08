@@ -43,15 +43,6 @@ History layout and native runtime cleanup in its
   scan side is about an hour, but the Models tab needs a row state "in the
   default cache, not used" (`settings_dialog_local.py`, another owner's file),
   about 3 h with its layout tests.
-- **The post-pause append gate is energy plus a speech check that admits
-  most knocks.** With the silence gate on, Silero refuses most thumps and
-  fast typing after a pause, but a knuckle knock still passes 47 times in 50
-  (0.064-0.227 against the 0.08 cut) and can append one hallucinated window;
-  the damage stays bounded by `protected_prefix`. With the silence gate off
-  the speech check does not run and the gate is energy alone, as before. A
-  word under 80 ms voiced is still dropped by the energy run. Kept
-  (2026-10-03): needs recorded knocks and typing, which only the owner's
-  microphone can supply; half a day to measure and recalibrate the cut.
 - **The batch speech check lets much noise through, by design.** With its
   amplified second scan, the SYNTHETIC calibration skips a knock 1 time in
   50, typing at 160 wpm never, a fan rarely, a thump 32 times and room tone
@@ -71,13 +62,6 @@ History layout and native runtime cleanup in its
   start, or after turning the gate on, is affected. Kept (2026-10-03, by
   design): a stop inside that window needs a recording shorter than the
   graph's load (0.1-0.3 s); waiting for it would freeze the Qt thread.
-- **The pause mechanism is inert in a room above the silence gate**: noise
-  over `silence_gate_threshold` means `silent_seconds` never accumulates,
-  `new_segment` never fires, `segment_floor` is never set. Logged once per
-  session as `streaming_noise_floor_above_gate` after 20 s of above-gate audio
-  (rolling; cannot tell a loud room from 20 s of pause-free speech). Kept
-  (2026-10-03): a pause threshold relative to the measured noise floor needs
-  noisy-room recordings to calibrate; about a day with the owner's samples.
 - **The energy gate's numbers are synthetic; the speech check's noise side
   is too**: `samples/benchmark_sample.wav` (from
   `scripts/generate_sample_audio.py`) is sine tones, so do not move the

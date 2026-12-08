@@ -57,7 +57,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   "already loaded".
 - **Custom vocabulary** (`custom_vocabulary`): `config.parse_custom_vocabulary`
   (newline/comma/semicolon split, case-insensitive dedupe, 100-term cap).
-  Wired to faster-whisper `initial_prompt` (batch + rolling streaming),
+  Wired to faster-whisper `initial_prompt` (batch),
   OpenAI/Groq `prompt`, AssemblyAI `keyterms_prompt` (batch STT-3.7,
   streaming STT-3.7-Realtime), Deepgram repeated `keyterm` with `doseq`.
   ElevenLabs, Azure, Fun-ASR, Nemotron, Cohere/Granite ONNX: no input.
@@ -701,8 +701,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   preload retries every save).
   - It lists every constructor argument and only those, per engine and for
     `local` per runtime, mirroring `_create_local_transcriber` (e.g.
-    `silence_gate_enabled` / `silence_gate_threshold` are arguments;
-    `keep_onnx_model_loaded` only the Node runtime's)
+    `silence_gate_threshold` is an argument only of a remote engine that
+    splits a recording into parts, and of no local runtime since Whisper
+    stopped streaming (2026-12-07); `keep_onnx_model_loaded` only the Node
+    runtime's)
     (`_LOCAL_RUNTIME_FIELDS` in `tests/test_controller.py`; parametrized
     reload/no-reload test with non-default values). Remote:
     `_ENGINE_MODEL_FIELDS[engine]`, `_ENGINE_KEY_FLAGS[engine]` indexed

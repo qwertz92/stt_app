@@ -221,6 +221,39 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   it is capped at 99 until completion. Lesson: check the premise of a suggested
   fix against the data before building on it.
 
+## 2026-12-07: the rolling-window streaming code is removed
+
+- Why it produced so many errors: Whisper is a batch model, so streaming
+  meant re-transcribing the last 8 s every 350 ms and stitching overlapping
+  windows by word alignment. Each window is decoded without the context
+  before it, so its first and last words differ from the previous window's
+  reading of the same audio; a revision inside the part already pasted froze
+  append-only insertion, and only the final text carried the rest. `small`
+  and `turbo` decoded an 8 s window more slowly than real time on the test
+  CPU, so windows stopped overlapping and the speech between them was lost.
+  A window with no alignable overlap had to replace or append; appending
+  pasted 896 invented words during two minutes of silence, so a stack of
+  energy and Silero gates, segment floors and seam scoring grew around the
+  merge, each calibrated on synthetic noise.
+- Removed: `merge_rolling_window*` and its seam helpers in
+  `streaming_text.py`, every streaming method of
+  `LocalFasterWhisperTranscriber`, `vad.measure_longest_speech_run_s`, the
+  tunables `STREAMING_PARTIAL_INTERVAL_S` / `_MIN_AUDIO_S` / `_WINDOW_S`,
+  `STREAMING_SPEECH_RUN_WINDOW_MS`, `STREAMING_NEW_SEGMENT_MIN_SPEECH_S`,
+  `SILERO_STREAM_MIN_PROBABILITY`, and the `streaming_full_final_transcript`
+  setting with its Transcription-tab checkbox: about 1,400 source lines and
+  2,700 test lines; the one cancel test that covered both local stream runtimes now
+  covers Nemotron alone.
+- The removed setting is listed in `settings_store._REMOVED_SETTING_KEYS`:
+  without that, the load's unknown-key carry-over (meant for a newer build's
+  keys) would have kept it in `settings.json` forever. It is dropped without
+  a warning because it acted only on Whisper streaming and leaves the user
+  nothing to do.
+- faster-whisper's runtime identity no longer includes the silence gate's
+  switch and threshold: only the stream read them. A save that changes either
+  keeps the loaded Whisper model now; the batch gate runs in the controller
+  before the transcriber.
+
 ## 2026-12-07: Whisper no longer streams; saved Streaming choices move to Batch
 
 - Owner decision: the faster-whisper rolling-window streaming goes. Its live

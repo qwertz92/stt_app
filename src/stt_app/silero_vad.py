@@ -209,10 +209,10 @@ def _get_session():
     This builds on the calling thread (123-275 ms cold, most of it importing
     ONNX Runtime), so the Qt thread never calls it: it asks
     `loaded_session` and `start_loading` instead. A failed load is
-    remembered for SILERO_LOAD_RETRY_S: every post-pause streaming partial
-    asks, and retrying there would pay the failure -- and log it -- every
-    350 ms. ONNX Runtime allows concurrent `run` calls on one session, so the
-    stream worker and the Qt thread share it; only the build is serialized.
+    remembered for SILERO_LOAD_RETRY_S: every silence-gate check asks, and
+    retrying there would pay the failure -- and log it -- on every stop.
+    ONNX Runtime allows concurrent `run` calls on one session, so worker
+    threads and the Qt thread share it; only the build is serialized.
     """
     global _session, _load_failed_at
     session = _session

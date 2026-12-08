@@ -2133,42 +2133,6 @@ def test_hotkey_fields_are_as_wide_as_a_hotkey(dialog: SettingsDialog) -> None:
         assert longest < edit.width() <= longest + 120, edit.width()
 
 
-@pytest.mark.parametrize(
-    ("engine", "model", "mode", "enabled"),
-    [
-        ("local", "large-v3", "streaming", True),
-        ("local", "large-v3", "batch", False),
-        ("local", "parakeet-tdt-0.6b-v3", "batch", False),
-        ("groq", "large-v3", "batch", False),
-    ],
-)
-def test_the_full_final_checkbox_opens_enabled_only_where_it_acts(
-    monkeypatch, tmp_path, engine: str, model: str, mode: str, enabled: bool
-) -> None:
-    """Its hint moved into the tooltip on the promise that the box is disabled
-    wherever it does nothing -- which has to hold from the first paint, not
-    only after the user touches engine, model or mode: the model combo is
-    refilled with its signals blocked, and selecting the value a combo already
-    shows emits nothing."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setattr(
-        "stt_app.settings_dialog._scan_cached_models", lambda _model_dir: []
-    )
-    stored = AppSettings(engine=engine, model_size=model, mode=mode)
-    dialog = SettingsDialog(
-        settings_store=_SettingsStore(stored),
-        secret_store=_SecretStore(),
-        app_logger=_Logger(),
-    )
-    try:
-        assert dialog.mode_combo.currentData() == mode
-        assert dialog.streaming_full_final_check.isEnabled() is enabled
-    finally:
-        dialog.close()
-        app.processEvents()
-
-
 def test_only_an_unavailable_model_paints_its_note_in_error_red(
     dialog: SettingsDialog,
 ) -> None:

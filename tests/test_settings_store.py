@@ -791,23 +791,32 @@ def test_keep_transcript_in_clipboard_defaults_to_false():
     assert DEFAULT_KEEP_TRANSCRIPT_IN_CLIPBOARD is False
 
 
-def test_streaming_full_final_transcript_defaults_to_false(tmp_path):
-    """The streaming history re-transcription pass is opt-in."""
-    settings = SettingsStore(tmp_path / "settings.json").load()
-
-    assert settings.streaming_full_final_transcript is False
-
-
-def test_streaming_full_final_transcript_roundtrip(tmp_path):
+@pytest.mark.parametrize("value", [True, False])
+def test_the_removed_full_final_setting_loads_quietly_and_leaves_the_file(
+    tmp_path, caplog, value
+):
+    """`streaming_full_final_transcript` re-transcribed a Whisper stream at its
+    end and went with Whisper streaming (2026-12-07). A file that still holds
+    it loads without a warning the user could not act on, and the key is
+    dropped rather than carried as a newer build's setting."""
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
-        json.dumps({"streaming_full_final_transcript": True}),
+        json.dumps(
+            {
+                "schema_version": CURRENT_SCHEMA_VERSION,
+                "streaming_full_final_transcript": value,
+            }
+        ),
         encoding="utf-8",
     )
 
-    settings = SettingsStore(settings_path).load()
+    with caplog.at_level(logging.WARNING, logger="stt_app.settings_store"):
+        settings = SettingsStore(settings_path).load()
 
-    assert settings.streaming_full_final_transcript is True
+    assert caplog.records == []
+    assert not hasattr(settings, "streaming_full_final_transcript")
+    stored = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert "streaming_full_final_transcript" not in stored
 
 
 def test_immediate_background_insert_defaults_to_false(tmp_path):

@@ -253,7 +253,7 @@ def test_every_transcriber_re_arms_the_log_through_the_base_setter():
 
     for transcriber in (
         MinimalTranscriber(),
-        LocalFasterWhisperTranscriber(model_size="small"),
+        LocalFasterWhisperTranscriber(model_size="large-v3"),
         LocalOnnxAsrTranscriber(model_size="parakeet-tdt-0.6b-v3"),
     ):
         transcriber.set_cancel_check(lambda: (_ for _ in ()).throw(ValueError("boom")))

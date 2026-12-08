@@ -134,7 +134,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `audio_devices.py` | Input-device inventory and name→index resolution (WASAPI-first); the microphone picker choices both pickers offer; PortAudio re-enumeration guarded by a shared open-lock plus live-stream registry |
 | `audio_device_listener.py` | Event-driven MMDevice endpoint notifications (default capture switch, hot-plug) via a comtypes `IMMNotificationClient`; output endpoints, told apart by a data-flow lookup on its own thread, never start a refresh; inert without COM |
 | `local_runtime_support.py` | Which local runtimes this environment can run (`unavailable_reason(model)`): on Windows ARM64 CTranslate2 is absent, so faster-whisper models are marked, never downloaded and refuse to transcribe with the reason; `expected_device(model, target)`, the device a case will run on when known before loading (benchmark case list) |
-| `transcriber/local_faster_whisper.py` | Batch + streaming via faster-whisper; `find_cached_models`; `preload_model`; cooperative batch cancel via `set_cancel_check` |
+| `transcriber/local_faster_whisper.py` | Batch via faster-whisper (Whisper does not stream); `find_cached_models`; `preload_model`; cooperative batch cancel via `set_cancel_check` |
 | `transcriber/local_nemotron.py` | Batch + true cache-aware streaming for Nemotron 3.5 INT4 via ONNX Runtime GenAI |
 | `transcriber/local_onnx_asr.py` | Batch-only NeMo-family models (Parakeet TDT, Fluid Speech Pro) via the pure-Python `onnx-asr` runtime; CPU only, no Node.js; mid-run cancel via ONNX Runtime `RunOptions.terminate`; also home of the WAV reader, the abort handle and `resolve_or_download_onnx_model`, which the Granite CTC runtime shares |
 | `transcriber/local_granite_ctc.py` | Batch-only IBM Granite Speech 5.0 470M TurboCTC: numpy log-mel features, the INT8 CTC graph on ONNX Runtime's CPU provider, greedy CTC and `tokenizers` decode; seven languages detected by the model (Auto only), passes of at most 180 s, mid-run cancel via `RunOptions.terminate` |
@@ -215,7 +215,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `logger.py` | Application logging setup and diagnostics text; `crash.log` (faulthandler for the process lifetime, quit and end marks, previous-session report at start), the uncaught-exception hooks and Qt's message handler |
 | `ssl_utils.py` | System trust store injection and CA bundle resolution |
 | `vad.py` | Energy-based voice activity detection with configurable threshold |
-| `silero_vad.py` | Silero VAD v6 speech check (the graph faster-whisper ships, ONNX Runtime CPU, one thread, built on a background thread with a 60 s retry after a failed load): `check_speech_*` for the batch silence gate, `measure_speech_pcm16` for the streaming post-pause gate; `None` = unmeasured, never gates |
+| `silero_vad.py` | Silero VAD v6 speech check (the graph faster-whisper ships, ONNX Runtime CPU, one thread, built on a background thread with a 60 s retry after a failed load): `check_speech_*` for the batch silence gate (one scan each: `measure_speech_pcm16`); `None` = unmeasured, never gates |
 | `window_focus.py` | Win32 foreground/focus/caret window tracking for text insertion |
 | `paste_target_check.py` | Report-only check after a paste whether the focus showed a caret (Win32 caret, MSAA `OBJID_CARET` in Chromium windows) on one MTA worker thread; "not a text field" makes the controller report the paste as doubtful |
 | `raw_mouse_input.py` | Mouse raw input (`RIDEV_INPUTSINK`) delivered as `WM_INPUT` to one window: registration, removal and the button-press test; the floating overlay's watch for a click into the active window |
@@ -242,7 +242,7 @@ commit. Entries are written as "rule, then why, then what was measured".
 | [`docs/agents/overlay.md`](docs/agents/overlay.md) | `overlay_ui.py`, overlay sizing/centering/reveal, any controller code that paints the overlay |
 | [`docs/agents/text-insertion.md`](docs/agents/text-insertion.md) | `text_inserter.py`, `window_focus.py`, clipboard capture/restore, deferred/queued inserts, the Insert offer, re-paste |
 | [`docs/agents/audio-capture.md`](docs/agents/audio-capture.md) | `audio_capture.py`, `audio_devices.py`, `audio_device_listener.py`, the warm stream, the watchdog, the silence gate |
-| [`docs/agents/streaming.md`](docs/agents/streaming.md) | `streaming_text.py`, rolling-window merge, pause/segment logic, stream handshake, finalize and runtime failures |
+| [`docs/agents/streaming.md`](docs/agents/streaming.md) | `streaming_text.py`, which models stream, stream handshake, finalize and runtime failures |
 | [`docs/agents/controller-and-jobs.md`](docs/agents/controller-and-jobs.md) | `controller.py` job delivery, cancel, retry slot, last-recording marks, preload, runtime lease and cache identity, `quit_dialog.py` |
 | [`docs/agents/persistence-and-history.md`](docs/agents/persistence-and-history.md) | `persistence.py`, any JSON store, `secret_store.py`, transcript history and its audio linkage, `unfinished_recordings*.py` |
 | [`docs/agents/local-models-and-downloads.md`](docs/agents/local-models-and-downloads.md) | local runtimes (faster-whisper, onnx-asr, Granite CTC, Nemotron, Node/ONNX), ONNX device policy, model inventory, download slot and progress, dependency versions, a checkout's `node_modules` update |

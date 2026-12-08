@@ -68,7 +68,6 @@ from .config import (
     DEFAULT_SPEECHMATICS_REGION,
     DEFAULT_START_BEEP_ENABLED,
     DEFAULT_START_BEEP_TONE,
-    DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
     DEFAULT_TRAY_MIDDLE_CLICK_TOGGLE,
     DEFAULT_VAD_ENABLED,
     DEFAULT_VAD_ENERGY_THRESHOLD,
@@ -162,7 +161,6 @@ DEFAULTS = {
     "overlay_always_on_top": DEFAULT_OVERLAY_ALWAYS_ON_TOP,
     "engine": DEFAULT_ENGINE,
     "mode": DEFAULT_MODE,
-    "streaming_full_final_transcript": DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
     "pending_model_moves": [],
     "concurrent_transcription_mode": DEFAULT_CONCURRENT_TRANSCRIPTION_MODE,
     "immediate_background_insert": DEFAULT_IMMEDIATE_BACKGROUND_INSERT,
@@ -318,6 +316,12 @@ def remote_move_line(move: dict[str, str]) -> str:
     return f"{line} {move['extra']}" if move.get("extra") else line
 
 
+# Settings this app had and removed, so a file that still holds one is not
+# carried as a newer build's key but dropped by the load's own rewrite
+# (`SettingsStore.load`). `streaming_full_final_transcript` re-transcribed a
+# Whisper stream at its end and went with Whisper streaming (2026-12-07).
+_REMOVED_SETTING_KEYS = frozenset({"streaming_full_final_transcript"})
+
 _MOVE_KEYS = ("engine", "from", "to", "extra")
 # The one move that changes a mode rather than a model: a saved Streaming
 # choice with a Whisper model, which no longer streams (2026-12-07). It waits
@@ -426,7 +430,6 @@ class AppSettings:
     overlay_always_on_top: bool = DEFAULT_OVERLAY_ALWAYS_ON_TOP
     engine: str = DEFAULT_ENGINE
     mode: str = DEFAULT_MODE
-    streaming_full_final_transcript: bool = DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT
     # Retired-model moves not yet announced in the tray (`retired_model_moves`),
     # kept in the file until the tray has shown them, so a start that is closed
     # before the balloon appears still tells the user at the next one.
@@ -835,13 +838,6 @@ class AppSettings:
             engine=engine,
             mode=mode,
             pending_model_moves=_pending_model_moves(raw, mode_moves),
-            streaming_full_final_transcript=parse_json_bool(
-                merged.get(
-                    "streaming_full_final_transcript",
-                    DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
-                ),
-                default=DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
-            ),
             concurrent_transcription_mode=concurrent_transcription_mode,
             immediate_background_insert=parse_json_bool(
                 merged.get(
@@ -1099,8 +1095,13 @@ class SettingsStore:
             # Keys this build does not know are a newer build's, and dropping
             # them is how a shared settings file loses a setting just because
             # an older revision was run once. They are carried through
-            # untouched; nothing here interprets them.
-            unknown = {name: raw[name] for name in raw.keys() - payload.keys()}
+            # untouched; nothing here interprets them. A setting this build
+            # removed is not a newer build's and is dropped
+            # (`_REMOVED_SETTING_KEYS`).
+            unknown = {
+                name: raw[name]
+                for name in raw.keys() - payload.keys() - _REMOVED_SETTING_KEYS
+            }
             # Remembered whether or not a rewrite follows: the common case is
             # that no rewrite is needed, and a later plain `save` still has to
             # carry them.

@@ -253,8 +253,9 @@ class _AudioTabMixin:
 
         # A value that is only read while its checkbox is on is greyed out
         # while it is off; enabled state never moves a row. The silence-gate
-        # threshold is deliberately not linked: streaming reads it for its
-        # pause handling even with the gate switched off.
+        # threshold is deliberately not linked: a remote recording split into
+        # parts judges an empty part against it even with the gate switched
+        # off (`factory._part_silence_threshold`).
         # The VAD hint turns into the reason; a tone picker is beside its
         # checkbox, which says it.
         def _link(checkbox, dependent, show_reason=None) -> None:
