@@ -1684,7 +1684,7 @@ def test_audio_speech_detection_rows_fit_at_minimum_width(
             threshold_label = next(
                 label
                 for label in content.findChildren(QtWidgets.QLabel)
-                if label.text() == "Auto-Stop Threshold"
+                if label.text() == "Auto-Stop Level"
             )
             hints = (
                 dialog.vad_hint_label,

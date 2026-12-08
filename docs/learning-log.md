@@ -15,6 +15,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   Both options start off on a fresh install. A new settings file leaves the
   old reader with the auto-stop value it knows, and its normal saves preserve
   the new key. The benchmark still uses its own checkbox.
+- The first caption, "Auto-Stop Threshold", widened the label column shared
+  with the Transcription tab. At a dialog width of 842 px, the vocabulary
+  note needed 45 px of height and had 40 px. "Auto-Stop Level" fits the shared
+  column. Its hint explains how the threshold affects quiet speech.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

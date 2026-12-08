@@ -168,7 +168,7 @@ class _AudioTabMixin:
         self.vad_threshold_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.vad_threshold_hint_label)
         audio_form.addRow(
-            "Auto-Stop Threshold",
+            "Auto-Stop Level",
             self._field_with_hint(
                 self.vad_threshold_spin, self.vad_threshold_hint_label
             ),

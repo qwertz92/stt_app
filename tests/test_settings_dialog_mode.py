@@ -2006,7 +2006,7 @@ def test_the_three_form_tabs_share_label_column_width():
         labels_by_text["Recording Hotkey"],
         labels_by_text["Engine"],
         labels_by_text["Paste Mode"],
-        labels_by_text["Auto-Stop Threshold"],
+        labels_by_text["Auto-Stop Level"],
         labels_by_text["Recordings Folder"],
         labels_by_text["Overlay Corner"],
     ]
