@@ -813,6 +813,58 @@ def test_a_file_that_cannot_be_read_back_is_a_modelscope_error(monkeypatch, tmp_
         )
 
 
+class _ResetMidBody(_Response):
+    """A 200 that sends `keep` bytes and then fails with a connection reset;
+    `length` says whether it announced a Content-Length (chunked if not)."""
+
+    def __init__(self, body: bytes, keep: int, *, length: bool) -> None:
+        super().__init__(body, keep=keep)
+        if not length:
+            del self.headers["Content-Length"]
+
+    def read(self, amt=-1):
+        chunk = super().read(amt)
+        if not chunk:
+            raise ConnectionResetError(10054, "connection reset by peer")
+        return chunk
+
+
+@pytest.mark.parametrize(
+    ("length", "digest", "kept"),
+    [
+        (False, False, False),  # nothing can vouch for the bytes: deleted
+        (False, True, True),  # the final SHA-256 decides
+        (True, False, True),  # a cut of an announced length is resumable
+    ],
+    ids=["lengthless-unhashed", "lengthless-hashed", "announced-unhashed"],
+)
+def test_a_reset_mid_file_keeps_the_partial_only_where_something_checks_it(
+    monkeypatch, tmp_path, length, digest, kept
+):
+    """A 200 cut by a network error keeps its partial for a resume, except
+    when the answer announced no length and the file has no checksum: then
+    nothing can tell whether those bytes were the file's, and the next run
+    would append to them."""
+    data = b"0123456789" * 10
+    monkeypatch.setattr(
+        ms, "_open", lambda *_a, **_k: _ResetMidBody(data, 40, length=length)
+    )
+
+    with pytest.raises(ms.TransferInterrupted) as excinfo:
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data) if digest else None,
+        )
+
+    assert (tmp_path / "f.bin.ms-part").exists() is kept
+    message = _readable(str(excinfo.value))
+    assert ("partial was deleted" in message) is not kept, message
+
+
 class _CuttingServer:
     """A real local HTTP server (plain TCP, no TLS) that announces a file's
     full length and closes the connection after `keep` bytes on its first

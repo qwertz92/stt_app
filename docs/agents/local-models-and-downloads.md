@@ -400,8 +400,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     - Kept for a resume (the copy is "interrupted", the next copy or the
       next run resumes it): fewer bytes than announced (a 200 or a 206 cut
       off), any HTTP error status but 404 and, on a resume, 416, a network
-      error, `http.client.HTTPException`. Also kept: a 404 for the file (the
-      copy "failed"; the prefix is still the commit's bytes).
+      error, `http.client.HTTPException` (except the one case under
+      "Deleted, still interrupted" below). Also kept: a 404 for the file
+      (the copy "failed"; the prefix is still the commit's bytes).
+    - Deleted, still "interrupted": a 200 without a Content-Length that a
+      network error (or a broken HTTP answer) cuts off, for a file without
+      a checksum (`sha256` None: an unpinned model whose listing gives
+      none). Nothing can vouch for those bytes: no length tells a cut from
+      the whole, and no hash would catch a wrong prefix once a resume
+      appended to it, so the glued file would be installed unchecked
+      (2026-12-08, external review of round 41). With a checksum the
+      partial is kept, because the final SHA-256 decides.
     - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
       a resume answered with a 416, or with a 206 whose Content-Range cannot
       be read, does not start at the byte asked for, has the total `*` or

@@ -171,8 +171,13 @@ def test_interrupted_download_retains_only_resumable_incomplete_file(
         "list_repo_files",
         lambda *_args, **_kwargs: [("weights.bin", 6)],
     )
+    # The cut answer announces its length: a lengthless one for a file
+    # without a checksum loses its partial (test_modelscope_verified_copy,
+    # `test_a_reset_mid_file_keeps_the_partial_only_where_something_checks_it`).
     responses = [
-        _FakeResponse([b"abc", OSError("connection lost")]),
+        _FakeResponse(
+            [b"abc", OSError("connection lost")], headers={"Content-Length": "6"}
+        ),
         _FakeResponse(
             [b"def"],
             status=206,

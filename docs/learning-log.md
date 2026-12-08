@@ -35,6 +35,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   size meant a missing size could no longer default to 0: an edge-case fix
   can turn a harmless default into a wrong install, so check every place
   that produces the value the fix now trusts.
+- A lengthless answer cut by a network error kept its partial even for a
+  file nothing hash-checks, although a lengthless answer that ended cleanly
+  short was already deleted for exactly that reason. It is deleted in that
+  one case now. When a rule rests on "nothing can vouch for these bytes",
+  apply it to every way the same bytes can end, not only the first found.
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for
   another range, one without a readable range, a 416) left a download stuck

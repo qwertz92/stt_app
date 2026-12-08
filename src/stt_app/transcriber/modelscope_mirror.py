@@ -824,7 +824,8 @@ def _fetch_and_finish(
     has the wrong size, is a wrong file (a proxy's error page, another
     object): its partial is deleted, so no later run appends to it. An answer
     without a length cannot be told from a cut one; one that ends short is
-    taken for a wrong file, the side on which nothing is glued together. A
+    taken for a wrong file, the side on which nothing is glued together, and
+    so is one cut by a network error when the file has no checksum either. A
     resume answered with a 416, or with a 206 whose Content-Range cannot be
     read or is not the range asked for, writes nothing and raises
     `_ResumeRefused`: this host cannot resume the file.
@@ -838,6 +839,7 @@ def _fetch_and_finish(
     overflow = False
     announced: int | None = None
     received = 0
+    wrote_unvouched = False
     try:
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if resuming else "wb"
@@ -865,6 +867,7 @@ def _fetch_and_finish(
                     f"ModelScope download for '{path}' returned HTTP {status}."
                 )
 
+            wrote_unvouched = announced is None and not sha256
             with incomplete.open(mode) as handle:
                 written = have
                 while True:
@@ -895,6 +898,17 @@ def _fetch_and_finish(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
     except _NETWORK_ERRORS as exc:
+        if wrote_unvouched:
+            # No length to tell a cut from the whole, and no checksum to
+            # catch a wrong prefix: a resume would append to bytes nothing
+            # can vouch for, and the result would be installed unchecked.
+            incomplete.unlink(missing_ok=True)
+            raise TransferInterrupted(
+                f"ModelScope download failed for '{path}': "
+                f"{without_full_stop(_error_text(exc))}. The answer for '{path}' "
+                "announced no length and the file has "
+                "no checksum, so the partial was deleted."
+            ) from exc
         raise TransferInterrupted(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
