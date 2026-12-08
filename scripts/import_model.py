@@ -14,10 +14,10 @@ Usage examples:
     python scripts/import_model.py C:\\Downloads\\my-model-folder --model large-v3-turbo
 
     # Import into a custom model directory instead of the default HF cache:
-    python scripts/import_model.py C:\\Downloads\\faster-whisper-small --target-dir D:\\whisper-models
+    python scripts/import_model.py C:\\Downloads\\faster-whisper-large-v3 --target-dir D:\\whisper-models
 
     # Just validate files without importing:
-    python scripts/import_model.py C:\\Downloads\\faster-whisper-small --validate-only
+    python scripts/import_model.py C:\\Downloads\\faster-whisper-large-v3 --validate-only
 
 After importing, the model is ready to use. Select the model size in Settings
 and it will load from the local cache -- no internet required.

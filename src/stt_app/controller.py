@@ -6371,8 +6371,8 @@ class DictationController(QtCore.QObject):
     ):
         """Pick the worker a stream finalize should run on.
 
-        Local streaming re-transcribes audio with the loaded model, so it stays
-        on the shared single worker that keeps model work serialized. A remote
+        Local (Nemotron) streaming finishes decoding with the loaded model, so
+        it stays on the shared single worker that keeps model work serialized. A remote
         finalize only closes a WebSocket and returns the text the provider has
         already produced, so making it queue behind local model work is pure
         latency with nothing to protect.

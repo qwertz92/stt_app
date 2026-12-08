@@ -102,7 +102,8 @@ models. The app assumes CTranslate2 model layout and behavior in several places:
 
 - `config.py` owns `MODEL_REPO_MAP` and local model identifiers.
 - `transcriber/local_faster_whisper.py` loads, preloads, downloads, inventories,
-  and streams CTranslate2-compatible Whisper models.
+  and transcribes CTranslate2-compatible Whisper models (batch only; their
+  rolling-window streaming was removed on 2026-12-07).
 - `scripts/download_model.py` and `scripts/import_model.py` manage Hugging Face
   cache-compatible CTranslate2 model files.
 - Settings and fallback logic assume that all "local models" are compatible

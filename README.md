@@ -150,7 +150,7 @@ cache.
 If the app cannot reach HuggingFace Hub (firewall, air-gapped machine), download models in advance:
 
 ```powershell
-uv run python scripts/download_model.py --model small
+uv run python scripts/download_model.py --model large-v3-turbo
 ```
 
 Then transfer the files and enable **Offline mode** in Settings. Full instructions: [Models & Offline Setup](docs/models.md).
