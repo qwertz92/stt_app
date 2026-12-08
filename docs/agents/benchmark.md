@@ -250,7 +250,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     `benchmark_device_targets`); VAD faster-whisper and Nemotron
     (`use_runtime_vad`); Language every model with more than Auto in
     `language_modes_for_selection` (not Parakeet, Fluid Speech Pro, Granite
-    CTC). Runs and Warm-up reach every model and keep a fixed note. No option
+    CTC). Runs and Warm-up reach every model and keep a fixed note. ONNX
+    Device also says what the other runtimes do with the device
+    (`_BenchmarkOptionScope.others`: Whisper picks CUDA or the CPU itself,
+    onnx-asr and Granite CTC run on the CPU), both when it reaches none of
+    the selected models and when it reaches only some. No option
     had no effect at all, so none was removed. Options the benchmark does not
     offer: CPU threads (always 0, faster-whisper's `cpu_threads`), the
     faster-whisper device (always `auto`), and streaming mode (only batch is

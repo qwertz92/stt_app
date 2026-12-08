@@ -67,6 +67,7 @@ def test_options_no_selected_model_uses_are_disabled_with_the_reason(tmp_path):
         assert controls[option].isEnabled() is False, option
         assert notes[option].startswith("No selected model uses this."), option
     assert "Only Whisper models use it" in notes["beam_size"]
+    assert "Whisper models pick their device themselves" in notes["onnx_device"]
     # Runs and warm-up reach every model.
     assert dialog.benchmark_runs_spin.isEnabled() is True
     assert dialog.benchmark_warmup_checkbox.isEnabled() is True
@@ -82,7 +83,11 @@ def test_each_note_names_the_selected_models_it_changes(tmp_path):
     assert notes["compute_type"].endswith(f"Affects {small}.")
     assert notes["beam_size"].endswith(f"Affects {small}.")
     assert notes["vad_filter"].endswith(f"Affects {small}.")
-    assert notes["onnx_device"].endswith(f"Affects {cohere}.")
+    assert f"Affects {cohere}." in notes["onnx_device"]
+    # A mixed selection still says what the Whisper model does with the
+    # device: without it the note read as if Small ran wherever ONNX Device
+    # pointed.
+    assert "Whisper models pick their device themselves" in notes["onnx_device"]
     assert notes["language"].endswith("Affects all selected models.")
     assert all(control.isEnabled() for control in _controls(dialog).values())
 

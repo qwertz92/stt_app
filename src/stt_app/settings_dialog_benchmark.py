@@ -276,13 +276,16 @@ class _BenchmarkOptionScope(NamedTuple):
     """One Run option that reaches only some runtimes, and its note.
 
     `about` is what the option does; `unused` is why no selected model uses
-    it, shown with the control disabled.
+    it, shown with the control disabled. `others`, when set, says what the
+    runtimes the option does not reach do instead; it ends `unused` and is
+    added when only some selected models are affected.
     """
 
     control: QtWidgets.QWidget
     note: QtWidgets.QLabel
     about: str
     unused: str
+    others: str = ""
 
 
 def _benchmark_elapsed_text(elapsed_seconds: float) -> str:
@@ -2010,6 +2013,14 @@ class _BenchmarkMixin:
         # The options that reach only some runtimes: each note names the
         # selected models it changes (`_refresh_benchmark_option_scopes`).
         # Runs and warm-up reach every model and keep a fixed note.
+        # ONNX Device names what the other runtimes do instead of pointing at
+        # a setting: the benchmark always passes device="auto" to
+        # CTranslate2, and onnx-asr and Granite CTC are CPU only.
+        onnx_device_others = (
+            "Whisper models pick their device themselves (CUDA if present, "
+            "otherwise CPU); Parakeet, Fluid Speech Pro and Granite Speech 5.0 "
+            "TurboCTC always run on the CPU."
+        )
         self._benchmark_option_scopes = {
             "compute_type": _BenchmarkOptionScope(
                 self.benchmark_compute_type_combo,
@@ -2018,18 +2029,14 @@ class _BenchmarkMixin:
                 "float32 slowest but safest.",
                 "Only Whisper models use it; the ONNX models have a fixed precision.",
             ),
-            # Names what the other runtimes do instead of pointing at a
-            # setting: the benchmark always passes device="auto" to
-            # CTranslate2, and onnx-asr and Granite CTC are CPU only.
             "onnx_device": _BenchmarkOptionScope(
                 self.benchmark_webgpu_device_combo,
                 webgpu_device_note,
                 "A run that measures a model on more than one device also "
                 "decides which one Auto starts with in Settings > Models.",
-                "Only Cohere, Granite 5.0 2B and Nemotron use it. Whisper "
-                "models pick their device themselves (CUDA if present, "
-                "otherwise CPU); Parakeet, Fluid Speech Pro and Granite "
-                "Speech 5.0 TurboCTC always run on the CPU.",
+                "Only Cohere, Granite 5.0 2B and Nemotron use it. "
+                + onnx_device_others,
+                onnx_device_others,
             ),
             "beam_size": _BenchmarkOptionScope(
                 self.benchmark_beam_size_spin,
@@ -2933,6 +2940,8 @@ class _BenchmarkMixin:
                 text = f"{scope.about} Affects all selected models."
             else:
                 text = f"{scope.about} Affects {', '.join(affected)}."
+                if scope.others:
+                    text = f"{text} {scope.others}"
             scope.note.setText(text)
             scope.control.setEnabled((not busy) and (not selected or bool(affected)))
 
