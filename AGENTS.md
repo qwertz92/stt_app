@@ -117,6 +117,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
   Meta Muse Voice Transcribe (REST, batch-only),
   Soniox (REST batch jobs, polled, and a realtime WebSocket; US/EU/JP/IN regions),
   OpenRouter transcription endpoint (REST, batch-only),
+  Google Gemini 3.5 Transcribe (Interactions REST API, batch-only),
   Custom endpoint (any OpenAI-compatible REST API, batch-only)
 - keyring for secret storage
 - comtypes for MMDevice audio endpoint change notifications (Windows)
@@ -157,6 +158,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `transcriber/openrouter_provider.py` | Batch via OpenRouter's `/audio/transcriptions`: `CustomEndpointTranscriber` with a fixed base URL, transcription style only, its own key, model list from `/models?output_modalities=transcription`, key check through `GET /key` |
 | `transcriber/soniox_stream.py` | One Soniox realtime session: WebSocket with the key in the handshake header, a start message, a sender thread (audio, keepalive), final tokens kept and the provisional tail replaced, bounded wait for `finished` at stop |
 | `transcriber/soniox_provider.py` | Batch via Soniox's async API: upload a file, create a transcription, poll, fetch the text, then delete both; custom vocabulary as `context.terms`; region `us`/`eu`/`jp`/`in` |
+| `transcriber/gemini_provider.py` | Batch via Google's Interactions API (`gemini-3.5-transcribe`): the WAV inline as base64 in one JSON request, `store: false`, `verbatim` mode, BCP-47 language code, custom vocabulary as `custom_vocabulary` (1,000 terms); key in `x-goog-api-key`, key check through the model list |
 | `transcriber/model_listing.py` | `list_engine_models`: one vendor's speech-to-text model list for Settings' Refresh and the release check (Groq, OpenAI, Deepgram, Mistral, Meta, Soniox), bounded, key redacted, only when asked |
 | `transcriber/_job_poll.py` | Bounded polling of a remote batch job (`poll_job`) and retried result fetch (`fetch_with_retries`): total budget, shutdown flag, job id in every error |
 | `transcriber/custom_endpoint_provider.py` | Batch via a bring-your-own OpenAI-compatible endpoint: `/audio/transcriptions` or chat completions with audio input, static key or a key command, `/models` listing |
@@ -294,7 +296,7 @@ Short forms of rules that recur across areas; the area files hold the detail.
 ## Engines
 
 - **VALID_ENGINES**: local, assemblyai, openai, groq, deepgram, elevenlabs,
-  azure, funasr, speechmatics, mistral, meta, openrouter, soniox, custom
+  azure, funasr, speechmatics, mistral, meta, openrouter, soniox, gemini, custom
 - **STREAMING_ENGINES**: local (Nemotron only), assemblyai, deepgram, elevenlabs, soniox
   (others are batch-only); sentences naming them use `config.streaming_engines_phrase()`
 - **OpenAI** offers `gpt-transcribe` only; `whisper-1`, `gpt-4o-transcribe` and
@@ -324,6 +326,11 @@ Short forms of rules that recur across areas; the area files hold the detail.
   poll, fetch, then both objects are deleted (kept when the wait gave up);
   `soniox_region` `us` (default), `eu`, `jp`, `in`, picked inside the Soniox row
   (`docs/agents/remote-providers.md`; unverified live).
+- **Google Gemini** (`gemini`): `gemini-3.5-transcribe` only, key-only, no region,
+  no Refresh (Google's model list marks no transcription model); sent with
+  `store: false` and `verbatim` mode; parts of at most 1,800 s
+  (`docs/agents/remote-providers.md`). The free tier's audio feeds Google's
+  products outside the EEA, Switzerland and the UK; the dialog says so.
 - **Regions**: `assemblyai_region` (`auto` default, `us`, `eu`),
   `deepgram_region` (`global` default, `eu`), `speechmatics_region` and
   `soniox_region` are picked on the Providers tab; a label claims only what the vendor

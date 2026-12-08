@@ -5,8 +5,9 @@ For every clip given on the command line:
 
   * one batch transcription for EVERY remote engine the app offers (AssemblyAI,
     Groq, OpenAI, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR,
-    Speechmatics, Mistral, Meta, OpenRouter, Soniox and the custom endpoint), each with the
-    engine's default model and through the app's own transcriber,
+    Speechmatics, Mistral, Meta, OpenRouter, Soniox, Google Gemini and the custom
+    endpoint), each with the engine's default model and through the app's own
+    transcriber,
   * one streaming session for each engine that has streaming (AssemblyAI,
     Deepgram, ElevenLabs and Soniox): the clip is pushed at real-time pace (100 ms of
     audio every 100 ms, exactly as the microphone delivers it), partials are counted, and

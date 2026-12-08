@@ -421,6 +421,7 @@ def test_dynamic_notes_fit_their_reserved_area(
             "meta",
             "openrouter",
             "soniox",
+            "gemini",
             "custom",
         ):
             dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData(engine))
@@ -858,11 +859,11 @@ def test_general_tab_fits_the_default_dialog_height_without_scrolling(
     assert needed + chrome <= design_height, (needed, chrome, design_height)
 
 
-@pytest.mark.parametrize("engine", ["meta", "openrouter"])
+@pytest.mark.parametrize("engine", ["meta", "openrouter", "gemini"])
 def test_a_batch_only_new_engine_offers_no_streaming_and_its_own_languages(
     dialog: SettingsDialog, engine: str
 ) -> None:
-    """Meta and OpenRouter are batch-only. The Mode picker keeps its Streaming
+    """Meta, OpenRouter and Google Gemini are batch-only. The Mode picker keeps its Streaming
     entry (Mode is chosen first and filters the engine list), so the engine's
     row is hidden once Streaming is picked, and in batch mode the language
     picker lists exactly what the engine accepts."""
@@ -1751,17 +1752,21 @@ def test_every_field_beside_a_provider_label_ends_at_the_key_fields_edge(
             app.processEvents()
 
 
-@pytest.mark.parametrize("failing", [10, 9])
+@pytest.mark.parametrize("failing", [10, 9, None], ids=["10", "9", "all"])
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_the_summary_of_failed_tests_fits_its_reserved_two_lines(
-    point_size: float, failing: int, monkeypatch, tmp_path
+    point_size: float, failing: int | None, monkeypatch, tmp_path
 ) -> None:
     """Test All Configured with every provider failing listed each as
     `Name: Fail |` under the long display labels: 3 lines wanted against the
     2 reserved at every text size (60 of 50 px at 9 pt, 72 of 58 at 11.25),
     so the last names were cut off. Passed rows show a mark, so the line
-    names only the failures, by their short row titles."""
+    names only the failures, by their short row titles. "all" is every
+    provider of the Providers tab (14 since Google Gemini joined)."""
     from stt_app.settings_dialog_helpers import _REMOTE_PROVIDERS
+
+    if failing is None:
+        failing = len(_REMOTE_PROVIDERS)
 
     with _AppFont(point_size) as app:
         dialog = _dialog_at(monkeypatch, tmp_path)

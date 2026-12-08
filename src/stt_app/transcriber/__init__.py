@@ -25,6 +25,7 @@ if TYPE_CHECKING:  # pragma: no cover - import-time typing only
     from .elevenlabs_provider import ElevenLabsTranscriber as ElevenLabsTranscriber
     from .factory import create_transcriber as create_transcriber
     from .funasr_provider import FunAsrTranscriber as FunAsrTranscriber
+    from .gemini_provider import GeminiTranscriber as GeminiTranscriber
     from .groq_provider import GroqTranscriber as GroqTranscriber
     from .local_faster_whisper import (
         LocalFasterWhisperTranscriber as LocalFasterWhisperTranscriber,
@@ -46,6 +47,7 @@ _LAZY_ATTRIBUTES = {
     "DeepgramTranscriber": ".deepgram_provider",
     "ElevenLabsTranscriber": ".elevenlabs_provider",
     "FunAsrTranscriber": ".funasr_provider",
+    "GeminiTranscriber": ".gemini_provider",
     "GroqTranscriber": ".groq_provider",
     "ITranscriber": ".base",
     "LocalFasterWhisperTranscriber": ".local_faster_whisper",

@@ -480,6 +480,7 @@ _TRANSCRIBER_PACKAGE_EXPORTS = {
     "DeepgramTranscriber",
     "ElevenLabsTranscriber",
     "FunAsrTranscriber",
+    "GeminiTranscriber",
     "GroqTranscriber",
     "ITranscriber",
     "LocalFasterWhisperTranscriber",

@@ -62,6 +62,7 @@ from .settings_dialog_helpers import (
     _REMOTE_MODEL_DEFAULTS,
     _THREAD_START_ERRORS,
     BENCHMARK_GPU_CPU_COMPARISON_LABEL,
+    GEMINI_FREE_TIER_NOTE,
     LOCAL_MODEL_LABELS,
     OPENROUTER_AUDIO_NOTE,
     _WheelPassthroughComboBox,
@@ -127,6 +128,7 @@ _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
         "{name} uses the custom vocabulary as the request prompt, which only "
         "some of the models behind it honour (batch only)."
     ),
+    "gemini": "{name} uses the custom vocabulary as its custom vocabulary (batch only).",
 }
 
 # What the editable model field and its Refresh button say for each engine of
@@ -888,6 +890,10 @@ class _GeneralTabMixin:
             note = f"Batch-only; Azure also needs an endpoint. {no_list}"
         elif provider == "funasr":
             note = f"Batch-only, 30 languages (German included). {no_list}"
+        elif provider == "gemini":
+            # What happens to the audio is said where the engine is chosen,
+            # and not only in the Providers row's tooltip.
+            note = f"{GEMINI_FREE_TIER_NOTE} {no_list}"
         # Every remote engine needs a key, and the tab that holds it is no
         # longer called Remote. Inside the two reserved lines: measured, the
         # longest of these notes plus this sentence needs 30 px of the 42.

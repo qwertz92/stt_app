@@ -44,6 +44,45 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: Google Gemini 3.5 Transcribe added as the `gemini` engine
+
+- A batch engine of its own on Google's Interactions API (design and pages
+  read: `docs/agents/remote-providers.md`, "Google Gemini"). The API is newer
+  than the agents' training data; every request and answer shape was taken
+  from the documentation and from live answers.
+- Live, with the owner's free-tier key, 38 requests in all (14 raw shape
+  probes, 24 through the app's factory and `GeminiTranscriber`). Seconds are
+  the whole `transcribe_batch` call from this PC; the clips are 12.4 s German
+  and 4.1 s English:
+
+  | Case | Runs | Median | Range |
+  | --- | --- | --- | --- |
+  | de, Auto, verbatim | 3 | 1.52 s | 1.34-1.72 s |
+  | de, `de-DE`, verbatim | 3 | 1.94 s | 1.58-2.05 s |
+  | de, Auto, smart | 2 | 1.82 s | 1.56-2.08 s |
+  | en, Auto, verbatim | 3 | 1.17 s | 1.14-1.19 s |
+  | en, `en-US`, verbatim | 2 | 2.27 s | 1.78-2.77 s |
+  | en, Auto, smart | 2 | 1.24 s | 1.19-1.30 s |
+
+  The plan was five runs per case; Google stopped the key after 25 requests
+  that day ("limit: 25 requests per day on Free Tier"), on top of the 3 per
+  minute it had reported earlier.
+- German: every run, Auto or `de-DE`, verbatim or smart, returned the same
+  text, word for word the reference (only casing and punctuation added).
+  English: "Then, like a singer to lead in singing the bhajans." (Auto,
+  verbatim, every run), "Then, like a singer to the lead and singing the
+  bhajans." (`en-US`), "Then like a thing to delete and singing the
+  bhajans." (smart, every run); the reference is "then lakkha singh took the
+  lead in singing the bhajans". With the vocabulary "Lakkha Singh, bhajans"
+  (raw probe) the name came out right: "Then Lakkha Singh started leading in
+  singing the bhajans." Smart made the English clip worse and the German one
+  no different; the clips hold no fillers, so its gain was not measurable
+  here. `verbatim` stays, see the area file.
+- Found live and fixed in the shared reader: the Interactions route sends its
+  error object inside a one-element list; `read_http_error_detail` showed it
+  as raw JSON. A bare `de` and an invalid `xx-YY` language code were accepted
+  with HTTP 200, so the app's table is the only check of a code.
+
 ## 2026-12-08: Details wrap marks only what cannot fit
 
 - A break opportunity is used whenever it is the last one that fits, so

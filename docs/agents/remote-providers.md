@@ -181,7 +181,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     Azure (`/speechtotext/models/base` lists batch base models, not
     MAI-Transcribe: https://learn.microsoft.com/en-us/rest/api/speechtotext/models/list-base-models?view=rest-speechtotext-2025-10-15),
     Fun-ASR (the Model Studio list needs a workspace id the app does not
-    have: https://www.alibabacloud.com/help/en/model-studio/list-models).
+    have: https://www.alibabacloud.com/help/en/model-studio/list-models),
+    Google Gemini (`GET /v1beta/models` lists 67 models, live 2026-12-08, and
+    no field marks a transcription model: `gemini-3.5-transcribe` carries
+    `supportedGenerationMethods: ["generateContent", "countTokens"]` like the
+    chat models; https://aistudio.google.com/api-reference/models/list-models).
     Azure's MAI page (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe,
     updated 2026-12-03) names MAI-Transcribe-2.5 beside 2: typeable, not
     added to the roster.
@@ -352,8 +356,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Mistral x2, ElevenLabs x2, Deepgram x2, Azure x2 (upload; the key check is a
   one-second upload too), Speechmatics (`_request`: job upload, polls and
   transcript fetch), Meta (upload and key check), Soniox (`_request`: upload,
-  job, polls, transcript, deletions, key check), AssemblyAI (key check
-  only), the custom endpoint and OpenRouter (upload, model list, key check).
+  job, polls, transcript, deletions, key check), Google Gemini (upload and
+  key check), AssemblyAI (key check only), the custom endpoint and OpenRouter
+  (upload, model list, key check).
   Not covered: AssemblyAI's and Groq's SDK calls (their redirect handling is
   the SDK's and was not checked); the AssemblyAI, Deepgram and Fun-ASR
   WebSockets (not urllib); `update_checker` and `update_installer` (GitHub,
@@ -859,6 +864,107 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `docs/ROADMAP.md`.
   - **Revert**: remove `meta` from `VALID_ENGINES` and the entries beside the
     `META_*` constants; a saved `engine: "meta"` then falls to local.
+- **Google Gemini 3.5 Transcribe is one synchronous JSON request
+  (`gemini_provider.py`, 2026-12-08).** Engine `gemini`, label "Google
+  Gemini", key under `gemini`, key-only, no region. It is an engine of its own,
+  not the custom endpoint: Google's transcription model is reached through
+  the Interactions API, which no OpenAI-compatible style covers. Pages read on
+  2026-12-08 (the markdown versions; ai.google.dev redirects to
+  aistudio.google.com): `docs/transcribe.md`, `docs/models/gemini-3.5-transcribe.md`,
+  `api-reference/interactions-api/create-interaction.md`,
+  `docs/interactions.md`, `docs/file-input-methods.md`, `docs/pricing.md`,
+  `docs/rate-limits.md`, `docs/api-errors.md`, `docs/troubleshooting.md`,
+  `api-reference/models/list-models.md`, `docs/terms.md`, `docs/api-key.md`,
+  `docs/live-api/live-transcribe.md`. The API is newer than the agents'
+  training data, so every shape below comes from those pages and from live
+  answers, not from memory. Rules:
+  - **The request**: `POST
+    https://generativelanguage.googleapis.com/v1beta/interactions`, the key in
+    `x-goog-api-key` (never in the URL, although Google's own examples for the
+    Live API put it there), JSON body `{"model", "input": [{"type": "audio",
+    "data": <base64 WAV>, "mime_type": "audio/wav"}], "store": false,
+    "generation_config": {"transcription_config": {"mode": "verbatim",
+    "language_codes"?, "custom_vocabulary"?}}}`.
+  - **`store: false`**: an interaction is stored by default, 55 days on the
+    paid tier and 1 day on the free tier (`docs/interactions.md`); a dictation
+    has no use for a stored copy. The live answer then carries no `id`,
+    although the reference marks `id` as required, so the parser does not need
+    one.
+  - **The answer** (live): `{"status": "completed", "usage", "created",
+    "updated", "service_tier", "steps": [{"type": "model_output", "content":
+    [{"type": "text", "text": ...}]}], "object": "interaction", "model"}`.
+    The text is every text block of every `model_output` step, joined. A
+    completed answer without text is silence (""); no `steps` field is an
+    error naming the field; a text block whose `text` is not a string is an
+    error; a status other than `completed` (`failed`, `incomplete`, ...) is an
+    error that carries any text it held (`recovered_text_suffix`), because
+    `incomplete` means "hitting max_tokens" and pasting it as whole would lose
+    the end unseen.
+  - **`verbatim`, sent explicitly** (it is the default). `smart` removes
+    fillers, resolves self-corrections and formats lists, and has voice
+    editing "enabled by default": spoken editing commands are carried out, and
+    the page documents no way to turn that off. In a dictation app a sentence
+    that sounds like an instruction would then change the text instead of
+    being written. Measured below: on the two clips, which hold no fillers,
+    `smart` produced the same German text and a worse English one. No setting
+    was added; the lead can overrule this in one constant
+    (`_TRANSCRIPTION_MODE`).
+  - **Language**: `language_codes` takes BCP-47 codes from the page's table
+    (84 entries, `en-IN` twice). `config.GEMINI_LANGUAGE_CODES` maps the app's
+    codes to one locale each (76 languages: `de` -> `de-DE`, `en` -> `en-US`,
+    `es` -> `es-419`, `pt` -> `pt-BR`, `zh` -> `cmn-Hans-CN`, `tl` -> `fil-PH`,
+    `jw` -> `jv-ID`, `no` -> `nb-NO`, ...); second locales of one language and
+    Aromanian (`rup-BG`, no app code) are not offered. Auto sends no field; a
+    code outside the table is sent as Auto. Live, Google answered a bare `de`
+    and an invalid `xx-YY` with HTTP 200, so a wrong code is not refused and
+    the table is the only guard.
+  - **Custom vocabulary**: `custom_vocabulary`, a list of terms, capped at
+    Google's documented 1,000 (`GEMINI_CUSTOM_VOCABULARY_MAX_TERMS`); the app's
+    own cap (100) is lower today, the second cap holds if it is raised.
+  - **Audio**: the app's own 16 kHz mono 16-bit recording goes out byte for
+    byte; every other import is decoded and sent as a 16 kHz mono WAV
+    (`_audio_decode.pcm16_wav_of`, shared with Meta), so long MP3s can be split
+    too. Inline data may be 100 MB per request (`docs/file-input-methods.md`);
+    no upload API is used.
+  - **Parts**: `GEMINI_MAX_PART_SECONDS` 1,800 and `GEMINI_MAX_REQUEST_BYTES`
+    72,000,000. The page allows one hour per request, but audio past the limit
+    is "truncated" with status `completed`, and it recommends chunks of 30
+    minutes or less; 72 MB of WAV is 96 MB of base64, under the 100 MB inline
+    limit. A 30-minute part is 57.6 MB, so the seconds bound is the one that
+    applies. Socket timeout 120 s plus the part's length: the request is
+    synchronous and Google states no processing time.
+  - **Errors**: the documented body is `{"error": {"code", "message"}}`; the
+    Interactions route answered a refused key with that object inside a
+    one-element list (live), which `read_http_error_detail` now unwraps. HTTP
+    400 whose detail names the API key -> "the API key was refused"; 401 ->
+    the fixed authentication sentence; 402 -> prepaid credit used up; 403 ->
+    the key may not use the model or the project is restricted; 429 -> "rate
+    limit or quota exceeded" plus Google's detail (live: "limit: 3 requests
+    per minute on Free Tier. Please retry in 33s", and after 25 requests that
+    day "limit: 25 requests per day on Free Tier. Please retry in 2h30m32s");
+    everything else -> the
+    status and Google's message capped at 300 characters; an HTML page by its
+    title. A 404 for a typed id (live: "Model 'gemini-9-transcribe' not found.
+    Did you mean 'gemini-3.5-transcribe'?") gets the typed-model sentence.
+  - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
+    audio, and it answers 400 "API key not valid" for a wrong key (live).
+  - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.
+  - **The data-use hint** (Providers row tooltip, `GEMINI_DATA_USE_NOTE`, and
+    the Transcription tab's model note, `GEMINI_FREE_TIER_NOTE`) says only what
+    `docs/terms.md` says: unpaid use feeds Google's products and may be read by
+    human reviewers; paid use does not; in the EEA, Switzerland and the UK the
+    paid terms cover unpaid use too.
+  - **Live evidence (2026-12-08, the owner's free-tier key, through the app's
+    factory and `GeminiTranscriber`)**: see the learning log entry of that day
+    for the figures and transcripts. **Unverified**: paid-tier rate limits,
+    a recording near the one-hour limit (truncation), a part split live (no
+    clip over 30 minutes was sent), 402 and 403 bodies, and whether the EEA
+    clause applies to a given account (Google decides by the account's
+    location).
+  - **Streaming is not built**: `gemini-3.5-transcribe-live` and the reason are
+    in `docs/ROADMAP.md`.
+  - **Revert**: remove `gemini` from `VALID_ENGINES` and the entries beside the
+    `GEMINI_*` constants; a saved `engine: "gemini"` then falls to local.
 - **Soniox is a polled batch job (`soniox_provider.py`, 2026-11-26).** Engine
   `soniox`, label "Soniox", key under `soniox`, key-only. Pages read
   2026-11-26 (all under https://docs.soniox.com/): `openapi.yaml` (paths,

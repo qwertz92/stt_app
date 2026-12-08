@@ -561,6 +561,7 @@ class _PersistenceMixin:
             has_meta_key=key_states["meta"],
             has_openrouter_key=key_states["openrouter"],
             has_soniox_key=key_states["soniox"],
+            has_gemini_key=key_states["gemini"],
             azure_endpoint=self.azure_endpoint_edit.text().strip(),
             custom_endpoint=self.custom_endpoint_edit.text().strip(),
             custom_api_mode=self._custom_api_mode_shown(),
@@ -701,6 +702,7 @@ class _PersistenceMixin:
             has_meta_key = self._loaded_settings.has_meta_key
             has_openrouter_key = self._loaded_settings.has_openrouter_key
             has_soniox_key = self._loaded_settings.has_soniox_key
+            has_gemini_key = self._loaded_settings.has_gemini_key
         else:
             has_openai_key = key_states["openai"]
             has_deepgram_key = key_states["deepgram"]
@@ -715,6 +717,7 @@ class _PersistenceMixin:
             has_meta_key = key_states["meta"]
             has_openrouter_key = key_states["openrouter"]
             has_soniox_key = key_states["soniox"]
+            has_gemini_key = key_states["gemini"]
         return AppSettings(
             # Carried, not stamped. This is the one field with no widget that
             # was never read back, and its dataclass default is *this build's*
@@ -841,6 +844,7 @@ class _PersistenceMixin:
             has_meta_key=has_meta_key,
             has_openrouter_key=has_openrouter_key,
             has_soniox_key=has_soniox_key,
+            has_gemini_key=has_gemini_key,
             groq_model=self._remote_model_value_for_provider("groq"),
             openai_model=self._remote_model_value_for_provider("openai"),
             deepgram_model=self._remote_model_value_for_provider("deepgram"),
@@ -866,6 +870,7 @@ class _PersistenceMixin:
             openrouter_model=self._remote_model_value_for_provider("openrouter"),
             openrouter_models=self._openrouter_fetched_models,
             soniox_model=self._remote_model_value_for_provider("soniox"),
+            gemini_model=self._remote_model_value_for_provider("gemini"),
             assemblyai_region=self._region_shown("assemblyai"),
             deepgram_region=self._region_shown("deepgram"),
             speechmatics_region=self._region_shown("speechmatics"),

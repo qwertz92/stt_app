@@ -46,6 +46,7 @@ _TRANSCRIBER_NAMES = (
     "MetaTranscriber",
     "OpenRouterTranscriber",
     "SonioxTranscriber",
+    "GeminiTranscriber",
 )
 
 
@@ -182,6 +183,7 @@ def test_the_sentence_that_names_the_supported_set_names_every_engine() -> None:
         "meta": "Meta",
         "openrouter": "OpenRouter",
         "soniox": "Soniox",
+        "gemini": "Google Gemini",
     }
 
     assert set(labels) == set(CUSTOM_VOCABULARY_ENGINES)

@@ -31,6 +31,7 @@ from .config import (
     DEFAULT_ELEVENLABS_MODEL,
     DEFAULT_ENGINE,
     DEFAULT_FUNASR_MODEL,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_GROQ_MODEL,
     DEFAULT_HISTORY_MAX_ITEMS,
     DEFAULT_HOTKEY,
@@ -192,6 +193,7 @@ DEFAULTS = {
     "has_meta_key": False,
     "has_openrouter_key": False,
     "has_soniox_key": False,
+    "has_gemini_key": False,
     "groq_model": DEFAULT_GROQ_MODEL,
     "openai_model": DEFAULT_OPENAI_MODEL,
     "deepgram_model": DEFAULT_DEEPGRAM_MODEL,
@@ -216,6 +218,7 @@ DEFAULTS = {
     "openrouter_models": (),
     "soniox_model": DEFAULT_SONIOX_MODEL,
     "soniox_region": DEFAULT_SONIOX_REGION,
+    "gemini_model": DEFAULT_GEMINI_MODEL,
     "discovered_models": {},
 }
 
@@ -492,6 +495,7 @@ class AppSettings:
     has_meta_key: bool = False
     has_openrouter_key: bool = False
     has_soniox_key: bool = False
+    has_gemini_key: bool = False
     groq_model: str = DEFAULT_GROQ_MODEL
     openai_model: str = DEFAULT_OPENAI_MODEL
     deepgram_model: str = DEFAULT_DEEPGRAM_MODEL
@@ -540,6 +544,8 @@ class AppSettings:
     # region: us, eu, jp or in. Added 2026-11-26 without a schema bump.
     soniox_model: str = DEFAULT_SONIOX_MODEL
     soniox_region: str = DEFAULT_SONIOX_REGION
+    # Google Gemini's model (added 2026-12-08 without a schema bump).
+    gemini_model: str = DEFAULT_GEMINI_MODEL
     # What the last Refresh listed per engine of
     # `config.REMOTE_MODEL_LIST_ENGINES`, kept like `openrouter_models`:
     # written only by a Refresh that returned models, offered in the picker,
@@ -942,6 +948,7 @@ class AppSettings:
             has_meta_key=parse_json_bool(merged.get("has_meta_key")),
             has_openrouter_key=parse_json_bool(merged.get("has_openrouter_key")),
             has_soniox_key=parse_json_bool(merged.get("has_soniox_key")),
+            has_gemini_key=parse_json_bool(merged.get("has_gemini_key")),
             groq_model=remote_models["groq"],
             openai_model=remote_models["openai"],
             deepgram_model=remote_models["deepgram"],
@@ -970,6 +977,7 @@ class AppSettings:
             openrouter_models=normalize_custom_models(merged.get("openrouter_models")),
             soniox_model=remote_models["soniox"],
             soniox_region=normalize_soniox_region(merged.get("soniox_region")),
+            gemini_model=remote_models["gemini"],
             discovered_models=normalize_discovered_models(
                 merged.get("discovered_models")
             ),
@@ -1031,6 +1039,7 @@ _REMOTE_MODEL_FIELDS: dict[str, str] = {
     "meta": "meta_model",
     "openrouter": "openrouter_model",
     "soniox": "soniox_model",
+    "gemini": "gemini_model",
 }
 
 # Which field carries each remote engine's data-residency region; an engine
@@ -1222,6 +1231,7 @@ class SettingsStore:
             "meta_api_key",
             "openrouter_api_key",
             "soniox_api_key",
+            "gemini_api_key",
         ):
             payload.pop(secret_key, None)
         return payload
