@@ -70,6 +70,12 @@ _MIN_RATE_SPAN_SECONDS = 1.0
 # unchanged count starts to pull it down.
 _MIN_STEP_GRACE_SECONDS = 1.0
 _STEP_GRACE_FACTOR = 1.5
+# The longest step gap the grace is computed from. 10 MiB at 100 KB/s, the
+# slowest download whose steps should still read a rate, is 105 s apart. An
+# older gap of minutes (a stall, one late chunk, then a real stop) would
+# otherwise keep a rate above zero for 1.5 times its length: about 18 KB/s for
+# 14 minutes after a 580 s gap.
+_MAX_STEP_GAP_SECONDS = 105.0
 # ETA steps, so a number the user is watching does not twitch every poll.
 _ETA_MIN_SECONDS = 5.0
 _ETA_STEP_SECONDS = 5
@@ -177,7 +183,9 @@ class ModelDownloadSpeedTracker:
       seen for this model is clamped to it. Reported bytes only grow, but the
       fallback can dip -- a partial file renamed into place, a cleanup running
       beside the poll -- and a bar that jumps back is read as a failure.
-    * **"measuring speed" is a start-up state, not a recurring one.** A rate is
+    * **"measuring speed" is a start-up state, not a recurring one** (the one
+      exception: a download served wholly from hf_xet's chunk cache counts no
+      network bytes and never leaves it). A rate is
       published from the first sample pair that spans `_MIN_RATE_SPAN_SECONDS`
       *after* growth has been seen, and from then on the windowed rate is
       always published -- including 0.0 B/s for a genuine stall, which is the
@@ -346,7 +354,8 @@ class ModelDownloadSpeedTracker:
         first_at, first_bytes = self._samples[0]
         last_at = self._samples[-1][0]
         if stepped:
-            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * self._last_gap)
+            gap = min(self._last_gap, _MAX_STEP_GAP_SECONDS)
+            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * gap)
             end_at = last_at + max(0.0, measured_at - last_at - grace)
         else:
             end_at = measured_at

@@ -244,6 +244,43 @@ def test_a_step_longer_than_the_window_keeps_the_rate_between_steps():
     assert all(rate == pytest.approx(_CHUNK / 6.0, rel=0.06) for rate in settled)
 
 
+def test_a_gap_of_minutes_does_not_keep_a_rate_alive_for_a_quarter_of_an_hour():
+    """4 MB/s for 20 s, nothing until 600 s, one chunk at 600 s, then a real
+    stop. The 580 s gap must not give 1.5 times its length as grace: the rate
+    would have stayed above zero until about 1,470 s (reviewer's series)."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
+    step_s = _CHUNK / 4_000_000
+    early_steps = int(20.0 // step_s)
+    rates = {}
+    for index in range(1, 3001):
+        now = index * 0.5
+        if now <= 20.0:
+            steps = int(now // step_s)
+            changed_at = steps * step_s
+        elif now < 600.0:
+            steps = early_steps
+            changed_at = steps * step_s
+        else:
+            steps = early_steps + 1
+            changed_at = 600.0
+        count = steps * _CHUNK
+        progress = tracker.measure(
+            "large-v3",
+            count,
+            reported_total_bytes=_TABLE_BYTES,
+            from_downloader=True,
+            rate_bytes=count,
+            reading_at=changed_at if steps else None,
+            now=now,
+        )
+        rates[now] = progress.speed_bytes_per_second
+
+    assert rates[600.0] > 0
+    assert rates[1000.0] == 0.0
+    assert rates[1500.0] == 0.0
+
+
 def test_a_chunked_count_that_stops_still_pulls_the_rate_down():
     polls = _stepped_polls(until=40.0, stop_after=20.0)
 

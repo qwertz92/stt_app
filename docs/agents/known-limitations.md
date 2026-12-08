@@ -826,7 +826,12 @@ History layout and native runtime cleanup in its
   the network have caught up with that jump (the reviewer's replay: 200 MB
   from the cache of 553 MB, 36 % for 15 s at 7 MB/s). The rate is not
   affected since 2026-12-08: it is measured on the network count alone. The
-  percentage plateau was only simulated, never measured: a second download of
+  percentage plateau was only simulated. A download served
+  wholly from the chunk cache counts no network bytes at all, so since the
+  same change its line reads "measuring speed", with no rate and no time
+  left, until it ends (before, it showed the file rate); such a download runs
+  at disk speed, so it ends within seconds, and nobody observed one here. The
+  plateau was never measured: a second download of
   the same 78 MB model into the same `HF_HOME` left only 36 KB in `xet/` and
   went over the network again, so the cache did not serve it; it needs a
   download of a model whose chunks are already cached. Plain HTTP (a repository

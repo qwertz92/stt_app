@@ -132,7 +132,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     held at 99 % of the total, so only the file's count can say 100 %), `total`
     is the file bar's, `transferred` is the network count (the file count
     only when the hub has no transfer bar, before 1.32.0; a file served from
-    the local chunk cache adds nothing to it). Never add the two counts. The thread-pool files
+    the local chunk cache adds nothing to it; so a download served wholly from
+    the chunk cache has no rate and no time left, see
+    `docs/agents/known-limitations.md`). Never add the two counts. The thread-pool files
     bar and anything unnamed are ignored. The last step of a deduplicating
     file (91 % to 100 %) is the file catching up and is real.
   - **Plain HTTP (a repository without Xet, hub 1.33) steps once per 10 MiB**
@@ -156,20 +158,28 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     11.5 s of each step). A series that starts at a source switch starts at
     the moment its count changed, not at the poll that saw it (a rate twice
     too high for the first step: 5.0 against 2.5 MB/s). A JSON `true` is not
-    a byte count.
+    a byte count. The gap the grace is computed from is capped at
+    `_MAX_STEP_GAP_SECONDS` (105 s, the spacing of 10 MiB steps at 100 KB/s,
+    the slowest download that should still read a rate): without the cap one
+    late chunk after a 580 s stall kept a rate of about 18 KB/s alive for
+    about 14 minutes (1.5 times the gap) before a real stop read 0 B/s; now it
+    reaches 0 about 160 s after that chunk.
   - **The percentage can fall once if the reported total outgrows the table**
     (2026-12-08, final review, left as is): `total` is `max(reported, table)`,
-    so a repository bigger than `MODEL_ESTIMATED_SIZE_MB` says shows a lower
-    percentage when its reported total passes the table (synthetic: 92 % to
+    so a repository bigger than the table's `MODEL_ESTIMATED_SIZE_MB` figure shows
+    a lower percentage once its reported total passes that figure (synthetic: 92 % to
     79 % for `large-v3-turbo` at 1.5 GB done, 1.9 GB reported against a 1,622 MB
     table). It cannot happen for a roster model in the real callback order: the
     totals arrive in the first 1.4 s, before bytes count (Granite: 4 KB to
     551 MB at 1.4 s, 553.0 MB at 2.2 s, table 552 MB), and every roster model
     has a table size. A floor would trade a one-time correction for a bar that
     stands still until the truth passes it, so there is none.
-  - The tracker's first `measure()` call does not take `rate_bytes`: the second
-    call starts the rate series (one 0.5 s poll later, 1.5 s instead of 1.0 s
-    for a 2 MB/s line); nobody can see that, so `reset` is unchanged.
+  - The tracker's first `measure()` call does not take `rate_bytes`, so the
+    rate series starts at the second call. What a user sees: at the start of a
+    download "measuring speed" stays one poll (0.5 s) longer, the first rate
+    appearing 1.5 s after the first poll instead of 1.0 s (a line moving from
+    the first poll at 2 MB/s). That is too small to matter, so `reset` is
+    unchanged.
   - **The mirror takes over mid-download** (2026-12-08). The mirror's reading
     is directory growth, which starts again from what the failed Hub download
     left on disk and is below the high-water mark. The tracker restarts its
@@ -226,7 +236,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     growth, logged once as `model_download_progress_absent`. The ModelScope
     mirror has no hook; the worker sends `DOWNLOAD_PROGRESS_UNKNOWN` so the
     display does not freeze. That mark retires the worker's `ProgressReporter`
-    (2026-12-08, external review): the pending publication timer is cancelled,
+    (2026-12-08, final review): the pending publication timer is cancelled,
     the counts are dropped, later reports from the failed Hub download are
     ignored, and every write happens under the reporter's lock. Before, the
     timer, a hook thread that had taken its sample before the mark, and
