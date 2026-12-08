@@ -14,11 +14,19 @@ import pytest
 from stt_app.transcriber._http_utils import open_request, read_http_error_detail
 from stt_app.transcriber._socket_deadline import SocketDeadline
 
+_REQUEST_TIMEOUT_S = 2.0
+# Leave room for the watchdog and caller to be scheduled under load, while
+# still failing if the request reads the entire drip (at least 12.6 s).
+_WALL_LIMIT_S = 8.0
+_DRIP_BYTES = 360
+_DRIP_INTERVAL_S = 0.035
+
 
 @pytest.fixture
 def slow_service(monkeypatch):
     client, server = socket.socketpair()
-    server.settimeout(2)
+    server.settimeout(_WALL_LIMIT_S)
+    phase_started = threading.Event()
     set_socket_option = socket.socket.setsockopt
 
     def set_option(sock, level, option, *values):
@@ -33,7 +41,7 @@ def slow_service(monkeypatch):
     def send_slowly(data: bytes):
         for byte in data:
             server.sendall(bytes([byte]))
-            time.sleep(0.035)
+            time.sleep(_DRIP_INTERVAL_S)
 
     def respond():
         try:
@@ -45,7 +53,8 @@ def slow_service(monkeypatch):
                 request += packet
             if request.startswith(b"GET /headers "):
                 server.sendall(b"HTTP/1.1 200 OK\r\nX-Progress: ")
-                send_slowly(b"x" * 45)
+                phase_started.set()
+                send_slowly(b"x" * _DRIP_BYTES)
                 server.sendall(b'\r\nContent-Length: 8\r\n\r\n"speech"')
             else:
                 body = b'"speech"'
@@ -53,7 +62,7 @@ def slow_service(monkeypatch):
                 if request.startswith(b"GET /error "):
                     body = b'{"error": "Slow response."}'
                     status = b"400 Bad Request"
-                length = str(len(body) + 45).encode("ascii")
+                length = str(len(body) + _DRIP_BYTES).encode("ascii")
                 server.sendall(
                     b"HTTP/1.1 "
                     + status
@@ -61,7 +70,8 @@ def slow_service(monkeypatch):
                     + length
                     + b"\r\n\r\n"
                 )
-                send_slowly(b" " * 45)
+                phase_started.set()
+                send_slowly(b" " * _DRIP_BYTES)
                 server.sendall(body)
         except OSError:
             pass  # The client closes its connection when its budget expires.
@@ -74,35 +84,43 @@ def slow_service(monkeypatch):
     thread = threading.Thread(target=respond, daemon=True)
     thread.start()
     try:
-        yield "http://test.invalid"
+        yield "http://test.invalid", phase_started
     finally:
         client.close()
-        thread.join(timeout=3)
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "the slow test server did not stop"
 
 
 @pytest.mark.parametrize("phase", ["headers", "body"])
 def test_slow_response_cannot_exceed_request_timeout(slow_service, phase):
-    request = Request(f"{slow_service}/{phase}")
+    base_url, phase_started = slow_service
+    request = Request(f"{base_url}/{phase}")
     start = time.monotonic()
     with (
         pytest.raises(TimeoutError, match="timed out"),
-        open_request(request, timeout=0.4, provider_name="Example") as response,
+        open_request(
+            request, timeout=_REQUEST_TIMEOUT_S, provider_name="Example"
+        ) as response,
     ):
         response.read()
-    assert time.monotonic() - start < 1.3
+    assert time.monotonic() - start < _WALL_LIMIT_S
+    # The server can be descheduled between sending the prefix and recording
+    # it. Check its signal separately so it does not affect the request timing.
+    assert phase_started.wait(timeout=_WALL_LIMIT_S), f"the {phase} drip never started"
 
 
 def test_slow_error_body_preserves_status_without_extending_request(slow_service):
-    request = Request(f"{slow_service}/error")
+    base_url, _ = slow_service
+    request = Request(f"{base_url}/error")
     start = time.monotonic()
     with (
         pytest.raises(urllib.error.HTTPError) as error,
-        open_request(request, timeout=0.4, provider_name="Example"),
+        open_request(request, timeout=_REQUEST_TIMEOUT_S, provider_name="Example"),
     ):
         pytest.fail("The server answered HTTP 400.")
     assert error.value.code == 400
     assert read_http_error_detail(error.value, redact=str) == ""
-    assert time.monotonic() - start < 1.3
+    assert time.monotonic() - start < _WALL_LIMIT_S
 
 
 def test_slow_connection_setup_returns_without_waiting_for_the_os(monkeypatch):
@@ -114,7 +132,7 @@ def test_slow_connection_setup_returns_without_waiting_for_the_os(monkeypatch):
             closed.set()
 
     def connect(_address, _timeout, _source_address):
-        release.wait(timeout=1.5)
+        release.wait(timeout=12)
         return LateConnection()
 
     monkeypatch.setenv("NO_PROXY", "test.invalid")
@@ -123,12 +141,14 @@ def test_slow_connection_setup_returns_without_waiting_for_the_os(monkeypatch):
     try:
         with pytest.raises(TimeoutError, match="timed out"):
             open_request(
-                Request("http://test.invalid"), timeout=0.4, provider_name="Example"
+                Request("http://test.invalid"),
+                timeout=_REQUEST_TIMEOUT_S,
+                provider_name="Example",
             )
-        assert time.monotonic() - start < 1.3
+        assert time.monotonic() - start < _WALL_LIMIT_S
     finally:
         release.set()
-    assert closed.wait(timeout=2), "the late connection must be closed before use"
+    assert closed.wait(timeout=15), "the late connection must be closed before use"
 
 
 def test_urllib_timeout_is_reported_as_timeout_even_before_the_deadline(monkeypatch):
@@ -144,7 +164,7 @@ def test_urllib_timeout_is_reported_as_timeout_even_before_the_deadline(monkeypa
 
 def test_socket_deadline_can_interrupt_an_already_wrapped_tls_connection():
     client, peer = socket.socketpair()
-    peer.settimeout(2)
+    peer.settimeout(_WALL_LIMIT_S)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     with (
         client,
@@ -152,7 +172,7 @@ def test_socket_deadline_can_interrupt_an_already_wrapped_tls_connection():
         tls.wrap_socket(
             client, server_hostname="local.test", do_handshake_on_connect=False
         ) as wrapped,
-        SocketDeadline(0.1, "TLS request timed out.") as deadline,
+        SocketDeadline(1.0, "TLS request timed out.") as deadline,
     ):
         deadline.track(wrapped)
         assert peer.recv(1) == b""
