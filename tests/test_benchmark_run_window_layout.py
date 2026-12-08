@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 from PySide6 import QtCore, QtWidgets
-from test_benchmark_run_progress import _dialog
+from test_benchmark_run_progress import _armed_dialog, _case, _dialog
 from test_settings_dialog_general_ux import _AppFont
 
 _MANY_MODELS = [
@@ -285,3 +285,57 @@ def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(
         assert rect.width() >= button.sizeHint().width(), button.text()
         assert window.rect().contains(rect), button.text()
     assert after[0].right() < after[1].left() < after[1].right() < after[2].left()
+
+
+def _caption_fits(dialog) -> list[str]:
+    """What is wrong with the Cases caption and the page's width, if anything."""
+    scroll = dialog.benchmark_setup_scroll
+    label = dialog.benchmark_plan_caption_label
+    problems = []
+    sideways = scroll.horizontalScrollBar().maximum()
+    if sideways != 0:
+        problems.append(f"page scrolls sideways {sideways} px")
+    if label.height() < label.heightForWidth(label.width()):
+        problems.append(f"caption {label.text()!r} cut: {label.height()} px high")
+    return problems
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_the_cases_caption_fits_the_minimum_window_in_every_state(
+    point_size: float, monkeypatch, tmp_path
+):
+    """At 13.5 pt and 680x560 the idle caption ("... To run, choose an audio
+    file and tick a model.") needed 477 px beside the progress bar's reserved
+    170 px, and the page scrolled sideways by 49 px."""
+    seen: dict[str, list[str]] = {}
+    models = ["small", "granite-5.0-470m-turboctc-multi"]
+
+    def _fake_run(**kwargs):
+        kwargs["progress_callback"](f"[Case 2/2] {models[1]} (auto/onnx)")
+        kwargs["progress_callback"]("Loading local ONNX model...")
+        _settle(app)
+        seen["running"] = _caption_fits(dialog)
+        return [_case(models[0], "cpu"), _case(models[1], "cpu")]
+
+    monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
+    with _AppFont(point_size) as app:
+        dialog, _ = _armed_dialog(monkeypatch, tmp_path, models)
+        window = dialog.benchmark_window
+        window.resize(window.minimumSize())
+        window.show()
+        audio = dialog._benchmark_audio_path()
+        dialog._set_all_benchmark_models_checked(False)
+        dialog._set_benchmark_audio_path("")
+        _settle(app)
+        seen["idle without selection"] = _caption_fits(dialog)
+        dialog._set_all_benchmark_models_checked(True)
+        dialog._set_benchmark_audio_path(audio)
+        _settle(app)
+        seen["idle with selection"] = _caption_fits(dialog)
+        dialog._run_local_benchmark()
+        _settle(app)
+        seen["finished"] = _caption_fits(dialog)
+        window.hide()
+
+    assert len(seen) == 4, seen
+    assert {state: problems for state, problems in seen.items() if problems} == {}

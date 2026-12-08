@@ -2107,12 +2107,23 @@ class _BenchmarkMixin:
         cases_layout.setSpacing(6)
 
         self.benchmark_plan_caption_label = QtWidgets.QLabel("0 cases will run")
-        self.benchmark_plan_caption_label.setWordWrap(False)
         self._style_note_label(self.benchmark_plan_caption_label)
-        # One reserved line: the caption changes with every selection, and it
-        # sits above the table and the Run/Cancel row.
+        # One line's height, measured before word wrap is on: a wrapped
+        # label's size hint is several lines (66 px against 21 at 9 pt), which
+        # made the bar and the caption row that tall.
         caption_height = self.benchmark_plan_caption_label.sizeHint().height()
-        self.benchmark_plan_caption_label.setFixedHeight(caption_height)
+        # Wraps rather than widening the page: at 13.5 pt the idle caption
+        # needed 477 px beside the bar's 170 and the window at its 680 px
+        # minimum scrolled sideways by 49 px. Idle, it changes only with the
+        # reader's own clicks; during a run it never gets shorter (see
+        # `_refresh_benchmark_plan_caption`), so the table does not jump.
+        self.benchmark_plan_caption_label.setWordWrap(True)
+        self.benchmark_plan_caption_label.setMinimumWidth(1)
+        # A one-line minimum, so the layout never takes a wrapped label's
+        # minimumSizeHint; a second line comes from the label's height for
+        # its width.
+        self._benchmark_caption_line_height = caption_height
+        self.benchmark_plan_caption_label.setMinimumHeight(caption_height)
         # The whole run's progress, beside the line that names the running
         # case and the elapsed time. One line high, so the row is as tall
         # with the bar hidden as with it shown, and kept in place when hidden.
@@ -2308,6 +2319,13 @@ class _BenchmarkMixin:
         """
         count = getattr(self, "_benchmark_plan_count", 0)
         started = getattr(self, "_benchmark_run_started_at", None)
+        label = self.benchmark_plan_caption_label
+        if started is None:
+            label.setMinimumHeight(self._benchmark_caption_line_height)
+        elif label.isVisible():
+            # The phase and the seconds change by themselves: a caption that
+            # wrapped once keeps that height until the run ends.
+            label.setMinimumHeight(label.height())
         if started is not None:
             elapsed = _benchmark_elapsed_text(time.monotonic() - started)
             index = self._benchmark_plan_running_index

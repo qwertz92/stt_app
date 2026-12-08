@@ -270,7 +270,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     elapsed" (between cases "1 of 5 cases done · ..."), and a cases bar
     beside it, as high as the caption line, mirrors the tab's
     (`benchmark_window_progress_bar`, written by `_set_benchmark_progress`
-    with the tab's). No remaining-time estimate: a case takes seconds to many
+    with the tab's). The caption wraps (2026-12-08 review: on one line at
+    13.5 pt it asked 477 px and pushed the 680 x 560 window's page 49 px
+    sideways); during a run it never gets shorter, so a caption that
+    wrapped once does not move the table on every phase change, and it is
+    released when the run ends. No remaining-time estimate: a case takes seconds to many
     minutes depending on model, device and recording (load 0.4 s against
     minutes, RTF 0.04 against above 1), so the cases done say nothing honest
     about the rest.
