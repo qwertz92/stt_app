@@ -612,7 +612,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     review of round 41). Before the first rename, every `.ms-old` file at any
     of the model's names (staged or kept) is deleted; when one cannot be
     deleted, or its final name is empty (an undo that did not finish), the
-    publication raises `PublishBlocked` with nothing changed. Why: the repair
+    publication raises `PublishBlocked` with nothing changed. Two passes:
+    every copy is looked at first, and when any has an empty final name
+    nothing is deleted, so the repair still finds the whole unfinished
+    publication and puts the old folder back (a pinned-table change between
+    a killed publication and the next download staged a file whose
+    set-aside copy was deleted before the block; the repair then left the
+    killed publication's new file beside a restored old one, the reviewer's
+    `pinchange_probe.py`). Every deletion of a set-aside copy (here, at the
+    end of a publication and in the repair) goes through `_delete_set_aside`:
+    a deletion Windows refuses because the file carries the read-only
+    attribute (old files `scripts/import_model.py` copied with
+    `shutil.copy2`, which keeps it; a rename sets them aside, `unlink` fails
+    with WinError 5) clears the attribute and tries once more. Without that,
+    the copy stayed after the first publication and blocked every later
+    download of that model (`readonly_probe.py`: 3 of 3 attempts blocked on
+    8f4d7db); a copy held open still blocks. Tests:
+    `test_read_only_old_files_leave_no_set_aside_copy_and_block_nothing`,
+    `test_a_block_at_an_empty_name_deletes_no_set_aside_copy`. Why: the repair
     knows a publication's files only by the set-aside copies, so a stale one
     (its publication's deletion and the next repair's both failed) was taken
     for part of a later publication cut short: the repair moved that file's
