@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import http.client
 import io
 import json
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
 from functools import partial
 
 import pytest
+from _rest_fakes import raw_answer_server
 
 from stt_app.transcriber import _http_utils
 from stt_app.transcriber._http_utils import (
@@ -608,6 +611,42 @@ def test_the_reason_phrase_of_an_http_error_never_comes_from_the_server(status, 
     assert _http_utils.http_error_suffix(caught.value, key_redactor(key)) == (
         f": {phrase}"
     )
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        (b"HTTP/1.1 Bad key {key}\r\n\r\n", http.client.BadStatusLine),
+        (b"HTTP/1.1 99 {key}\r\n\r\n", http.client.BadStatusLine),
+        (b"{key}\r\n\r\n", http.client.BadStatusLine),
+        (b"HTTP/9-{key} 200 OK\r\n\r\n", http.client.UnknownProtocol),
+    ],
+    ids=["status-not-a-number", "status-out-of-range", "no-http-version", "version"],
+)
+def test_a_transport_error_holds_no_text_the_server_sent(answer, kind):
+    """`BadStatusLine(line)` and `UnknownProtocol(version)` carry the bytes the
+    server wrote, so a chained one printed a key the server echoed. The class
+    stays (every engine's handling is by class); the text is fixed and the raw
+    error is not chained."""
+    key = "AIzaSy-0123456789-secret"
+    with raw_answer_server(answer.replace(b"{key}", key.encode())) as base:
+        request = urllib.request.Request(
+            f"{base}/v1/models", headers={"x-goog-api-key": key}
+        )
+        with pytest.raises(kind) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+    assert key not in str(caught.value)
+    assert key not in "".join(traceback.format_exception(caught.value))
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+
+
+def test_a_remote_disconnect_keeps_its_own_text_and_class():
+    with raw_answer_server(b"") as base:
+        request = urllib.request.Request(f"{base}/v1/models")
+        with pytest.raises(http.client.RemoteDisconnected, match="closed connection"):
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
 
 
 def test_a_rest_request_names_the_app_not_python_urllib():

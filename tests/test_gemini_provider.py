@@ -20,7 +20,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 import pytest
-from _rest_fakes import fake_response, http_error, json_response, wav_seconds
+from _rest_fakes import (
+    fake_response,
+    http_error,
+    json_response,
+    raw_answer_server,
+    wav_seconds,
+)
 
 from stt_app import config
 from stt_app.config import (
@@ -877,6 +883,27 @@ def test_a_status_line_that_echoes_the_key_does_not_show_it(raw_server):
     assert not ok
     assert _KEY not in message
     assert "Bad Request" in message
+
+
+def test_a_malformed_status_line_that_echoes_the_key_shows_neither_it_nor_a_traceback_of_it(
+    monkeypatch,
+):
+    """`BadStatusLine` carries the line the server wrote. The message says what
+    happened without it, and the chain printed by `logger.exception` holds no
+    server text either."""
+    with raw_answer_server(f"HTTP/1.1 Bad key {_KEY}\r\n\r\n".encode()) as base:
+        monkeypatch.setattr(
+            provider_module, "_INTERACTIONS_URL", f"{base}/interactions"
+        )
+        with pytest.raises(TranscriptionError) as caught:
+            GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+
+    assert str(caught.value) == (
+        "Google Gemini transcription failed: the server answered with a malformed "
+        "HTTP status line (not valid HTTP; a proxy or an endpoint that is not this "
+        "service?)"
+    )
+    assert _KEY not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(

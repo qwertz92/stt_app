@@ -447,16 +447,29 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Azure, ElevenLabs) now show the standard phrase ("Bad Request"). Tests:
   `test_the_reason_phrase_of_an_http_error_never_comes_from_the_server`,
   and a Gemini and a model-list round trip against a loopback server whose
-  status line echoes the key, checking `format_exception`. Not covered: a
-  chained non-HTTP exception. `http.client.BadStatusLine` repr()s the
-  server's malformed status line (`HTTP/1.1 Bad key <key>` raised it with the
-  key in its text, checked 2026-12-08 against a loopback socket), so a
-  traceback can print server text in that one case; the message built from it
-  is redacted. Socket, timeout and certificate errors hold OS text and the
-  host name only. A redirect target whose path writes the key with
-  percent-encoded letters (`%41` for `A`) is matched after decoding:
-  `_display_url` shows the decoded path, with the key hidden, only when that
-  path holds a credential.
+  status line echoes the key, checking `format_exception`. **No text the
+  server chose reaches a chained transport error either** (`open_request`'s
+  last branch). `http.client.BadStatusLine(line)` and `UnknownProtocol(version)`
+  hold the bytes the server wrote (`HTTP/1.1 Bad key <key>` put the key into
+  the traceback, checked 2026-12-08 against a loopback socket); they are
+  re-raised as the same class with a fixed text, `from None`, so every
+  engine's handling by class is unchanged. The user-facing message was
+  "Google Gemini transcription failed: HTTP/1.1 Bad key [hidden]" and is now
+  "Google Gemini transcription failed: the server answered with a malformed
+  HTTP status line (not valid HTTP; a proxy or an endpoint that is not this
+  service?)". Checked in `http/client.py` (Python 3.12): `RemoteDisconnected`
+  has its own fixed text; `LineTooLong` names the kind of line ("status line",
+  "header line", "chunk size", "trailer line") and a byte limit; the
+  header-count `HTTPException` names the limit; `IncompleteRead` prints
+  byte counts only (its `partial` attribute is not in the text);
+  `NotConnected`, `UnknownTransferEncoding` and `UnimplementedFileMode` carry
+  no server text; `InvalidURL` and the `ValueError` for a header value are
+  raised for the request, from the caller's own URL and header (a header value
+  that cannot be sent is refused before any request). Socket, timeout and
+  certificate errors hold OS text and the host name only. A redirect target
+  whose path writes the key with percent-encoded letters (`%41` for `A`) is
+  matched after decoding: `_display_url` shows the decoded path, with the key
+  hidden, only when that path holds a credential.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and

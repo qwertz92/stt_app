@@ -583,6 +583,12 @@ def format_ssl_error_message(provider_name: str) -> str:
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 # The phrase of a status `http.client.responses` has none for.
 _UNKNOWN_STATUS_PHRASE = "HTTP error"
+# What replaces the server's own bytes in a malformed answer's exception.
+_MALFORMED_STATUS_LINE = (
+    "the server answered with a malformed HTTP status line (not valid HTTP; a proxy "
+    "or an endpoint that is not this service?)"
+)
+_UNKNOWN_HTTP_VERSION = "the server answered with an unsupported HTTP version"
 _DISPLAY_URL_MAX_CHARS = 200
 DEFAULT_REDIRECT_HINT = (
     "A network proxy or a changed service address can cause this; check the "
@@ -833,4 +839,14 @@ def open_request(
                 raise TimeoutError(timeout_message) from error
             # An interrupted socket can signal EOF, not a TimeoutError.
             deadline.remaining()
+            # `BadStatusLine(line)` and `UnknownProtocol(version)` hold the
+            # bytes the server wrote, as a status line may echo the key: the
+            # same class with a fixed text, the raw one not chained. (A
+            # `RemoteDisconnected` has a fixed text of its own.)
+            if isinstance(error, http.client.BadStatusLine) and not isinstance(
+                error, http.client.RemoteDisconnected
+            ):
+                raise http.client.BadStatusLine(_MALFORMED_STATUS_LINE) from None
+            if isinstance(error, http.client.UnknownProtocol):
+                raise http.client.UnknownProtocol(_UNKNOWN_HTTP_VERSION) from None
             raise

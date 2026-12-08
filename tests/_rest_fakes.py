@@ -8,8 +8,11 @@ the encoder actually wrote it twice.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import socket
+import threading
 import urllib.error
 import wave
 
@@ -123,3 +126,54 @@ def wav_seconds(seconds: float) -> bytes:
 def seconds_of(wav: bytes) -> float:
     with wave.open(io.BytesIO(wav), "rb") as handle:
         return handle.getnframes() / handle.getframerate()
+
+
+@contextlib.contextmanager
+def raw_answer_server(answer: bytes):
+    """A loopback server that reads one request and writes `answer` verbatim,
+    then closes: for a status line `http.server` would never send. Yields the
+    base URL."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)
+    server.settimeout(0.2)
+    done = threading.Event()
+
+    def serve() -> None:
+        while not done.is_set():
+            try:
+                connection, _ = server.accept()
+            except (TimeoutError, OSError):
+                continue
+            with connection:
+                connection.settimeout(5.0)
+                try:
+                    received = b""
+                    while b"\r\n\r\n" not in received:
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        received += chunk
+                    head, _, body = received.partition(b"\r\n\r\n")
+                    marker = b"content-length:"
+                    length = 0
+                    for line in head.lower().split(b"\r\n"):
+                        if line.startswith(marker):
+                            length = int(line[len(marker) :])
+                    while len(body) < length:
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        body += chunk
+                    connection.sendall(answer)
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.getsockname()[1]}"
+    finally:
+        done.set()
+        thread.join(timeout=5.0)
+        server.close()
