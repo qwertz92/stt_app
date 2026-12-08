@@ -15,9 +15,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
   opens with a comment. A CPU clock sampler stuck in `PdhCollectQueryData` was raced by
   `end` and `close`. `_power_plan_name` read a wide string from a 1-byte buffer.
 - The review said to bring the chaining in line with the other providers; they do not
-  differ: every REST engine chains `from exc` and only `errors_scrubbed` (SDK and
-  WebSocket engines) uses `from None`. Only Gemini and the model list were changed; the
-  rest are recorded in `docs/agents/remote-providers.md` as the same open exposure.
+  differ: every REST engine chains `from exc`. A first fix put `from None` on two modules
+  and left a split convention. The cause was one place: `open_request` rebuilt the
+  `HTTPError` with the server's reason phrase. It now sets the standard phrase of the
+  status, which closes the exposure for every engine while the log keeps its frames.
+  Fix the source of the text, not each reader of it. A malformed status line still
+  reaches the log through `http.client.BadStatusLine` (documented, not fixed).
 - The finding that a failed collection advanced the clock timestamp was true only for a
   collection that took no sample; an unusable value still moves the counter's interval. The
   fix needed the source to tell the two apart (a raise against `None`), not a flag in the

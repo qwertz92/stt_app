@@ -581,6 +581,8 @@ def format_ssl_error_message(provider_name: str) -> str:
 # -- opening a request that carries a key -----------------------------------
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# The phrase of a status `http.client.responses` has none for.
+_UNKNOWN_STATUS_PHRASE = "HTTP error"
 _DISPLAY_URL_MAX_CHARS = 200
 DEFAULT_REDIRECT_HINT = (
     "A network proxy or a changed service address can cause this; check the "
@@ -812,10 +814,14 @@ def open_request(
                     deadline.remaining()
                 except (OSError, http.client.HTTPException):
                     payload = b""
+                # The standard phrase of the status, never the server's: a
+                # status line may say `400 Bad key <key>`, and this error is
+                # what every engine chains its redacted one from, so a logged
+                # traceback must hold no text the server chose.
                 raise urllib.error.HTTPError(
                     error.url,
                     error.code,
-                    error.reason,
+                    http.client.responses.get(error.code, _UNKNOWN_STATUS_PHRASE),
                     error.headers,
                     io.BytesIO(payload),
                 ) from None

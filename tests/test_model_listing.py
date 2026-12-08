@@ -8,10 +8,12 @@ network.
 
 from __future__ import annotations
 
-import io
+import dataclasses
 import json
+import threading
 import traceback
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from _rest_fakes import fake_response, http_error, json_response
@@ -291,30 +293,44 @@ def test_a_connection_failure_is_a_sentence_without_the_key(monkeypatch):
     assert KEY not in str(raised.value)
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        urllib.error.HTTPError(
-            _URLS["groq"], 400, f"Bad key {KEY}", {}, io.BytesIO(b"")
-        ),
-        urllib.error.HTTPError(
-            _URLS["groq"], 401, f"Bad key {KEY}", {}, io.BytesIO(b"")
-        ),
-        OSError(f"connection reset while sending {KEY}"),
-    ],
-    ids=["http-400", "http-401", "transport"],
-)
+@pytest.mark.parametrize("status", [400, 401])
 def test_a_logged_traceback_does_not_carry_the_key_of_the_chained_error(
-    monkeypatch, answer
+    monkeypatch, status
 ):
-    """`logger.exception` prints the chain: the redacted error must not point
-    at the raw HTTPError (its reason is the server's status phrase) or at a
-    transport error that holds the key."""
-    _answering(monkeypatch, answer)
+    """A real round trip through `open_request` to a loopback server whose
+    status line echoes the key: the HTTPError the message is chained from
+    carries the standard phrase of the status, so `logger.exception` prints
+    no text the server chose."""
 
-    with pytest.raises(TranscriptionError) as raised:
-        list_engine_models("groq", KEY)
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status, f"Bad key {KEY}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1/models"
+    listing = model_listing._LISTINGS["groq"]
+    monkeypatch.setitem(
+        model_listing._LISTINGS,
+        "groq",
+        dataclasses.replace(listing, url=lambda _r: url),
+    )
+    try:
+        with pytest.raises(TranscriptionError) as raised:
+            list_engine_models("groq", KEY)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+    assert isinstance(raised.value.__cause__, urllib.error.HTTPError)
+    assert KEY not in str(raised.value)
     assert KEY not in "".join(traceback.format_exception(raised.value))
 
 

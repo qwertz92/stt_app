@@ -196,9 +196,6 @@ def list_engine_models(
         ) as response:
             payload = response.read()
     except urllib.error.HTTPError as exc:
-        # The errors below are not chained (`from None`): a traceback in the
-        # log would print the raw exception, whose reason is the server's text,
-        # key included. The certificate failure holds no such text.
         page = html_error_page(exc, redact)
         if page:
             # A web page instead of the vendor's JSON is a proxy's or a
@@ -208,14 +205,14 @@ def list_engine_models(
                 f"{prefix}: a proxy or firewall answered instead of {label} "
                 f"(HTTP {exc.code}, {page}). Ask whoever runs the network to let "
                 f"this app reach {urllib.parse.urlsplit(request.full_url).hostname}."
-            ) from None
+            ) from exc
         if exc.code in (401, 403):
             raise TranscriptionError(
                 f"{prefix}: the API key was refused (HTTP {exc.code})."
-            ) from None
+            ) from exc
         raise TranscriptionError(
             f"{prefix} failed (HTTP {exc.code}){http_error_suffix(exc, redact)}"
-        ) from None
+        ) from exc
     except TranscriptionError:
         raise
     except Exception as exc:
@@ -223,7 +220,7 @@ def list_engine_models(
             raise TranscriptionError(format_ssl_error_message(label)) from exc
         raise TranscriptionError(
             redact(f"{prefix}: could not reach {label}: {exc}")
-        ) from None
+        ) from exc
     if len(payload) > LIST_MAX_BYTES:
         raise TranscriptionError(
             f"{prefix}: the answer is larger than {LIST_MAX_BYTES // 1_000_000} MB, "

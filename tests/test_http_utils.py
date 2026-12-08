@@ -564,6 +564,52 @@ def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
     return seen[0]
 
 
+@pytest.mark.parametrize(
+    ("status", "phrase"),
+    [(400, "Bad Request"), (403, "Forbidden"), (599, "HTTP error")],
+    ids=["400", "403", "no-standard-phrase"],
+)
+def test_the_reason_phrase_of_an_http_error_never_comes_from_the_server(status, phrase):
+    """A status line may say anything (`HTTP/1.1 400 Bad key <key>`). The
+    error `open_request` hands out carries the standard phrase of its status,
+    so no traceback or message built from it can print the server's text."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    key = "AIzaSy-0123456789-secret"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status, f"Bad key {key}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/v1/models", method="GET"
+        )
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+    assert caught.value.code == status
+    assert caught.value.reason == phrase
+    assert key not in str(caught.value)
+    # The fallback of a body-less error shows the standard phrase.
+    assert _http_utils.http_error_suffix(caught.value, key_redactor(key)) == (
+        f": {phrase}"
+    )
+
+
 def test_a_rest_request_names_the_app_not_python_urllib():
     """Groq's edge (Cloudflare, error 1010) answers HTTP 403 to urllib's own
     `Python-urllib/3.x` and lets a named client through: measured 2026-12-08

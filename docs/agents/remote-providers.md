@@ -365,9 +365,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   the URL the server redirects to, and its test case is a redirect that only
   adds a trailing slash. Hiding `Host` too hid the origin itself (a first
   version did). The status
-  phrase an error falls back to when its body is empty is the server's text
-  as well and goes through the engine's redaction (`http_error_suffix`; a
-  `400 Bad key <key>` status line showed the key). Third, it refuses a header value
+  phrase an error falls back to when its body is empty used to be the
+  server's text (a `400 Bad key <key>` status line showed the key); it is now
+  the standard phrase of the status, set in `open_request`, and still goes
+  through the engine's redaction (`http_error_suffix`). Third, it refuses a header value
   that cannot be sent (a key with a line break, a non-breaking space or a
   non-ASCII letter) before any request, with a sentence that does not print
   it; `http.client` would put the whole `Bearer <key>` into its `ValueError`.
@@ -432,25 +433,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   sending the key as stored, as the other engines do. Tests:
   `tests/test_rest_key_scrub.py`, every REST engine x a plain and an escaped
   key x a 200 error object, a 4xx body, and the key check, with the log.
-  **A redacted error is not chained to the raw one** (final review of
-  2026-12-08, `gemini_provider._transcribe_request` and
-  `model_listing.list_engine_models`): `raise TranscriptionError(redacted)
-  from exc` makes a traceback written by `logger.exception` print the raw
-  `HTTPError` too, whose reason is the status phrase the server chose
-  (`400 Bad key <key>`), or a transport error that holds the key; both now
-  `raise ... from None`, as `errors_scrubbed` does. What a log loses by it:
-  the original exception's class and the frames below the raise (inside
-  urllib or `http.client`); the message still carries the status, the
-  redacted vendor text and, for a transport failure, the redacted `str(exc)`.
-  The certificate failure keeps its chain (a handshake error holds no
-  server-written text). `__context__` stays set, so `base._chain` still finds
-  the HTTPError for the model-refusal mark. The other REST engines (OpenAI,
-  Mistral, Meta, Soniox, Speechmatics, ElevenLabs, Deepgram, Azure) still
-  chain `from exc`; the finding named only these two, and changing all of
-  them is its own task (the log line then loses the same frames). A redirect
-  target whose path writes the key with percent-encoded letters (`%41` for
-  `A`) is matched after decoding: `_display_url` shows the decoded path, with
-  the key hidden, only when that path holds a credential.
+  **The reason phrase of an HTTP error never comes from the server** (final
+  review of 2026-12-08): `open_request` rebuilds the `HTTPError` it hands to
+  an engine with `http.client.responses[status]` (a status without one:
+  "HTTP error"), not the phrase of the status line. A status line may say
+  `400 Bad key <key>`; `raise TranscriptionError(redacted) from exc` then made
+  every traceback written by `logger.exception` print the raw `HTTPError`
+  with the key in its reason (reproduced for Gemini and the model list). Every
+  REST engine and the model list send through `open_request`, so the engines
+  keep chaining `from exc` and the log keeps the frames below the raise;
+  `from None` (as `errors_scrubbed` does for the SDK engines) would have lost
+  them. Callers that show `exc.reason` as a fallback (`http_error_suffix`,
+  Azure, ElevenLabs) now show the standard phrase ("Bad Request"). Tests:
+  `test_the_reason_phrase_of_an_http_error_never_comes_from_the_server`,
+  and a Gemini and a model-list round trip against a loopback server whose
+  status line echoes the key, checking `format_exception`. Not covered: a
+  chained non-HTTP exception. `http.client.BadStatusLine` repr()s the
+  server's malformed status line (`HTTP/1.1 Bad key <key>` raised it with the
+  key in its text, checked 2026-12-08 against a loopback socket), so a
+  traceback can print server text in that one case; the message built from it
+  is redacted. Socket, timeout and certificate errors hold OS text and the
+  host name only. A redirect target whose path writes the key with
+  percent-encoded letters (`%41` for `A`) is matched after decoding:
+  `_display_url` shows the decoded path, with the key hidden, only when that
+  path holds a credential.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and
