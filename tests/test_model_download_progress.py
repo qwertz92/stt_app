@@ -322,6 +322,34 @@ def test_a_series_that_starts_at_a_source_switch_begins_when_its_count_changed()
     assert later.speed_bytes_per_second == pytest.approx(2_500_000)
 
 
+def test_the_first_reading_of_a_model_starts_the_series_like_a_switch_does():
+    """A tracker that sees a model for the first time with the downloader's
+    figures (`rate_bytes`, `reading_at`) must start its series from them. It
+    started from the poll's time and without the network flag, so the second
+    call looked like a source switch, dropped the first reading and showed
+    "measuring speed" once more (final review, 2026-12-08)."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.measure(
+        "small",
+        10_000_000,
+        from_downloader=True,
+        rate_bytes=10_000_000,
+        reading_at=8.0,
+        now=10.0,
+    )
+
+    second = tracker.measure(
+        "small",
+        20_000_000,
+        from_downloader=True,
+        rate_bytes=20_000_000,
+        reading_at=12.0,
+        now=12.0,
+    )
+
+    assert second.speed_bytes_per_second == pytest.approx(2_500_000)
+
+
 def test_the_percentage_restarts_when_the_mirror_starts_over():
     """Hugging Face failed at 51% and the ModelScope mirror starts again from
     the destination's size. The old rule held 51% and a rate of 0.0 B/s until
