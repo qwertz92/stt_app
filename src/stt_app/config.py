@@ -142,11 +142,11 @@ DEFAULT_MODEL_SIZE = GRANITE_CTC_MODEL_SIZE
 # What `LocalFasterWhisperTranscriber` loads when its caller names no model.
 # Separate from `DEFAULT_MODEL_SIZE` since that one is no longer a
 # faster-whisper size, and passing it would build a model that cannot load.
-DEFAULT_FASTER_WHISPER_MODEL_SIZE = "small"
+# Also the benchmark CLI's fallback. `small` until it was retired (2026-12-07).
+DEFAULT_FASTER_WHISPER_MODEL_SIZE = "large-v3-turbo"
 DEFAULT_LANGUAGE_MODE = "auto"
 DEFAULT_ENGINE = "local"
 DEFAULT_MODE = "batch"
-DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT = False
 # What happens to an in-flight transcription when a new recording starts while it
 # is still running. A finished transcription is never discarded:
 #   "insert"  -> keep running; insert its result into the window that was focused
@@ -245,14 +245,14 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 #      -> Uses it directly as the model (must contain: config.json, model.bin,
 #         tokenizer.json, and vocabulary.txt or vocabulary.json).
 #
-#   2. Otherwise, maps the short name (e.g. "small") to a HuggingFace repo ID
-#      (e.g. "Systran/faster-whisper-small") and calls
+#   2. Otherwise, maps the short name (e.g. "large-v3") to a HuggingFace repo ID
+#      (e.g. "Systran/faster-whisper-large-v3") and calls
 #      huggingface_hub.snapshot_download(repo_id, cache_dir=download_root).
 #      The default cache directory is:
 #        Windows: %USERPROFILE%\.cache\huggingface\hub\
 #        Linux:   ~/.cache/huggingface/hub/
 #      Inside that, models are stored in HF's internal structure:
-#        models--Systran--faster-whisper-small/
+#        models--Systran--faster-whisper-large-v3/
 #          refs/main          (text file with commit hash)
 #          snapshots/<hash>/  (actual model files)
 #          blobs/             (SHA256-named raw files)
@@ -265,14 +265,14 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 #
 # For fully offline / manual setup, point DEFAULT_MODEL_DIR to a folder
 # containing flat model subdirectories:
-#   C:\whisper-models\faster-whisper-small\
+#   C:\whisper-models\faster-whisper-large-v3\
 #     config.json
 #     model.bin
 #     tokenizer.json
 #     vocabulary.txt
 # Then use the download script, which handles the layout itself:
 #   python scripts/download_model.py            # the default model
-#   python scripts/download_model.py --model small
+#   python scripts/download_model.py --model large-v3-turbo
 #
 # The two layouts are not interchangeable. The faster-whisper models use the
 # HuggingFace models--<repo>/snapshots/<id> structure above; the ONNX models,
@@ -282,10 +282,8 @@ CUSTOM_VOCABULARY_MAX_TERMS = 100
 DEFAULT_MODEL_DIR = ""
 
 FASTER_WHISPER_MODEL_SIZES = (
-    "small",
     "large-v3",
     "large-v3-turbo",  # Multilingual, ~1.6 GB, pruned large-v3 (4 decoder layers)
-    "distil-large-v3.5",  # English-only, ~1.5 GB, improved v3 (98k h training data)
 )
 
 LOCAL_WEBGPU_MODEL_SIZES = (
@@ -362,7 +360,6 @@ DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZE
 # way and is published on Hugging Face only (its owner has no ModelScope copy).
 MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset(
     {
-        "distil-large-v3.5",
         PARAKEET_MODEL_SIZE,
         FLUID_SPEECH_PRO_MODEL_SIZE,
         GRANITE_CTC_MODEL_SIZE,
@@ -516,9 +513,18 @@ RETIRED_LOCAL_MODEL_SUCCESSORS: dict[str, str] = {
     "parakeet-tdt-0.6b-v3-ultra": FLUID_SPEECH_PRO_MODEL_SIZE,
     "granite-speech-5.0-470m-turboctc": GRANITE_CTC_MODEL_SIZE,
     "canary-1b-v2": FLUID_SPEECH_PRO_MODEL_SIZE,
-    "tiny": "small",
-    "base": "small",
+    # Whisper `small` (2026-12-07) moves within its family to the size with the
+    # same languages; a smaller successor would drop languages. `tiny` and
+    # `base` moved to `small` on 2026-11-25 and now go there directly: a chain
+    # would leave their saved choice on a model nobody offers.
+    "tiny": "large-v3-turbo",
+    "base": "large-v3-turbo",
+    "small": "large-v3-turbo",
     "medium": "large-v3-turbo",
+    # English only, and on 25 English FLEURS clips (2026-12-08) neither more
+    # accurate nor faster than `large-v3-turbo`, which also covers German
+    # (docs/agents/local-models-and-downloads.md).
+    "distil-large-v3.5": "large-v3-turbo",
 }
 
 # The repository each retired model's files came from. Only what lets the
@@ -532,16 +538,16 @@ RETIRED_LOCAL_MODEL_REPOS: dict[str, str] = {
     "canary-1b-v2": "istupakov/canary-1b-v2-onnx",
     "tiny": "Systran/faster-whisper-tiny",
     "base": "Systran/faster-whisper-base",
+    "small": "Systran/faster-whisper-small",
     "medium": "Systran/faster-whisper-medium",
+    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
 }
 
 # Short model name → HuggingFace repo ID.
 # Single source of truth used by local transcribers, download script, and settings.
 MODEL_REPO_MAP: dict[str, str] = {
-    "small": "Systran/faster-whisper-small",
     "large-v3": "Systran/faster-whisper-large-v3",
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
     "cohere-transcribe-03-2026": "onnx-community/cohere-transcribe-03-2026-ONNX",
     "granite-speech-5.0-2b": "ibm-granite/granite-speech-5.0-2b-ONNX",
     NEMOTRON_MODEL_SIZE: ("onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4"),
@@ -563,14 +569,13 @@ LOCAL_MODEL_RUNTIME: dict[str, str] = {
 # Approximate model sizes for UI progress estimation.
 # Values are decimal megabytes (MB), not MiB.
 # Measured against the actual repositories with the download allow-patterns,
-# not copied from a model card: `distil-large-v3.5` was listed at 756 MB while
-# its CTranslate2 `model.bin` is 1513 MB, so the download bar reached "approx.
-# 100%" at half the transfer and then kept counting.
+# not copied from a model card: the since retired `distil-large-v3.5` was
+# listed at 756 MB while its CTranslate2 `model.bin` is 1513 MB, so the
+# download bar reached "approx. 100%" at half the transfer and then kept
+# counting.
 MODEL_ESTIMATED_SIZE_MB: dict[str, int] = {
-    "small": 486,
     "large-v3": 3_091,
     "large-v3-turbo": 1_622,
-    "distil-large-v3.5": 1_516,
     # Selectable local ONNX downloads. Cohere and Granite 5.0 2B
     # are q4 Transformers.js packages.
     "cohere-transcribe-03-2026": 2_128,
@@ -1442,12 +1447,18 @@ ENGINE_LANGUAGE_MODES: dict[str, tuple[str, ...]] = {
     "meta": META_LANGUAGE_MODES,
     "soniox": SONIOX_LANGUAGE_MODES,
 }
-LOCAL_ENGLISH_ONLY_MODELS = ("distil-large-v3.5",)
+# Every local model but Nemotron. The Whisper sizes joined on 2026-12-07, when
+# their rolling-window streaming was removed: its live text had 1.7 to 6 times
+# the word errors of their batch mode (docs/agents/streaming.md).
 LOCAL_BATCH_ONLY_MODELS = (
-    LOCAL_WEBGPU_MODEL_SIZES
+    FASTER_WHISPER_MODEL_SIZES
+    + LOCAL_WEBGPU_MODEL_SIZES
     + LOCAL_ONNX_ASR_MODEL_SIZES
     + LOCAL_GRANITE_CTC_MODEL_SIZES
 )
+# How a sentence names the local model that streams ("Local (on this PC) with
+# NVIDIA Nemotron 3.5"); the start of its picker label, which a test checks.
+LOCAL_STREAMING_MODEL_NAME = "NVIDIA Nemotron 3.5"
 # Models that take an explicit language (Cohere even needs one).
 LOCAL_EXPLICIT_LANGUAGE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 MODEL_LANGUAGE_MODES: dict[tuple[str, str], tuple[str, ...]] = {
@@ -1492,9 +1503,8 @@ def streaming_is_experimental(engine: str, model_size: str = "") -> bool:
     """Whether streaming with this selection is still labelled experimental.
 
     Only local streaming with Nemotron is not: measured on 2026-11-25 it
-    reaches its batch mode's word error rate, while faster-whisper's rolling
-    window and the cloud streaming engines (not measured) stay
-    experimental (docs/agents/streaming.md).
+    reaches its batch mode's word error rate, while the cloud streaming
+    engines (not measured) stay experimental (docs/agents/streaming.md).
     """
     normalized_engine = str(engine or "").strip().lower()
     normalized_model = str(model_size or "").strip()
@@ -1518,11 +1528,6 @@ def language_modes_for_selection(
     if normalized_engine == "assemblyai" and normalized_mode == "streaming":
         # Streaming always runs STT-3.7-Realtime, whatever the batch model is.
         return ASSEMBLYAI_STT_3_7_LANGUAGE_MODES
-    if (
-        normalized_engine == DEFAULT_ENGINE
-        and normalized_model in LOCAL_ENGLISH_ONLY_MODELS
-    ):
-        return ("auto", "en")
     model_key = (normalized_engine, normalized_model)
     if model_key in MODEL_LANGUAGE_MODES:
         return MODEL_LANGUAGE_MODES[model_key]
@@ -1697,12 +1702,19 @@ ENGINE_LABELS: dict[str, str] = {
 
 def streaming_engines_phrase() -> str:
     """The engines that can stream, as the engine picker names them, for a
-    sentence ("Local (on this PC), AssemblyAI, ... or Soniox").
+    sentence ("Local (on this PC) with NVIDIA Nemotron 3.5, AssemblyAI, ...
+    or Soniox").
 
     The two notices that tell a user what to pick listed the names by hand
-    and left ElevenLabs out when it began to stream.
+    and left ElevenLabs out when it began to stream. The local entry names its
+    one streaming model: the engine alone would promise every local model.
     """
-    names = [ENGINE_LABELS[engine] for engine in STREAMING_ENGINES]
+    names = [
+        f"{ENGINE_LABELS[engine]} with {LOCAL_STREAMING_MODEL_NAME}"
+        if engine == DEFAULT_ENGINE
+        else ENGINE_LABELS[engine]
+        for engine in STREAMING_ENGINES
+    ]
     return f"{', '.join(names[:-1])} or {names[-1]}"
 
 
@@ -2545,9 +2557,6 @@ AUDIO_STEADY_MAX_GAP_BLOCKS = 2.5
 AUDIO_DEVICE_CHANGE_SETTLE_MS = 600
 # Empty string = follow the Windows default input device at every stream open.
 DEFAULT_INPUT_DEVICE_NAME = ""
-STREAMING_PARTIAL_INTERVAL_S = 0.35
-STREAMING_PARTIAL_MIN_AUDIO_S = 0.25
-STREAMING_PARTIAL_WINDOW_S = 8.0
 # Consecutive failed live inserts before a streaming session gives up. A single
 # failure is usually transient — the user is holding a modifier key, so the
 # injected Ctrl+V would arrive as Ctrl+Alt+V — and ending the whole dictation
@@ -2573,85 +2582,6 @@ STREAMING_LIVE_INSERT_RETRY_LIMIT = 3
 # newest forward; past this many the oldest is dropped (its audio is only
 # in memory, so the cap bounds the memory a run of failures can hold).
 RETRY_OLDER_FAILURES_MAX = 2
-
-# Bucket size for that measurement, deliberately much finer than the batch
-# gate's SILENCE_GATE_WINDOW_MS. At 100 ms two keystrokes 100-150 ms apart
-# land in ADJACENT buckets, so the run never breaks and typing is
-# indistinguishable from a spoken word -- measured, typing at 120 wpm
-# reported a 1.5 s "speech" run. At 20 ms the silence between keystrokes
-# falls in its own bucket and breaks the run: typing at 80-120 wpm measures
-# 0.02 s, a mouse double-click 0.04 s, a single 50 ms click 0.06 s.
-#
-# The finer bucket also splits real words at their internal stop closures,
-# which is why STREAMING_NEW_SEGMENT_MIN_SPEECH_S below had to be rederived
-# rather than carried over.
-STREAMING_SPEECH_RUN_WINDOW_MS = 20
-# How much measured speech a rolling window must contain before it may be
-# APPENDED after a pause instead of aligned. A pause longer than the window
-# means the overlap search has nothing to anchor on, so such a window is
-# taken on trust -- and the model reliably invents words when the audio is
-# mostly quiet.
-#
-# THE TWO CLASSES OVERLAP AND NO THRESHOLD SEPARATES THEM. Measured the way
-# production measures it (longest unbroken run at
-# STREAMING_SPEECH_RUN_WINDOW_MS, candidate embedded in 7 s of room tone):
-#
-# All of these are SYNTHETIC constructions -- the repository has no recorded
-# audio (samples/benchmark_sample.wav is sine tones from
-# scripts/generate_sample_audio.py). Treat them as shapes, not as ground
-# truth about German speech.
-#
-#   "Bitte." -- 2x80 ms voiced around an 85 ms tt-closure    0.085 s
-#   "Stopp." -- 2x90 ms voiced around a 50 ms closure        0.100 s
-#   250 ms word with a 40 ms internal closure                0.140 s
-#   "Ja." 180 ms continuous                                  0.180 s
-#
-#   digital silence and room tone up to -50 dBFS             0.000 s
-#   mechanical key clack (18 ms decay)                       0.080 s
-#   knuckle knock / trackpad click                           0.100 s
-#   door latch / lip smack                                   0.140 s
-#   heavy low-frequency thump                                0.200 s
-#   typing at 80-120 wpm                                     0.020 s
-#
-# Rows with a construction in tests/test_vad.py: the four words, the key
-# clack, the knuckle knock and the room-tone levels. The typing row, the
-# door latch, the lip
-# smack and the heavy thump were measured during review but have no fixture
-# and the sustained-noise figures below are an estimate -- do not quote any
-# of those as measured. Sustained human
-# noises (a breath, a sigh, paper rustle) run 0.35-0.70 s and pass easily,
-# but that figure is an estimate -- there is no fixture for it, so do not
-# quote it as measured.
-#
-# A voiceless closure is genuinely silent for 40-100 ms and breaks the run,
-# so what this meter reports for a short word is the longest *voiced piece*
-# of it -- 80-90 ms -- which is exactly what an isolated knock reports. Three
-# earlier values (0.35, 0.15, 0.18) were set as if a clean cut existed and
-# each DELETED real words; a fourth (0.08 derived from 300 ms excerpts) was
-# right by accident, for the wrong reason.
-#
-# So this gate does NOT recognise speech, and it does not filter keyboard
-# noise either -- a single key clack measures exactly the cut, and above
-# ~130 wpm the decay tails bridge the gaps and typing reports seconds of
-# "speech".
-#
-# Stated precisely, because the loose version ("it blocks silence") invites
-# swapping this for a cheap peak meter: it blocks audio whose longest
-# CONTIGUOUS run above `silence_gate_threshold` is shorter than the cut. That
-# is a duration test, not a loudness test -- a 5 ms click at -13 dBFS, 35 dB
-# louder than room tone, is blocked, while room tone above -48 dBFS is not
-# blocked at all. What it therefore covers reliably is silence, which is the
-# case that once grew the transcript to 896 junk words with an open
-# microphone. Anything with a long enough run passes, deliberately:
-#
-#   deleting a word   -- silent, invisible, unrecoverable
-#   admitting a knock -- visible junk, bounded to the current segment by
-#                        `protected_prefix`, and the user can see and fix it
-#
-# Separating a knock from "Bitte." needs spectral features (a real VAD), not
-# an energy threshold. Until then, bounding the damage is the protection --
-# do not "fix" this by raising the number again.
-STREAMING_NEW_SEGMENT_MIN_SPEECH_S = 0.08
 
 # How much audio may pile up while a remote streaming provider is still
 # completing its network handshake. Deepgram waits up to 8 s for its socket and
@@ -2728,9 +2658,11 @@ AUDIO_NO_SIGNAL_LEVEL = 0.0001
 # A speech check beside the two energy gates: the Silero VAD v6 graph that
 # faster-whisper ships (`silero_vad.py` says where and why). It scores every
 # 32 ms window for speech, which loudness cannot do -- a knuckle knock and a
-# short word measure the same energy run (STREAMING_NEW_SEGMENT_MIN_SPEECH_S
-# above). It can only take a decision away from an energy gate, never make
-# one: audio it cannot measure is left to the energy gate alone.
+# short word measure the same longest energy run (0.10 s against 0.085-0.18 s
+# in 20 ms buckets, measured for the removed Whisper streaming gate;
+# docs/learning-log.md). It can only take a decision away from an energy
+# gate, never make one: audio it cannot measure is left to the energy gate
+# alone.
 #
 # Every figure below is the highest window probability in the audio, measured
 # on 2026-09-27..10-01 with that graph (faster-whisper 1.2.1, ONNX Runtime
@@ -2777,23 +2709,6 @@ AUDIO_NO_SIGNAL_LEVEL = 0.0001
 #     those 18 within 80 % word agreement of its own transcript of the clip
 #     at full level, Parakeet TDT 1 of 18. This is the case that rules out a
 #     check on the recording as recorded alone.
-# Real speech, streaming (the trailing window after a pause, as recorded):
-#   - The six LibriSpeech words and phrases after 7.5 s of room tone, 20
-#     seeds: lowest 0.930; attenuated by up to 22 dB, lowest 0.864; at a
-#     loudest 100 ms of 0.0005, lowest 0.510.
-#   - 2868 utterances of the owner's recordings that follow a pause of at
-#     least 0.7 s and that the energy run admits, each scored as the
-#     streaming window sees it (7 s of room tone, the utterance up to the
-#     next such pause, 0.3 s after) at 8 grid offsets. Every utterance whose
-#     worst offset scored below 0.35 was played to Parakeet TDT and
-#     faster-whisper medium; "heard" means one of them transcribed words.
-#       cut   below at offset 0   below at some offset   heard   both heard
-#       0.05          1                    3                1         0
-#       0.08          4                   11                3         0
-#       0.10          7                   17                6         0
-#       0.15         18                   25               12         0
-#     Averaged over the offsets, 0.08 refuses 4.5 utterances, 1.1 of them
-#     heard by a hearer.
 # Non-speech, SYNTHETIC (seeded signals built for the calibration, not
 # recordings). Batch, offsets of 8 below the cut, as recorded / with the
 # amplified copy as well: white room tone -48 dBFS 8/4, -42 dBFS 8/3, pink
@@ -2803,9 +2718,7 @@ AUDIO_NO_SIGNAL_LEVEL = 0.0001
 # creak 5/1, cough-like burst 8/4, 318 Hz tone 2/0, 1 kHz beep 7/5. At grid
 # offset 0 over 50 seeds (the tests' fixtures): thump after a pause skipped
 # 50 as recorded / 32 with both, knock 45 / 1, room tone -42 dBFS 49 / 40,
-# -48 dBFS 50 / 38. Streaming, 50 seeds, refused at 0.08: thump 45
-# (0.038-0.098), typing 160 wpm 49 (0.035-0.086), knock 3 (0.064-0.227),
-# room tone -42 dBFS 26 (0.052-0.159).
+# -48 dBFS 50 / 38.
 #
 # A window counts as speech at Silero's own default. Used for the logged
 # speech seconds and the batch scan's early stop, not for either decision.
@@ -2843,30 +2756,15 @@ SILERO_BATCH_QUIET_SPEECH_GAIN = 8.0
 # as before (46 ms for 60 s, one scan). Building the session costs 29 ms
 # when ONNX Runtime is already loaded (onnx-asr, Nemotron and Granite CTC
 # load it) and 123-275 ms when it still has to be imported (four fresh
-# interpreters); it happens once, on a daemon thread (`start_loading`) or on
-# the streaming worker that asks first, never inside a stop.
+# interpreters); it happens once, on a daemon thread (`start_loading`), never
+# inside a stop.
 SILERO_BATCH_STOP_AFTER_SPEECH_S = 1.0
 SILERO_BATCH_MAX_SCAN_S = 30.0
 # A session load that failed is retried after this long, not never: the file
 # held for a moment by a scanner or a backup tool would otherwise switch the
-# check off until the app restarts, and every post-pause streaming partial
-# (about every 350 ms) retrying it would pay and log the failure each time.
+# check off until the app restarts, and every stop retrying it would pay and
+# log the failure each time.
 SILERO_LOAD_RETRY_S = 60.0
-# Streaming: the trailing window after a pause longer than the window must
-# also reach this, as recorded, before it is decoded and appended on trust.
-# The check runs only where a refusal means "skip the window" or "drop the
-# finalizer's tail", never where it would turn an append into a replace. A
-# refusal is not a delay but can be a loss: the window is re-checked on every
-# partial, so a word followed by more speech is admitted with it, but a word
-# that ends the dictation after a long pause is dropped by the finalizer. So
-# the cut sits for the speech side: the table above, 4.5 expected refusals of
-# 2868 owner utterances, 1.1 of them heard as words by one hearer and none by
-# both, and every LibriSpeech word at least 0.51. On the noise side it
-# refuses most thumps and fast typing and about half of the near-gate room
-# tone, and still admits most knocks, whose damage stays bounded by the
-# segment floor as before. No amplified copy here: the quietest words scored
-# 0.510 as recorded, and amplification would admit more of the noise.
-SILERO_STREAM_MIN_PROBABILITY = 0.08
 
 OVERLAY_WIDTH = 396
 OVERLAY_HEIGHT = 98

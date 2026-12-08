@@ -36,7 +36,9 @@ WHAT IT TOUCHES
   refuses model downloads.
 
 HOW LONG IT TAKES
-About 25 seconds with `--no-gui` and no `--node-models`; about a minute more
+About 25 seconds with `--no-gui` and no `--node-models`, measured while the
+Whisper check ran `small`; `large-v3-turbo` measured two to three times its
+real-time factor on a CPU, so expect more for a long clip. About a minute more
 with `--node-models`, and 40 seconds more with the GUI pass.
 
 LANGUAGE
@@ -44,8 +46,7 @@ LANGUAGE
 faster-whisper then detects it, Parakeet ignores it, and Cohere falls back to
 German because it has no auto mode at all. Name the clip's real language when
 you know it; the numbers are then comparable with the benchmark history. The
-models checked here all accept `auto`; the one English-only model
-(distil-large-v3.5) is a CTranslate2 model like `small`, so it is not checked.
+models checked here all accept `auto`.
 
 COMMAND LINE
     .venv\\Scripts\\python.exe scripts\\release_check_frozen_bundle.py \\
@@ -81,13 +82,13 @@ EVENT_PREFIX = "@@STTBENCH@@"
 # second size measures nothing new here.
 PREFERRED = (
     "parakeet-tdt-0.6b-v3",  # onnx-asr, whose graphs are package data files
-    "small",  # faster-whisper / CTranslate2
+    "large-v3-turbo",  # faster-whisper / CTranslate2
     "nemotron-3.5-asr-streaming-0.6b-int4",  # ONNX Runtime GenAI
     "cohere-transcribe-03-2026",  # Node.js and Transformers.js from the bundle
     # The app's own numpy features, the CPU ONNX Runtime and `tokenizers`.
     "granite-5.0-470m-turboctc-multi",
 )
-WHISPER_SIZES = ("small",)
+WHISPER_SIZES = ("large-v3-turbo",)
 NODE_MODELS = (
     "cohere-transcribe-03-2026",
     "granite-speech-5.0-2b",

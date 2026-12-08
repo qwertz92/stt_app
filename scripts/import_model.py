@@ -14,10 +14,10 @@ Usage examples:
     python scripts/import_model.py C:\\Downloads\\my-model-folder --model large-v3-turbo
 
     # Import into a custom model directory instead of the default HF cache:
-    python scripts/import_model.py C:\\Downloads\\faster-whisper-small --target-dir D:\\whisper-models
+    python scripts/import_model.py C:\\Downloads\\faster-whisper-large-v3 --target-dir D:\\whisper-models
 
     # Just validate files without importing:
-    python scripts/import_model.py C:\\Downloads\\faster-whisper-small --validate-only
+    python scripts/import_model.py C:\\Downloads\\faster-whisper-large-v3 --validate-only
 
 After importing, the model is ready to use. Select the model size in Settings
 and it will load from the local cache -- no internet required.
@@ -64,7 +64,7 @@ _NON_IMPORTABLE_MODEL_NAMES = frozenset(MODEL_REPO_MAP) - frozenset(
 
 _FOLDER_HINTS: dict[str, str] = {}
 for _short, _repo in IMPORTABLE_MODEL_REPO_MAP.items():
-    # "Systran/faster-whisper-small" → "faster-whisper-small"
+    # "Systran/faster-whisper-large-v3" → "faster-whisper-large-v3"
     _repo_name = _repo.split("/")[-1]
     _FOLDER_HINTS[_repo_name.lower()] = _short
     _FOLDER_HINTS[_short.lower()] = _short
@@ -150,7 +150,7 @@ def detect_model_name(source_dir: Path) -> str | None:
     """Try to detect the model short name from the source directory name."""
     folder_name = source_dir.name.lower().strip()
 
-    # Direct match: "faster-whisper-small", "small", etc.
+    # Direct match: "faster-whisper-large-v3", "large-v3", etc.
     if folder_name in _FOLDER_HINTS:
         return _FOLDER_HINTS[folder_name]
 
@@ -432,7 +432,7 @@ def main() -> None:
         "--model",
         default=None,
         help=(
-            f"Which model this is (e.g. small, large-v3-turbo). "
+            f"Which model this is (e.g. large-v3, large-v3-turbo). "
             f"If not specified, the script tries to detect it from the folder name. "
             f"Choices: {', '.join(IMPORTABLE_MODEL_REPO_MAP)}"
         ),
@@ -462,8 +462,7 @@ def main() -> None:
     if args.list:
         print("Available models:")
         for name, repo_id in IMPORTABLE_MODEL_REPO_MAP.items():
-            lang = "English only" if "distil" in name else "multilingual"
-            print(f"  {name:20s} -> {repo_id} ({lang})")
+            print(f"  {name:20s} -> {repo_id}")
         print("\nONNX/WebGPU models are downloaded with scripts/download_model.py.")
         return
 

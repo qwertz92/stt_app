@@ -12,7 +12,7 @@ Press a hotkey, speak, and the transcribed text appears at your cursor — in an
 - **Cloud options** — use AssemblyAI, OpenAI, Groq, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR (Alibaba), Speechmatics, Mistral (Voxtral), Meta (Muse Voice), Soniox, OpenRouter (one key for about 30 speech models), or any OpenAI-compatible endpoint (a company gateway or a local speech server) when you prefer managed transcription
 - **Any text field** — inserts text at the cursor in Notepad, Word, browsers, email, chat apps, etc.
 - **Visual feedback** — a small overlay shows the current state (idle, listening, processing, done)
-- **Streaming** — see partial results while you speak (local Nemotron streaming is supported; faster-whisper, AssemblyAI, Deepgram, ElevenLabs and Soniox streaming are experimental)
+- **Streaming** — see partial results while you speak (local Nemotron streaming is supported; AssemblyAI, Deepgram, ElevenLabs and Soniox streaming are experimental)
 
 ## Requirements
 
@@ -48,7 +48,7 @@ check exercises installation and the packaged Node runtime on a Windows ARM64
 runner. GPU inference performance on ARM64 has not been measured. To run
 from source in a native ARM64 Python instead,
 use `uv` (the pip route cannot skip CTranslate2): CTranslate2 has no ARM64
-build, so the faster-whisper models (`small` to `distil-large-v3.5`) show as
+build, so the faster-whisper models (`large-v3` and `large-v3-turbo`) show as
 `[unavailable]` and are never downloaded. The default model (Granite
 TurboCTC), Parakeet, Fluid Speech Pro, Nemotron and every cloud engine need
 nothing that lacks an ARM64 build. Cohere and Granite also need [Node.js](https://nodejs.org/en/download)
@@ -83,7 +83,7 @@ Right-click the **system tray icon** → **Settings**.
 
 | Setting | What it does | Default |
 |---------|-------------|---------|
-| Model size | Which local model transcribes. `granite-5.0-470m-turboctc-multi` is fast and accurate in its seven languages and needs no GPU; Parakeet covers 25 European languages; the Whisper sizes trade speed for quality. Streaming mode needs a Whisper size or Nemotron; Granite, Parakeet, Cohere are batch-only | `granite-5.0-470m-turboctc-multi` |
+| Model size | Which local model transcribes. `granite-5.0-470m-turboctc-multi` is fast and accurate in its seven languages and needs no GPU; Parakeet covers 25 European languages; the Whisper sizes trade speed for quality. Streaming mode needs Nemotron; every other local model, Whisper included, is batch-only | `granite-5.0-470m-turboctc-multi` |
 | Engine | Local (on device) or remote: AssemblyAI, OpenAI, Groq, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR, Speechmatics, Mistral (Voxtral), Meta (Muse Voice), OpenRouter, Soniox, Custom endpoint (OpenAI-compatible) | Local |
 | Mode | Batch (after stop) or Streaming (live; experimental except local Nemotron) | Batch |
 | Hotkey | Click and press your preferred key combination | Ctrl+Alt+Space |
@@ -112,9 +112,10 @@ Node.js either; it is the fastest local model (RTF 0.023 on a Ryzen 5 7600X)
 and the smallest non-Whisper download, and it writes punctuated text in seven
 languages (English, French, German, Spanish, Portuguese, Italian, Japanese),
 detecting the language itself.
-**Nemotron 3.5** is the only local true-streaming
-model. **Whisper models** (CTranslate2) need no extra setup, run on the CPU, and
-also support streaming.
+**Nemotron 3.5** is the only local model that streams. **Whisper models**
+(CTranslate2) need no extra setup and run on the CPU, in Batch mode only: their
+rolling-window streaming was removed on 2026-12-07 because its live text had up
+to six times the word errors of their batch mode.
 
 | Use case | Recommended model | Runtime | Size |
 |----------|-------------------|---------|------|
@@ -123,9 +124,7 @@ also support streaming.
 | High accuracy on a GPU | `cohere-transcribe-03-2026` | ONNX/WebGPU q4 | ~2.13 GB |
 | 25 European languages, no GPU or Node.js | `parakeet-tdt-0.6b-v3` | onnx-asr int8 | ~670 MB |
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` | ORT GenAI int4 | ~793 MB |
-| Whisper on CPU, multilingual, supports streaming | `small` | CTranslate2 | ~486 MB |
-| Better Whisper quality, still fast | `large-v3-turbo` | CTranslate2 | ~1.62 GB |
-| English only, fast Whisper | `distil-large-v3.5` | CTranslate2 | ~1.52 GB |
+| Whisper, multilingual, fast for its quality | `large-v3-turbo` | CTranslate2 | ~1.62 GB |
 | Zero-setup default: accurate, fast, seven languages, punctuated, no GPU or Node.js | `granite-5.0-470m-turboctc-multi` (default) | ONNX Runtime int8 CTC | ~552 MB |
 
 The default is `granite-5.0-470m-turboctc-multi`: it needs no GPU and no
@@ -137,8 +136,7 @@ and 4.14 % word error rate at a real-time factor of 0.023, against 6.50 % and
 Spanish, Portuguese, Italian and Japanese by itself, while Parakeet v3
 transcribes 25 European languages (the list is in the model card), so pick
 Parakeet in Settings for any other language. Neither can do live streaming
-(batch only), so switch to `small` or `nemotron-3.5-asr-streaming-0.6b-int4`
-for that. An existing install keeps the model it has selected. For maximum accuracy with a GPU and Node.js, prefer
+(batch only), so switch to `nemotron-3.5-asr-streaming-0.6b-int4` for that. An existing install keeps the model it has selected. For maximum accuracy with a GPU and Node.js, prefer
 `granite-speech-5.0-2b` or `cohere-transcribe-03-2026`, and for the CPU
 `fluid-speech-pro`. Then run the
 [benchmark](docs/advanced-setup.md#benchmarking) to find the best model for
@@ -151,7 +149,7 @@ cache.
 If the app cannot reach HuggingFace Hub (firewall, air-gapped machine), download models in advance:
 
 ```powershell
-uv run python scripts/download_model.py --model small
+uv run python scripts/download_model.py --model large-v3-turbo
 ```
 
 Then transfer the files and enable **Offline mode** in Settings. Full instructions: [Models & Offline Setup](docs/models.md).
@@ -203,7 +201,6 @@ uv run python -m pytest
 | Local batch transcription (faster-whisper, CPU) | Stable |
 | Local GPU transcription (Cohere / IBM Granite ONNX via WebGPU) | Stable |
 | Local cache-aware streaming (Nemotron 3.5) | Supported, not experimental: same word error rate as its batch mode (11 clips, CPU, 2026-11-24) |
-| Local streaming mode (faster-whisper rolling window) | Experimental |
 | AssemblyAI cloud transcription (batch) | Stable |
 | AssemblyAI streaming | Experimental |
 | OpenAI cloud transcription (batch) | Stable |

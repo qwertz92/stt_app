@@ -13,14 +13,14 @@ def test_scan_cached_models_reads_subprocess_output(monkeypatch):
         calls.append(list(command))
         output_path = command[command.index("--output") + 1]
         with open(output_path, "w", encoding="utf-8") as handle:
-            json.dump({"cached_models": ["small", 42, "distil-large-v3.5"]}, handle)
+            json.dump({"cached_models": ["large-v3", 42, "large-v3-turbo"]}, handle)
         return _Result()
 
     monkeypatch.setattr(local_model_scan.subprocess, "run", fake_run)
 
     assert local_model_scan.scan_cached_models_out_of_process("/tmp/models") == [
-        "small",
-        "distil-large-v3.5",
+        "large-v3",
+        "large-v3-turbo",
     ]
 
     assert calls

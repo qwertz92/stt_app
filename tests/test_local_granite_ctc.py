@@ -22,7 +22,6 @@ import pytest
 from stt_app.config import (
     GRANITE_CTC_MODEL_SIZE,
     LOCAL_BATCH_ONLY_MODELS,
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_MODEL_RUNTIME,
     LOCAL_ONNX_MODEL_SIZES,
@@ -49,7 +48,6 @@ def test_the_model_is_registered_as_a_local_cpu_only_batch_only_model():
     assert LOCAL_GRANITE_CTC_MODEL_SIZES == (GRANITE_CTC_MODEL_SIZE,)
     assert GRANITE_CTC_MODEL_SIZE in LOCAL_ONNX_MODEL_SIZES
     assert GRANITE_CTC_MODEL_SIZE in LOCAL_BATCH_ONLY_MODELS
-    assert GRANITE_CTC_MODEL_SIZE not in LOCAL_ENGLISH_ONLY_MODELS
     assert supports_streaming("local", GRANITE_CTC_MODEL_SIZE) is False
     assert LOCAL_MODEL_RUNTIME[GRANITE_CTC_MODEL_SIZE] == "granite-ctc"
     assert (

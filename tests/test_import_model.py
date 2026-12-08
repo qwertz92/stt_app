@@ -88,7 +88,7 @@ class TestValidateModelFiles:
         import without it would land as a model the Models tab calls missing."""
         module = _load_import_module()
         model_dir = self._create_valid_model_dir(tmp_path / "model")
-        assert module.validate_model_files(model_dir, "small")[0] is True
+        assert module.validate_model_files(model_dir)[0] is True
         is_valid, _found, missing = module.validate_model_files(model_dir, "large-v3")
         assert is_valid is False
         assert missing == ["preprocessor_config.json"]
@@ -173,7 +173,7 @@ def test_import_publishes_complete_snapshot_and_ref(tmp_path):
     source = _create_small_import_source(tmp_path / "source")
     cache = tmp_path / "cache"
 
-    snapshot = module.import_model(source, "small", target_dir=cache)
+    snapshot = module.import_model(source, "large-v3", target_dir=cache)
 
     assert {path.name for path in snapshot.iterdir()} == {
         "config.json",
@@ -192,12 +192,12 @@ def test_import_repairs_stale_snapshot_at_matching_content_hash(tmp_path):
     source = _create_small_import_source(tmp_path / "source")
     cache = tmp_path / "cache"
     snapshot_hash = module.compute_fake_hash(source)
-    snapshots = cache / "models--Systran--faster-whisper-small" / "snapshots"
+    snapshots = cache / "models--Systran--faster-whisper-large-v3" / "snapshots"
     stale_snapshot = snapshots / snapshot_hash
     stale_snapshot.mkdir(parents=True)
     (stale_snapshot / "config.json").write_text("{}", encoding="utf-8")
 
-    snapshot = module.import_model(source, "small", target_dir=cache)
+    snapshot = module.import_model(source, "large-v3", target_dir=cache)
 
     assert snapshot == stale_snapshot
     assert (snapshot / "model.bin").read_bytes() == b"weights"
@@ -222,7 +222,7 @@ def test_import_survives_another_importer_publishing_the_same_model(
     source = _create_small_import_source(tmp_path / "source")
     cache = tmp_path / "cache"
     snapshot_hash = module.compute_fake_hash(source)
-    repo = cache / "models--Systran--faster-whisper-small"
+    repo = cache / "models--Systran--faster-whisper-large-v3"
     snapshots = repo / "snapshots"
     rival = snapshots / snapshot_hash
 
@@ -246,7 +246,7 @@ def test_import_survives_another_importer_publishing_the_same_model(
         the_other_importer_publishes_between_our_check_and_our_rename,
     )
 
-    snapshot = module.import_model(source, "small", target_dir=cache)
+    snapshot = module.import_model(source, "large-v3", target_dir=cache)
 
     assert raced, "the race window was never entered"
     assert snapshot == rival
@@ -271,7 +271,7 @@ def test_a_locked_leftover_does_not_stop_the_reference_from_being_written(
     source = _create_small_import_source(tmp_path / "source")
     cache = tmp_path / "cache"
     snapshot_hash = module.compute_fake_hash(source)
-    repo = cache / "models--Systran--faster-whisper-small"
+    repo = cache / "models--Systran--faster-whisper-large-v3"
     stale = repo / "snapshots" / snapshot_hash
     stale.mkdir(parents=True)
     (stale / "config.json").write_text("{}", encoding="utf-8")
@@ -287,7 +287,7 @@ def test_a_locked_leftover_does_not_stop_the_reference_from_being_written(
 
     monkeypatch.setattr(os, "unlink", the_old_weights_are_still_mapped)
 
-    snapshot = module.import_model(source, "small", target_dir=cache)
+    snapshot = module.import_model(source, "large-v3", target_dir=cache)
 
     assert refused, "the displaced directory was never cleaned up"
     assert (repo / "refs" / "main").read_text(encoding="utf-8") == snapshot_hash
@@ -307,7 +307,7 @@ def test_a_rename_that_fails_for_another_reason_is_not_mistaken_for_a_race(
     module = _load_import_module()
     source = _create_small_import_source(tmp_path / "source")
     cache = tmp_path / "cache"
-    repo = cache / "models--Systran--faster-whisper-small"
+    repo = cache / "models--Systran--faster-whisper-large-v3"
 
     real_replace = Path.replace
 
@@ -319,7 +319,7 @@ def test_a_rename_that_fails_for_another_reason_is_not_mistaken_for_a_race(
     monkeypatch.setattr(Path, "replace", the_snapshots_directory_refuses_the_rename)
 
     with pytest.raises(OSError):
-        module.import_model(source, "small", target_dir=cache)
+        module.import_model(source, "large-v3", target_dir=cache)
 
     assert not (repo / "refs" / "main").exists()
     assert not list((repo / "snapshots").glob("*"))
@@ -345,9 +345,9 @@ def test_import_copy_failure_leaves_no_published_snapshot_or_ref(
     monkeypatch.setattr(module.shutil, "copy2", fail_second_copy)
 
     with pytest.raises(OSError, match="copy failed"):
-        module.import_model(source, "small", target_dir=cache)
+        module.import_model(source, "large-v3", target_dir=cache)
 
-    model_root = cache / "models--Systran--faster-whisper-small"
+    model_root = cache / "models--Systran--faster-whisper-large-v3"
     assert not list((model_root / "snapshots").iterdir())
     assert not (model_root / "refs" / "main").exists()
 
@@ -413,7 +413,7 @@ def test_a_whisper_folder_still_reaches_the_file_validation(
 ):
     """The reordering must not skip the check the script exists for."""
     module = _load_import_module()
-    source = tmp_path / "faster-whisper-small"
+    source = tmp_path / "faster-whisper-large-v3"
     source.mkdir()
     (source / "config.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(
@@ -424,7 +424,7 @@ def test_a_whisper_folder_still_reaches_the_file_validation(
         module.main()
 
     combined = "".join(capsys.readouterr())
-    assert "Detected model: small" in combined
+    assert "Detected model: large-v3" in combined
     assert "MISSING FILES" in combined
 
 
@@ -435,7 +435,7 @@ def test_a_faster_whisper_folder_under_an_odd_name_is_not_sent_to_the_other_scri
 
     That advice belongs to a folder holding a model this script cannot import.
     A complete CTranslate2 model whose folder is merely named something
-    unrecognised is importable -- with `--model small` -- and the ONNX
+    unrecognised is importable -- with `--model large-v3` -- and the ONNX
     sentence contradicts the line printed directly above it.
     """
     module = _load_import_module()
@@ -502,7 +502,7 @@ def test_an_empty_folder_under_a_known_name_is_still_told_what_is_missing(
     which is recognised by *nothing of the CTranslate2 layout being present
     and the name not resolving*. Gating on `found_files` alone collapses those
     two conditions into one and silences the empty-but-named folder as well,
-    so `--model small` on an empty directory printed a bare `FAILED` and no
+    so `--model large-v3` on an empty directory printed a bare `FAILED` and no
     diagnostics at all.
     """
     module = _load_import_module()
@@ -512,7 +512,7 @@ def test_an_empty_folder_under_a_known_name_is_still_told_what_is_missing(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["import_model.py", str(source), "--model", "small", "--validate-only"],
+        ["import_model.py", str(source), "--model", "large-v3", "--validate-only"],
     )
     with pytest.raises(SystemExit) as excinfo:
         module.main()
@@ -563,6 +563,9 @@ def test_an_empty_model_argument_does_not_print_a_nameless_model_line(
                 (source / "config.json").write_text("{}", encoding="utf-8"),
                 (source / "tokenizer.json").write_text("{}", encoding="utf-8"),
                 (source / "vocabulary.txt").write_text("a\n", encoding="utf-8"),
+                (source / "preprocessor_config.json").write_text(
+                    "{}", encoding="utf-8"
+                ),
                 # Above `_MODEL_BIN_MIN_BYTES` (10 MB): a smaller file is
                 # rejected as an incomplete download, which is a different
                 # verdict than the one under test.
@@ -591,7 +594,7 @@ def test_validate_only_prints_the_verdict_it_was_asked_for(
     until redirected output on Windows made `print` raise.
     """
     module = _load_import_module()
-    source = tmp_path / "small"
+    source = tmp_path / "large-v3"
     source.mkdir()
     make_source(source)
 
@@ -646,7 +649,7 @@ def test_an_explicit_model_name_is_not_reported_as_detected(
 ):
     """`Detected model:` claims the script worked the name out of the folder.
 
-    With `--model small` the user supplied it, and saying otherwise hides
+    With `--model large-v3` the user supplied it, and saying otherwise hides
     where the name came from when the folder is named something else entirely.
     """
     module = _load_import_module()
@@ -656,7 +659,7 @@ def test_an_explicit_model_name_is_not_reported_as_detected(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["import_model.py", str(source), "--model", "small", "--validate-only"],
+        ["import_model.py", str(source), "--model", "large-v3", "--validate-only"],
     )
     with pytest.raises(SystemExit):
         module.main()
@@ -665,7 +668,7 @@ def test_an_explicit_model_name_is_not_reported_as_detected(
     assert "Detected model:" not in combined, (
         f"a name the user typed was reported as detected:\n{combined}"
     )
-    assert "Model: small" in combined, combined
+    assert "Model: large-v3" in combined, combined
 
 
 def test_an_unresolved_name_with_no_ctranslate2_files_gets_the_runtime_hint(

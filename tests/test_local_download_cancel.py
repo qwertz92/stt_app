@@ -52,7 +52,7 @@ def _faster_whisper(monkeypatch, download):
         "stt_app.transcriber.local_faster_whisper.download_destination_dir",
         lambda *_a, **_k: None,
     )
-    transcriber = LocalFasterWhisperTranscriber(model_size="small")
+    transcriber = LocalFasterWhisperTranscriber(model_size="large-v3")
     return transcriber, transcriber._coordinated_download_if_missing
 
 
@@ -142,7 +142,7 @@ def test_a_canceled_download_ends_a_benchmark_instead_of_failing_a_case(
     with pytest.raises(local_benchmark.BenchmarkCancelled):
         local_benchmark.run_benchmark_cases(
             audio_path=audio,
-            model_names=["small"],
+            model_names=["large-v3"],
             case_callback=recorded.append,
         )
 

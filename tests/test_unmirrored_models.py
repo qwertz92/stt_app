@@ -25,8 +25,9 @@ def test_the_unmirrored_set_is_exactly_what_was_verified():
 
     Deriving the parametrization below from the set itself would keep every
     test green if an entry were dropped -- the models would quietly go back to
-    "check your internet connection". The first three were probed against the
-    ModelScope API on 2026-08-18 and answered 404, Granite Speech 5.0 TurboCTC
+    "check your internet connection". Parakeet v3 was probed against the
+    ModelScope API on 2026-08-18 and answered 404 (with `distil-large-v3.5`,
+    retired on 2026-12-08), Granite Speech 5.0 TurboCTC
     on 2026-09-19. Fluid Speech Pro is in the set by design and was not probed:
     it is fetched at one pinned commit, and a mirror cannot promise that
     commit. The two raw-graph Granite 4.1 variants that were also in this set
@@ -35,7 +36,6 @@ def test_the_unmirrored_set_is_exactly_what_was_verified():
     assert (
         frozenset(
             {
-                "distil-large-v3.5",
                 "parakeet-tdt-0.6b-v3",
                 "fluid-speech-pro",
                 "granite-5.0-470m-turboctc-multi",
@@ -48,7 +48,6 @@ def test_the_unmirrored_set_is_exactly_what_was_verified():
 @pytest.mark.parametrize(
     "model_name",
     [
-        "distil-large-v3.5",
         "parakeet-tdt-0.6b-v3",
         "fluid-speech-pro",
         "granite-5.0-470m-turboctc-multi",

@@ -1386,40 +1386,6 @@ def test_a_disconnect_thread_that_cannot_start_does_not_break_teardown(
     ]
 
 
-def test_a_stream_worker_that_cannot_start_leaves_no_session_behind(monkeypatch):
-    """`_stream_active` was set inside the lock before the thread started.
-
-    A thread that cannot start therefore left it True for the process
-    lifetime: every later dictation was refused with "Streaming session
-    already active", and `abort_stream` raised "cannot join thread before it
-    is started" instead of clearing it.
-    """
-    import threading as _threading
-
-    from stt_app.transcriber.local_faster_whisper import LocalFasterWhisperTranscriber
-
-    t = LocalFasterWhisperTranscriber(model_size="large-v3-turbo")
-    real_thread = _threading.Thread
-
-    class _RefusingThread(real_thread):
-        def start(self):
-            raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(_threading, "Thread", _RefusingThread)
-    with pytest.raises(RuntimeError, match="can't start new thread"):
-        t.start_stream()
-
-    assert t._stream_active is False
-    assert t._stream_session is None
-    assert t._stream_thread is None
-
-    monkeypatch.setattr(_threading, "Thread", real_thread)
-    # The session slot is free again, so a retry is accepted rather than
-    # refused with "Streaming session already active".
-    t.start_stream()
-    t.abort_stream()
-
-
 def test_a_nemotron_worker_that_cannot_start_leaves_no_session_behind(monkeypatch):
     import threading as _threading
 

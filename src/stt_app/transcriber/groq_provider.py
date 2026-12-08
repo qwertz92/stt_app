@@ -320,7 +320,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
     def start_stream(self, on_partial: StreamingCallback | None = None) -> None:
         raise NotImplementedError(
             "Groq streaming is not yet implemented. "
-            "Use batch mode with Groq, or use local provider for streaming."
+            "Use batch mode, or use an engine that streams."
         )
 
     def push_audio_chunk(

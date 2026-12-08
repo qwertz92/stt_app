@@ -74,10 +74,6 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     calls whatever `run_benchmark_cases` is installed, or the real launcher).
     Run-starting tests patch an immediate thread, the facade function and the
     environment query.
-  - `_one_decoder_per_stream_session` (in `tests/test_transcriber.py`): fails
-    when two threads decode partials for one session; only the stream worker
-    calls `_maybe_emit_partial`, and a second caller double-counts
-    `silent_seconds`. Push through `_push_and_decode`.
   - `_no_keyboard_modifier_outlives_its_test`: clears a modifier that
     `QTest.keyClick(..., ControlModifier)` on a widget without a native window
     leaves in `QGuiApplication.keyboardModifiers()`, which makes a later

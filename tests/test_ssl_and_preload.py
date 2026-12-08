@@ -355,13 +355,13 @@ class TestFindCachedModels:
         return snapshot_dir
 
     def test_finds_model_in_hf_cache(self, tmp_path):
-        self._make_hf_cache(tmp_path, "small", "Systran/faster-whisper-small")
+        self._make_hf_cache(tmp_path, "large-v3", "Systran/faster-whisper-large-v3")
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
             result = find_cached_models()
-        assert "small" in result
+        assert "large-v3" in result
 
     def test_finds_model_in_custom_dir(self, tmp_path):
         self._make_hf_cache(
@@ -382,17 +382,17 @@ class TestFindCachedModels:
         offline it could not load at all (review round 3, 2026-09-21).
         """
         snapshot = self._make_hf_cache(
-            tmp_path, "small", "Systran/faster-whisper-small"
+            tmp_path, "large-v3", "Systran/faster-whisper-large-v3"
         )
         (snapshot / "tokenizer.json").unlink()
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
-            assert "small" not in find_cached_models()
+            assert "large-v3" not in find_cached_models()
             (snapshot / "tokenizer.json").write_text("{}")
             (snapshot / "vocabulary.txt").unlink()
-            assert "small" not in find_cached_models()
+            assert "large-v3" not in find_cached_models()
 
     def test_a_128_mel_model_needs_its_preprocessor_config(self, tmp_path):
         """large-v3 and its descendants ship `preprocessor_config.json` with
@@ -433,7 +433,7 @@ class TestFindCachedModels:
             return_value=str(tmp_path),
         ):
             result = find_cached_models()
-        assert "distil-large-v3.5" not in result
+        assert result == []
 
     def test_returns_empty_when_no_models(self, tmp_path):
         # Both halves: `find_cached_models` hands the ONNX scan `model_dir`
@@ -458,7 +458,7 @@ class TestFindCachedModels:
 
     def test_incomplete_model_not_returned(self, tmp_path):
         """Model dir missing model.bin should not be returned."""
-        folder_name = "models--Systran--faster-whisper-small"
+        folder_name = "models--Systran--faster-whisper-large-v3"
         snapshot_dir = tmp_path / folder_name / "snapshots" / "abc123"
         snapshot_dir.mkdir(parents=True)
         (snapshot_dir / "config.json").write_text("{}")
@@ -468,22 +468,22 @@ class TestFindCachedModels:
             return_value=str(tmp_path),
         ):
             result = find_cached_models()
-        assert "small" not in result
+        assert "large-v3" not in result
 
     def test_multiple_models_found(self, tmp_path):
         self._make_hf_cache(
             tmp_path, "large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
         )
-        self._make_hf_cache(tmp_path, "small", "Systran/faster-whisper-small")
+        self._make_hf_cache(tmp_path, "large-v3", "Systran/faster-whisper-large-v3")
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
             result = find_cached_models()
         assert "large-v3-turbo" in result
-        assert "small" in result
+        assert "large-v3" in result
         # Should be in canonical order.
-        assert result.index("small") < result.index("large-v3-turbo")
+        assert result.index("large-v3") < result.index("large-v3-turbo")
 
     def test_a_configured_model_dir_hides_the_default_cache(self, tmp_path):
         """`download_root` is one cache root, not a search path.
@@ -498,7 +498,7 @@ class TestFindCachedModels:
         hf_dir.mkdir()
         custom_dir = tmp_path / "custom"
         custom_dir.mkdir()
-        self._make_hf_cache(hf_dir, "small", "Systran/faster-whisper-small")
+        self._make_hf_cache(hf_dir, "large-v3", "Systran/faster-whisper-large-v3")
         self._make_hf_cache(
             custom_dir, "large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
         )
@@ -527,13 +527,13 @@ class TestFindCachedModels:
             return_value=str(tmp_path / "nowhere"),
         ):
             reported = set(find_cached_models(str(custom_dir)))
-        for model in ("large-v3-turbo", "small"):
+        for model in ("large-v3-turbo", "large-v3"):
             destination = download_destination_dir(model, str(custom_dir))
             assert destination is not None
             assert (model in reported) is _has_valid_model_snapshot(destination, model)
 
     def test_does_not_iterate_entire_cache_root(self, tmp_path, monkeypatch):
-        self._make_hf_cache(tmp_path, "small", "Systran/faster-whisper-small")
+        self._make_hf_cache(tmp_path, "large-v3", "Systran/faster-whisper-large-v3")
         original_iterdir = Path.iterdir
 
         def guarded_iterdir(path_self: Path):
@@ -557,7 +557,7 @@ class TestFindCachedModels:
         ):
             result = find_cached_models()
 
-        assert result == ["small"]
+        assert result == ["large-v3"]
 
 
 class TestEstimateCachedModelBytes:
@@ -577,12 +577,12 @@ class TestEstimateCachedModelBytes:
             assert estimate_cached_model_bytes("unknown") == 0
 
     def test_estimates_hf_cache_size(self, tmp_path):
-        self._make_hf_cache(tmp_path, "Systran/faster-whisper-small")
+        self._make_hf_cache(tmp_path, "Systran/faster-whisper-large-v3")
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
-            size = estimate_cached_model_bytes("small")
+            size = estimate_cached_model_bytes("large-v3")
         assert size >= 10
 
     def test_measures_the_configured_model_dir_not_the_default_cache(self, tmp_path):
@@ -592,11 +592,11 @@ class TestEstimateCachedModelBytes:
         hf_dir.mkdir()
         custom_dir = tmp_path / "custom"
         custom_dir.mkdir()
-        self._make_hf_cache(hf_dir, "Systran/faster-whisper-small")
-        self._make_hf_cache(custom_dir, "Systran/faster-whisper-small")
+        self._make_hf_cache(hf_dir, "Systran/faster-whisper-large-v3")
+        self._make_hf_cache(custom_dir, "Systran/faster-whisper-large-v3")
         # Make the *default* cache much larger than the download destination.
         big_blob = (
-            hf_dir / "models--Systran--faster-whisper-small" / "blobs" / "big.bin"
+            hf_dir / "models--Systran--faster-whisper-large-v3" / "blobs" / "big.bin"
         )
         big_blob.parent.mkdir(parents=True, exist_ok=True)
         big_blob.write_bytes(b"\x00" * 10_000)
@@ -605,7 +605,7 @@ class TestEstimateCachedModelBytes:
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(hf_dir),
         ):
-            size = estimate_cached_model_bytes("small", str(custom_dir))
+            size = estimate_cached_model_bytes("large-v3", str(custom_dir))
         assert size < 10_000
 
     def test_ignores_foreign_hf_cache_copy_of_a_local_onnx_model(self, tmp_path):
@@ -706,7 +706,7 @@ class TestEstimateCachedModelBytes:
             assert estimate_cached_model_bytes(model_name) == 0
 
     def test_does_not_double_count_snapshot_symlinks(self, tmp_path):
-        repo_id = MODEL_REPO_MAP["small"]
+        repo_id = MODEL_REPO_MAP["large-v3"]
         root = tmp_path / f"models--{repo_id.replace('/', '--')}"
         blobs = root / "blobs"
         blobs.mkdir(parents=True)
@@ -724,7 +724,7 @@ class TestEstimateCachedModelBytes:
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
-            size = estimate_cached_model_bytes("small")
+            size = estimate_cached_model_bytes("large-v3")
         assert size == 1_000
 
 
@@ -752,26 +752,26 @@ class TestDeleteCachedModel:
         return root / folder_name
 
     def test_cached_model_paths_returns_existing_dirs(self, tmp_path):
-        model_root = self._make_hf_cache(tmp_path, "Systran/faster-whisper-small")
+        model_root = self._make_hf_cache(tmp_path, "Systran/faster-whisper-large-v3")
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
-            paths = cached_model_paths("small")
+            paths = cached_model_paths("large-v3")
         assert model_root in paths
 
     def test_delete_cached_model_removes_directories(self, tmp_path):
-        model_root = self._make_hf_cache(tmp_path, "Systran/faster-whisper-small")
+        model_root = self._make_hf_cache(tmp_path, "Systran/faster-whisper-large-v3")
         with patch(
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(tmp_path),
         ):
-            removed = delete_cached_model("small")
+            removed = delete_cached_model("large-v3")
         assert removed >= 1
         assert model_root.exists() is False
 
     def test_cleanup_incomplete_download_preserves_complete_files(self, tmp_path):
-        cache_root = tmp_path / "models--Systran--faster-whisper-small"
+        cache_root = tmp_path / "models--Systran--faster-whisper-large-v3"
         incomplete = cache_root / "blobs" / "model.incomplete"
         complete = cache_root / "blobs" / "config"
         incomplete.parent.mkdir(parents=True)
@@ -783,7 +783,7 @@ class TestDeleteCachedModel:
             return_value=[cache_root],
         ):
             removed_files, removed_bytes, left_files = (
-                cleanup_incomplete_model_download("small")
+                cleanup_incomplete_model_download("large-v3")
             )
 
         assert removed_files == 1
@@ -802,7 +802,7 @@ class TestDeleteCachedModel:
         as gone by count: "Removed 1 incomplete file (0.5 MB)" for 1,000
         bytes removed and 500,000 left, and "No incomplete files remained."
         with the file on the disk."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         removable = blobs / "small.incomplete"
         removable.write_bytes(b"x" * 1000)
@@ -816,7 +816,7 @@ class TestDeleteCachedModel:
                 return_value=[blobs.parent],
             ),
         ):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (1, 1000, 1)
         assert locked.exists(), "the held file was reported as removed"
@@ -832,7 +832,7 @@ class TestDeleteCachedModel:
         deleter, 343 files "could not be removed" on an empty disk. Only
         a file that is still there is left: refused twice and gone, it is
         the other program's delete that landed."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         partial = blobs / "small.incomplete"
         partial.write_bytes(b"x" * 1000)
@@ -847,7 +847,7 @@ class TestDeleteCachedModel:
             "stt_app.transcriber.local_faster_whisper._model_cache_dirs",
             return_value=[blobs.parent],
         ):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (0, 0, 0)
         assert not partial.exists()
@@ -858,7 +858,7 @@ class TestDeleteCachedModel:
         """A lock that was only transient -- the download child's handle
         closing as it dies -- refuses the first unlink and not the second;
         the retry removes the file and counts it as removed, with its size."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         partial = blobs / "small.incomplete"
         partial.write_bytes(b"x" * 1000)
@@ -876,7 +876,7 @@ class TestDeleteCachedModel:
             "stt_app.transcriber.local_faster_whisper._model_cache_dirs",
             return_value=[blobs.parent],
         ):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (1, 1000, 0)
         assert refusals == [partial]
@@ -893,7 +893,7 @@ class TestDeleteCachedModel:
         default cache `<cache>/hub` listed the same directory twice, and
         one held partial was reported as two files still in use."""
         hub = tmp_path / "hub"
-        blobs = hub / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = hub / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         locked = blobs / "locked.incomplete"
         locked.write_bytes(b"y" * 10)
@@ -904,7 +904,7 @@ class TestDeleteCachedModel:
         spelled = str(tmp_path / "elsewhere" / ".." / "hub")
 
         with locked.open("rb"):
-            outcome = cleanup_incomplete_model_download("small", spelled)
+            outcome = cleanup_incomplete_model_download("large-v3", spelled)
 
         assert tuple(outcome) == (0, 0, 1)
 
@@ -915,7 +915,7 @@ class TestDeleteCachedModel:
         it. It is as unusable as any partial (the resume could not append
         to it either), so the attribute is cleared and the retry removes
         it, counted with its size."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         partial = blobs / "small.incomplete"
         partial.write_bytes(b"x" * 1000)
@@ -924,7 +924,7 @@ class TestDeleteCachedModel:
             "stt_app.transcriber.local_faster_whisper._model_cache_dirs",
             return_value=[blobs.parent],
         ):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (1, 1000, 0)
         assert not partial.exists()
@@ -941,7 +941,7 @@ class TestDeleteCachedModel:
         01adf24 fixed for `..`, reached through a spelling no lexical
         normaliser folds."""
         hub = tmp_path / "a very long directory name for eight dot three"
-        blobs = hub / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = hub / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         short = _short_path_name(hub)
         if short.lower() == str(hub).lower():
@@ -954,7 +954,7 @@ class TestDeleteCachedModel:
         )
 
         with locked.open("rb"):
-            outcome = cleanup_incomplete_model_download("small", short)
+            outcome = cleanup_incomplete_model_download("large-v3", short)
 
         assert tuple(outcome) == (0, 0, 1)
 
@@ -966,7 +966,7 @@ class TestDeleteCachedModel:
         when it is refused anyway -- another program holds the file -- the
         attribute goes back, so a file the cleanup could not remove is not
         also left changed."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         held = blobs / "held.incomplete"
         held.write_bytes(b"x" * 100)
@@ -979,7 +979,7 @@ class TestDeleteCachedModel:
                 return_value=[blobs.parent],
             ),
         ):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (0, 0, 1)
         assert not held.stat().st_mode & stat.S_IWRITE
@@ -991,7 +991,7 @@ class TestDeleteCachedModel:
         once before the second."""
         import stt_app.transcriber.local_faster_whisper as fw
 
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         for number in range(5):
             (blobs / f"held-{number}.incomplete").write_bytes(b"x")
@@ -1003,7 +1003,7 @@ class TestDeleteCachedModel:
 
         monkeypatch.setattr(Path, "unlink", _always_refused)
         with patch.object(fw, "_model_cache_dirs", return_value=[blobs.parent]):
-            outcome = cleanup_incomplete_model_download("small")
+            outcome = cleanup_incomplete_model_download("large-v3")
 
         assert tuple(outcome) == (0, 0, 5)
         assert len(pauses) == 1
@@ -1018,7 +1018,7 @@ class TestDeleteCachedModel:
         prefixed spelling of a directory and its plain one were two search
         roots and a held partial counted as two files still in use."""
         hub = tmp_path / "hub"
-        blobs = hub / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = hub / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         locked = blobs / "locked.incomplete"
         locked.write_bytes(b"y" * 10)
@@ -1029,7 +1029,7 @@ class TestDeleteCachedModel:
         prefixed = "\\\\?\\" + str(hub)
 
         with locked.open("rb"):
-            outcome = cleanup_incomplete_model_download("small", prefixed)
+            outcome = cleanup_incomplete_model_download("large-v3", prefixed)
 
         assert tuple(outcome) == (0, 0, 1)
 
@@ -1262,12 +1262,12 @@ class TestOrphanedHubPartials:
         Either can be on the disk of a machine that has run both versions, and
         neither is read by a download made with the installed one.
         """
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         (blobs / "aaa.incomplete").write_bytes(b"x" * 1_000)
         (blobs / "aaa.1a2b3c4d.incomplete").write_bytes(b"y" * 500)
 
-        outcome = remove_orphaned_hub_partials("small", str(tmp_path))
+        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
 
         assert tuple(outcome) == (2, 1_500, 0)
         assert list(blobs.iterdir()) == []
@@ -1284,7 +1284,7 @@ class TestOrphanedHubPartials:
         outside.mkdir()
         foreign = outside / "other.incomplete"
         foreign.write_bytes(b"x" * 100)
-        destination = tmp_path / "cache" / "models--Systran--faster-whisper-small"
+        destination = tmp_path / "cache" / "models--Systran--faster-whisper-large-v3"
         destination.mkdir(parents=True)
         own = destination / "own.incomplete"
         own.write_bytes(b"y" * 10)
@@ -1297,7 +1297,7 @@ class TestOrphanedHubPartials:
         if made.returncode != 0 or not link.exists():
             pytest.skip("mklink /J is not available here")
 
-        outcome = remove_orphaned_hub_partials("small", str(tmp_path / "cache"))
+        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path / "cache"))
 
         assert foreign.exists()
         assert not own.exists()
@@ -1322,14 +1322,14 @@ class TestOrphanedHubPartials:
         """The mirror resumes its `*.ms-part` files, so removing one costs the
         bytes it already fetched; and a complete blob is the download's
         baseline, not its rubbish."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         mirror_partial = blobs / "bbb.ms-part"
         mirror_partial.write_bytes(b"x" * 300)
         complete = blobs / "ccc"
         complete.write_bytes(b"y" * 700)
 
-        outcome = remove_orphaned_hub_partials("small", str(tmp_path))
+        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
 
         assert tuple(outcome) == (0, 0, 0)
         assert mirror_partial.exists()
@@ -1341,7 +1341,7 @@ class TestOrphanedHubPartials:
         download, so it may only touch the directory that download writes."""
         model_dir = tmp_path / "models"
         default_cache = tmp_path / "hf"
-        folder = "models--Systran--faster-whisper-small"
+        folder = "models--Systran--faster-whisper-large-v3"
         for root in (model_dir, default_cache):
             (root / folder / "blobs").mkdir(parents=True)
             (root / folder / "blobs" / "aaa.incomplete").write_bytes(b"x" * 10)
@@ -1350,14 +1350,14 @@ class TestOrphanedHubPartials:
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(default_cache),
         ):
-            outcome = remove_orphaned_hub_partials("small", str(model_dir))
+            outcome = remove_orphaned_hub_partials("large-v3", str(model_dir))
 
         assert tuple(outcome) == (1, 10, 0)
         assert not (model_dir / folder / "blobs" / "aaa.incomplete").exists()
         assert (default_cache / folder / "blobs" / "aaa.incomplete").exists()
 
     def test_a_destination_that_is_not_there_yet_is_not_an_error(self, tmp_path):
-        assert tuple(remove_orphaned_hub_partials("small", str(tmp_path))) == (
+        assert tuple(remove_orphaned_hub_partials("large-v3", str(tmp_path))) == (
             0,
             0,
             0,
@@ -1370,13 +1370,13 @@ class TestOrphanedHubPartials:
     def test_a_partial_that_cannot_be_removed_is_counted_and_not_raised(self, tmp_path):
         """A foreign tool really is fetching the same model into the same
         directory. The download still has to start."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         held = blobs / "aaa.incomplete"
         held.write_bytes(b"x" * 400)
 
         with held.open("rb"):
-            outcome = remove_orphaned_hub_partials("small", str(tmp_path))
+            outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
 
         assert tuple(outcome) == (0, 0, 1)
         assert held.exists()
@@ -1405,14 +1405,14 @@ class TestDownloadStartHousekeeping:
         percentage stays at the high-water mark it describes until the real
         transfer passes it -- measured at 34 of 78 MB for four seconds after a
         kill at 33.7 MB, which for a 1.5 GB model killed at 80% is minutes."""
-        blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+        blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
         blobs.mkdir(parents=True)
         orphan = blobs / "aaa.1a2b3c4d.incomplete"
         orphan.write_bytes(b"x" * 1_000)
         calls: list[str] = []
         self._fake_hub(monkeypatch, calls, tmp_path, orphan=orphan)
 
-        download_model_snapshot("small", str(tmp_path))
+        download_model_snapshot("large-v3", str(tmp_path))
 
         assert calls == ["download", "orphan-on-disk:False"]
 
@@ -1432,7 +1432,7 @@ class TestDownloadStartHousekeeping:
         monkeypatch.setattr(fw, "_remove_partials_under", explode)
 
         with caplog.at_level(logging.WARNING, logger=fw.__name__):
-            download_model_snapshot("small", str(tmp_path))
+            download_model_snapshot("large-v3", str(tmp_path))
 
         assert calls == ["download"]
         assert "model_download_orphaned_partials_failed" in caplog.text
@@ -1462,11 +1462,11 @@ class TestDownloadStartHousekeeping:
         self._fake_hub(monkeypatch, calls, tmp_path)
         monkeypatch.setattr(file_download, "are_symlinks_supported", fake_probe)
 
-        download_model_snapshot("small", str(tmp_path))
+        download_model_snapshot("large-v3", str(tmp_path))
 
         assert calls == ["symlink-probe", "download"]
         assert [str(path) for path in probed] == [
-            str(download_destination_dir("small", str(tmp_path)))
+            str(download_destination_dir("large-v3", str(tmp_path)))
         ]
 
     def test_a_probe_that_is_gone_or_raises_does_not_fail_the_download(
@@ -1482,7 +1482,7 @@ class TestDownloadStartHousekeeping:
         monkeypatch.delattr(file_download, "are_symlinks_supported")
 
         with caplog.at_level(logging.WARNING, logger=fw.__name__):
-            download_model_snapshot("small", str(tmp_path))
+            download_model_snapshot("large-v3", str(tmp_path))
 
         assert calls == ["download"]
         assert "hub_symlink_probe_unavailable" in caplog.text

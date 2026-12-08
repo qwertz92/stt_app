@@ -146,7 +146,7 @@ def test_load_fills_missing_values_with_defaults(tmp_path):
     settings_path = tmp_path / "settings.json"
     legacy = {
         "hotkey": "Ctrl+Shift+D",
-        "model_size": "distil-large-v3.5",
+        "model_size": "large-v3",
         "language_mode": "de",
         "vad_enabled": False,
     }
@@ -157,7 +157,7 @@ def test_load_fills_missing_values_with_defaults(tmp_path):
 
     assert settings.schema_version == CURRENT_SCHEMA_VERSION
     assert settings.hotkey == "Ctrl+Shift+D"
-    assert settings.model_size == "distil-large-v3.5"
+    assert settings.model_size == "large-v3"
     assert settings.language_mode == "de"
     assert settings.vad_enabled is False
     assert settings.mode == DEFAULT_MODE
@@ -791,23 +791,32 @@ def test_keep_transcript_in_clipboard_defaults_to_false():
     assert DEFAULT_KEEP_TRANSCRIPT_IN_CLIPBOARD is False
 
 
-def test_streaming_full_final_transcript_defaults_to_false(tmp_path):
-    """The streaming history re-transcription pass is opt-in."""
-    settings = SettingsStore(tmp_path / "settings.json").load()
-
-    assert settings.streaming_full_final_transcript is False
-
-
-def test_streaming_full_final_transcript_roundtrip(tmp_path):
+@pytest.mark.parametrize("value", [True, False])
+def test_the_removed_full_final_setting_loads_quietly_and_leaves_the_file(
+    tmp_path, caplog, value
+):
+    """`streaming_full_final_transcript` re-transcribed a Whisper stream at its
+    end and went with Whisper streaming (2026-12-07). A file that still holds
+    it loads without a warning the user could not act on, and the key is
+    dropped rather than carried as a newer build's setting."""
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(
-        json.dumps({"streaming_full_final_transcript": True}),
+        json.dumps(
+            {
+                "schema_version": CURRENT_SCHEMA_VERSION,
+                "streaming_full_final_transcript": value,
+            }
+        ),
         encoding="utf-8",
     )
 
-    settings = SettingsStore(settings_path).load()
+    with caplog.at_level(logging.WARNING, logger="stt_app.settings_store"):
+        settings = SettingsStore(settings_path).load()
 
-    assert settings.streaming_full_final_transcript is True
+    assert caplog.records == []
+    assert not hasattr(settings, "streaming_full_final_transcript")
+    stored = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert "streaming_full_final_transcript" not in stored
 
 
 def test_immediate_background_insert_defaults_to_false(tmp_path):
@@ -1195,13 +1204,13 @@ def test_a_stored_model_is_never_replaced_by_the_new_default(tmp_path):
     """Changing `DEFAULT_MODEL_SIZE` must not touch an existing install.
 
     The default is only a fallback for an absent key, so someone who chose
-    faster-whisper `small` keeps it across the version that moved the default
+    faster-whisper `large-v3` keeps it across the version that moved the default
     to the multilingual TurboCTC, and so does someone who chose Parakeet v3,
     the earlier default.
     """
     from stt_app.config import DEFAULT_MODEL_SIZE
 
-    for model in ("small", "parakeet-tdt-0.6b-v3"):
+    for model in ("large-v3", "parakeet-tdt-0.6b-v3"):
         assert model != DEFAULT_MODEL_SIZE, "pick a different stand-in below"
         settings_path = tmp_path / f"{model}.json"
         store = SettingsStore(settings_path)
@@ -1491,7 +1500,7 @@ _NEMOTRON = "nemotron-3.5-asr-streaming-0.6b-int4"
             {"parakeet-tdt-0.6b-v3": "cpu"},
             {},
         ),
-        ("faster-whisper is not in the picker", {"small": "cpu"}, {}),
+        ("faster-whisper is not in the picker", {"large-v3": "cpu"}, {}),
         ("an unknown model name", {"made-up": "cpu"}, {}),
         ("a device no case can report", {_A_WEBGPU_MODEL: "cuda"}, {}),
         ("an empty device", {_A_WEBGPU_MODEL: ""}, {}),
@@ -1509,7 +1518,7 @@ _NEMOTRON = "nemotron-3.5-asr-streaming-0.6b-int4"
         ("the map itself is a boolean", True, {}),
         (
             "one good entry survives beside garbage",
-            {_A_WEBGPU_MODEL: "dml", "small": "cpu", 7: "cpu"},
+            {_A_WEBGPU_MODEL: "dml", "large-v3": "cpu", 7: "cpu"},
             {_A_WEBGPU_MODEL: "dml"},
         ),
     ],
@@ -1627,7 +1636,7 @@ def test_a_damaged_measured_device_map_does_not_fail_the_load(tmp_path):
             {"parakeet-tdt-0.6b-v3": "cpu"},
             "",
         ),
-        ("faster-whisper has no device", "small", "auto", {"small": "cpu"}, ""),
+        ("faster-whisper has no device", "large-v3", "auto", {"large-v3": "cpu"}, ""),
     ],
 )
 def test_the_preferred_device_answers_for_the_selected_model(
@@ -2139,7 +2148,7 @@ def test_a_retired_id_with_stray_blanks_is_treated_alike_everywhere(tmp_path):
     )
     store = SettingsStore(path)
 
-    assert store.load().model_size == "small"
+    assert store.load().model_size == "large-v3-turbo"
     assert [m["from"] for m in store.load().pending_model_moves] == ["base"]
 
 
@@ -2325,6 +2334,40 @@ def test_a_retired_local_model_moves_once_saved_and_announced(tmp_path, old, new
     assert again.load().pending_model_moves == []
 
 
+def test_whisper_small_is_retired_and_its_old_predecessors_skip_it(tmp_path):
+    """Whisper `small` moves to `large-v3-turbo`, the same family with the same
+    languages; `tiny` and `base`, which moved to `small` before, move there in
+    one step (a chain would leave a saved `tiny` on a model nobody offers)."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        MODEL_REPO_MAP,
+        RETIRED_LOCAL_MODEL_REPOS,
+    )
+
+    assert "small" not in FASTER_WHISPER_MODEL_SIZES
+    assert "small" not in MODEL_REPO_MAP
+    # The Models tab finds the folder still on disk by this name.
+    assert RETIRED_LOCAL_MODEL_REPOS["small"] == "Systran/faster-whisper-small"
+    for old in ("tiny", "base", "small"):
+        assert RETIRED_LOCAL_MODEL_SUCCESSORS[old] == "large-v3-turbo"
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "model_size": "small",
+        },
+    )
+
+    store = SettingsStore(path)
+
+    assert store.load().model_size == "large-v3-turbo"
+    assert _notice(store).startswith(
+        "Local (on this PC): small is no longer offered, your choice is now "
+        "large-v3-turbo."
+    )
+
+
 def test_a_retired_local_model_under_a_remote_engine_moves_without_a_notice(tmp_path):
     path = _write_settings(
         tmp_path,
@@ -2359,7 +2402,7 @@ def test_a_local_and_a_remote_retirement_share_one_notice(tmp_path):
     lines = _notice(store).split("\n")
     assert len(lines) == 2
     assert lines[0].startswith("Local (on this PC): base is no longer offered")
-    assert "small" in lines[0]
+    assert "large-v3-turbo" in lines[0]
     assert lines[1].startswith("OpenAI: whisper-1 is no longer offered")
 
 
@@ -2381,32 +2424,279 @@ def test_a_model_that_is_only_not_downloaded_is_never_replaced(tmp_path):
     assert store.load().pending_model_moves == []
 
 
-def test_a_retirement_never_moves_a_streaming_choice_to_a_batch_only_model():
-    """Granite 4.x and Ultra were batch-only like their successors; the
-    Whisper sizes stream like theirs. A saved Streaming mode therefore keeps a
-    model that can stream."""
-    from stt_app.config import RETIRED_LOCAL_MODEL_SUCCESSORS, supports_streaming
-
-    was_batch_only = {
-        "granite-4.0-1b-speech",
-        "granite-speech-4.1-2b",
-        "parakeet-tdt-0.6b-v3-ultra",
-        "granite-speech-5.0-470m-turboctc",
-        "canary-1b-v2",
-    }
-    for old, new in RETIRED_LOCAL_MODEL_SUCCESSORS.items():
-        assert supports_streaming("local", new) is (old not in was_batch_only)
-
-
 def test_the_new_models_are_classified_for_the_streaming_filter():
     """The Transcription tab hides models that cannot stream while Streaming is
-    selected; it asks `supports_streaming`."""
-    from stt_app.config import supports_streaming
+    selected; it asks `supports_streaming`. Of the local models only Nemotron
+    streams since the Whisper rolling window was removed (2026-12-07)."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        NEMOTRON_MODEL_SIZE,
+        VALID_MODEL_SIZES,
+        supports_streaming,
+    )
 
     for model in ("fluid-speech-pro", "granite-speech-5.0-2b"):
         assert supports_streaming("local", model) is False
-    for model in ("small", "large-v3", "large-v3-turbo", "distil-large-v3.5"):
-        assert supports_streaming("local", model) is True
+    for model in FASTER_WHISPER_MODEL_SIZES:
+        assert supports_streaming("local", model) is False
+    assert [m for m in VALID_MODEL_SIZES if supports_streaming("local", m)] == [
+        NEMOTRON_MODEL_SIZE
+    ]
+    # The engine picker asks without a model: local still streams (Nemotron).
+    assert supports_streaming("local") is True
+
+
+def _whisper_streaming_store(tmp_path, **fields):
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "mode": "streaming",
+            "model_size": "large-v3",
+            **fields,
+        },
+    )
+    return SettingsStore(path)
+
+
+def test_a_saved_whisper_streaming_choice_moves_once_to_batch(tmp_path):
+    """Whisper no longer streams: the saved Streaming mode becomes Batch, the
+    model stays, and the tray says what happened, why and what does stream."""
+    from stt_app.config import streaming_engines_phrase
+
+    store = _whisper_streaming_store(tmp_path)
+
+    settings = store.load()
+    assert settings.mode == "batch"
+    assert settings.model_size == "large-v3"
+    assert json.loads(store.path.read_text(encoding="utf-8"))["mode"] == "batch"
+    notice = _notice(store)
+    assert "Whisper" in notice
+    assert "Batch" in notice
+    assert "word errors" in notice
+    assert streaming_engines_phrase() in notice
+    assert "no longer offered" not in notice
+
+    # Once: after the tray showed it, a later start finds nothing to say.
+    store.clear_model_notice(settings.pending_model_moves)
+    again = SettingsStore(store.path)
+    assert again.load().mode == "batch"
+    assert again.load().pending_model_moves == []
+
+
+def test_the_whisper_streaming_notice_fits_one_balloon(tmp_path):
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    notices = _notices(_whisper_streaming_store(tmp_path))
+
+    assert len(notices) == 1
+    assert len(notices[0][0]) <= TRAY_MESSAGE_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"model_size": "nemotron-3.5-asr-streaming-0.6b-int4"},
+        # Batch-only already; the Transcription tab flags it, nothing moves.
+        {"model_size": "parakeet-tdt-0.6b-v3"},
+        # A remote engine never reads `model_size`.
+        {"engine": "deepgram"},
+        {"engine": "groq"},
+        {"mode": "batch"},
+    ],
+    ids=["nemotron", "batch-only model", "deepgram", "groq", "already batch"],
+)
+def test_only_a_local_whisper_streaming_choice_changes_mode(tmp_path, fields):
+    store = _whisper_streaming_store(tmp_path, **fields)
+
+    settings = store.load()
+
+    expected = fields.get("mode", "streaming")
+    assert settings.mode == expected
+    assert settings.pending_model_moves == []
+
+
+def test_a_retired_whisper_streaming_choice_gets_both_lines(tmp_path):
+    """`tiny` moves to `large-v3-turbo`, which does not stream: the model line
+    and then the mode line. Together they exceed one tray balloon, so each is
+    shown in its own, and each must fit the tray's limit on its own."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    store = _whisper_streaming_store(tmp_path, model_size="tiny")
+
+    settings = store.load()
+
+    assert settings.model_size == "large-v3-turbo"
+    assert settings.mode == "batch"
+    balloons = [text for text, _moves in _notices(store)]
+    assert len(balloons) == 2, balloons
+    assert balloons[0].startswith("Local (on this PC): tiny is no longer offered")
+    assert "Batch" in balloons[1]
+    for text in balloons:
+        assert len(text) <= TRAY_MESSAGE_MAX_CHARS, (len(text), text)
+
+
+@pytest.mark.parametrize(("local_model", "local_moves"), [("large-v3", 0), ("tiny", 1)])
+def test_a_retired_cloud_model_and_a_whisper_streaming_choice_share_one_notice_list(
+    tmp_path, local_model, local_moves
+):
+    """Both kinds of move wait in the one pending list: the local model move
+    (if any), then the cloud model move (found without regard to case or
+    blanks), then the mode move. Every line reaches a balloon within the
+    tray's limit, and one clear empties the list."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    store = _whisper_streaming_store(
+        tmp_path,
+        model_size=local_model,
+        openai_model="  Whisper-1 ",
+        has_openai_key=True,
+    )
+
+    settings = store.load()
+
+    assert settings.model_size == ("large-v3-turbo" if local_moves else local_model)
+    assert settings.mode == "batch"
+    assert settings.openai_model == "gpt-transcribe"
+    moves = settings.pending_model_moves
+    assert [(m["engine"], m.get("kind", "model")) for m in moves] == [
+        *[("local", "model")] * local_moves,
+        ("openai", "model"),
+        ("local", "mode"),
+    ]
+    assert moves[local_moves]["from"] == "Whisper-1"
+    notices = _notices(store)
+    shown = [move for _text, balloon in notices for move in balloon]
+    assert shown == moves
+    text = " ".join(balloon for balloon, _moves in notices)
+    assert "OpenAI: Whisper-1 is no longer offered" in text
+    assert "Batch" in text
+    for balloon, _moves in notices:
+        assert len(balloon) <= TRAY_MESSAGE_MAX_CHARS, (len(balloon), balloon)
+
+    store.clear_model_notice(moves)
+    assert SettingsStore(store.path).load().pending_model_moves == []
+
+
+@pytest.mark.parametrize("language", ["auto", "de", "en"])
+def test_a_saved_distil_large_v3_5_moves_once_to_large_v3_turbo(tmp_path, language):
+    """distil-large-v3.5 was retired on 2026-12-08 (English only, and neither
+    more accurate nor faster than large-v3-turbo, which also covers German).
+    Its saved choice moves like any other, whatever language was set: the
+    English-only restriction left with it, so German stays German."""
+    store = _local_retirement_store(
+        tmp_path, model_size="distil-large-v3.5", language_mode=language
+    )
+
+    settings = store.load()
+
+    assert settings.model_size == "large-v3-turbo"
+    assert settings.language_mode == language
+    assert settings.mode == "batch"
+    notice = _notice(store)
+    assert notice.startswith(
+        "Local (on this PC): distil-large-v3.5 is no longer offered, "
+        "your choice is now large-v3-turbo."
+    )
+    assert "Downloading it now (~1.62 GB)" in notice
+    store.clear_model_notice(settings.pending_model_moves)
+    assert SettingsStore(store.path).load().pending_model_moves == []
+
+
+def test_a_retired_distil_streaming_choice_gets_both_lines(tmp_path):
+    """distil-large-v3.5 + Streaming: the model line, then the Batch line,
+    each in a balloon within the tray's limit."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    store = _whisper_streaming_store(tmp_path, model_size="distil-large-v3.5")
+
+    settings = store.load()
+
+    assert (settings.model_size, settings.mode) == ("large-v3-turbo", "batch")
+    balloons = [text for text, _moves in _notices(store)]
+    assert len(balloons) == 2, balloons
+    assert balloons[0].startswith(
+        "Local (on this PC): distil-large-v3.5 is no longer offered"
+    )
+    assert "Batch" in balloons[1]
+    for text in balloons:
+        assert len(text) <= TRAY_MESSAGE_MAX_CHARS, (len(text), text)
+
+
+def test_a_retirement_lands_a_streaming_choice_on_a_model_that_streams_or_on_batch(
+    tmp_path,
+):
+    """A retired Whisper size (which streamed once) lands on a Whisper size,
+    which does not: its saved Streaming mode moves to Batch with the notice.
+    The other retired models were batch-only like their successors, so their
+    saved mode is left as it was and the Transcription tab flags it."""
+    from stt_app.config import (
+        FASTER_WHISPER_MODEL_SIZES,
+        RETIRED_LOCAL_MODEL_SUCCESSORS,
+        supports_streaming,
+    )
+
+    for index, (old, new) in enumerate(sorted(RETIRED_LOCAL_MODEL_SUCCESSORS.items())):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        settings = _whisper_streaming_store(folder, model_size=old).load()
+        assert settings.model_size == new
+        if new in FASTER_WHISPER_MODEL_SIZES:
+            assert settings.mode == "batch", old
+        else:
+            assert supports_streaming("local", new) is False, old
+            assert settings.mode == "streaming", old
+
+
+def test_a_pending_mode_move_is_stored_as_a_marked_move(tmp_path):
+    """The mode move waits in the same pending list as the model moves, so a
+    start closed before the tray showed it announces it at the next one; its
+    `kind` tells the notice it is not a model."""
+    store = _whisper_streaming_store(tmp_path)
+    store.load()
+    stored = json.loads(store.path.read_text(encoding="utf-8"))["pending_model_moves"]
+
+    assert stored == [
+        {
+            "engine": "local",
+            "from": "streaming",
+            "to": "batch",
+            "extra": "",
+            "kind": "mode",
+        }
+    ]
+
+
+def test_a_pending_move_to_a_model_retired_since_lands_on_its_final_successor(
+    tmp_path,
+):
+    """An unannounced `tiny -> small` from a build before `small` was retired
+    must not name `small` ("your choice is now small. Downloading it now",
+    while nothing downloads): it becomes one move to the final successor, and
+    showing it clears it."""
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "model_size": "large-v3-turbo",
+            "pending_model_moves": [
+                {"engine": "local", "from": "tiny", "to": "small", "extra": ""}
+            ],
+        },
+    )
+    store = SettingsStore(path)
+
+    moves = store.load().pending_model_moves
+    notice = _notice(store)
+
+    assert moves == [
+        {"engine": "local", "from": "tiny", "to": "large-v3-turbo", "extra": ""}
+    ]
+    assert "small" not in notice.lower(), notice
+    store.clear_model_notice(moves)
+    assert store.load().pending_model_moves == []
 
 
 @pytest.mark.parametrize("primary", ["missing", "damaged"])
@@ -2414,7 +2704,7 @@ def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary
     path = tmp_path / "settings.json"
     good = AppSettings().to_dict()
     good["pending_model_moves"] = [
-        {"engine": "local", "from": "tiny", "to": "small", "extra": ""}
+        {"engine": "local", "from": "tiny", "to": "large-v3-turbo", "extra": ""}
     ]
     backup_path(path).write_text(json.dumps(good), encoding="utf-8")
     if primary == "damaged":

@@ -331,8 +331,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     pure Python. Since 2026-11-26 it is the multilingual TurboCTC ("Default
     model of 2026-11-26" below). Batch-only, matching `DEFAULT_MODE` `batch`.
     First-run only (`SettingsStore.load` defaults absent keys).
-    `DEFAULT_FASTER_WHISPER_MODEL_SIZE` (`small`) stays the in-runtime default
-    (`LocalFasterWhisperTranscriber`, benchmark CLI).
+    `DEFAULT_FASTER_WHISPER_MODEL_SIZE` stays the in-runtime default
+    (`LocalFasterWhisperTranscriber`, benchmark CLI); `large-v3-turbo` since
+    `small` was retired (2026-12-07).
   - The roster of 2026-11-25 is the next top-level entry below.
 - **Roster of 2026-11-25** (owner rule: only the newest generation; measured
   on 25 + 25 FLEURS clips, `docs/benchmarks/local-model-roster-2026-11-25.md`,
@@ -377,10 +378,39 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - Added: Granite 5.0 2B (de 3.46 against 10.57 for 4.1 2B as shipped) and
     Fluid Speech Pro (de 3.25 / en 3.57 against Parakeet v3's 6.50 / 4.89,
     about three times slower at RTF 0.2).
-  - Kept: Whisper `small` (the one Whisper that
-    keeps the rolling-window streaming usable on a CPU-only laptop, RTF about
-    0.19 against 0.55 to 0.6 for the large ones), `large-v3`,
-    `large-v3-turbo`, `distil-large-v3.5`.
+  - Kept then: Whisper `small` (the one Whisper that kept the rolling-window
+    streaming usable on a CPU-only laptop, RTF about 0.19 against 0.55 to 0.6
+    for the large ones), `large-v3`, `large-v3-turbo`, `distil-large-v3.5`
+    (retired 2026-12-08, below).
+  - **Whisper `small` retired (2026-12-07, owner decision)** -> `large-v3-turbo`;
+    `tiny` and `base` now point at `large-v3-turbo` directly (no chains: every
+    successor is an offered model, which the parametrized move test checks).
+    Its one reason to stay was the faster-whisper streaming, removed the same
+    day (`docs/agents/streaming.md`); in batch it measured 6.10 / 5.64 % WER
+    (de / en) against 2.64 / 3.38 % for `large-v3-turbo` on the roster test.
+    The successor is the same family with the same languages; a smaller one
+    (Granite TurboCTC, 7 languages; Parakeet, 25) would drop languages. The
+    cost: a 1.62 GB download instead of 486 MB and RTF 0.48 / 0.73 instead of
+    0.18 / 0.38 on the same CPU. `scripts/release_check_frozen_bundle.py` checks the CTranslate2
+    runtime with `large-v3-turbo` now.
+  - **`distil-large-v3.5` retired (2026-12-08, owner decision)** ->
+    `large-v3-turbo`. It is English only, a 1.52 GB download, and neither
+    more accurate nor faster than a model that also covers German; casing
+    and punctuation do not differ. Measured 2026-12-08 on this PC: 25 English
+    FLEURS clips (234 s, 542 reference words), app defaults (int8, beam 5,
+    VAD off), normaliser NFKC + lower case + punctuation removed; with ~540
+    words a difference under 1 point is noise. WER and RTF:
+    `distil-large-v3.5` 5.72 %, 0.62-0.65; `large-v3-turbo` 5.17 %,
+    0.65-0.70 (same session); Fluid Speech Pro 4.98 %, 0.14; Parakeet v3
+    6.09 %, 0.032; Granite TurboCTC multilingual 6.46 %, 0.014. The RTFs were
+    taken while other work ran on the machine, so they compare models of
+    that session only. With it the last English-only local model left, and
+    with it the English-only mechanism (`LOCAL_ENGLISH_ONLY_MODELS`: the
+    language picker's Auto/English restriction, its note, the Models-tab and
+    benchmark "English only" marks and the benchmark runner's refusal of
+    another language); a future English-only model brings it back with a
+    test. Its saved choice moves whatever its language was: German stays
+    German on the successor.
   - Files of a removed model are never touched by the app. The Models tab
     lists each removed model whose folder still exists as a grey row "No
     longer offered, still on disk", after the offered models, with Delete as
@@ -819,7 +849,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   dialog's warning and the Settings notes; every onnx-asr model now offers
   Auto only and is never sent a language. A history entry made with Canary
   re-runs through the retired-model substitution of the Retranscribe dialog.
-  The Models tab's minimum list height went from six to five rows
+  The Models tab's minimum list height went from six to five rows (four since 2026-12-07, three since 2026-12-08)
   (`settings-dialog.md`).
 - **Local ONNX device (`local_onnx_device`, default `auto`, schema 23)**: the
   "ONNX Device" row (Models tab, "Local runtime" group) feeds
@@ -874,7 +904,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     device order, which the ONNX Device row owns.
   Not measured: Nemotron on DirectML, a machine where the CPU wins.
 - **`MODEL_ESTIMATED_SIZE_MB` is measured decimal megabytes**: verify entries
-  against the repo with allow-patterns applied (`distil-large-v3.5` was 756 vs
+  against the repo with allow-patterns applied (the retired `distil-large-v3.5` was 756 vs
   a real 1513 MB). `model_download_progress` multiplies by `1_000_000`;
   renderers divide by 1000, and tests must not share a wrong unit (past
   offenders: `scripts/benchmark_local.py` `_bytes_to_human`, `update_ui.py`).
@@ -921,7 +951,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   claimed "cached" for models re-fetched on dictation. `_snapshot_is_complete`
   requires every file `WhisperModel` reads: `config.json`, `model.bin`,
   `tokenizer.json`, a `vocabulary.*` file, and `preprocessor_config.json` for
-  `PREPROCESSOR_CONFIG_MODELS` (large-v3, large-v3-turbo, distil-large-v3.5),
+  `PREPROCESSOR_CONFIG_MODELS` (large-v3, large-v3-turbo),
   else the constructor fetches past the slot or keeps 80 mel bins where 128
   are needed. `scripts/import_model.py` validates the same set. ONNX stays in
   `find_cached_webgpu_models`, which accepts other roots and the legacy layout

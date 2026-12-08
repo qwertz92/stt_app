@@ -25,7 +25,6 @@ from .benchmark_environment import (
 )
 from .config import (
     DEFAULT_LANGUAGE_MODE,
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_MODEL_RUNTIME,
     LOCAL_NEMOTRON_MODEL_SIZES,
@@ -934,17 +933,6 @@ def run_benchmark_cases(
                 )
             clock_monitor.begin()
             try:
-                if model_name in LOCAL_ENGLISH_ONLY_MODELS and (
-                    language or "auto"
-                ).lower() not in {"auto", "en"}:
-                    # The Run Benchmark window refuses this before the run; the
-                    # CLI and every other caller arrive here. A model that
-                    # decodes English whatever was spoken would otherwise be stored
-                    # under the language that was asked for.
-                    raise ValueError(
-                        f"{model_name} transcribes English only, so it was not "
-                        f"run with the language '{language}'. Use Auto or English."
-                    )
                 if runtime == "faster-whisper":
                     case = _run_case(
                         audio_path=path,

@@ -52,7 +52,7 @@ def test_cancelling_while_waiting_for_the_slot_deletes_nothing(monkeypatch):
     )
 
     with pytest.raises(SystemExit) as excinfo:
-        download_model("small", "D:/models")
+        download_model("large-v3", "D:/models")
 
     assert excinfo.value.code == 130
     assert cleaned == [], "cancelled while waiting, yet partial files were deleted"
@@ -79,10 +79,10 @@ def test_cancelling_our_own_download_still_cleans_up(monkeypatch):
     )
 
     with pytest.raises(SystemExit) as excinfo:
-        download_model("small", "D:/models")
+        download_model("large-v3", "D:/models")
 
     assert excinfo.value.code == 130
-    assert cleaned == [("small", "D:/models")]
+    assert cleaned == [("large-v3", "D:/models")]
 
 
 def test_cancel_cleans_only_the_destination_while_holding_the_slot(
@@ -96,11 +96,11 @@ def test_cancel_cleans_only_the_destination_while_holding_the_slot(
     monkeypatch.setattr(
         local_faster_whisper, "default_hf_cache_dir", lambda: str(default)
     )
-    destination = local_faster_whisper.download_destination_dir("small", str(custom))
+    destination = local_faster_whisper.download_destination_dir("large-v3", str(custom))
     own_partial = destination / "blobs" / "own.incomplete"
     foreign_partials = (
         default / destination.name / "foreign.incomplete",
-        custom / "faster-whisper-small" / "foreign.ms-part",
+        custom / "faster-whisper-large-v3" / "foreign.ms-part",
     )
     for path in (own_partial, *foreign_partials):
         path.parent.mkdir(parents=True)
@@ -120,7 +120,7 @@ def test_cancel_cleans_only_the_destination_while_holding_the_slot(
     monkeypatch.setattr(module, "download_model_snapshot", interrupted)
 
     with pytest.raises(SystemExit) as excinfo:
-        module.download_model("small", str(custom))
+        module.download_model("large-v3", str(custom))
     assert excinfo.value.code == 130
 
 
@@ -151,7 +151,7 @@ def test_download_initializes_system_trust_and_ca_environment(monkeypatch, capsy
     monkeypatch.setattr(module, "run_coordinated_download", coordinated_download)
     monkeypatch.setattr(module, "download_model_snapshot", download)
 
-    monkeypatch.setattr(sys, "argv", ["download_model.py", "--model", "small"])
+    monkeypatch.setattr(sys, "argv", ["download_model.py", "--model", "large-v3"])
     module.main()
 
     assert "  -> snapshot" in capsys.readouterr().out
@@ -176,7 +176,7 @@ def test_a_partial_the_cleanup_could_not_remove_is_reported(monkeypatch, capsys)
     )
 
     with pytest.raises(SystemExit):
-        download_model("small", "D:/models")
+        download_model("large-v3", "D:/models")
 
     err = capsys.readouterr().err
     assert "Removed 1 incomplete file (0.0 MB)." in err
@@ -224,7 +224,7 @@ def test_a_certificate_failure_reaches_the_help_box_whatever_the_wording(
     `format_model_download_error` has a mirrored and an unmirrored branch and
     the ONNX download path adds two more message shapes. Matching wordings
     meant one and the same corporate proxy produced the CA-bundle guidance and
-    exit 2 for `--model small` and a bare "Download failed" with exit 1 for a
+    exit 2 for `--model large-v3` and a bare "Download failed" with exit 1 for a
     mirrored ONNX model, which is the asymmetry the box exists to remove.
     """
     module = _load_download_model()
@@ -241,7 +241,7 @@ def test_a_certificate_failure_reaches_the_help_box_whatever_the_wording(
     monkeypatch.setattr(module, "run_coordinated_download", _explode)
 
     with pytest.raises(SystemExit) as excinfo:
-        module.download_model("small", None)
+        module.download_model("large-v3", None)
 
     assert excinfo.value.code == 2, (
         f"{label}: a certificate failure exited {excinfo.value.code} instead "
@@ -264,7 +264,7 @@ def test_the_help_box_does_not_claim_a_mirror_was_tried_when_there_is_none(capsy
     assert "no ModelScope mirror" in unmirrored
     assert "both sources were unreachable" not in unmirrored
 
-    module._print_ssl_help("small")
+    module._print_ssl_help("large-v3")
     mirrored = capsys.readouterr().err
     assert "both sources were unreachable" in mirrored
 
@@ -285,7 +285,7 @@ def test_the_manual_download_step_does_not_send_onnx_models_to_the_wrong_guide(
     assert "Model Dir" in onnx
     assert "for how to arrange the files" not in onnx
 
-    module._print_ssl_help("small")
+    module._print_ssl_help("large-v3")
     whisper = capsys.readouterr().err.split("4. MANUAL BROWSER DOWNLOAD:")[1]
     assert "for how to arrange the files" in whisper
 
@@ -314,11 +314,11 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     assert "istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main" in unpinned
 
 
-def test_the_model_list_reads_the_english_only_set(capsys, monkeypatch):
-    """The list called every ONNX model multilingual and recognised an
-    English-only one by the substring "distil" -- so the Granite CTC graph,
-    which is English-only *and* ONNX, was advertised as multilingual."""
-    from stt_app.config import LOCAL_ENGLISH_ONLY_MODELS
+def test_the_model_list_names_each_model_s_runtime_and_mode(capsys, monkeypatch):
+    """Every offered model is listed with how it runs. The language column
+    left with the last English-only model (`distil-large-v3.5`, retired
+    2026-12-08): every offered model covers more than one language."""
+    from stt_app.config import VALID_MODEL_SIZES
 
     module = _load_download_model()
     monkeypatch.setattr(sys, "argv", ["download_model.py", "--list"])
@@ -330,8 +330,8 @@ def test_the_model_list_reads_the_english_only_set(capsys, monkeypatch):
         for line in capsys.readouterr().out.splitlines()
         if "->" in line
     }
-    assert set(LOCAL_ENGLISH_ONLY_MODELS) <= set(lines), lines
-    for name, line in lines.items():
-        english_only = "(English only" in line or ", English only" in line
-        assert english_only is (name in LOCAL_ENGLISH_ONLY_MODELS), line
+    assert set(lines) == set(VALID_MODEL_SIZES), lines
+    assert "(CTranslate2, batch only)" in lines["large-v3-turbo"]
     assert "int8 ONNX, batch only" in lines["granite-5.0-470m-turboctc-multi"]
+    assert "batch and true streaming" in lines["nemotron-3.5-asr-streaming-0.6b-int4"]
+    assert not any("English only" in line for line in lines.values()), lines

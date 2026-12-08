@@ -22,13 +22,13 @@ from .config import (
     ELEVENLABS_STREAMING_MODEL_LABEL,
     FLUID_SPEECH_PRO_MODEL_SIZE,
     LANGUAGE_MODE_LABELS,
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_EXPLICIT_LANGUAGE_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_NEMOTRON_MODEL_SIZES,
     LOCAL_ONNX_ASR_MODEL_SIZES,
     LOCAL_ONNX_MODEL_RUNTIME_LABELS,
     LOCAL_ONNX_MODEL_SIZES,
+    LOCAL_STREAMING_MODEL_NAME,
     LOCAL_WEBGPU_MODEL_SIZES,
     PARAKEET_MODEL_SIZES,
     REMOTE_MODEL_LIST_ENGINES,
@@ -95,7 +95,7 @@ from .settings_store import (
 _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
     "local": (
         "{name} uses the custom vocabulary as faster-whisper's initial "
-        "prompt, in batch and streaming."
+        "prompt (batch only)."
     ),
     "assemblyai": (
         "{name} uses the custom vocabulary as its key-terms prompt, in batch "
@@ -442,22 +442,6 @@ class _GeneralTabMixin:
         )
         engine_form.addRow("Personal corrections", self.personal_corrections_button)
 
-        self.streaming_full_final_check = QtWidgets.QCheckBox(
-            "Re-transcribe the whole recording after streaming (faster-whisper)"
-        )
-        # Enabled only where it does something (`_update_streaming_full_final
-        # _availability`); the hint that explained that moved in here.
-        self.streaming_full_final_check.setToolTip(
-            "After a local faster-whisper streaming session ends, transcribe "
-            "the whole recording once more so the saved history entry uses "
-            "the highest-quality pass. Stopping takes noticeably longer on "
-            "long dictations. Inserted text is unaffected either way.\n"
-            "Applies to local faster-whisper streaming only. When off, the "
-            "history entry uses the live streaming text and stopping finishes "
-            "faster."
-        )
-        engine_form.addRow(unlabelled_row_label(), self.streaming_full_final_check)
-
         self.concurrent_mode_combo = _WheelPassthroughComboBox()
         for value, label in _CONCURRENT_MODE_UI_CHOICES:
             self.concurrent_mode_combo.addItem(label, value)
@@ -758,8 +742,8 @@ class _GeneralTabMixin:
             self.remote_model_combo.addItem("Not applicable for local engine", "")
             self.remote_model_combo.setEnabled(False)
             self.remote_model_note_label.setText(
-                "faster-whisper and Nemotron support streaming; Cohere and "
-                "Granite ONNX/WebGPU models are batch-only."
+                f"Of the local models only {LOCAL_STREAMING_MODEL_NAME} "
+                "streams; the others work in Batch mode."
             )
             self.remote_model_combo.blockSignals(False)
             return
@@ -953,14 +937,6 @@ class _GeneralTabMixin:
                     "streams in Auto. The saved choice is kept."
                 )
             return ""
-
-        if engine == "local" and model in LOCAL_ENGLISH_ONLY_MODELS:
-            # Named from the selection, not hard-coded, so a roster that gains
-            # another English-only model needs no change here.
-            return (
-                f"{local_model_short_label(model)} is an English-only model "
-                "(only Auto and English are available)."
-            )
 
         if engine == "local" and model == "cohere-transcribe-03-2026":
             return (
@@ -1303,7 +1279,7 @@ class _GeneralTabMixin:
             # The vocabulary half of this sentence moved to the Vocabulary
             # row's own note, which says it for every engine and is the row
             # the user is reading when the question comes up.
-            text = "faster-whisper runs via CTranslate2 in batch and streaming."
+            text = "Batch mode only. Runs via faster-whisper (CTranslate2)."
         else:
             style = note_style
             text = " "
@@ -1460,8 +1436,8 @@ class _GeneralTabMixin:
             # ('parakeet-tdt-0.6b-v3' matches nothing on screen).
             name = local_model_short_label(model_name)
             return (
-                f"{name} cannot stream; it works in Batch mode only. Pick a "
-                "model from this list, or set Mode to Batch."
+                f"{name} cannot stream; it works in Batch mode only. Pick "
+                f"{LOCAL_STREAMING_MODEL_NAME} from this list, or set Mode to Batch."
             )
         return (
             f"{self._provider_label(engine)} cannot stream; it works in Batch "
@@ -1528,28 +1504,9 @@ class _GeneralTabMixin:
         mode = str(self.mode_combo.currentData() or DEFAULT_MODE)
         self.mode_hint_label.setText(_MODE_HINTS.get(mode, _MODE_HINTS[DEFAULT_MODE]))
 
-    def _update_streaming_full_final_availability(self) -> None:
-        """Enabled only for local faster-whisper streaming, where it acts."""
-        if not hasattr(self, "streaming_full_final_check"):
-            return
-        engine = str(self.engine_combo.currentData() or DEFAULT_ENGINE)
-        model_name = (
-            str(self.model_combo.currentData() or "")
-            if hasattr(self, "model_combo")
-            else ""
-        )
-        applies = (
-            engine == DEFAULT_ENGINE
-            and bool(model_name)
-            and model_name not in LOCAL_ONNX_MODEL_SIZES
-            and self.mode_combo.currentData() == "streaming"
-        )
-        self.streaming_full_final_check.setEnabled(applies)
-
     def _on_engine_changed(self, _index: int = 0) -> None:
         self._update_engine_indicator()
         self._update_mode_availability()
-        self._update_streaming_full_final_availability()
         self._update_language_availability()
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()
@@ -1561,13 +1518,11 @@ class _GeneralTabMixin:
         self._update_mode_availability()
         self._update_language_availability()
         self._update_remote_model_selector()
-        self._update_streaming_full_final_availability()
         self._update_local_model_runtime_warning()
 
     def _on_model_changed(self, _index: int = 0) -> None:
         self._update_engine_indicator()
         self._update_mode_availability()
-        self._update_streaming_full_final_availability()
         self._update_language_availability()
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()

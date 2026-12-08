@@ -54,11 +54,10 @@ def knuckle_knock(seed: int = 1) -> np.ndarray:
     """150 ms: a 200 Hz ring decaying over 25 ms plus a 5 ms noise burst.
 
     Its longest run above the default silence gate at 20 ms buckets is 0.10 s,
-    above STREAMING_NEW_SEGMENT_MIN_SPEECH_S, so the energy gate admits it
-    after a pause. Silero's score moves with the seed: as the streaming check
-    sees it after a pause 0.064-0.227 over 50 seeds (median 0.108; 3 of 50
-    below the 0.08 cut), as the batch check sees it as recorded 45 of 50 below
-    0.15, and with the amplified second scan only 1 of 50.
+    as long as a short word's, so no energy gate can tell the two apart.
+    Silero's score moves with the seed: as the batch check sees it as
+    recorded 45 of 50 seeds score below 0.15, and with the amplified second
+    scan only 1 of 50.
     """
     rng = np.random.default_rng(seed)
     n = int(0.150 * RATE)
@@ -120,7 +119,7 @@ def concat(*parts: np.ndarray) -> np.ndarray:
 
 
 def after_a_pause(event: np.ndarray, *, seed: int = 0) -> np.ndarray:
-    """What the post-pause gate measures: 7.5 s of quiet, the event, 0.3 s."""
+    """An event after a pause: 7.5 s of quiet, the event, 0.3 s."""
     return concat(room_tone(7.5, seed=seed), event, room_tone(0.3, seed=seed + 100))
 
 

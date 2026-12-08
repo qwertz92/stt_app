@@ -37,7 +37,7 @@ _POWER = BenchmarkEnvironment(
 )
 
 
-def _case(model="small", *, requested, device, requested_compute, compute):
+def _case(model="large-v3-turbo", *, requested, device, requested_compute, compute):
     case = _measured_case(model, 0.1, device=device)
     case.requested_device = requested
     case.compute_type = compute
@@ -67,7 +67,7 @@ def test_each_cell_shows_one_value_what_really_ran():
     dialog, _app = _dialog()
     table = dialog.benchmark_results_table
     # Stored before this change: no request recorded, shown as stored.
-    old = _measured_case("tiny", 0.2, device="auto")
+    old = _measured_case("large-v3", 0.2, device="auto")
 
     dialog.benchmark_results_panel.show_cases([_auto_int8(), _refused(), old])
 
@@ -115,7 +115,7 @@ def test_the_transcripts_line_says_when_a_request_was_not_honoured():
     assert (
         table.item(1, 0)
         .data(QtCore.Qt.UserRole + 1)
-        .startswith("small · cpu (asked for webgpu")
+        .startswith("large-v3-turbo · cpu (asked for webgpu")
     )
 
 
@@ -123,7 +123,9 @@ def test_the_cases_table_names_the_device_auto_will_resolve_to():
     dialog, _app = _dialog()
     dialog._set_benchmark_plan_rows(
         [
-            PlannedBenchmarkCase("small", "auto", "int8", expected_device="cpu"),
+            PlannedBenchmarkCase(
+                "large-v3-turbo", "auto", "int8", expected_device="cpu"
+            ),
             PlannedBenchmarkCase(
                 "cohere-transcribe-03-2026", "auto", "onnx-q4", expected_device="auto"
             ),
@@ -167,7 +169,7 @@ def test_details_show_the_cpu_clock_during_the_run_and_the_power_settings():
 
 def test_the_run_clock_leaves_out_failed_cases():
     _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    failed = _failed_case("tiny")
+    failed = _failed_case("large-v3")
     # A failure stored with a clock (as a build of 2026-12-07 did): left out.
     failed.cpu_clock = CpuClockReading(5400.0, 4701.0, 0.4)
     entry = _entry([_run(1, "hello")])
@@ -189,7 +191,7 @@ def test_the_text_summary_carries_the_device_the_note_and_the_run_clock():
         environment=BenchmarkEnvironment(power_plan="Balanced"),
     )
 
-    assert "- small (cpu/int8):" in summary
+    assert "- large-v3-turbo (cpu/int8):" in summary
     assert (
         "[ok; asked for webgpu, ran on cpu; asked for float16, ran as float32]"
     ) in summary

@@ -3,6 +3,51 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: `distil-large-v3.5` retired, and the English-only rule with it
+
+- Owner decision after a fresh measurement on this PC (25 English FLEURS
+  clips, 234 s, 542 words, app defaults int8 / beam 5 / VAD off): WER 5.72 %
+  at RTF 0.62-0.65 against `large-v3-turbo`'s 5.17 % at 0.65-0.70 in the
+  same session, a difference within the noise of ~540 words. It is English
+  only and a 1.52 GB download; casing and punctuation do not differ. The
+  RTFs were taken while other work ran. Figures and the other three models
+  measured: `docs/agents/local-models-and-downloads.md`.
+- A saved choice moves once to `large-v3-turbo` with the shared notice,
+  whatever its language; its folder becomes a "No longer offered" row.
+- It was the only member of `LOCAL_ENGLISH_ONLY_MODELS`, so the constant and
+  every branch that existed for it went too: the language picker's
+  Auto/English restriction and note, the "English only" marks on the Models
+  tab and in the benchmark list, the Run Benchmark window's German refusal,
+  the runner's refusal of another language, and the language column of
+  `download_model.py --list` (all offered models are multilingual).
+- With eight models listed the Models tab's four-row floor scrolled the page
+  again during a download at 9 / 11.25 / 13.5 pt (list stopped at 86 / 102 /
+  118 px); three rows fit (92 / 98 / 116 px kept, no page scroll bar).
+  Three rows (66 px) are less than a list's own minimum size hint (76 px),
+  which a layout takes as the preferred height when it is larger: the group's
+  height cap came out 10 px too tall, a label above the buttons took them and
+  the buttons moved 6-10 px when a download started (three layout tests
+  caught it). `MinimumHeightHintListWidget` now reports its minimum as both
+  hints.
+- A new test scans `src` and `scripts` for a hyphenated retired id written as
+  a string literal outside the retired tables, so a half-done retirement
+  (an id left in a size table, a mirror list or a script) fails.
+
+## 2026-12-08: retiring Whisper `small` met tests written for it on main
+
+- The branch that retired `small` was rebased onto main, which had meanwhile
+  added download-progress and benchmark-device tests built on `small` and
+  `tiny`. Git merged them without a conflict; ruff found the one leftover that
+  broke (`_SMALL_TABLE_BYTES`), but the benchmark ones would have passed or
+  failed for the wrong reason: `expected_device` looks the model up in
+  `LOCAL_MODEL_RUNTIME`, where a retired id has no runtime. They now use
+  `large-v3-turbo` and `large-v3`. Lesson: after rebasing a roster change,
+  grep the other side's new lines for the removed ids, not only the conflicts.
+- Main's cloud retirements (ids matched without case) and this branch's
+  pending moves share one list: a test loads a file with a retired OpenAI id
+  and a Whisper Streaming choice and expects the model and mode lines in one
+  notice list and one clear.
+
 ## 2026-12-08: review fixes for the small-limits branch
 
 Structurally: four defects an independent review found in the three fixes of 2026-12-07 are fixed on
@@ -220,6 +265,73 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   a 553 MB model) is the hub's granularity. (3) The text rounded 99.6 % to 100;
   it is capped at 99 until completion. Lesson: check the premise of a suggested
   fix against the data before building on it.
+
+## 2026-12-07: the rolling-window streaming code is removed
+
+- Why it produced so many errors: Whisper is a batch model, so streaming
+  meant re-transcribing the last 8 s every 350 ms and stitching overlapping
+  windows by word alignment. Each window is decoded without the context
+  before it, so its first and last words differ from the previous window's
+  reading of the same audio; a revision inside the part already pasted froze
+  append-only insertion, and only the final text carried the rest. `small`
+  and `turbo` decoded an 8 s window more slowly than real time on the test
+  CPU, so windows stopped overlapping and the speech between them was lost.
+  A window with no alignable overlap had to replace or append; appending
+  pasted 896 invented words during two minutes of silence, so a stack of
+  energy and Silero gates, segment floors and seam scoring grew around the
+  merge, each calibrated on synthetic noise.
+- Removed: `merge_rolling_window*` and its seam helpers in
+  `streaming_text.py`, every streaming method of
+  `LocalFasterWhisperTranscriber`, `vad.measure_longest_speech_run_s`, the
+  tunables `STREAMING_PARTIAL_INTERVAL_S` / `_MIN_AUDIO_S` / `_WINDOW_S`,
+  `STREAMING_SPEECH_RUN_WINDOW_MS`, `STREAMING_NEW_SEGMENT_MIN_SPEECH_S`,
+  `SILERO_STREAM_MIN_PROBABILITY`, and the `streaming_full_final_transcript`
+  setting with its Transcription-tab checkbox: about 1,400 source lines and
+  2,700 test lines; the one cancel test that covered both local stream runtimes now
+  covers Nemotron alone.
+- The removed setting is listed in `settings_store._REMOVED_SETTING_KEYS`:
+  without that, the load's unknown-key carry-over (meant for a newer build's
+  keys) would have kept it in `settings.json` forever. It is dropped without
+  a warning because it acted only on Whisper streaming and leaves the user
+  nothing to do.
+- faster-whisper's runtime identity no longer includes the silence gate's
+  switch and threshold: only the stream read them. A save that changes either
+  keeps the loaded Whisper model now; the batch gate runs in the controller
+  before the transcriber.
+
+## 2026-12-07: Whisper no longer streams; saved Streaming choices move to Batch
+
+- Owner decision: the faster-whisper rolling-window streaming goes. Its live
+  text had 1.7 to 6 times the word errors of the same model in batch (base
+  22.0 against 12.6 %, small 44.0 against 7.3 %, turbo 26.2 against 4.5 %;
+  table in the entry "streaming review: the end of most Nemotron dictations
+  never reached the document").
+- A saved local + Whisper + Streaming choice moves to Batch once, model
+  unchanged, through the pending-moves list the retired-model notices use,
+  marked `"kind": "mode"`. Reusing that list rather than a second flag kept
+  the "announce at the next start if the tray never showed it" guarantee
+  without a second store field and a second clear path.
+- `streaming_engines_phrase()` said "Local (on this PC)", which after the
+  change promised every local model; the local entry now names Nemotron.
+  Every hand-written "faster-whisper ... streaming" sentence (the controller's
+  refusal, three Transcription-tab notes, the Groq stub) was found by grepping
+  `src` for "stream" next to a model or engine name.
+
+## 2026-12-07: Whisper `small` retired
+
+- Owner decision: `small` leaves the roster and a saved choice moves once to
+  `large-v3-turbo`, the same family with the same languages. On the roster
+  test of 2026-11-25 `small` measured 6.10 / 5.64 % WER (German / English)
+  against 2.64 / 3.38 % for `large-v3-turbo`; its one reason to stay was the
+  faster-whisper streaming, which is removed in the same round.
+- `tiny` and `base` pointed at `small`. Retiring a model that is itself a
+  successor means rewriting its predecessors' entries too, or their saved
+  choice lands on a model the app no longer offers; the parametrized move
+  test catches that (`new in VALID_MODEL_SIZES`).
+- The frozen-bundle release check ran CTranslate2 only through `small`; a
+  retired model is no longer listed by the scan, so the check would have
+  skipped that runtime without a failure. A test now pins every preferred
+  model of the check to the offered roster.
 
 ## 2026-12-02: release follow-up verification
 

@@ -94,6 +94,51 @@ def test_no_selectable_model_is_labelled_as_removed(model_name: str):
     assert "removed" not in LOCAL_MODEL_LABELS[model_name].lower()
 
 
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+# The tables a retired model's id belongs in: its successor, its repository
+# (so the Models tab can delete its folder) and its history label.
+_RETIRED_TABLE = re.compile(
+    r"^(?:RETIRED_LOCAL_MODEL_SUCCESSORS|RETIRED_LOCAL_MODEL_REPOS"
+    r"|_RETIRED_MODEL_LABELS)\b.*?^\}\n",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    sorted(
+        {
+            # Named as well, so the test fails while its retirement is undone.
+            "distil-large-v3.5",
+            *(
+                name
+                for name in config.RETIRED_LOCAL_MODEL_SUCCESSORS
+                # The bare Whisper sizes ("base", "small") are ordinary words
+                # and vendor ids elsewhere (Deepgram's legacy "base"); the
+                # hyphenated ids are not.
+                if "-" in name
+            ),
+        }
+    ),
+)
+def test_a_retired_model_id_is_written_only_in_the_retired_tables(model_name: str):
+    """A retirement that leaves the id in a size table, a mirror list, a
+    language rule or a script's list is half done: the id would be offered,
+    downloaded or special-cased somewhere. Comments may name it in backticks;
+    a string literal may not."""
+    literal = f'"{model_name}"'
+    sources = [
+        *sorted((_REPO_ROOT / "src" / "stt_app").rglob("*.py")),
+        *sorted((_REPO_ROOT / "scripts").glob("*.py")),
+    ]
+    found = [
+        str(path.relative_to(_REPO_ROOT))
+        for path in sources
+        if literal in _RETIRED_TABLE.sub("", path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
+
+
 _WRITTEN_SIZE = re.compile(r"~\s*([\d.]+)\s*(MB|GB)")
 
 
@@ -147,8 +192,9 @@ def test_no_picker_label_states_a_size_that_disagrees_with_the_size_table():
     15.5 MB for `large-v3`.
 
     Measured against the current table: every MB label is exact and the worst
-    GB label (`distil-large-v3.5`) is 4 MB out, so both bounds are real
-    constraints rather than decoration.
+    GB labels (`large-v3-turbo` 1622 MB as 1.62 GB, Cohere 2128 MB as
+    2.13 GB) are 2 MB out (the retired `distil-large-v3.5` was 4 MB out until
+    2026-12-08), so both bounds are real constraints rather than decoration.
     """
     checked = set()
     for model_name, label in LOCAL_MODEL_LABELS.items():

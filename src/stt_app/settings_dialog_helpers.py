@@ -30,12 +30,14 @@ from .config import (
     VALID_MODEL_SIZES,
     is_typed_remote_model,
     offered_listed_model,
+    streaming_engines_phrase,
     streaming_is_experimental,
 )
 from .local_benchmark import _format_seconds
 from .settings_store import (
     _REMOTE_MODEL_FIELDS,
     LISTED_MODEL_ENGINES,
+    is_mode_move,
     remote_move_line,
 )
 
@@ -76,10 +78,19 @@ class MinimumHeightHintListWidget(QtWidgets.QListWidget):
     height). A list that prefers all its rows would therefore push the page
     into a scroll bar before it gives up any of them; one that prefers its
     minimum and expands up to its maximum gives up rows first.
+
+    The minimum size hint says the same: a layout prefers the larger of the
+    two hints, and a list's own is 76 px in the settings dialog. A three-row
+    minimum (66 px) then made the layout prefer 76, `ContentCappedGroupBox`
+    counted 10 px the list never took, a label above the buttons got them,
+    and the buttons moved when a download started (2026-12-08).
     """
 
     def sizeHint(self) -> QtCore.QSize:
         return QtCore.QSize(super().sizeHint().width(), self.minimumHeight())
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        return QtCore.QSize(super().minimumSizeHint().width(), self.minimumHeight())
 
 
 class ContentCappedGroupBox(QtWidgets.QGroupBox):
@@ -582,7 +593,7 @@ def approximate_model_size_text(model_name: str) -> str:
 
     Never hand-written next to the name. `MODEL_ESTIMATED_SIZE_MB` is
     corrected whenever a real download disagrees with it, and a second copy in
-    the picker label does not follow: `distil-large-v3.5` read "~756 MB"
+    the picker label does not follow: `distil-large-v3.5` (retired since) read "~756 MB"
     against a measured 1516, and `large-v3-turbo` "~809 MB" against 1622, so
     the two models the label was meant to help choose between both understated
     themselves by half.
@@ -615,10 +626,8 @@ def approximate_model_size_text(model_name: str) -> str:
 # entry is the display name plus the notes that are not the size; the size is
 # derived above.
 _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
-    "small": ("small", ""),
     "large-v3": ("large-v3", "multilingual"),
     "large-v3-turbo": ("large-v3-turbo", "multilingual, fast"),
-    "distil-large-v3.5": ("distil-large-v3.5", "English only, improved"),
     "cohere-transcribe-03-2026": ("Cohere Transcribe 03-2026", "ONNX/WebGPU"),
     "granite-speech-5.0-2b": (
         "IBM Granite Speech 5.0 2B",
@@ -643,7 +652,8 @@ _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
 
 # Retired models (Granite 4.1 Plus/NAR on 2026-08-26, see
 # docs/granite-speech-4.1-onnx-variants.md; the English-only TurboCTC and
-# Canary on 2026-11-26; the others on 2026-11-25). They are
+# Canary on 2026-11-26; Whisper `small` on 2026-12-07; `distil-large-v3.5` on
+# 2026-12-08; the others on 2026-11-25). They are
 # not in VALID_MODEL_SIZES, so they appear in no picker; these entries exist
 # only so a history row recorded with one, and the notice that its saved
 # selection moved on, read as a model name instead of a raw identifier.
@@ -659,7 +669,9 @@ _RETIRED_MODEL_LABELS: dict[str, str] = {
     ),
     "tiny": "tiny (removed)",
     "base": "base (removed)",
+    "small": "small (removed)",
     "medium": "medium (removed)",
+    "distil-large-v3.5": "distil-large-v3.5 (removed)",
 }
 
 
@@ -716,6 +728,25 @@ def local_model_short_label(model_name: str) -> str:
 _MOVE_TARGET_DETAIL: dict[str, str] = {GRANITE_CTC_MODEL_SIZE: "seven languages"}
 
 
+def _streaming_to_batch_line() -> str:
+    """The notice line of a Whisper choice moved from Streaming to Batch: what
+    happened, why (the measured error rates in docs/agents/streaming.md: 1.7
+    to 6 times batch mode's), and what streams. Built per call because the
+    phrase is."""
+    return (
+        "Whisper no longer streams, so Mode is now Batch (same model): its live "
+        "text had up to six times the word errors of Batch. Streaming works "
+        f"with {streaming_engines_phrase()}."
+    )
+
+
+def model_move_notice_title(moves: list[dict[str, str]]) -> str:
+    """The balloon title for the moves one notice announces."""
+    if moves and all(is_mode_move(move) for move in moves):
+        return "Dictation mode changed"
+    return "Speech model updated"
+
+
 def model_move_notices(
     moves: list[dict[str, str]],
     *,
@@ -740,6 +771,9 @@ def model_move_notices(
     """
     lines: list[tuple[str, dict[str, str]]] = []
     for move in moves:
+        if is_mode_move(move):
+            lines.append((_streaming_to_batch_line(), move))
+            continue
         if move["engine"] != DEFAULT_ENGINE:
             lines.append((remote_move_line(move), move))
             continue
@@ -761,7 +795,7 @@ def model_move_notices(
         elif not successor_on_disk:
             line += f" Downloading it now{size}; dictation works when it is done."
         lines.append((line, move))
-    # Local first, as `retired_model_moves` orders them.
+    # Local first, as `retired_model_moves` orders them, and the mode move last.
     notices: list[tuple[str, list[dict[str, str]]]] = []
     for line, move in lines:
         if notices and len(notices[-1][0]) + 1 + len(line) <= limit:

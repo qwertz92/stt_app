@@ -43,15 +43,6 @@ History layout and native runtime cleanup in its
   scan side is about an hour, but the Models tab needs a row state "in the
   default cache, not used" (`settings_dialog_local.py`, another owner's file),
   about 3 h with its layout tests.
-- **The post-pause append gate is energy plus a speech check that admits
-  most knocks.** With the silence gate on, Silero refuses most thumps and
-  fast typing after a pause, but a knuckle knock still passes 47 times in 50
-  (0.064-0.227 against the 0.08 cut) and can append one hallucinated window;
-  the damage stays bounded by `protected_prefix`. With the silence gate off
-  the speech check does not run and the gate is energy alone, as before. A
-  word under 80 ms voiced is still dropped by the energy run. Kept
-  (2026-10-03): needs recorded knocks and typing, which only the owner's
-  microphone can supply; half a day to measure and recalibrate the cut.
 - **The batch speech check lets much noise through, by design.** With its
   amplified second scan, the SYNTHETIC calibration skips a knock 1 time in
   50, typing at 160 wpm never, a fan rarely, a thump 32 times and room tone
@@ -71,13 +62,6 @@ History layout and native runtime cleanup in its
   start, or after turning the gate on, is affected. Kept (2026-10-03, by
   design): a stop inside that window needs a recording shorter than the
   graph's load (0.1-0.3 s); waiting for it would freeze the Qt thread.
-- **The pause mechanism is inert in a room above the silence gate**: noise
-  over `silence_gate_threshold` means `silent_seconds` never accumulates,
-  `new_segment` never fires, `segment_floor` is never set. Logged once per
-  session as `streaming_noise_floor_above_gate` after 20 s of above-gate audio
-  (rolling; cannot tell a loud room from 20 s of pause-free speech). Kept
-  (2026-10-03): a pause threshold relative to the measured noise floor needs
-  noisy-room recordings to calibrate; about a day with the owner's samples.
 - **The energy gate's numbers are synthetic; the speech check's noise side
   is too**: `samples/benchmark_sample.wav` (from
   `scripts/generate_sample_audio.py`) is sine tones, so do not move the
@@ -101,7 +85,7 @@ History layout and native runtime cleanup in its
   (docs/agents/remote-providers.md).
 - **Windows on ARM64 runs the app, but not the faster-whisper models.**
   CTranslate2 has no `win_arm64` wheel in any release (and no sdist for 4.8.2),
-  so the four Whisper models (`small` to `distil-large-v3.5`) cannot run in a
+  so the two Whisper models (`large-v3` and `large-v3-turbo`) cannot run in a
   native ARM64 Python; the picker marks them `[unavailable]`, the Models tab
   skips them in every download, and a transcription refuses with the reason
   before fetching anything (`local_runtime_support.py`). Everything else has an
@@ -747,7 +731,7 @@ History layout and native runtime cleanup in its
     model. A half-downloaded model never counts as present.
   - Two Settings saves within about 0.2 s, away from the successor and back
     to it, while its download runs with "Keep ONNX model loaded" off: the
-    model picked in between (486 MB for Whisper small) is downloaded although
+    model picked in between (1.62 GB for Whisper large-v3-turbo) is downloaded although
     nothing selects it, and the successor is fetched by the first dictation
     (`_retirement_download` is cleared by the ending worker, one poll late).
   - A Nemotron stream whose connect thread finds the model missing in
@@ -819,3 +803,22 @@ History layout and native runtime cleanup in its
   "Failed: connection timed out") fit at both sizes, so that part is **not
   reproduced** (another font or display scale may differ). Giving the line its
   own row again would bring back the 24 px blank band the move removed.
+- **A move notice repeats at every start while `settings.json` cannot be
+  written** (recorded 2026-12-07, review of the Whisper streaming removal,
+  P4). Retired-model moves and the Streaming-to-Batch mode move wait in
+  `pending_model_moves` until the tray has shown them;
+  `SettingsStore.clear_model_notice` then writes the file, and when that
+  write fails (a read-only file, a folder the user cannot write) it logs a
+  warning and leaves the move pending, so the same "Speech model updated" or
+  "Dictation mode changed" balloon appears at every start. The settings
+  themselves are right either way. Kept: a repeated notice is the safe side
+  of "never silent", and a file the app cannot write already breaks every
+  Save; a fix would need a second store of what was shown.
+- **Going back to 0.16.0 with a mode move still pending shows it as a model
+  move** (recorded 2026-12-07, P4). The older build drops the move's
+  `"kind": "mode"` key and words it with its model template: "streaming is
+  no longer offered, your choice is now batch", possibly followed by
+  "Downloading it now". Nothing crashes, nothing downloads and no setting is
+  lost. It needs a downgrade before the tray of the newer build showed the
+  notice; `docs/agents/streaming.md`, "Whisper does not stream", has the
+  design.

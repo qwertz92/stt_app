@@ -215,14 +215,14 @@ def test_the_vocabulary_note_moves_nothing_below_it(dialog: SettingsDialog) -> N
 
     # One model per local runtime, plus every engine.
     selections: list[tuple[str, str]] = [
-        ("local", "small"),  # faster-whisper
+        ("local", "large-v3"),  # faster-whisper
         ("local", "cohere-transcribe-03-2026"),  # Transformers.js
         ("local", "nemotron-3.5-asr-streaming-0.6b-int4"),  # ORT GenAI
         ("local", "parakeet-tdt-0.6b-v3"),  # onnx-asr
         ("local", "granite-5.0-470m-turboctc-multi"),  # Granite CTC
     ]
     selections.extend((engine, "") for engine in VALID_ENGINES)
-    selections.append(("local", "small"))
+    selections.append(("local", "large-v3"))
 
     watched = {
         "mode": dialog.mode_combo,
@@ -339,7 +339,7 @@ def test_dynamic_engine_hints_keep_general_rows_stationary(
         ("azure", None),
         ("funasr", None),
         ("custom", None),
-        ("local", "small"),
+        ("local", "large-v3"),
     )
     for engine, model in selections:
         dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData(engine))
@@ -1291,7 +1291,7 @@ def test_onnx_device_row_never_moves_the_fields_below_it(dialog):
         ).y()
         return dialog.local_onnx_device_combo.isEnabled(), below_y
 
-    faster_whisper_enabled, y_faster_whisper = probe("local", "small")
+    faster_whisper_enabled, y_faster_whisper = probe("local", "large-v3")
     granite_enabled, y_granite = probe("local", "granite-speech-5.0-2b")
     nemotron_enabled, y_nemotron = probe(
         "local", "nemotron-3.5-asr-streaming-0.6b-int4"
@@ -1407,9 +1407,9 @@ def test_the_local_download_bar_appearing_moves_nothing_above_it(dialog) -> None
     assert bar.isHidden()
     idle_status = dialog.local_models_action_label.text()
     bar.setValue(42)
-    bar.setFormat("small: 210/486 MB (43%)")
+    bar.setFormat("large-v3: 210/486 MB (43%)")
     bar.setVisible(True)
-    dialog.local_models_action_label.setText("Downloading 'small': approx. 43%")
+    dialog.local_models_action_label.setText("Downloading 'large-v3': approx. 43%")
     assert geometry() == hidden, "starting a download moved the controls"
 
     bar.setVisible(False)
@@ -1533,7 +1533,7 @@ def test_a_plain_message_keeps_a_plain_tooltip():
     assert label.toolTip() == "Saved."
 
 
-@pytest.mark.parametrize("downloaded", [1, 8, 9])
+@pytest.mark.parametrize("downloaded", [1, 6, 7])
 def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     dialog: SettingsDialog,
     downloaded: int,
@@ -1550,9 +1550,10 @@ def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     where the separator falls outside the first ten entries so the popup is a
     full 300 px while its last ten entries measure 272 px.
 
-    The roster has 11 models since 2026-11-25 and the popup shows 12 entries
-    unscrolled, so the test lowers `maxVisibleItems` to 8: the guard is about
-    any list longer than the popup, and the roster may grow again.
+    The roster has 8 models since 2026-12-08 (9 entries with the separator)
+    and the popup shows 10 entries unscrolled, so the test lowers
+    `maxVisibleItems` to 8: the guard is about any list longer than the popup,
+    and the roster may grow again.
     """
     from stt_app.config import VALID_MODEL_SIZES
 
@@ -1803,40 +1804,6 @@ def test_the_summary_of_failed_tests_fits_its_reserved_two_lines(
             app.processEvents()
 
 
-def test_the_full_final_checkbox_is_enabled_only_where_it_acts(
-    monkeypatch, tmp_path
-) -> None:
-    """It re-transcribes a local faster-whisper stream at its end, so it is
-    enabled for exactly that: local engine, a faster-whisper model, streaming
-    mode -- and follows each of the three as it changes."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _dialog_at(monkeypatch, tmp_path)
-    check = dialog.streaming_full_final_check
-
-    def pick(combo: QtWidgets.QComboBox, value: str) -> None:
-        index = combo.findData(value)
-        assert index >= 0, value
-        combo.setCurrentIndex(index)
-
-    try:
-        pick(dialog.engine_combo, "local")
-        pick(dialog.model_combo, "small")
-        pick(dialog.mode_combo, "batch")
-        assert check.isEnabled() is False
-        pick(dialog.mode_combo, "streaming")
-        assert check.isEnabled() is True
-        pick(dialog.model_combo, "nemotron-3.5-asr-streaming-0.6b-int4")
-        assert check.isEnabled() is False
-        pick(dialog.model_combo, "small")
-        assert check.isEnabled() is True
-        pick(dialog.engine_combo, "deepgram")
-        assert check.isEnabled() is False
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        app.processEvents()
-
-
 def test_an_unbroken_word_in_a_status_line_does_not_widen_the_dialog(
     monkeypatch, tmp_path
 ) -> None:
@@ -2017,7 +1984,7 @@ def test_the_onnx_device_note_names_the_selected_model(dialog: SettingsDialog) -
 
     dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("local"))
     checked = 0
-    for model in ("small", "parakeet-tdt-0.6b-v3", "granite-speech-5.0-2b"):
+    for model in ("large-v3", "parakeet-tdt-0.6b-v3", "granite-speech-5.0-2b"):
         index = dialog.model_combo.findData(model)
         if index < 0:
             continue
@@ -2079,7 +2046,7 @@ def test_download_all_missing_asks_first_and_names_the_size(
 ) -> None:
     from stt_app.config import MODEL_ESTIMATED_SIZE_MB
 
-    missing = ["small", "large-v3"]
+    missing = ["large-v3-turbo", "large-v3"]
     monkeypatch.setattr(dialog, "_missing_downloadable_models", lambda: list(missing))
     started: list[list[str]] = []
     monkeypatch.setattr(
@@ -2165,42 +2132,6 @@ def test_hotkey_fields_are_as_wide_as_a_hotkey(dialog: SettingsDialog) -> None:
         dialog.repaste_hotkey_edit,
     ):
         assert longest < edit.width() <= longest + 120, edit.width()
-
-
-@pytest.mark.parametrize(
-    ("engine", "model", "mode", "enabled"),
-    [
-        ("local", "small", "streaming", True),
-        ("local", "small", "batch", False),
-        ("local", "parakeet-tdt-0.6b-v3", "batch", False),
-        ("groq", "small", "batch", False),
-    ],
-)
-def test_the_full_final_checkbox_opens_enabled_only_where_it_acts(
-    monkeypatch, tmp_path, engine: str, model: str, mode: str, enabled: bool
-) -> None:
-    """Its hint moved into the tooltip on the promise that the box is disabled
-    wherever it does nothing -- which has to hold from the first paint, not
-    only after the user touches engine, model or mode: the model combo is
-    refilled with its signals blocked, and selecting the value a combo already
-    shows emits nothing."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setattr(
-        "stt_app.settings_dialog._scan_cached_models", lambda _model_dir: []
-    )
-    stored = AppSettings(engine=engine, model_size=model, mode=mode)
-    dialog = SettingsDialog(
-        settings_store=_SettingsStore(stored),
-        secret_store=_SecretStore(),
-        app_logger=_Logger(),
-    )
-    try:
-        assert dialog.mode_combo.currentData() == mode
-        assert dialog.streaming_full_final_check.isEnabled() is enabled
-    finally:
-        dialog.close()
-        app.processEvents()
 
 
 def test_only_an_unavailable_model_paints_its_note_in_error_red(

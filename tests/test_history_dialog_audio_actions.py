@@ -61,7 +61,7 @@ def _entry(**kwargs) -> TranscriptHistoryEntry:
     return TranscriptHistoryEntry.new(
         text=kwargs.pop("text", "hallo welt"),
         engine=kwargs.pop("engine", "local"),
-        model=kwargs.pop("model", "small"),
+        model=kwargs.pop("model", "large-v3"),
         mode=kwargs.pop("mode", "batch"),
         **kwargs,
     )
@@ -297,7 +297,7 @@ def test_retranscribe_dialog_uses_the_chosen_language_and_entry_model(tmp_path):
         audio_path=audio,
         base_settings=AppSettings(
             engine="groq",
-            model_size="small",
+            model_size="large-v3",
             language_mode="de",
         ),
         transcribe=lambda *args, **kwargs: (True, ""),
@@ -330,7 +330,7 @@ def test_retranscribe_dialog_says_when_the_entrys_model_is_gone(tmp_path):
     dialog = RetranscribeDialog(
         entry=entry,
         audio_path=audio,
-        base_settings=AppSettings(engine="local", model_size="small"),
+        base_settings=AppSettings(engine="local", model_size="large-v3"),
         transcribe=lambda *args, **kwargs: (True, ""),
     )
 
@@ -355,7 +355,7 @@ def test_retranscribe_dialog_says_nothing_when_the_entrys_model_is_available(
     dialog = RetranscribeDialog(
         entry=_entry(engine="local", model="large-v3-turbo"),
         audio_path=audio,
-        base_settings=AppSettings(engine="local", model_size="small"),
+        base_settings=AppSettings(engine="local", model_size="large-v3"),
         transcribe=lambda *args, **kwargs: (True, ""),
     )
 
@@ -373,10 +373,10 @@ def test_the_retranscribe_note_says_when_a_model_does_not_offer_the_language(
     audio = tmp_path / "recording.wav"
     audio.write_bytes(b"RIFF")
     dialog = RetranscribeDialog(
-        entry=_entry(engine="local", model="small"),
+        entry=_entry(engine="local", model="large-v3"),
         audio_path=audio,
         base_settings=AppSettings(
-            engine="local", model_size="small", language_mode="auto"
+            engine="local", model_size="large-v3", language_mode="auto"
         ),
         transcribe=lambda *args, **kwargs: (True, ""),
     )
@@ -400,7 +400,7 @@ def test_the_retranscribe_note_says_when_a_model_does_not_offer_the_language(
     assert label.heightForWidth(label.width()) <= label.height()
 
     # Back on a model that offers the language picked meanwhile: nothing to say.
-    assert dialog._select_data(dialog._model_combo, "small")
+    assert dialog._select_data(dialog._model_combo, "large-v3")
     assert dialog.selected_language_mode() == chosen
     assert dialog._language_note.text() == ""
     dialog.close()
@@ -422,8 +422,8 @@ def test_the_retranscribe_note_never_moves_the_widgets_below_it(tmp_path):
 
     heights = {}
     for label, entry_model, current_model in (
-        ("empty", "large-v3-turbo", "small"),
-        ("retired", "granite-speech-4.1-2b-nar", "small"),
+        ("empty", "large-v3-turbo", "large-v3"),
+        ("retired", "granite-speech-4.1-2b-nar", "large-v3"),
         ("cohere", "cohere-transcribe-03-2026", "cohere-transcribe-03-2026"),
         ("retired+cohere", "granite-speech-4.1-2b-nar", "cohere-transcribe-03-2026"),
     ):
@@ -654,14 +654,14 @@ def test_widening_the_dialog_gives_the_reserved_note_height_back():
     minimum of 400 -- and the reservation *is* that minimum. Measuring through
     the label as it stood therefore read the previous reservation back, so
     `max(...)` over the readings never returned anything smaller. Narrowing
-    the dialog and widening it again left the note 6 px taller for `small` and
+    the dialog and widening it again left the note 6 px taller for `large-v3` and
     30 px taller for a long imported id, taken off the transcript view above
     it, while `resizeEvent` documented the reservation as correct at every
     size.
     """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     long_id = "a-locally-converted-model-nobody-else-has-ever-heard-of-v2-int8"
-    for model in ("small", "granite-speech-4.1-2b-nar", long_id):
+    for model in ("large-v3", "granite-speech-4.1-2b-nar", long_id):
         dialog = RetranscribeDialog(
             entry=_entry(engine="local", model=model),
             audio_path=Path(__file__),
@@ -1066,7 +1066,7 @@ def test_retranscribe_dialog_preselects_the_entry_engine_and_model(tmp_path):
         entry=_entry(engine="local", model="cohere-transcribe-03-2026"),
         audio_path=tmp_path / "recording.wav",
         # Deliberately different from the entry: the entry wins.
-        base_settings=AppSettings(engine="groq", model_size="small"),
+        base_settings=AppSettings(engine="groq", model_size="large-v3"),
         transcribe=lambda *args, **kwargs: (True, ""),
     )
 
@@ -1100,7 +1100,7 @@ def test_retranscribe_dialog_switches_model_with_the_engine(tmp_path):
 def test_retranscribe_dialog_offers_only_languages_the_model_supports(tmp_path):
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = RetranscribeDialog(
-        entry=_entry(engine="local", model="distil-large-v3.5"),
+        entry=_entry(engine="local", model="granite-5.0-470m-turboctc-multi"),
         audio_path=tmp_path / "recording.wav",
         base_settings=AppSettings(engine="local", language_mode="de"),
         transcribe=lambda *args, **kwargs: (True, ""),
@@ -1111,8 +1111,8 @@ def test_retranscribe_dialog_offers_only_languages_the_model_supports(tmp_path):
         for index in range(dialog._language_combo.count())
     }
 
-    # distil-large-v3.5 is English-only; German must not be selectable.
-    assert offered == {"auto", "en"}
+    # The TurboCTC graph detects the language itself; German is not a choice.
+    assert offered == {"auto"}
     assert dialog.selected_language_mode() in offered
 
 
@@ -1243,7 +1243,7 @@ def test_the_reservation_never_drops_below_the_three_line_floor():
     every measured candidate fits in one line the reservation must still be
     the three-line minimum rather than that one line.
     """
-    dialog, app = _reserving_dialog("small")
+    dialog, app = _reserving_dialog("large-v3")
     try:
         dialog.resize(1400, dialog.height())
         app.processEvents()

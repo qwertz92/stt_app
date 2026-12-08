@@ -11,16 +11,18 @@ def test_local_model_inventory_store_roundtrip_multiple_model_dirs(tmp_path):
 
     assert store.load_cached_models("") is None
 
-    store.save_cached_models("", ["large-v3", "small", "small", "unknown"])
+    store.save_cached_models(
+        "", ["large-v3", "large-v3-turbo", "large-v3-turbo", "unknown"]
+    )
     store.save_cached_models("/tmp/models", ["large-v3-turbo"])
 
-    assert store.load_cached_models("") == ["small", "large-v3"]
+    assert store.load_cached_models("") == ["large-v3", "large-v3-turbo"]
     assert store.load_cached_models("/tmp/models") == ["large-v3-turbo"]
 
 
 def test_local_model_inventory_store_clear_cached_models(tmp_path):
     store = LocalModelInventoryStore(tmp_path / "local_model_inventory.json")
-    store.save_cached_models("/tmp/models", ["small"])
+    store.save_cached_models("/tmp/models", ["large-v3"])
 
     store.clear_cached_models("/tmp/models")
 

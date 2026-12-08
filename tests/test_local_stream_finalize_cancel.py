@@ -1,4 +1,4 @@
-"""Cancel local streaming with native inference still in flight."""
+"""Cancel Nemotron local streaming with native inference still in flight."""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -7,20 +7,16 @@ from threading import Event
 import pytest
 from conftest import FakeCapture, FakeSettingsStore, FakeTextInserter, make_controller
 from test_local_nemotron import _FakeGenerator, _FakeRuntime, _transcriber
-from test_transcriber import Segment, _build_pcm16_chunk
 
 from stt_app.config import FALLBACK_HOTKEY, NEMOTRON_LANGUAGE_IDS, NEMOTRON_MODEL_SIZE
 from stt_app.settings_store import AppSettings
-from stt_app.transcriber import local_faster_whisper, local_nemotron
-from stt_app.transcriber.local_faster_whisper import LocalFasterWhisperTranscriber
+from stt_app.transcriber import local_nemotron
 from stt_app.transcript_history import TranscriptHistoryStore
 
 
 @pytest.mark.parametrize(
     ("engine", "phase"),
     [
-        ("whisper", "running"),
-        ("whisper", "queued"),
         ("nemotron-chunks", "running"),
         ("nemotron-chunks", "queued"),
         ("nemotron-tokens", "running"),
@@ -36,68 +32,36 @@ def test_cancel_local_stream_releases_the_next_job(
     release = Event()
     stopping = Event()
     native_calls = []
-    if engine == "whisper":
-        languages = []
+    runtime = _FakeRuntime()
 
-        class Model:
-            def transcribe(self, _audio, *, language, **_kwargs):
-                languages.append(language)
+    class Generator(_FakeGenerator):
+        def set_inputs(self, token):
+            super().set_inputs(token)
+            self.pending = 2 if engine == "nemotron-tokens" else 1
 
-                def segments():
-                    for part in (1, 2, 3):
-                        native_calls.append(part)
-                        if len(native_calls) == 1:
-                            entered.set()
-                            assert release.wait(5)
-                        yield Segment(f"word{part}")
+        def generate_next_token(self):
+            native_calls.append(self.token)
+            if len(native_calls) == 1:
+                entered.set()
+                assert release.wait(5)
+            self.pending -= 1
+            self.done = self.pending == 0
 
-                return segments(), None
+    def generator(_model, _params):
+        current = Generator()
+        runtime.generators.append(current)
+        return current
 
-        transcriber = LocalFasterWhisperTranscriber(
-            model_size="small",
-            language_mode="de",
-            model_factory=lambda *_args, **_kwargs: Model(),
-            silence_gate_enabled=False,
-            stream_partial_interval_s=0.0,
-            stream_partial_min_audio_s=0.01 if queued else 10.0,
-            stream_final_full_pass=True,
-        )
-        stream_module = local_faster_whisper
-        chunk = _build_pcm16_chunk()
-        settings_model = "small"
-    else:
-        runtime = _FakeRuntime()
-
-        class Generator(_FakeGenerator):
-            def set_inputs(self, token):
-                super().set_inputs(token)
-                self.pending = 2 if engine == "nemotron-tokens" else 1
-
-            def generate_next_token(self):
-                native_calls.append(self.token)
-                if len(native_calls) == 1:
-                    entered.set()
-                    assert release.wait(5)
-                self.pending -= 1
-                self.done = self.pending == 0
-
-        def generator(_model, _params):
-            current = Generator()
-            runtime.generators.append(current)
-            return current
-
-        monkeypatch.setattr(runtime, "Generator", generator)
-        transcriber = _transcriber(monkeypatch, tmp_path, runtime, language_mode="de")
-        stream_module = local_nemotron
-        # All three chunks arrive in a single queue item, so a cancellation
-        # check only around queue reads would decode chunks two and three.
-        chunk = b"\x01\x00" * (8_960 * 3)
-        settings_model = NEMOTRON_MODEL_SIZE
+    monkeypatch.setattr(runtime, "Generator", generator)
+    transcriber = _transcriber(monkeypatch, tmp_path, runtime, language_mode="de")
+    # All three chunks arrive in a single queue item, so a cancellation
+    # check only around queue reads would decode chunks two and three.
+    chunk = b"\x01\x00" * (8_960 * 3)
 
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         mode="streaming",
-        model_size=settings_model,
+        model_size=NEMOTRON_MODEL_SIZE,
         language_mode="de",
         silence_gate_enabled=False,
     )
@@ -145,18 +109,14 @@ def test_cancel_local_stream_releases_the_next_job(
             executor.submit(hold_executor)
             assert executor_entered.wait(3)
         start_stream_and_send(chunk)
-        stream = (
-            transcriber._stream_session
-            if engine == "whisper"
-            else transcriber._stream_run
-        )
+        stream = transcriber._stream_run
         assert stream is not None
         stream_thread = transcriber._stream_thread
         put = stream.audio_queue.put
 
         def watch_stop(item):
             put(item)
-            if item is stream_module._STREAM_SENTINEL:
+            if item is local_nemotron._STREAM_SENTINEL:
                 stopping.set()
 
         monkeypatch.setattr(stream.audio_queue, "put", watch_stop)
@@ -205,8 +165,6 @@ def test_cancel_local_stream_releases_the_next_job(
         assert inserter.calls == []
 
         controller._settings = replace(controller._settings, language_mode="en")
-        if engine == "whisper":
-            transcriber.stream_partial_min_audio_s = 10.0
         start_stream_and_send(chunk)
         controller.stop_recording()
         controller._jobs[controller._active_request_token].future.result(timeout=3)
@@ -214,13 +172,10 @@ def test_cancel_local_stream_releases_the_next_job(
         assert canceled == expected_canceled
         assert failed == []
         assert len(history.load()) == 2
-        if engine == "whisper":
-            assert languages == ["de", "en"]
-        else:
-            assert [g.runtime_options["lang_id"] for g in runtime.generators] == [
-                str(NEMOTRON_LANGUAGE_IDS["de"]),
-                str(NEMOTRON_LANGUAGE_IDS["en"]),
-            ]
+        assert [g.runtime_options["lang_id"] for g in runtime.generators] == [
+            str(NEMOTRON_LANGUAGE_IDS["de"]),
+            str(NEMOTRON_LANGUAGE_IDS["en"]),
+        ]
     finally:
         release.set()
         release_executor.set()

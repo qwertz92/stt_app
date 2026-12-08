@@ -144,20 +144,6 @@ def test_factory_unknown_engine_with_nemotron_preserves_nemotron_runtime():
     assert isinstance(transcriber, LocalNemotronTranscriber)
 
 
-def test_factory_local_passes_stream_final_full_pass():
-    # A faster-whisper size explicitly: this flag only exists on that runtime,
-    # and the default local model is batch-only.
-    settings = AppSettings(
-        engine="local", model_size="small", streaming_full_final_transcript=True
-    )
-    t = create_transcriber(settings)
-    assert t.stream_final_full_pass is True
-
-    settings = AppSettings(engine="local", model_size="small")
-    t = create_transcriber(settings)
-    assert t.stream_final_full_pass is False
-
-
 def test_every_engine_can_change_its_language_without_being_recreated():
     """The transcriber cache applies the language instead of rebuilding.
 

@@ -350,9 +350,9 @@ def test_faster_whisper_falls_back_to_modelscope(monkeypatch):
 
     monkeypatch.setattr(ms, "download_faster_whisper_to_cache", fake_download)
 
-    result = local_faster_whisper.download_model_snapshot("small")
+    result = local_faster_whisper.download_model_snapshot("large-v3")
     assert result == "/fake/snapshot"
-    assert called["repo_id"] == "Systran/faster-whisper-small"
+    assert called["repo_id"] == "Systran/faster-whisper-large-v3"
 
 
 def test_onnx_falls_back_to_modelscope(monkeypatch, tmp_path):
@@ -451,7 +451,7 @@ def test_no_fallback_when_disabled(monkeypatch):
     monkeypatch.setattr(ms, "download_faster_whisper_to_cache", must_not_call)
 
     with pytest.raises(RuntimeError):
-        local_faster_whisper.download_model_snapshot("small")
+        local_faster_whisper.download_model_snapshot("large-v3")
 
 
 def test_default_node_path_strips_surrounding_quotes(monkeypatch, tmp_path):

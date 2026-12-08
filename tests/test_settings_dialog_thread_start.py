@@ -215,7 +215,7 @@ def test_a_benchmark_that_cannot_start_gives_the_run_button_back(
     audio_path.write_bytes(b"RIFF")
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["small"],
+        lambda _model_dir="": ["large-v3"],
     )
     # Run the inventory scan inline so the model list is populated before the
     # refusal starts; Run is disabled with an empty list and the site under

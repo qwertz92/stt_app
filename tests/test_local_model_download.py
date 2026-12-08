@@ -29,7 +29,7 @@ def _worker_stdout(*events: object) -> io.StringIO:
 def _drain(stream) -> local_model_download._ProgressState:
     """Run the reader inline, as its thread would."""
     state = local_model_download._ProgressState()
-    local_model_download._pump_progress(stream, state, "small")
+    local_model_download._pump_progress(stream, state, "large-v3")
     return state
 
 
@@ -37,14 +37,16 @@ def test_model_download_command_uses_module_worker(monkeypatch):
     monkeypatch.delattr(local_model_download.sys, "frozen", raising=False)
     env: dict[str, str] = {}
 
-    command = local_model_download.model_download_command("small", "/tmp/models", env)
+    command = local_model_download.model_download_command(
+        "large-v3", "/tmp/models", env
+    )
 
     assert command == [
         local_model_download.sys.executable,
         "-m",
         "stt_app.local_model_download_worker",
         "--model",
-        "small",
+        "large-v3",
         "--model-dir",
         "/tmp/models",
     ]
@@ -54,13 +56,13 @@ def test_model_download_command_uses_module_worker(monkeypatch):
 def test_model_download_command_uses_frozen_worker_arg(monkeypatch):
     monkeypatch.setattr(local_model_download.sys, "frozen", True, raising=False)
 
-    command = local_model_download.model_download_command("small", "", {})
+    command = local_model_download.model_download_command("large-v3", "", {})
 
     assert command == [
         local_model_download.sys.executable,
         local_model_download.LOCAL_MODEL_DOWNLOAD_WORKER_ARG,
         "--model",
-        "small",
+        "large-v3",
         "--model-dir",
         "",
     ]
@@ -83,7 +85,7 @@ def test_the_worker_keeps_hub_warnings_out_of_the_error_it_reports(monkeypatch):
 
     monkeypatch.setattr(local_model_download.subprocess, "Popen", fake_popen)
 
-    process = local_model_download.start_model_download_process("small")
+    process = local_model_download.start_model_download_process("large-v3")
     process._stt_progress_reader.join(timeout=5)
 
     assert captured["env"]["HF_HUB_DISABLE_SYMLINKS_WARNING"] == "1"
@@ -105,7 +107,7 @@ def test_start_model_download_process_pipes_and_drains_the_worker(monkeypatch):
 
     monkeypatch.setattr(local_model_download.subprocess, "Popen", fake_popen)
 
-    process = local_model_download.start_model_download_process("small")
+    process = local_model_download.start_model_download_process("large-v3")
 
     assert captured["env"]["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
     assert captured["stdout"] is subprocess.PIPE
@@ -129,7 +131,7 @@ def test_the_orphan_of_a_killed_download_is_gone_before_the_child_starts(
     1.5 GB model killed at 80% that is minutes of a frozen line -- the very
     symptom this rework was for.
     """
-    blobs = tmp_path / "models--Systran--faster-whisper-small" / "blobs"
+    blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
     blobs.mkdir(parents=True)
     orphan = blobs / "aaa.1a2b3c4d.incomplete"
     orphan.write_bytes(b"x" * 1_000)
@@ -141,7 +143,9 @@ def test_the_orphan_of_a_killed_download_is_gone_before_the_child_starts(
 
     monkeypatch.setattr(local_model_download.subprocess, "Popen", fake_popen)
 
-    process = local_model_download.start_model_download_process("small", str(tmp_path))
+    process = local_model_download.start_model_download_process(
+        "large-v3", str(tmp_path)
+    )
 
     assert seen == [False], "the child was started with the orphan still there"
     process._stt_progress_reader.join(timeout=5)
@@ -752,7 +756,7 @@ def test_a_progress_reader_that_cannot_start_closes_the_pipe(monkeypatch, failur
     stream = _worker_stdout()
     process = SimpleNamespace(stdout=stream)
 
-    local_model_download._attach_progress_reader(process, "small")
+    local_model_download._attach_progress_reader(process, "large-v3")
 
     assert stream.closed
     assert process._stt_progress_reader is None

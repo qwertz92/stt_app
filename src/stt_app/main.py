@@ -46,8 +46,8 @@ from .paste_target_check import PasteTargetCheck
 from .quit_dialog import QuitCoordinator
 from .secret_store import KeyringSecretStore
 from .settings_dialog import SettingsDialog
-from .settings_dialog_helpers import model_move_notices
-from .settings_store import SettingsStore
+from .settings_dialog_helpers import model_move_notice_title, model_move_notices
+from .settings_store import SettingsStore, is_mode_move
 from .ssl_utils import inject_system_trust_store, sync_ca_bundle_env_vars
 from .text_inserter import TextInserter, Win32ClipboardBackend
 from .transcriber.base import transcript_has_gap
@@ -829,11 +829,13 @@ def _show_tray_notice_when_ready(
 
 
 def _show_model_notice_when_ready(
-    tray_icon, notice: str, waited: int = 0, on_shown=None
+    tray_icon,
+    notice: str,
+    waited: int = 0,
+    on_shown=None,
+    title: str = "Speech model updated",
 ) -> None:
-    _show_tray_notice_when_ready(
-        tray_icon, "Speech model updated", notice, waited, on_shown
-    )
+    _show_tray_notice_when_ready(tray_icon, title, notice, waited, on_shown)
 
 
 def _show_model_notices_when_ready(tray_icon, notices, clear) -> None:
@@ -849,7 +851,9 @@ def _show_model_notices_when_ready(tray_icon, notices, clear) -> None:
         clear(moves)
         _show_model_notices_when_ready(tray_icon, rest, clear)
 
-    _show_model_notice_when_ready(tray_icon, text, on_shown=shown)
+    _show_model_notice_when_ready(
+        tray_icon, text, on_shown=shown, title=model_move_notice_title(moves)
+    )
 
 
 def _pending_model_notices(settings_store: SettingsStore):
@@ -860,7 +864,7 @@ def _pending_model_notices(settings_store: SettingsStore):
     successors = [
         move["to"]
         for move in settings.pending_model_moves
-        if move["engine"] == DEFAULT_ENGINE
+        if move["engine"] == DEFAULT_ENGINE and not is_mode_move(move)
     ]
     on_disk = bool(successors) and successors[0] in find_cached_models(
         settings.model_dir

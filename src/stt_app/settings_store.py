@@ -68,12 +68,12 @@ from .config import (
     DEFAULT_SPEECHMATICS_REGION,
     DEFAULT_START_BEEP_ENABLED,
     DEFAULT_START_BEEP_TONE,
-    DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
     DEFAULT_TRAY_MIDDLE_CLICK_TOGGLE,
     DEFAULT_VAD_ENABLED,
     DEFAULT_VAD_ENERGY_THRESHOLD,
     DEVICE_AWARE_LOCAL_MODELS,
     ENGINE_LABELS,
+    FASTER_WHISPER_MODEL_SIZES,
     HISTORY_MAX_ITEMS_MAX,
     LOCAL_WEBGPU_DEVICE_POLICIES,
     ONNX_MEASURABLE_DEVICES,
@@ -161,7 +161,6 @@ DEFAULTS = {
     "overlay_always_on_top": DEFAULT_OVERLAY_ALWAYS_ON_TOP,
     "engine": DEFAULT_ENGINE,
     "mode": DEFAULT_MODE,
-    "streaming_full_final_transcript": DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
     "pending_model_moves": [],
     "concurrent_transcription_mode": DEFAULT_CONCURRENT_TRANSCRIPTION_MODE,
     "immediate_background_insert": DEFAULT_IMMEDIATE_BACKGROUND_INSERT,
@@ -263,10 +262,9 @@ def retired_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
     if local_successor is not None and selected == DEFAULT_ENGINE:
         # The local roster uses the same notice as the remote ones. A remote
         # engine never reads `model_size`, so there it moves without a word.
-        # The retired local models were streaming-capable exactly when their
-        # successor is (tiny, base and medium move to Whisper sizes; Granite
-        # 4.x and Ultra were batch-only like their successors), so a saved
-        # streaming choice never lands on a model that cannot stream.
+        # A saved Streaming choice that lands on a Whisper size (none of which
+        # streams since 2026-12-07) moves to Batch in `AppSettings.from_dict`,
+        # whose mode move follows this one in the same notice.
         moves.append(
             {
                 "engine": DEFAULT_ENGINE,
@@ -318,19 +316,63 @@ def remote_move_line(move: dict[str, str]) -> str:
     return f"{line} {move['extra']}" if move.get("extra") else line
 
 
+# Settings this app had and removed, so a file that still holds one is not
+# carried as a newer build's key but dropped by the load's own rewrite
+# (`SettingsStore.load`). `streaming_full_final_transcript` re-transcribed a
+# Whisper stream at its end and went with Whisper streaming (2026-12-07).
+_REMOVED_SETTING_KEYS = frozenset({"streaming_full_final_transcript"})
+
 _MOVE_KEYS = ("engine", "from", "to", "extra")
+# The one move that changes a mode rather than a model: a saved Streaming
+# choice with a Whisper model, which no longer streams (2026-12-07). It waits
+# in `pending_model_moves` like a model move; `kind` tells the notice apart.
+STREAMING_TO_BATCH_MOVE: dict[str, str] = {
+    "engine": DEFAULT_ENGINE,
+    "from": "streaming",
+    "to": "batch",
+    "extra": "",
+    "kind": "mode",
+}
 
 
-def _pending_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
+def is_mode_move(move: dict[str, str]) -> bool:
+    return move.get("kind") == "mode"
+
+
+def _pending_model_moves(
+    raw: dict[str, Any], mode_moves: list[dict[str, str]]
+) -> list[dict[str, str]]:
     """The moves still waiting to be announced: those the file already holds
     (an earlier start moved them and was closed before the tray showed them)
-    followed by the ones this load found. Damage is dropped, repeats merged."""
-    return _valid_moves([*_stored_moves(raw), *retired_model_moves(raw)])
+    followed by the model moves and then the mode move this load made. Damage
+    is dropped, repeats merged."""
+    return _valid_moves([*_stored_moves(raw), *retired_model_moves(raw), *mode_moves])
 
 
 def _stored_moves(raw: dict[str, Any]) -> list[Any]:
     stored = raw.get("pending_model_moves")
     return list(stored) if isinstance(stored, list) else []
+
+
+def _final_successor(engine: str, model: str) -> str:
+    """The model a pending move lands on once every later retirement is applied.
+
+    A move recorded before its target was itself retired (an unannounced
+    `tiny -> small` from before `small` left on 2026-12-07) would otherwise
+    announce a model the app no longer offers, with "Downloading it now" for a
+    download that never starts. Bounded by a seen set, so a cycle in the
+    tables cannot loop.
+    """
+    table = (
+        RETIRED_LOCAL_MODEL_SUCCESSORS
+        if engine == DEFAULT_ENGINE
+        else RETIRED_REMOTE_MODELS.get(engine, {})
+    )
+    seen = {model}
+    while model in table and table[model] not in seen:
+        model = table[model]
+        seen.add(model)
+    return model
 
 
 def _valid_moves(candidates: list[Any]) -> list[dict[str, str]]:
@@ -347,6 +389,10 @@ def _valid_moves(candidates: list[Any]) -> list[dict[str, str]]:
             move["engine"] and move["from"] and move["to"]
         ):
             continue
+        if is_mode_move(candidate):
+            move["kind"] = "mode"
+        else:
+            move["to"] = _final_successor(move["engine"], move["to"])
         if not any(
             (m["engine"], m["from"], m["to"])
             == (move["engine"], move["from"], move["to"])
@@ -407,7 +453,6 @@ class AppSettings:
     overlay_always_on_top: bool = DEFAULT_OVERLAY_ALWAYS_ON_TOP
     engine: str = DEFAULT_ENGINE
     mode: str = DEFAULT_MODE
-    streaming_full_final_transcript: bool = DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT
     # Retired-model moves not yet announced in the tray (`retired_model_moves`),
     # kept in the file until the tray has shown them, so a start that is closed
     # before the balloon appears still tells the user at the next one.
@@ -596,6 +641,25 @@ class AppSettings:
                     DEFAULT_MODEL_SIZE,
                 )
             model_size = DEFAULT_MODEL_SIZE
+
+        mode_moves: list[dict[str, str]] = []
+        if (
+            engine == DEFAULT_ENGINE
+            and mode == "streaming"
+            and model_size in FASTER_WHISPER_MODEL_SIZES
+        ):
+            # Whisper's rolling-window streaming was removed (2026-12-07). The
+            # saved choice keeps its model and moves to Batch once, announced
+            # with the model moves (`model_move_notices`); `SettingsStore.load`
+            # saves it. A remote engine's mode is left alone: it never reads
+            # `model_size`, and its own refusal names what streams.
+            logger.warning(
+                "Stored Streaming mode with Whisper model '%s' moved to Batch: "
+                "Whisper models no longer stream.",
+                model_size,
+            )
+            mode = "batch"
+            mode_moves.append(dict(STREAMING_TO_BATCH_MOVE))
 
         hotkey = str(merged.get("hotkey", DEFAULT_HOTKEY))
         hotkey = _normalize_hotkey(hotkey, default=DEFAULT_HOTKEY)
@@ -796,14 +860,7 @@ class AppSettings:
             ),
             engine=engine,
             mode=mode,
-            pending_model_moves=_pending_model_moves(raw),
-            streaming_full_final_transcript=parse_json_bool(
-                merged.get(
-                    "streaming_full_final_transcript",
-                    DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
-                ),
-                default=DEFAULT_STREAMING_FULL_FINAL_TRANSCRIPT,
-            ),
+            pending_model_moves=_pending_model_moves(raw, mode_moves),
             concurrent_transcription_mode=concurrent_transcription_mode,
             immediate_background_insert=parse_json_bool(
                 merged.get(
@@ -1061,8 +1118,13 @@ class SettingsStore:
             # Keys this build does not know are a newer build's, and dropping
             # them is how a shared settings file loses a setting just because
             # an older revision was run once. They are carried through
-            # untouched; nothing here interprets them.
-            unknown = {name: raw[name] for name in raw.keys() - payload.keys()}
+            # untouched; nothing here interprets them. A setting this build
+            # removed is not a newer build's and is dropped
+            # (`_REMOVED_SETTING_KEYS`).
+            unknown = {
+                name: raw[name]
+                for name in raw.keys() - payload.keys() - _REMOVED_SETTING_KEYS
+            }
             # Remembered whether or not a rewrite follows: the common case is
             # that no rewrite is needed, and a later plain `save` still has to
             # carry them.

@@ -1221,7 +1221,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     "silent" costs speech without a trace, so it turns "sound" into "silent"
     only when both scans of the whole part stay below the cut (and the
     provider already returned nothing for that part). A speech-run check
-    (`vad.measure_longest_speech_run_s`) was considered and left out.
+    (the longest unbroken energy run, removed with Whisper streaming on
+    2026-12-07) was considered and left out.
   - Split, not compressed (new dependency; OpenAI rejects FLAC).
   - Sent whole: Deepgram (2 GB), ElevenLabs (3 GB / 10 h), AssemblyAI
     (2.2 GB / 10 h), Fun-ASR (streams).

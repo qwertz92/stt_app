@@ -253,7 +253,7 @@ def test_an_offline_transcriber_does_not_take_the_slot(recording, monkeypatch):
         local_faster_whisper, "_has_valid_model_snapshot", lambda *_a, **_k: False
     )
     transcriber = local_faster_whisper.LocalFasterWhisperTranscriber(
-        model_size="small", offline_mode=True, model_factory=lambda *a, **k: object()
+        model_size="large-v3", offline_mode=True, model_factory=lambda *a, **k: object()
     )
     transcriber.preload_model()
     assert recording.acquired == []
@@ -369,21 +369,23 @@ def test_cancelling_while_queued_does_not_strand_the_entry(monkeypatch, tmp_path
     dialog = _LocalModelsMixin.__new__(_LocalModelsMixin)
     dialog._local_model_download_lock = threading.RLock()
     dialog._local_model_download_active = None
-    dialog._local_model_download_claimed = ("small", "")
+    dialog._local_model_download_claimed = ("large-v3", "")
     dialog._local_model_download_cancel_event = threading.Event()
     dialog._local_model_download_cancel_event.set()
-    coordinator.register_explicit_interest("small", "")
+    coordinator.register_explicit_interest("large-v3", "")
 
     try:
         status, _detail, cleanup = (
-            _LocalModelsMixin._download_local_model_in_subprocess(dialog, "small", "")
+            _LocalModelsMixin._download_local_model_in_subprocess(
+                dialog, "large-v3", ""
+            )
         )
         assert status == "canceled"
         # It never held the slot, so it may not touch the partial files -- and
         # the drain must not report the cleanup it skipped as one that ran.
         assert cleanup == _CleanupOutcome(_CLEANUP_SKIPPED)
         assert dialog._local_model_download_claimed is None, "entry stayed claimed"
-        assert coordinator.has_explicit_interest("small", "") is False
+        assert coordinator.has_explicit_interest("large-v3", "") is False
     finally:
         coordinator.release("someone-else", "", succeeded=False)
 
@@ -436,7 +438,7 @@ def test_a_custom_model_dir_does_not_skip_the_slot(recording, monkeypatch, tmp_p
 
     # The model exists somewhere find_cached_models looks...
     monkeypatch.setattr(
-        local_faster_whisper, "find_cached_models", lambda *_a, **_k: ["small"]
+        local_faster_whisper, "find_cached_models", lambda *_a, **_k: ["large-v3"]
     )
     # ...but not in the configured Model Dir, which is where it would land.
     downloaded: list[str] = []
@@ -446,14 +448,14 @@ def test_a_custom_model_dir_does_not_skip_the_slot(recording, monkeypatch, tmp_p
     )
 
     transcriber = local_faster_whisper.LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         model_dir=str(tmp_path),
         model_factory=lambda *a, **k: object(),
     )
     transcriber.preload_model()
 
-    assert downloaded == ["small"], "the empty custom Model Dir must still download"
-    assert recording.acquired == [("small", str(tmp_path), False)]
+    assert downloaded == ["large-v3"], "the empty custom Model Dir must still download"
+    assert recording.acquired == [("large-v3", str(tmp_path), False)]
 
 
 def test_a_model_present_in_the_custom_dir_is_not_refetched(
@@ -463,11 +465,16 @@ def test_a_model_present_in_the_custom_dir_is_not_refetched(
     from stt_app.config import MODEL_REPO_MAP
     from stt_app.transcriber import local_faster_whisper
 
-    repo = MODEL_REPO_MAP["small"].replace("/", "--")
+    repo = MODEL_REPO_MAP["large-v3"].replace("/", "--")
     snapshot = tmp_path / f"models--{repo}" / "snapshots" / "abc123"
     snapshot.mkdir(parents=True)
-    # Every file `WhisperModel` reads; see `_SNAPSHOT_REQUIRED_FILES`.
-    for name in ("config.json", "tokenizer.json", "vocabulary.txt"):
+    # Every file `WhisperModel` reads for a 128-mel model; see `_snapshot_is_complete`.
+    for name in (
+        "config.json",
+        "tokenizer.json",
+        "vocabulary.txt",
+        "preprocessor_config.json",
+    ):
         (snapshot / name).write_text("{}", encoding="utf-8")
     (snapshot / "model.bin").write_bytes(b"x")
 
@@ -477,7 +484,7 @@ def test_a_model_present_in_the_custom_dir_is_not_refetched(
         lambda model, model_dir="", **_kw: downloaded.append(model),
     )
     transcriber = local_faster_whisper.LocalFasterWhisperTranscriber(
-        model_size="small",
+        model_size="large-v3",
         model_dir=str(tmp_path),
         model_factory=lambda *a, **k: object(),
     )
@@ -606,19 +613,19 @@ def test_a_finished_local_tab_download_lets_a_waiter_join(monkeypatch):
     dialog = _LocalModelsMixin.__new__(_LocalModelsMixin)
     dialog._local_model_download_lock = threading.RLock()
     dialog._local_model_download_active = None
-    dialog._local_model_download_claimed = ("small", "")
+    dialog._local_model_download_claimed = ("large-v3", "")
     dialog._local_model_download_cancel_event = threading.Event()
     dialog._run_download_worker = lambda *_args: ("success", "", _CleanupOutcome())
-    coordinator.register_explicit_interest("small", "")
+    coordinator.register_explicit_interest("large-v3", "")
 
     status, _detail, _cleanup = _LocalModelsMixin._download_local_model_in_subprocess(
-        dialog, "small", ""
+        dialog, "large-v3", ""
     )
 
     assert status == "success"
     # The waiter arrives after the fact, which is what the counter is for.
-    assert coordinator.acquire("small", "", explicit=False) == ACQUIRE_DOWNLOAD
-    coordinator.release("small", "", succeeded=False)
+    assert coordinator.acquire("large-v3", "", explicit=False) == ACQUIRE_DOWNLOAD
+    coordinator.release("large-v3", "", succeeded=False)
 
     # A preload parks behind the Local tab's own explicit download of the same
     # model and must come back JOINED when it finishes. The explicit download
@@ -638,22 +645,22 @@ def test_a_finished_local_tab_download_lets_a_waiter_join(monkeypatch):
         return ("success", "", _CleanupOutcome())
 
     dialog._run_download_worker = _held_download
-    dialog._local_model_download_claimed = ("small", "")
-    coordinator.register_explicit_interest("small", "")
+    dialog._local_model_download_claimed = ("large-v3", "")
+    coordinator.register_explicit_interest("large-v3", "")
     download = threading.Thread(
         target=_LocalModelsMixin._download_local_model_in_subprocess,
-        args=(dialog, "small", ""),
+        args=(dialog, "large-v3", ""),
         daemon=True,
     )
     download.start()
     assert worker_running.wait(timeout=5), "the explicit download never started"
 
     def _park():
-        outcome.append(coordinator.acquire("small", "", explicit=False))
+        outcome.append(coordinator.acquire("large-v3", "", explicit=False))
 
     waiter = threading.Thread(target=_park, daemon=True)
     waiter.start()
-    _wait_until(lambda: coordinator.has_waiting_download("small", ""))
+    _wait_until(lambda: coordinator.has_waiting_download("large-v3", ""))
     finish_worker.set()
     download.join(timeout=5)
     waiter.join(timeout=5)
@@ -778,12 +785,12 @@ def test_cancelling_with_nobody_waiting_still_removes_the_partials():
     original = local_module._facade
     local_module._facade = lambda: _Facade()
     try:
-        removed = _LocalModelsMixin._cleanup_unless_awaited(dialog, "small", "")
+        removed = _LocalModelsMixin._cleanup_unless_awaited(dialog, "large-v3", "")
     finally:
         local_module._facade = original
 
     assert removed == _CleanupOutcome(_CLEANUP_RAN, 3, 4096)
-    assert calls == [("small", "")]
+    assert calls == [("large-v3", "")]
 
 
 @pytest.mark.parametrize(
@@ -928,7 +935,7 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     active and claimed entries and the running flag, and left the list, so
     the next drain's first Cancel reported the crashed drain's removed models
     as its own: drain 2 queued only `parakeet-tdt-0.6b-v3` and `large-v3`, and its summary
-    named `distil-large-v3.5` and `small` before them."""
+    named `cohere-transcribe-03-2026` and `fluid-speech-pro` before them."""
     from stt_app import settings_dialog_local as local_module
     from stt_app.model_download_coordinator import ModelDownloadCoordinator
     from stt_app.settings_dialog_local import _LocalModelsMixin
@@ -954,7 +961,7 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     )
 
     _LocalModelsMixin._start_local_model_download(
-        dialog, ["large-v3-turbo", "distil-large-v3.5", "small"]
+        dialog, ["large-v3-turbo", "cohere-transcribe-03-2026", "fluid-speech-pro"]
     )
     with pytest.raises(ZeroDivisionError):
         _LocalModelsMixin._run_local_model_download_queue(dialog, 1)
@@ -973,12 +980,12 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     summary = finished[-1][4]
     assert "parakeet-tdt-0.6b-v3" in summary
     assert "large-v3" in summary
-    assert "distil-large-v3.5" not in summary, summary
-    assert "small" not in summary, summary
+    assert "cohere-transcribe-03-2026" not in summary, summary
+    assert "fluid-speech-pro" not in summary, summary
 
 
 def test_a_download_queued_during_a_cancel_drain_still_runs(monkeypatch):
-    """Cancel, then Download: the tab said "Queued for download: small" and the
+    """Cancel, then Download: the tab said "Queued for download: large-v3" and the
     old worker's drain then discarded it, silently, when it observed the cancel."""
     from stt_app.model_download_coordinator import model_download_coordinator
     from stt_app.settings_dialog_local import _LocalModelsMixin
@@ -993,17 +1000,17 @@ def test_a_download_queued_during_a_cancel_drain_still_runs(monkeypatch):
         ),
     )
 
-    _LocalModelsMixin._start_local_model_download(dialog, ["small"])
-    assert dialog.local_models_action_label.texts[-1] == "Queued for download: small"
+    _LocalModelsMixin._start_local_model_download(dialog, ["large-v3"])
+    assert dialog.local_models_action_label.texts[-1] == "Queued for download: large-v3"
     _LocalModelsMixin._drive_local_model_download_queue(dialog, 1)
 
-    assert downloads == ["small"]
+    assert downloads == ["large-v3"]
     assert dialog._local_model_download_worker_running is False
     assert dialog._local_model_download_cancel_event.is_set() is False
-    assert model_download_coordinator().has_explicit_interest("small", "") is False
+    assert model_download_coordinator().has_explicit_interest("large-v3", "") is False
     finished = [e for e in emitted if e[1] == "local_model_download_finished"]
     assert finished[-1][3] is True, finished
-    assert "small" in finished[-1][4]
+    assert "large-v3" in finished[-1][4]
 
 
 def test_a_download_queued_while_the_active_one_is_being_canceled_runs_next(
@@ -1023,7 +1030,7 @@ def test_a_download_queued_while_the_active_one_is_being_canceled_runs_next(
             # The user presses Cancel, then Download on another model, while
             # this one's process is being terminated.
             _LocalModelsMixin._cancel_local_model_downloads(self)
-            _LocalModelsMixin._start_local_model_download(self, ["small"])
+            _LocalModelsMixin._start_local_model_download(self, ["large-v3"])
             return ("canceled", "", _CleanupOutcome(_CLEANUP_RAN))
         return _through_the_slot(name, model_dir, "success")
 
@@ -1037,14 +1044,14 @@ def test_a_download_queued_while_the_active_one_is_being_canceled_runs_next(
 
     _LocalModelsMixin._drive_local_model_download_queue(dialog, 1)
 
-    assert downloads == ["parakeet-tdt-0.6b-v3", "small"]
+    assert downloads == ["parakeet-tdt-0.6b-v3", "large-v3"]
     finished = [e for e in emitted if e[1] == "local_model_download_finished"]
     # A download was killed, so the Cancel is the headline; what the user
     # queued afterwards is listed after it, not reported as a plain success.
     assert finished[-1][3] is False
     assert finished[-1][4] == (
         "Download canceled. No incomplete files remained. "
-        "Canceled: parakeet-tdt-0.6b-v3. Then downloaded: small."
+        "Canceled: parakeet-tdt-0.6b-v3. Then downloaded: large-v3."
     )
 
 
@@ -1059,7 +1066,7 @@ def test_a_second_cancel_during_the_drain_still_stops_everything(monkeypatch):
     def _download(self, name, model_dir):
         downloads.append(name)
         _LocalModelsMixin._cancel_local_model_downloads(self)
-        _LocalModelsMixin._start_local_model_download(self, ["small"])
+        _LocalModelsMixin._start_local_model_download(self, ["large-v3"])
         _LocalModelsMixin._cancel_local_model_downloads(self)
         return ("canceled", "", _CleanupOutcome(_CLEANUP_RAN))
 
@@ -1087,17 +1094,20 @@ def test_a_second_cancel_during_the_drain_still_stops_everything(monkeypatch):
 def test_a_cancel_after_the_first_model_finished_is_reported_as_a_cancel(
     monkeypatch,
 ):
-    """Queue [parakeet-tdt-0.6b-v3, small]; parakeet-tdt-0.6b-v3 finishes; the user cancels before the
+    """Queue [parakeet-tdt-0.6b-v3, large-v3]; parakeet-tdt-0.6b-v3 finishes; the user cancels before the
     worker looks at the queue again. `resumed = canceled and bool(successes)`
     read parakeet-tdt-0.6b-v3's success as the drain having resumed after the cancel and
     reported "Downloaded: parakeet-tdt-0.6b-v3 (an earlier download was canceled)" in the
-    success colour, while small -- the model the user was waiting for -- was
+    success colour, while large-v3 -- the model the user was waiting for -- was
     dropped without a word."""
     from stt_app.settings_dialog_local import _LocalModelsMixin
 
     dialog, emitted = _draining_dialog(monkeypatch)
     dialog._local_model_download_cancel_event.clear()
-    dialog._local_model_download_queue = [("parakeet-tdt-0.6b-v3", ""), ("small", "")]
+    dialog._local_model_download_queue = [
+        ("parakeet-tdt-0.6b-v3", ""),
+        ("large-v3", ""),
+    ]
     downloads: list[str] = []
 
     def _download(self, name, model_dir):
@@ -1120,12 +1130,12 @@ def test_a_cancel_after_the_first_model_finished_is_reported_as_a_cancel(
     assert downloads == ["parakeet-tdt-0.6b-v3"]
     finished = [e for e in emitted if e[1] == "local_model_download_finished"]
     assert finished[-1][3] is False
-    # The Cancel removed `small` from the queue; the summary says so, where
+    # The Cancel removed `large-v3` from the queue; the summary says so, where
     # it used to name only the download a Cancel killed. No download was
     # interrupted, so there is nothing to say about incomplete files -- "No
     # incomplete files remained." was a claim about a disk nobody read.
     assert finished[-1][4] == (
-        "Download canceled. Downloaded: parakeet-tdt-0.6b-v3. Then removed from the queue: small."
+        "Download canceled. Downloaded: parakeet-tdt-0.6b-v3. Then removed from the queue: large-v3."
     )
     assert dialog._local_model_download_cancel_event.is_set() is False
 
@@ -1140,7 +1150,10 @@ def test_a_cancel_that_kills_the_second_model_names_it_and_keeps_the_cleanup(
 
     dialog, emitted = _draining_dialog(monkeypatch)
     dialog._local_model_download_cancel_event.clear()
-    dialog._local_model_download_queue = [("parakeet-tdt-0.6b-v3", ""), ("small", "")]
+    dialog._local_model_download_queue = [
+        ("parakeet-tdt-0.6b-v3", ""),
+        ("large-v3", ""),
+    ]
 
     def _download(self, name, model_dir):
         if name == "parakeet-tdt-0.6b-v3":
@@ -1163,7 +1176,7 @@ def test_a_cancel_that_kills_the_second_model_names_it_and_keeps_the_cleanup(
     assert finished[-1][3] is False
     assert finished[-1][4] == (
         "Download canceled. Removed 3 incomplete files (1.5 MB). "
-        "Downloaded: parakeet-tdt-0.6b-v3. Then canceled: small."
+        "Downloaded: parakeet-tdt-0.6b-v3. Then canceled: large-v3."
     )
 
 
@@ -1178,7 +1191,7 @@ def test_a_cancel_that_kills_a_download_also_names_the_queue_it_emptied(monkeypa
     dialog._local_model_download_cancel_event.clear()
     dialog._local_model_download_queue = [
         ("parakeet-tdt-0.6b-v3", ""),
-        ("small", ""),
+        ("large-v3", ""),
         ("large-v3-turbo", ""),
     ]
 
@@ -1201,7 +1214,7 @@ def test_a_cancel_that_kills_a_download_also_names_the_queue_it_emptied(monkeypa
     assert finished[-1][3] is False
     assert finished[-1][4] == (
         "Download canceled. No incomplete files remained. "
-        "Canceled: parakeet-tdt-0.6b-v3. Then removed from the queue: small, large-v3-turbo."
+        "Canceled: parakeet-tdt-0.6b-v3. Then removed from the queue: large-v3, large-v3-turbo."
     )
 
 
@@ -1213,7 +1226,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
     dialog._local_model_download_queue = [
         ("large-v3-turbo", ""),
         ("parakeet-tdt-0.6b-v3", ""),
-        ("small", ""),
+        ("fluid-speech-pro", ""),
     ]
 
     def _download(self, name, model_dir):
@@ -1222,7 +1235,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
             return ("error", "disk full", _CleanupOutcome())
         if name == "parakeet-tdt-0.6b-v3":
             return _through_the_slot(name, model_dir, "success")
-        if name == "small":
+        if name == "fluid-speech-pro":
             _LocalModelsMixin._cancel_local_model_downloads(self)
             _LocalModelsMixin._start_local_model_download(self, ["large-v3"])
             _through_the_slot(name, model_dir, "canceled")
@@ -1246,7 +1259,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
         "Download canceled. Removed 1 incomplete file (0.2 MB). "
         "Failed: large-v3-turbo: disk full. "
         "Then downloaded: parakeet-tdt-0.6b-v3. "
-        "Then canceled: small. "
+        "Then canceled: fluid-speech-pro. "
         "Then failed: large-v3: network error."
     )
 
@@ -1262,7 +1275,10 @@ def test_a_cancel_that_only_emptied_the_queue_is_reported_as_one(monkeypatch):
     dialog, emitted = _draining_dialog(monkeypatch)
     dialog._local_model_download_cancel_event.clear()
     dialog._local_model_download_worker_running = True
-    dialog._local_model_download_queue = [("parakeet-tdt-0.6b-v3", ""), ("small", "")]
+    dialog._local_model_download_queue = [
+        ("parakeet-tdt-0.6b-v3", ""),
+        ("large-v3", ""),
+    ]
     _LocalModelsMixin._cancel_local_model_downloads(dialog)
     assert dialog._local_model_download_queue == []
 
@@ -1273,7 +1289,7 @@ def test_a_cancel_that_only_emptied_the_queue_is_reported_as_one(monkeypatch):
     # Nothing ever started downloading, so the summary says nothing about
     # incomplete files rather than reporting a cleanup that never ran.
     assert finished[-1][4] == (
-        "Download canceled. Removed from the queue: parakeet-tdt-0.6b-v3, small."
+        "Download canceled. Removed from the queue: parakeet-tdt-0.6b-v3, large-v3."
     )
 
 
@@ -1285,7 +1301,10 @@ def test_a_download_queued_after_a_queue_only_cancel_is_listed_after_it(
     dialog, emitted = _draining_dialog(monkeypatch)
     dialog._local_model_download_cancel_event.clear()
     dialog._local_model_download_worker_running = True
-    dialog._local_model_download_queue = [("parakeet-tdt-0.6b-v3", ""), ("small", "")]
+    dialog._local_model_download_queue = [
+        ("parakeet-tdt-0.6b-v3", ""),
+        ("large-v3", ""),
+    ]
     _LocalModelsMixin._cancel_local_model_downloads(dialog)
     _LocalModelsMixin._start_local_model_download(dialog, ["large-v3-turbo"])
     monkeypatch.setattr(
@@ -1299,7 +1318,7 @@ def test_a_download_queued_after_a_queue_only_cancel_is_listed_after_it(
     finished = [e for e in emitted if e[1] == "local_model_download_finished"]
     assert finished[-1][3] is False
     assert finished[-1][4] == (
-        "Download canceled. Removed from the queue: parakeet-tdt-0.6b-v3, small. "
+        "Download canceled. Removed from the queue: parakeet-tdt-0.6b-v3, large-v3. "
         "Then downloaded: large-v3-turbo."
     )
 
@@ -1520,11 +1539,11 @@ def test_nothing_is_queued_after_the_dialog_shut_down(monkeypatch):
     dialog._local_model_download_worker_running = False
     dialog._shutdown_started = True
 
-    _LocalModelsMixin._start_local_model_download(dialog, ["small"])
+    _LocalModelsMixin._start_local_model_download(dialog, ["large-v3"])
 
     assert dialog._local_model_download_queue == []
     assert dialog._local_model_download_worker_running is False
-    assert model_download_coordinator().has_explicit_interest("small", "") is False
+    assert model_download_coordinator().has_explicit_interest("large-v3", "") is False
     assert dialog.local_models_action_label.texts == []
 
 
@@ -1608,19 +1627,19 @@ def test_a_file_the_cleanup_could_not_remove_is_reported_as_still_there():
     )
 
     summary = _LocalModelsMixin._canceled_drain_summary(
-        [("canceled", "large-v3-turbo"), ("canceled", "distil-large-v3.5")],
+        [("canceled", "large-v3-turbo"), ("canceled", "fluid-speech-pro")],
         1,
         1000,
         cleanups=[
             ("large-v3-turbo", _CleanupOutcome(_CLEANUP_RAN, 1, 1000, 2)),
-            ("distil-large-v3.5", _CleanupOutcome(_CLEANUP_SKIPPED)),
+            ("fluid-speech-pro", _CleanupOutcome(_CLEANUP_SKIPPED)),
         ],
     )
     assert summary == (
         "Download canceled. Removed 1 incomplete file (0.0 MB). Incomplete files "
-        "of distil-large-v3.5 were left in place: its download had not started yet. 2 "
+        "of fluid-speech-pro were left in place: its download had not started yet. 2 "
         "incomplete files of large-v3-turbo could not be removed: still in use. "
-        "Canceled: large-v3-turbo, distil-large-v3.5."
+        "Canceled: large-v3-turbo, fluid-speech-pro."
     )
 
 
@@ -1641,7 +1660,7 @@ def test_a_held_partial_reaches_the_drain_as_a_left_file():
     original = local_module._facade
     local_module._facade = lambda: _Facade()
     try:
-        outcome = _LocalModelsMixin._cleanup_unless_awaited(dialog, "small", "")
+        outcome = _LocalModelsMixin._cleanup_unless_awaited(dialog, "large-v3", "")
     finally:
         local_module._facade = original
 

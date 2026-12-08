@@ -102,7 +102,8 @@ models. The app assumes CTranslate2 model layout and behavior in several places:
 
 - `config.py` owns `MODEL_REPO_MAP` and local model identifiers.
 - `transcriber/local_faster_whisper.py` loads, preloads, downloads, inventories,
-  and streams CTranslate2-compatible Whisper models.
+  and transcribes CTranslate2-compatible Whisper models (batch only; their
+  rolling-window streaming was removed on 2026-12-07).
 - `scripts/download_model.py` and `scripts/import_model.py` manage Hugging Face
   cache-compatible CTranslate2 model files.
 - Settings and fallback logic assume that all "local models" are compatible
@@ -690,7 +691,8 @@ Per runtime:
 1. **Wait for a community ONNX export** (recommended). That is how Granite
    Speech 4.1 2B arrived. The integration is then the familiar shape: an
    `_OnnxModelLayout` entry, `MODEL_REPO_MAP`, `MODEL_ESTIMATED_SIZE_MB`,
-   `LOCAL_MODEL_LABELS`, `LOCAL_ENGLISH_ONLY_MODELS`, and a benchmark run --
+   `LOCAL_MODEL_LABELS` (an English-only model would also bring back an
+   English-only language rule, removed on 2026-12-08), and a benchmark run --
    with the caveat that the runner needs a CTC path.
 2. **Export it here.** That means torch plus `transformers >= 5.16` as dev
    dependencies, exporting a days-old architecture with block self-attention
