@@ -970,8 +970,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     [{"type": "text", "text": ...}]}], "object": "interaction", "model"}`.
     The text is every text block of every `model_output` step, joined. A
     completed answer without text is silence (""); no `steps` field is an
-    error naming the field; a text block whose `text` is not a string is an
-    error; a status other than `completed` (`failed`, `incomplete`, ...) is an
+    error naming the field; a step that is not an object, a `model_output` step
+    whose `content` is present, not null and no list, a content block that is not
+    an object, and a text block whose `text` is not a string are errors (an unknown
+    step or block type is skipped, the API may add some; the server's text is not
+    quoted); a status other than `completed` (`failed`, `incomplete`, ...) is an
     error that carries any text it held (`recovered_text_suffix`), because
     `incomplete` means "hitting max_tokens" and pasting it as whole would lose
     the end unseen.
@@ -1043,7 +1046,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     message" (a message that is not text, `details` only, a list, a number).
     `null`, `{}`, `[]`, `""`, a blank string, `0` and an object whose code is
     0 and that has no message (google.rpc `OK`) are no error. Only a
-    completed answer with no error and no text is silence.
+    completed answer with no error and no text is silence. An answer without
+    `steps` that holds such an `error` quotes it too ("error code 500"), not only
+    "no 'steps' field"; an unreadable step does not hide the `error` or the
+    status sentence of the same answer.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.
