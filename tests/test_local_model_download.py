@@ -270,8 +270,7 @@ def test_the_once_is_once_per_download_and_not_once_per_process(caplog):
 
 
 def test_the_unknown_sentinel_drops_the_sample():
-    """The ModelScope mirror has no hook. Keeping the last figure would have
-    frozen it on screen for the whole mirror transfer."""
+    """Recognize the unknown-progress event sent by an older worker."""
     state = _drain(
         _worker_stdout(
             {"event": "bytes", "done": 212_000_000, "total": 552_442_697},

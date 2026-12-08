@@ -154,7 +154,7 @@ def test_a_stalled_network_reads_zero_even_while_the_file_still_fills():
 
 
 def test_the_mirror_takes_over_from_the_network_count_with_its_own_figures():
-    """Hugging Face failed, the ModelScope mirror has no hook, and the worker
+    """Hugging Face failed and the legacy worker
     retires its sample (`DOWNLOAD_PROGRESS_UNKNOWN`). The caller measures the
     directory again, in file bytes: the mirror writes sequentially, so that is
     exact. The percentage starts again from the directory's size (holding the

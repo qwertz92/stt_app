@@ -284,8 +284,7 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     """Fluid Speech Pro is downloaded at one commit, and the app's size estimate
     and measurements describe that commit. A clone or a browser download of
     the default branch can be other files under the same name, so the two
-    manual workarounds must name the commit; an unpinned model keeps `main`
-    and gets no checkout step."""
+    manual workarounds must name the commit."""
     module = _load_download_model()
     revision = "fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581"
 
@@ -298,7 +297,6 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     )
     assert "/tree/main" not in pinned
 
-    # Parakeet v3 is pinned too since 2026-12-08; Cohere is not.
     cohere = "cohere-transcribe-03-2026"
     module._print_ssl_help(cohere)
     help_text = capsys.readouterr().err

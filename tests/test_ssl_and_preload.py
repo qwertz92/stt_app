@@ -3,6 +3,7 @@ model preloading, and API validation."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
@@ -13,7 +14,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 from _rest_fakes import json_response
 
-from stt_app.config import MODEL_REPO_MAP
+from stt_app.config import (
+    MODEL_REPO_MAP,
+    PINNED_MODEL_FILES,
+    PinnedFile,
+    PinnedModelFiles,
+)
 from stt_app.ssl_utils import (
     create_ssl_context,
     inject_system_trust_store,
@@ -1385,23 +1391,28 @@ class TestOrphanedHubPartials:
 class TestDownloadStartHousekeeping:
     """What `download_model_snapshot` does before it asks for the first byte."""
 
-    def _fake_hub(self, monkeypatch, calls, tmp_path, orphan: Path | None = None):
+    def _fake_hub(self, monkeypatch, calls, orphan: Path | None = None):
         import huggingface_hub
 
-        def fake_snapshot_download(_repo_id, **_kwargs):
+        pinned = PINNED_MODEL_FILES["large-v3"]
+        monkeypatch.setitem(
+            PINNED_MODEL_FILES,
+            "large-v3",
+            PinnedModelFiles(
+                pinned.revision,
+                dict.fromkeys(
+                    pinned.files, PinnedFile(1, hashlib.sha256(b"x").hexdigest())
+                ),
+            ),
+        )
+
+        def fake_snapshot_download(_repo_id, **kwargs):
             calls.append("download")
             if orphan is not None:
                 calls.append(f"orphan-on-disk:{orphan.exists()}")
-            # A finished download: every file `WhisperModel` reads.
-            snapshot = tmp_path / "snapshot"
-            snapshot.mkdir(exist_ok=True)
-            for name in (
-                "config.json",
-                "model.bin",
-                "tokenizer.json",
-                "vocabulary.json",
-                "preprocessor_config.json",
-            ):
+            snapshot = Path(kwargs["local_dir"])
+            snapshot.mkdir(parents=True, exist_ok=True)
+            for name in kwargs["allow_patterns"]:
                 (snapshot / name).write_bytes(b"x")
             return str(snapshot)
 
@@ -1421,7 +1432,7 @@ class TestDownloadStartHousekeeping:
         orphan = blobs / "aaa.1a2b3c4d.incomplete"
         orphan.write_bytes(b"x" * 1_000)
         calls: list[str] = []
-        self._fake_hub(monkeypatch, calls, tmp_path, orphan=orphan)
+        self._fake_hub(monkeypatch, calls, orphan=orphan)
 
         download_model_snapshot("large-v3", str(tmp_path))
 
@@ -1439,7 +1450,7 @@ class TestDownloadStartHousekeeping:
             raise RuntimeError("no")
 
         calls: list[str] = []
-        self._fake_hub(monkeypatch, calls, tmp_path)
+        self._fake_hub(monkeypatch, calls)
         monkeypatch.setattr(fw, "_remove_partials_under", explode)
 
         with caplog.at_level(logging.WARNING, logger=fw.__name__):
@@ -1448,52 +1459,28 @@ class TestDownloadStartHousekeeping:
         assert calls == ["download"]
         assert "model_download_orphaned_partials_failed" in caplog.text
 
-    def test_the_symlink_probe_is_settled_before_the_download_threads_race_it(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_staged_download_does_not_need_the_hub_symlink_probe(
+        self, monkeypatch, tmp_path, missing
     ):
-        """`are_symlinks_supported` caches `True` before it runs its test, so a
-        second download thread asking inside that window calls `os.symlink` and
-        dies with WinError 1314 -- which `_create_symlink` does not catch, so
-        the whole `snapshot_download` fails. Measured against a zero-latency
-        local Hub stand-in, three small files, a fresh cache per run: 11 of 12
-        runs failed cold, 0 of 12 after one serial call here. The key is the
-        storage folder, because that is the `commonpath` of a blob and its
-        snapshot pointer, which is what `_create_symlink` asks with.
-        """
+        """Staging lets a fresh Windows install work without symlink privileges."""
         from huggingface_hub import file_download
 
         calls: list[str] = []
-        probed: list[object] = []
+        self._fake_hub(monkeypatch, calls)
+        if missing:
+            monkeypatch.delattr(file_download, "are_symlinks_supported")
+        else:
+            monkeypatch.setattr(
+                file_download,
+                "are_symlinks_supported",
+                lambda *_args, **_kwargs: pytest.fail(
+                    "the download probed for symlinks"
+                ),
+            )
 
-        def fake_probe(cache_dir=None):
-            calls.append("symlink-probe")
-            probed.append(cache_dir)
-            return False
-
-        self._fake_hub(monkeypatch, calls, tmp_path)
-        monkeypatch.setattr(file_download, "are_symlinks_supported", fake_probe)
-
-        download_model_snapshot("large-v3", str(tmp_path))
-
-        assert calls == ["symlink-probe", "download"]
-        assert [str(path) for path in probed] == [
-            str(download_destination_dir("large-v3", str(tmp_path)))
-        ]
-
-    def test_a_probe_that_is_gone_or_raises_does_not_fail_the_download(
-        self, monkeypatch, tmp_path, caplog
-    ):
-        """An upstream rename must cost the mitigation, not the download."""
-        from huggingface_hub import file_download
-
-        import stt_app.transcriber.local_faster_whisper as fw
-
-        calls: list[str] = []
-        self._fake_hub(monkeypatch, calls, tmp_path)
-        monkeypatch.delattr(file_download, "are_symlinks_supported")
-
-        with caplog.at_level(logging.WARNING, logger=fw.__name__):
-            download_model_snapshot("large-v3", str(tmp_path))
+        snapshot = Path(download_model_snapshot("large-v3", str(tmp_path)))
 
         assert calls == ["download"]
-        assert "hub_symlink_probe_unavailable" in caplog.text
+        assert snapshot.parent.name == "snapshots"
+        assert not any(path.is_symlink() for path in snapshot.iterdir())
