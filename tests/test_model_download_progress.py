@@ -108,15 +108,15 @@ def test_the_rate_follows_the_network_bytes_when_the_file_jumps():
     14 MB/s; counted in file bytes that last window said 23 MB/s.
     """
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     network = 0
     for step in range(1, 30):
         network += 7_000_000
         done = network + (48_000_000 if step == 29 else 0)
         progress = tracker.measure(
-            "small",
+            "large-v3",
             done,
-            reported_total_bytes=_SMALL_TABLE_BYTES + 100_000_000,
+            reported_total_bytes=_TABLE_BYTES + 100_000_000,
             from_downloader=True,
             rate_bytes=network,
             now=step * 0.5,
@@ -130,24 +130,24 @@ def test_the_rate_follows_the_network_bytes_when_the_file_jumps():
 def test_a_rate_with_no_network_figure_is_measured_from_the_file_bytes():
     """Directory growth and the ModelScope mirror report one count only."""
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, now=0.0)
+    tracker.reset("large-v3", 0, now=0.0)
 
-    tracker.measure("small", 10_000_000, now=1.0)
-    progress = tracker.measure("small", 20_000_000, now=2.0)
+    tracker.measure("large-v3", 10_000_000, now=1.0)
+    progress = tracker.measure("large-v3", 20_000_000, now=2.0)
 
     assert progress.speed_bytes_per_second == pytest.approx(10_000_000)
 
 
 def test_a_stalled_network_reads_zero_even_while_the_file_still_fills():
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     for at, network in ((1.0, 50_000_000), (2.0, 60_000_000)):
         tracker.measure(
-            "small", network, from_downloader=True, rate_bytes=network, now=at
+            "large-v3", network, from_downloader=True, rate_bytes=network, now=at
         )
 
     progress = tracker.measure(
-        "small",
+        "large-v3",
         80_000_000,
         from_downloader=True,
         rate_bytes=60_000_000,
@@ -165,14 +165,14 @@ def test_the_mirror_takes_over_from_the_network_count_with_its_own_figures():
     old figure left the bar standing still while bytes arrived), and the rate
     is the directory's own growth, not a difference between the two series."""
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     tracker.measure(
-        "small", 100_000_000, from_downloader=True, rate_bytes=90_000_000, now=1.0
+        "large-v3", 100_000_000, from_downloader=True, rate_bytes=90_000_000, now=1.0
     )
 
-    after_switch = tracker.measure("small", 40_000_000, now=2.0)
-    growing = tracker.measure("small", 130_000_000, now=3.0)
-    later = tracker.measure("small", 160_000_000, now=4.0)
+    after_switch = tracker.measure("large-v3", 40_000_000, now=2.0)
+    growing = tracker.measure("large-v3", 130_000_000, now=3.0)
+    later = tracker.measure("large-v3", 160_000_000, now=4.0)
 
     assert after_switch.downloaded_bytes == 40_000_000
     assert after_switch.restarted
@@ -190,7 +190,7 @@ def _stepped_polls(*, until: float, stop_after: float | None = None):
     0.5 s; each reading carries the moment its chunk completed.
     """
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     step_s = _CHUNK / 4_000_000
     polls = []
     for index in range(1, int(until / 0.5) + 1):
@@ -200,9 +200,9 @@ def _stepped_polls(*, until: float, stop_after: float | None = None):
             steps = min(steps, int(stop_after // step_s))
         count = steps * _CHUNK
         progress = tracker.measure(
-            "small",
+            "large-v3",
             count,
-            reported_total_bytes=_SMALL_TABLE_BYTES,
+            reported_total_bytes=_TABLE_BYTES,
             from_downloader=True,
             rate_bytes=count,
             reading_at=min(now, steps * step_s) if steps else None,
@@ -246,19 +246,19 @@ def test_the_percentage_restarts_when_the_mirror_starts_over():
     the mirror passed it (28 s in this simulation, minutes for a 3 GB model); a bar that stands still while bytes arrive is read as
     a hang."""
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     for step in range(1, 41):
         network = 14_000_000 * step // 2
         tracker.measure(
-            "small",
+            "large-v3",
             network,
-            reported_total_bytes=_SMALL_TABLE_BYTES,
+            reported_total_bytes=_TABLE_BYTES,
             from_downloader=True,
             rate_bytes=network,
             now=step * 0.5,
         )
 
-    at_switch = tracker.measure("small", 2_000_000, now=20.5)
+    at_switch = tracker.measure("large-v3", 2_000_000, now=20.5)
     assert at_switch.percent == 0
     assert at_switch.restarted is True
     assert at_switch.speed_bytes_per_second is None
@@ -268,7 +268,7 @@ def test_the_percentage_restarts_when_the_mirror_starts_over():
 
     for step in range(1, 9):
         progress = tracker.measure(
-            "small", 2_000_000 + 5_000_000 * step, now=20.5 + step
+            "large-v3", 2_000_000 + 5_000_000 * step, now=20.5 + step
         )
     assert progress.percent == 9
     assert progress.speed_bytes_per_second == pytest.approx(5_000_000)
@@ -279,17 +279,17 @@ def test_losing_the_downloader_at_the_end_is_not_a_restart():
     """The tab's process reference is dropped just before its timer stops, so
     the last poll may read the finished destination instead of the worker."""
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
     tracker.measure(
-        "small",
+        "large-v3",
         480_000_000,
-        reported_total_bytes=_SMALL_TABLE_BYTES,
+        reported_total_bytes=_TABLE_BYTES,
         from_downloader=True,
         rate_bytes=480_000_000,
         now=1.0,
     )
 
-    progress = tracker.measure("small", 486_000_000, now=2.0)
+    progress = tracker.measure("large-v3", 486_000_000, now=2.0)
 
     assert progress.restarted is False
     assert progress.downloaded_bytes == 486_000_000
@@ -298,15 +298,15 @@ def test_losing_the_downloader_at_the_end_is_not_a_restart():
 
 def test_a_new_download_of_the_same_model_forgets_the_restart():
     tracker = ModelDownloadSpeedTracker()
-    tracker.reset("small", 0, from_downloader=True, now=0.0)
-    tracker.measure("small", 100_000_000, from_downloader=True, now=1.0)
-    assert tracker.measure("small", 1_000_000, now=2.0).restarted is True
+    tracker.reset("large-v3", 0, from_downloader=True, now=0.0)
+    tracker.measure("large-v3", 100_000_000, from_downloader=True, now=1.0)
+    assert tracker.measure("large-v3", 1_000_000, now=2.0).restarted is True
 
     tracker.reset()
-    tracker.reset("small", 0, from_downloader=True, now=3.0)
+    tracker.reset("large-v3", 0, from_downloader=True, now=3.0)
 
     assert (
-        tracker.measure("small", 1_000, from_downloader=True, now=4.0).restarted
+        tracker.measure("large-v3", 1_000, from_downloader=True, now=4.0).restarted
         is False
     )
 
@@ -315,10 +315,10 @@ def test_the_percentage_never_reads_one_hundred_before_the_download_is_complete(
     """Rounding: 99.5% and a resume with every file but one on disk both
     round to 100."""
     almost = measure_model_download_progress(
-        "small", 485_000_000, reported_total_bytes=486_000_000
+        "large-v3", 485_000_000, reported_total_bytes=486_000_000
     )
     done = measure_model_download_progress(
-        "small", 486_000_000, reported_total_bytes=486_000_000
+        "large-v3", 486_000_000, reported_total_bytes=486_000_000
     )
     resumed = measure_model_download_progress(
         "granite-5.0-470m-turboctc-multi",

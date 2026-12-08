@@ -2537,6 +2537,48 @@ def test_a_retired_whisper_streaming_choice_gets_both_lines(tmp_path):
         assert len(text) <= TRAY_MESSAGE_MAX_CHARS, (len(text), text)
 
 
+@pytest.mark.parametrize(("local_model", "local_moves"), [("large-v3", 0), ("tiny", 1)])
+def test_a_retired_cloud_model_and_a_whisper_streaming_choice_share_one_notice_list(
+    tmp_path, local_model, local_moves
+):
+    """Both kinds of move wait in the one pending list: the local model move
+    (if any), then the cloud model move (found without regard to case or
+    blanks), then the mode move. Every line reaches a balloon within the
+    tray's limit, and one clear empties the list."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    store = _whisper_streaming_store(
+        tmp_path,
+        model_size=local_model,
+        openai_model="  Whisper-1 ",
+        has_openai_key=True,
+    )
+
+    settings = store.load()
+
+    assert settings.model_size == ("large-v3-turbo" if local_moves else local_model)
+    assert settings.mode == "batch"
+    assert settings.openai_model == "gpt-transcribe"
+    moves = settings.pending_model_moves
+    assert [(m["engine"], m.get("kind", "model")) for m in moves] == [
+        *[("local", "model")] * local_moves,
+        ("openai", "model"),
+        ("local", "mode"),
+    ]
+    assert moves[local_moves]["from"] == "Whisper-1"
+    notices = _notices(store)
+    shown = [move for _text, balloon in notices for move in balloon]
+    assert shown == moves
+    text = " ".join(balloon for balloon, _moves in notices)
+    assert "OpenAI: Whisper-1 is no longer offered" in text
+    assert "Batch" in text
+    for balloon, _moves in notices:
+        assert len(balloon) <= TRAY_MESSAGE_MAX_CHARS, (len(balloon), balloon)
+
+    store.clear_model_notice(moves)
+    assert SettingsStore(store.path).load().pending_model_moves == []
+
+
 def test_a_retirement_lands_a_streaming_choice_on_a_model_that_streams_or_on_batch(
     tmp_path,
 ):

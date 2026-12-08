@@ -167,7 +167,9 @@ def test_a_device_a_models_runtime_cannot_reach_is_not_a_measurement():
     assert measured_fastest_devices(cases) == {}
 
 
-@pytest.mark.parametrize("model", ["small", "parakeet-tdt-0.6b-v3", "fluid-speech-pro"])
+@pytest.mark.parametrize(
+    "model", ["large-v3-turbo", "parakeet-tdt-0.6b-v3", "fluid-speech-pro"]
+)
 def test_a_model_whose_runtime_takes_no_device_is_skipped(model):
     """faster-whisper picks its own device and onnx-asr is CPU-only, so there
     is no `auto` chain for a preference to reorder."""
@@ -184,7 +186,7 @@ def test_every_measured_model_of_one_run_gets_its_own_answer():
         _case(_COHERE, "cpu", 0.10),
         _case(_GRANITE, "webgpu", 0.10),
         _case(_GRANITE, "cpu", 0.90),
-        _case("small", "auto", 0.15),
+        _case("large-v3-turbo", "auto", 0.15),
     ]
 
     assert measured_fastest_devices(cases) == {_COHERE: "cpu", _GRANITE: "webgpu"}
@@ -275,7 +277,10 @@ def test_a_run_that_never_asked_for_a_comparison_is_not_reported():
     assert uncomparable_device_models([]) == {}
     compared = [_case(_COHERE, "webgpu", 0.30), _case(_COHERE, "cpu", 0.10)]
     assert uncomparable_device_models(compared) == {}
-    no_device = [_case("small", "cpu", 0.30), _case("small", "auto", 0.10)]
+    no_device = [
+        _case("large-v3-turbo", "cpu", 0.30),
+        _case("large-v3-turbo", "auto", 0.10),
+    ]
     assert uncomparable_device_models(no_device) == {}
 
 
@@ -419,7 +424,7 @@ def test_every_case_records_what_was_asked_for_and_the_cpu_clock(monkeypatch, tm
 
     whisper, cohere = local_benchmark.run_benchmark_cases(
         audio_path=audio,
-        model_names=["small", _COHERE],
+        model_names=["large-v3-turbo", _COHERE],
         compute_type="float16",
         webgpu_devices="webgpu",
     )
@@ -489,7 +494,7 @@ def test_whisper_records_the_device_and_compute_type_ctranslate2_resolved(
 
     case = local_benchmark._run_case(
         audio_path=tmp_path / "clip.wav",
-        model_name="small",
+        model_name="large-v3-turbo",
         device="auto",
         compute_type="float16",
         runs=0,
@@ -511,9 +516,9 @@ def test_whisper_records_the_device_and_compute_type_ctranslate2_resolved(
         ("fluid-speech-pro", "auto", True, (), "cpu"),
         ("granite-5.0-470m-turboctc-multi", "auto", True, (), "cpu"),
         # CTranslate2's `auto` is CUDA only with an NVIDIA driver, else the CPU.
-        ("small", "auto", False, (), "cpu"),
-        ("small", "auto", True, (), "auto"),
-        ("small", "cpu", True, (), "cpu"),
+        ("large-v3-turbo", "auto", False, (), "cpu"),
+        ("large-v3-turbo", "auto", True, (), "auto"),
+        ("large-v3-turbo", "cpu", True, (), "cpu"),
         # ORT GenAI's CPU-only build cannot load DirectML.
         (_NEMOTRON, "auto", False, ("onnxruntime-genai",), "cpu"),
         (
@@ -553,7 +558,7 @@ def test_the_plan_carries_the_expected_device(monkeypatch):
     monkeypatch.setattr(local_runtime_support, "_cuda_driver_installed", lambda: False)
 
     planned = local_benchmark.planned_benchmark_cases(
-        ["small", _COHERE, "parakeet-tdt-0.6b-v3"], "auto", "auto", "int8"
+        ["large-v3-turbo", _COHERE, "parakeet-tdt-0.6b-v3"], "auto", "auto", "int8"
     )
 
     assert [(case.device_target, case.expected_device) for case in planned] == [

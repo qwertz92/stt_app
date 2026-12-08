@@ -3,6 +3,21 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: retiring Whisper `small` met tests written for it on main
+
+- The branch that retired `small` was rebased onto main, which had meanwhile
+  added download-progress and benchmark-device tests built on `small` and
+  `tiny`. Git merged them without a conflict; ruff found the one leftover that
+  broke (`_SMALL_TABLE_BYTES`), but the benchmark ones would have passed or
+  failed for the wrong reason: `expected_device` looks the model up in
+  `LOCAL_MODEL_RUNTIME`, where a retired id has no runtime. They now use
+  `large-v3-turbo` and `large-v3`. Lesson: after rebasing a roster change,
+  grep the other side's new lines for the removed ids, not only the conflicts.
+- Main's cloud retirements (ids matched without case) and this branch's
+  pending moves share one list: a test loads a file with a retired OpenAI id
+  and a Whisper Streaming choice and expects the model and mode lines in one
+  notice list and one clear.
+
 ## 2026-12-08: review fixes for the small-limits branch
 
 Structurally: four defects an independent review found in the three fixes of 2026-12-07 are fixed on
