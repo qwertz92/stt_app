@@ -130,6 +130,14 @@ class PublishBlocked(ModelScopeError):
     the undo could not put every file back; the text then says so."""
 
 
+class UndoUnfinished(ModelScopeError):
+    """The repair at the start of a pinned model's download
+    (`restore_before_download`) could not put back an old file a killed
+    publication set aside, so the folder holds neither install. No source is
+    asked: Hugging Face would write new files beside the old ones the next
+    repair puts back. The next download finishes the undo."""
+
+
 # The most requests for one file one copy can cost within one attempt, and
 # the bound of `_download_file`'s loop: one that resumes what an earlier copy
 # or run left, and, when the host cannot resume it or the finished file fails
@@ -1166,7 +1174,7 @@ def _undo_publication(
 
 def restore_interrupted_publication(
     dest_dir: str | Path, expected: Mapping[str, PinnedFile]
-) -> None:
+) -> Path | None:
     """Finish or undo a publication (`_publish_all`) a crash cut short.
 
     While a set-aside file exists, its final name holds the new file or
@@ -1181,10 +1189,12 @@ def restore_interrupted_publication(
 
     Idempotent: an undo cut short by a crash or a failed rename leaves a
     set-aside file whose name is empty, so the next call continues it.
+    Returns that file when this call left one, else None.
 
     Called first in every download of a pinned model, whatever its source,
-    before any request; only under the download slot, never from the
-    inventory scan, because another process may be publishing right then.
+    before any request (`restore_before_download`); only under the download
+    slot, never from the inventory scan, because another process may be
+    publishing right then.
     """
     dest = Path(dest_dir)
     set_aside = []
@@ -1196,7 +1206,7 @@ def restore_interrupted_publication(
     if all(target.exists() for _aside, target in set_aside):
         for aside, _target in set_aside:
             _delete_set_aside_or_log(aside)
-        return
+        return None
     _undo_publication(
         [
             (target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
@@ -1204,6 +1214,41 @@ def restore_interrupted_publication(
             if target.exists()
         ],
         set_aside,
+    )
+    return _unfinished_undo(set_aside)
+
+
+def restore_before_download(
+    dest_dir: str | Path, expected: Mapping[str, PinnedFile]
+) -> None:
+    """The repair (`restore_interrupted_publication`) every download of a
+    pinned model runs before it asks any source; raise `UndoUnfinished` when
+    an undo is left unfinished.
+
+    Hugging Face writes into the same folder and knows nothing of set-aside
+    copies: a new file it writes at a name the undo already put back stays,
+    the next repair puts the remaining old file back beside it, and with no
+    set-aside copy left the mixed folder counts as complete. A set-aside copy beside
+    its file (a finished publication whose deletion failed) blocks nothing.
+    """
+    unfinished = restore_interrupted_publication(dest_dir, expected)
+    if unfinished is not None:
+        raise UndoUnfinished(
+            "Nothing was downloaded, because "
+            f"{_set_aside_in_use(unfinished, 'could not be put back')}"
+        )
+
+
+def _unfinished_undo(set_aside: Iterable[tuple[Path, Path]]) -> Path | None:
+    """The first set-aside copy whose final name is empty: an undo that did
+    not finish."""
+    return next(
+        (
+            aside
+            for aside, target in set_aside
+            if aside.exists() and not target.exists()
+        ),
+        None,
     )
 
 
@@ -1255,7 +1300,7 @@ def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
     """
     earlier = [(_set_aside_name(t), t) for t in targets]
     earlier = [(aside, target) for aside, target in earlier if aside.exists()]
-    unfinished = next((a for a, target in earlier if not target.exists()), None)
+    unfinished = _unfinished_undo(earlier)
     if unfinished is not None:  # an undo that did not finish: delete nothing
         raise _earlier_set_aside_blocks(unfinished, "could not be put back")
     for aside, _target in earlier:
@@ -1268,11 +1313,18 @@ def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
 
 def _earlier_set_aside_blocks(aside: Path, problem: str) -> PublishBlocked:
     return PublishBlocked(
-        "Every file was downloaded and its SHA-256 matched, but the copy "
-        f"'{aside.name}' an earlier download set aside {problem}. It is most "
-        "likely in use: close what has the model loaded (a transcription, the "
-        "benchmark) and download again. The verified files are kept, so "
+        "Every file was downloaded and its SHA-256 matched, but "
+        f"{_set_aside_in_use(aside, problem)} The verified files are kept, so "
         "nothing is fetched again, and the installed files were not changed."
+    )
+
+
+def _set_aside_in_use(aside: Path, problem: str) -> str:
+    """The sentences both blocks share: which copy, what failed, what to do."""
+    return (
+        f"the copy '{aside.name}' an earlier download set aside {problem}. It "
+        "is most likely in use: close what has the model loaded (a "
+        "transcription, the benchmark) and download again."
     )
 
 

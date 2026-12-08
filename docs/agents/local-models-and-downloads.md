@@ -597,6 +597,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     Hugging Face download leaves no `.ms-old`. It runs only there, under the
     download slot; never from the inventory scan or any path outside the
     slot, because another process may be publishing at that moment.
+    **No source is asked while the repair left an undo unfinished**
+    (`restore_before_download` raises `UndoUnfinished` when a set-aside
+    copy's final name is still empty; 2026-12-08, final reviewer's re-read).
+    Why: Hugging Face writes into the same folder and knows nothing of
+    set-aside copies. A repair that put `config.json` back but failed at the
+    weights let the run go on to Hugging Face, which wrote the new
+    `config.json` and was cut; the next repair put the old weights back
+    beside it, no `.ms-old` was left, and with the Hub unreachable the
+    folder of two installs counted as complete (the ModelScope path was
+    already guarded by `_clear_earlier_set_asides`). A set-aside copy beside
+    its file (a finished publication whose deletion failed) blocks nothing.
+    The text shares its sentences with the publication's block
+    (`_set_aside_in_use`). `download_webgpu_model_snapshot` is the only
+    caller: every pinned model is an ONNX model, and faster-whisper models
+    have no pinned table and no repair. Tests:
+    `test_an_unfinished_undo_stops_the_download_before_any_source_is_asked`,
+    `test_once_the_old_file_can_return_the_next_download_repairs_and_installs`,
+    `test_a_stale_set_aside_copy_beside_its_file_does_not_stop_the_download`.
   - **Undoing a publication survives a failure of its own**
     (`_undo_publication`, the one undo for the roll-back in `_publish_all`
     and for the repair; 2026-12-08, external review of round 41). Two
