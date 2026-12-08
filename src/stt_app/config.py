@@ -1704,9 +1704,14 @@ def streaming_engines_phrase() -> str:
 # saved choice of it moves to. The owner's rule: the app offers only a
 # vendor's newest generation, so a superseded model is removed and a saved
 # choice is moved once (`AppSettings.from_dict`; `SettingsStore.load` writes
-# the move back, so it happens once) with a tray notice at the next start. A
-# model absent from both here and the `*_MODELS` tuples is not a retired
-# choice but damage, and falls to the engine's default without a notice.
+# the move back, so it happens once) with a tray notice at the next start.
+# Every id an earlier release offered is here or in its roster
+# (`tests/test_remote_typed_models.py` lists them from the git history): an id
+# absent from both is not the app's own old choice but one the user typed, and
+# is kept and sent as typed. AssemblyAI's `best`/`nano` tiers and ElevenLabs'
+# `scribe_v1` were removed by the vendor (2026-07-09) and move to the newest
+# model like any retired id; `universal`, `slam-1` and
+# `voxtral-small-transcribe-3-0` are ids of earlier rosters.
 RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
     "openai": {
         "whisper-1": "gpt-transcribe",
@@ -1714,8 +1719,11 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
         "gpt-4o-mini-transcribe": "gpt-transcribe",
     },
     "deepgram": {"nova-2": "nova-3"},
-    "elevenlabs": {"scribe_v2": "scribe_v3"},
-    "mistral": {"voxtral-mini-2602": "voxtral-mini-transcribe-3-0"},
+    "elevenlabs": {"scribe_v2": "scribe_v3", "scribe_v1": "scribe_v3"},
+    "mistral": {
+        "voxtral-mini-2602": "voxtral-mini-transcribe-3-0",
+        "voxtral-small-transcribe-3-0": "voxtral-small-transcribe-3",
+    },
     "speechmatics": {"standard": "melia-1"},
     "azure": {
         "mai-transcribe-1.5": "mai-transcribe-2",
@@ -1724,6 +1732,11 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
     "assemblyai": {
         "universal-3-5-pro": "assemblyai-stt-3-7",
         "universal-3-pro": "assemblyai-stt-3-7",
+        # AssemblyAI's own name for Universal-2 before `universal-2`.
+        "universal": "universal-2",
+        "slam-1": "assemblyai-stt-3-7",
+        "best": "assemblyai-stt-3-7",
+        "nano": "assemblyai-stt-3-7",
     },
 }
 
@@ -2051,14 +2064,36 @@ DEFAULT_REMOTE_MODELS: dict[str, str] = {
     "meta": DEFAULT_META_MODEL,
     "soniox": DEFAULT_SONIOX_MODEL,
 }
-# Ids an earlier version of the app offered and the vendor has since removed
-# without a successor the app could name: a saved one falls to the default
-# without a notice and is never sent (AssemblyAI's `best`/`nano` tiers,
-# ElevenLabs' `scribe_v1`, removed 2026-07-09). Typed again by hand, they fall
-# the same way, because the vendor answers them with an error only.
-VENDOR_REMOVED_REMOTE_MODELS: dict[str, tuple[str, ...]] = {
-    "assemblyai": ("best", "nano"),
-    "elevenlabs": ("scribe_v1",),
+# What "Refresh list" does not offer from a vendor's list, besides current and
+# retired ids, their dated snapshots and `-latest` aliases
+# (`offered_listed_model`): the id prefixes of model families older than the
+# roster, per engine. A roster change updates this tuple in the same commit.
+# Only the engines of `REMOTE_MODEL_LIST_ENGINES` need one.
+REMOTE_MODEL_OLDER_FAMILIES: dict[str, tuple[str, ...]] = {
+    # whisper-1, gpt-4o-transcribe(-diarize), gpt-4o-mini-transcribe and
+    # their dated snapshots.
+    "openai": ("whisper", "gpt-4o", "gpt-4-", "gpt-3"),
+    # Nova-2 and Nova-1 with their domain variants, the Enhanced and Base
+    # tiers and Deepgram's hosted Whisper.
+    "deepgram": (
+        "nova-2",
+        "nova-general",
+        "nova-phonecall",
+        "enhanced",
+        "base",
+        "whisper",
+    ),
+    "groq": ("distil-whisper", "whisper-large-v1", "whisper-large-v2"),
+    # Voxtral Mini/Small 2507 and 2602 (Transcribe 2), named by date.
+    "mistral": ("voxtral-mini-2", "voxtral-small-2", "voxtral-mini-transcribe-2"),
+    "meta": (),
+    "soniox": (
+        "stt-async-preview",
+        "stt-async-v2",
+        "stt-async-v3",
+        "stt-async-v4",
+        "stt-async-v5",
+    ),
 }
 # The cloud engines whose vendor documents an endpoint that lists its models,
 # so the Model row offers "Refresh list" (`transcriber/model_listing.py` holds
@@ -2080,40 +2115,107 @@ REMOTE_MODEL_LIST_ENGINES: tuple[str, ...] = (
 )
 
 
+def known_remote_model(engine: str, value: object) -> str:
+    """The current or retired id of ``engine`` that ``value`` names, compared
+    without case and surrounding blanks; "" for any other value."""
+    if not isinstance(value, str):
+        return ""
+    folded = value.strip().casefold()
+    if not folded:
+        return ""
+    normalized = str(engine or "").strip().lower()
+    for known in (
+        *REMOTE_MODEL_ROSTERS.get(normalized, ()),
+        *RETIRED_REMOTE_MODELS.get(normalized, {}),
+    ):
+        if known.casefold() == folded:
+            return known
+    return ""
+
+
+def retired_remote_successor(engine: str, value: object) -> str:
+    """The model a retired id of ``engine`` moves to; "" for any other id."""
+    normalized = str(engine or "").strip().lower()
+    return RETIRED_REMOTE_MODELS.get(normalized, {}).get(
+        known_remote_model(normalized, value), ""
+    )
+
+
 def remote_model_choice(engine: str, value: object) -> str:
     """The model id a roster engine is asked for, from a stored or passed value.
 
-    A retired id the app knows moves to its successor; a blank, a value that
-    is not text, or an id the vendor removed is the engine's default; any
-    other id is kept exactly as typed (stripped of surrounding blanks).
+    An id equal to a current or retired one except for case or surrounding
+    blanks is that id; a retired id moves to its successor; a blank or a value
+    that is not text is the engine's default; any other id is kept exactly as
+    typed (stripped of surrounding blanks).
     """
-    default = DEFAULT_REMOTE_MODELS.get(engine, "")
+    normalized = str(engine or "").strip().lower()
     text = value.strip() if isinstance(value, str) else ""
-    text = RETIRED_REMOTE_MODELS.get(engine, {}).get(text, text)
-    if not text or text in VENDOR_REMOVED_REMOTE_MODELS.get(engine, ()):
-        return default
-    return text
+    if not text:
+        return DEFAULT_REMOTE_MODELS.get(normalized, "")
+    known = known_remote_model(normalized, text)
+    if not known:
+        return text
+    return RETIRED_REMOTE_MODELS.get(normalized, {}).get(known, known)
 
 
 def is_typed_remote_model(engine: str, model: str) -> bool:
-    """Whether ``model`` is an id outside ``engine``'s roster, i.e. typed by
-    hand or picked from a model list, and so not tested with this version."""
-    roster = REMOTE_MODEL_ROSTERS.get(str(engine or "").strip().lower())
+    """Whether ``model`` is an id neither in ``engine``'s roster nor retired,
+    i.e. typed by hand or picked from a model list, and so not tested with
+    this version."""
+    normalized = str(engine or "").strip().lower()
     text = str(model or "").strip()
-    return roster is not None and bool(text) and text not in roster
+    return (
+        normalized in REMOTE_MODEL_ROSTERS
+        and bool(text)
+        and not known_remote_model(normalized, text)
+    )
 
 
 def request_shape_model(engine: str, model: str) -> str:
     """The roster model whose request a model id is sent with.
 
-    A roster id is its own; a typed id is sent the way the engine's default
-    model is (its languages, its vocabulary field, its request options), so
-    the one id the user typed is the only thing that differs.
+    A roster id is its own (a retired one its successor's); a typed id is sent
+    the way the engine's default model is (its languages, its vocabulary
+    field, its request options), so the one id the user typed is the only
+    thing that differs.
     """
     normalized = str(engine or "").strip().lower()
-    if is_typed_remote_model(normalized, model):
+    text = str(model or "").strip()
+    if normalized not in REMOTE_MODEL_ROSTERS or not text:
+        return text
+    if is_typed_remote_model(normalized, text):
         return DEFAULT_REMOTE_MODELS[normalized]
-    return str(model or "").strip()
+    return remote_model_choice(normalized, text)
+
+
+# A dated snapshot suffix: -2025-03-20, -20250320, -2507.
+_DATED_SUFFIX = re.compile(r"[-_.]?(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$")
+
+
+def offered_listed_model(engine: str, model: str) -> bool:
+    """Whether "Refresh list" offers ``model`` from ``engine``'s vendor list.
+
+    Not a current or retired id (in any case), not a dated snapshot or a
+    `-latest` alias of one, not an alias at all (which model it points to is
+    the vendor's to change), and not of a family older than the roster
+    (`REMOTE_MODEL_OLDER_FAMILIES`). What is left may be a new model; the app
+    cannot know, so it is labelled as untested, never as new.
+    """
+    normalized = str(engine or "").strip().lower()
+    text = str(model or "").strip()
+    folded = text.casefold()
+    if normalized not in REMOTE_MODEL_ROSTERS or not text:
+        return False
+    if known_remote_model(normalized, text) or folded.endswith("latest"):
+        return False
+    undated = _DATED_SUFFIX.sub("", folded)
+    if undated != folded and known_remote_model(normalized, undated):
+        return False
+    return not any(
+        folded.startswith(prefix.casefold())
+        for prefix in REMOTE_MODEL_OLDER_FAMILIES.get(normalized, ())
+    )
 
 
 # A bring-your-own OpenAI-compatible endpoint: a LiteLLM or vLLM gateway, a

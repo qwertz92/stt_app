@@ -55,6 +55,7 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    marks_model_refusal,
     names_a_typed_model,
     typed_model_note,
 )
@@ -363,6 +364,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             )
 
     @names_a_typed_model
+    @marks_model_refusal
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         """Transcribe audio via Deepgram pre-recorded API.
 

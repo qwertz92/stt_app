@@ -387,10 +387,17 @@ class TestAssemblyAILanguageConfig:
         )
         assert t._build_config().kwargs["speech_models"] == ["AssemblyAI-STT-4"]
 
-    def test_a_job_error_naming_a_typed_id_says_it_was_typed(self, tmp_path):
-        fake_aai = _make_fake_aai(
-            error="speech_models: 'AssemblyAI-STT-4' is not a valid model"
-        )
+    def test_a_submit_refusing_a_typed_model_names_it(self, tmp_path):
+        # The SDK's `TranscriptError` keeps AssemblyAI's HTTP status.
+        class _SdkError(Exception):
+            status_code = 400
+
+        fake_aai = _make_fake_aai()
+
+        def refuse(self, audio_file, config=None):
+            raise _SdkError("speech_models: 'AssemblyAI-STT-4' is not a valid model")
+
+        fake_aai.Transcriber.submit = refuse
         t = AssemblyAITranscriber(
             api_key="key",
             model="AssemblyAI-STT-4",
@@ -398,8 +405,26 @@ class TestAssemblyAILanguageConfig:
         )
         wav = tmp_path / "a.wav"
         wav.write_bytes(b"RIFF fake")
-        with pytest.raises(TranscriptionError, match="typed by hand in Settings"):
+        with pytest.raises(
+            TranscriptionError,
+            match="'AssemblyAI-STT-4' is not one this app version was tested with",
+        ):
             t.transcribe_batch(str(wav))
+
+    def test_a_failed_job_does_not_blame_a_typed_model(self, tmp_path):
+        # A job that fails after AssemblyAI accepted the request (an audio it
+        # cannot decode) is not a refusal of the model, whatever its text.
+        fake_aai = _make_fake_aai(error="Transcoding failed for model input")
+        t = AssemblyAITranscriber(
+            api_key="key",
+            model="AssemblyAI-STT-4",
+            aai_module=fake_aai,
+        )
+        wav = tmp_path / "a.wav"
+        wav.write_bytes(b"RIFF fake")
+        with pytest.raises(TranscriptionError) as raised:
+            t.transcribe_batch(str(wav))
+        assert "tested with" not in str(raised.value)
 
     def test_custom_vocabulary_sets_keyterms_prompt(self):
         fake_aai = _make_fake_aai()

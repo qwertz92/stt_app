@@ -53,6 +53,7 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    model_refusal_marked,
     names_a_typed_model,
     typed_model_note,
 )
@@ -459,10 +460,14 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                 self._emit_progress(
                     "Upload complete. Submitting transcription to AssemblyAI..."
                 )
-                transcript = transcriber.submit(audio_url, config=config)
+                # The submit carries `speech_models`; the SDK's error keeps
+                # AssemblyAI's status (`status_code`) and text.
+                with model_refusal_marked():
+                    transcript = transcriber.submit(audio_url, config=config)
                 self._emit_progress("AssemblyAI is transcribing audio...")
             else:
-                transcript = transcriber.submit(file_path, config=config)
+                with model_refusal_marked():
+                    transcript = transcriber.submit(file_path, config=config)
             transcript = self._wait_for_transcript(aai, transcript, client)
 
             if transcript.status == aai.TranscriptStatus.error:

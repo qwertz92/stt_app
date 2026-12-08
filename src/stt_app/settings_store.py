@@ -109,6 +109,7 @@ from .config import (
     onnx_auto_device_order,
     order_with_preferred_device,
     remote_model_choice,
+    retired_remote_successor,
 )
 from .hotkey import parse_hotkey
 from .persistence import (
@@ -274,10 +275,10 @@ def retired_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
                 "extra": "",
             }
         )
-    for engine, retired in RETIRED_REMOTE_MODELS.items():
+    for engine in RETIRED_REMOTE_MODELS:
         stored = raw.get(_REMOTE_MODEL_FIELDS[engine])
-        successor = retired.get(stored.strip()) if isinstance(stored, str) else None
-        if successor is None:
+        successor = retired_remote_successor(engine, stored)
+        if not successor:
             continue
         if selected != engine and not parse_json_bool(raw.get(f"has_{engine}_key")):
             continue
@@ -297,7 +298,12 @@ def retired_model_moves(raw: dict[str, Any]) -> list[dict[str, str]]:
                 "Speechmatics Enhanced does (pick it in Settings)."
             )
         moves.append(
-            {"engine": engine, "from": stored.strip(), "to": successor, "extra": extra}
+            {
+                "engine": engine,
+                "from": str(stored).strip(),
+                "to": successor,
+                "extra": extra,
+            }
         )
     return moves
 

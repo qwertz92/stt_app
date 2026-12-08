@@ -42,6 +42,7 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    marks_model_refusal,
     names_a_typed_model,
     typed_model_note,
 )
@@ -250,6 +251,7 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
         return req
 
     @names_a_typed_model
+    @marks_model_refusal
     def transcribe_batch(self, audio_source: AudioInput) -> str:
         try:
             if isinstance(audio_source, bytes):

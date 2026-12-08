@@ -50,18 +50,29 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   ("Speech model updated", cleared once shown) for the engines the user uses (the selected one, or one with a
   stored key: a file written before an engine existed carries its default for
   everyone). Since 2026-12-07 an id that is neither current nor in the map is
-  a typed id and kept (next entry); only a blank or non-text value, and the
-  ids of `config.VENDOR_REMOVED_REMOTE_MODELS` (AssemblyAI's `best`/`nano`,
-  ElevenLabs' `scribe_v1`: removed by the vendor without a successor the app
-  could name), fall to the default without a notice. A history row keeps the
+  a typed id and kept (next entry); only a blank or non-text value falls to
+  the default without a notice. So **every id an earlier release offered must
+  be current or in the map** (2026-12-08): one left out (`universal`,
+  `voxtral-small-transcribe-3-0` were) is preselected and sent as if the
+  user had typed it, for example when an old History entry is retranscribed.
+  `tests/test_remote_typed_models.py` lists every roster id from the git
+  history of `config.py`; a roster change extends that list. AssemblyAI's
+  `best`/`nano`/`slam-1` move to STT-3.7, `universal` to `universal-2` (the
+  same model under its newer name), ElevenLabs' `scribe_v1` to Scribe v3 --
+  with the notice, where until 2026-12-08 they fell to the default silently.
+  Ids are compared without case and surrounding blanks: `Nova-3` and `BEST`
+  are the known ids (`config.known_remote_model`). A history row keeps the
   model id it was made with.
 - **A typed model id (2026-12-07).** Every cloud engine with a roster
   (`config.REMOTE_MODEL_ROSTERS`) takes a model id typed by hand, so a model a
   vendor ships between two releases can be used at once. Rules:
   - **Kept as typed**: stripped of surrounding blanks, never lower-cased,
-    never "corrected" to a known id, never moved; only a known retired id
-    still moves (entry above). `remote_model_choice` is the one reader, used
-    by the settings store, the dialog and every provider constructor.
+    never "corrected" to a known id, never moved; only an id equal to a known
+    one except for case, or a known retired id, is not (entry above).
+    `remote_model_choice` is the one reader, used by the settings store, the
+    dialog and every provider constructor. A retired id typed into the field
+    stays there, and the note under it says at once "'<id>' was retired;
+    <successor> will be used instead.", because Save writes the successor.
   - **Sent with the default model's request shape**: a typed id takes the
     languages, the vocabulary support and the request options of the
     engine's default model (`config.request_shape_model`). Concretely,
@@ -73,16 +84,27 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   - **Said next to the control, not in a tooltip**: the note under the Model
     row reads "A typed model id, not tested with this app version: it is
     sent as typed, with the request options of <default>."
-  - **A refusal names it**: `base.names_a_typed_model` wraps
-    `transcribe_batch`; a `TranscriptionError` whose cause chain carries a
-    4xx other than 401/402/407/408/413/429 (or, without a status, whose
-    text quotes the id) gets "The model id '<id>' was typed by hand in
-    Settings and is not tested with this app version; if <vendor> does not
-    offer it, pick a listed model in Settings." A key, quota, timeout or
-    size error is not about the model and gets no such sentence. Streaming
-    sessions and the connection test do not add it (the connection test
-    uses the default model; Deepgram is the only engine streaming with the
-    batch choice).
+  - **A refusal of the model names it (2026-12-08)**: only the one request
+    that carries the model id is wrapped (`base.marks_model_refusal` or
+    `model_refusal_marked`: OpenAI, Groq, Mistral, Meta, Azure, Deepgram and
+    ElevenLabs' transcription request, Speechmatics' job submit, Soniox's
+    transcription create, AssemblyAI's `submit`; Fun-ASR's `task-failed` as
+    the first event, before `task-started`). A failure there is marked only
+    when its HTTP status is 400, 404 or 422 and the vendor's own detail
+    mentions a model; `base.names_a_typed_model` on `transcribe_batch`
+    then appends "The model id '<id>' is not one this app version was tested
+    with; if <vendor> does not offer it, pick a listed model in Settings."
+    after a full stop. Why so narrow (review of 2026-12-08): the first
+    version matched any 4xx or the id inside free text and blamed the model
+    for OpenAI's "Audio file is too short", a Speechmatics status-poll 404, a
+    Soniox upload refusal and a timeout naming an id like `out`; an upload, a
+    poll, a fetch, a timeout or a connection error never carries the
+    sentence now. The wording covers both origins, typed or picked from a
+    Refresh list. The "mentions a model" test reads the vendor's text, not
+    the id; a vendor answering an unknown model without the word "model"
+    loses the sentence, which only costs a hint. Streaming sessions and the
+    connection test do not add it (the connection test uses the default
+    model; Deepgram is the only engine streaming with the batch choice).
   - **Fixed streaming models stay**: AssemblyAI (STT-3.7 Realtime),
     ElevenLabs (Scribe v3 Live) and Soniox (`stt-rt-v6`) stream with their
     one realtime model whatever is typed; in Streaming the row shows that
@@ -90,11 +112,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
 - **Model lists per vendor (documentation read 2026-12-07; no list was
   called live).** Refresh beside the Model row asks the vendor on a worker
   thread, only when clicked (`transcriber/model_listing.py`, bounded to 15 s
-  and 2 MB, key redacted from every error). Models the roster lacks are
-  offered as "(new, not tested with this app version)"; nothing is selected,
-  nothing polls. The list is saved as `discovered_models` (per engine of
-  `config.REMOTE_MODEL_LIST_ENGINES`, like `openrouter_models`); a failed or
-  empty Refresh keeps the previous list and says so in red under the row.
+  and 2 MB, key redacted from every error, member names included). A listed
+  id is offered only when `config.offered_listed_model` lets it through: not
+  current or retired (in any case), not a dated snapshot of one
+  (`gpt-transcribe-2025-12-01`), not an alias (`...-latest`), and not of an
+  older family (`config.REMOTE_MODEL_OLDER_FAMILIES`, one tuple of id
+  prefixes per vendor next to the roster: `gpt-4o`, `whisper`, `nova-2`,
+  `enhanced`, `voxtral-mini-2`...). It is labelled "(from the vendor's list,
+  not tested with this app version)" -- never "new", because the app cannot
+  know that; a first version offered `gpt-4o-transcribe-diarize`, dated
+  snapshots and `nova-2-*` as "new" (review of 2026-12-08). Nothing is
+  selected, nothing polls. The list is saved whole as `discovered_models`
+  (per engine of `config.REMOTE_MODEL_LIST_ENGINES`, like
+  `openrouter_models`), and a Save replaces only the engines this dialog
+  refreshed, so a second instance's list for another engine survives; a
+  failed or empty Refresh keeps the previous list and says so in red under
+  the row. The worker gets plain data and a `GuiThreadReporter`, never the
+  dialog (custom endpoint and OpenRouter alike).
   An engine without a list shows "<vendor> publishes no model list; a new
   model id can be typed." instead of the button. Per vendor:
   - **Groq**: `GET https://api.groq.com/openai/v1/models`, Bearer
@@ -151,7 +185,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   - **Release check**: `scripts/release_check_providers.py` lists every
     engine with a Refresh that has a key and fails when a roster engine's
     default model is missing from the list (the filter or the vendor
-    changed).
+    changed); `offered_untested=` names what the app's Refresh would offer.
 - **AssemblyAI models (2026-11-24, pages read that day: `llms/models.md`,
   `docs/openapi.json`, `docs/streaming/api-spec/streaming-websocket.md`,
   `docs/streaming/select-the-speech-model.md`).** Batch: send `speech_models`;

@@ -234,6 +234,18 @@ def test_an_answer_without_the_list_names_what_it_holds(monkeypatch):
         list_engine_models("deepgram", KEY)
 
 
+def test_a_member_name_echoing_the_key_is_not_quoted(monkeypatch):
+    # The member names are named in the error, and the release check prints
+    # that error: a reply keyed by the key must not carry it there.
+    _answering(monkeypatch, json_response({KEY: 1}))
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("deepgram", KEY)
+
+    assert "no 'stt' field" in str(raised.value)
+    assert KEY not in str(raised.value)
+
+
 def test_an_oversized_answer_is_refused(monkeypatch):
     _answering(monkeypatch, fake_response(b" " * (model_listing.LIST_MAX_BYTES + 1)))
 

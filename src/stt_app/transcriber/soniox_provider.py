@@ -67,6 +67,7 @@ from .base import (
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
+    marks_model_refusal,
     names_a_typed_model,
     typed_model_note,
 )
@@ -404,6 +405,7 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
         del payload["language_hints_strict"]
         return self._post_create(payload)
 
+    @marks_model_refusal
     def _post_create(self, payload: dict[str, Any]) -> str:
         return self._post_for_id(
             "/transcriptions",

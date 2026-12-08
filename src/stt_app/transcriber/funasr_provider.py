@@ -57,6 +57,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    mark_model_refusal,
     names_a_typed_model,
     transcription_shutdown_requested,
     typed_model_note,
@@ -602,7 +603,11 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 started = self._recv_event(ws, deadline, _UnusableFrameBudget())
                 event = self._event_name(started)
                 if event == "task-failed":
-                    raise TranscriptionError(self._fail_message(started))
+                    # The refusal of `run-task`, the message carrying the
+                    # model; a failure later in the task is not about it.
+                    failure = TranscriptionError(self._fail_message(started))
+                    mark_model_refusal(failure, self._fail_message(started))
+                    raise failure
                 if event != "task-started":
                     raise TranscriptionError(
                         f"Fun-ASR: unexpected first event '{event or 'none'}'."

@@ -54,6 +54,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    model_refusal_marked,
     names_a_typed_model,
     typed_model_note,
 )
@@ -215,7 +216,10 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raise TranscriptionError(self._submit_error(exc)) from exc
+            # The job request carries the model; the poll and the fetch
+            # below do not, so only this refusal can be about it.
+            with model_refusal_marked():
+                raise TranscriptionError(self._submit_error(exc)) from exc
         except TranscriptionError:
             raise
         except Exception as exc:

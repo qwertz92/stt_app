@@ -80,21 +80,27 @@ class TranscriptionCanceled(Exception):
     """
 
 
-# HTTP answers that say nothing about the model: the key, the bill, a proxy,
-# a timeout, the request's size or the rate. Every other 4xx can be the
-# vendor refusing an id it does not offer (OpenAI answers 404
-# `model_not_found`, others 400 or 422, an account without access 403).
-_STATUSES_NOT_ABOUT_THE_MODEL = frozenset({401, 402, 407, 408, 413, 429})
+# The statuses vendors answer an unknown or unsupported model with: 400 and
+# 422 for an invalid request field, 404 for OpenAI's `model_not_found`.
+# 401/403 (key, access), 408/429 (time, rate) and 413 (size) are never about
+# the model.
+MODEL_REFUSAL_STATUSES = frozenset({400, 404, 422})
+# The attribute `model_refusal_marked` sets on a failure of the request that
+# carries the model id; `names_a_typed_model` reads it.
+_REFUSED_MODEL_ATTR = "stt_refused_model"
+_MENTIONS_MODEL = re.compile(r"model", re.IGNORECASE)
 
 
 def typed_model_note(engine: str, model: str, provider_name: str) -> str:
-    """The sentence a refusal of a typed model id carries; "" for a roster id."""
+    """The sentence a refusal of a model id outside the roster carries; ""
+    for a roster id. It may have been typed or picked from a Refresh list,
+    so it says neither."""
     if not is_typed_remote_model(engine, model):
         return ""
     return (
-        f"The model id '{model.strip()}' was typed by hand in Settings and is "
-        f"not tested with this app version; if {provider_name} does not offer "
-        "it, pick a listed model in Settings."
+        f"The model id '{model.strip()}' is not one this app version was "
+        f"tested with; if {provider_name} does not offer it, pick a listed "
+        "model in Settings."
     )
 
 
@@ -108,29 +114,99 @@ def _http_status(error: BaseException) -> int | None:
     return None
 
 
-def _may_refuse_the_model(error: TranscriptionError, model: str) -> bool:
-    """Whether a failure can be the vendor refusing the model id.
-
-    Positive evidence only: an HTTP status in the chain that is a 4xx about
-    the request itself, or the vendor's own message quoting the id (a job or
-    WebSocket failure carries no status). A network, key or quota failure
-    never gets the typed-model sentence, and neither does the app's own
-    refusal of a file.
-    """
+def _chain(error: BaseException):
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def vendor_detail_of(error: BaseException) -> str:
+    """What the vendor said in an HTTP error: the detail
+    `_http_utils.read_http_error_detail` read from its body (kept on the
+    exception, redacted), or an SDK exception's own message."""
+    cached = getattr(error, "stt_vendor_detail", None)
+    if isinstance(cached, str):
+        return cached
+    if isinstance(error, OSError) and _http_status(error) is not None:
+        # urllib's HTTPError before its body was read says only the phrase.
+        return ""
+    return str(error)
+
+
+def mark_model_refusal(error: BaseException, vendor_text: str) -> None:
+    """Mark `error` as the vendor refusing the model when its own words name
+    a model. For a refusal that carries no HTTP status (a WebSocket task
+    failing as its first event)."""
+    if _MENTIONS_MODEL.search(vendor_text or ""):
+        setattr(error, _REFUSED_MODEL_ATTR, True)
+
+
+def _refuses_the_model(error: BaseException) -> bool:
+    for current in _chain(error):
         status = _http_status(current)
         if status is not None:
-            return 400 <= status < 500 and status not in _STATUSES_NOT_ABOUT_THE_MODEL
-        current = current.__cause__ or current.__context__
-    return bool(model.strip()) and model.strip() in str(error)
+            return status in MODEL_REFUSAL_STATUSES and bool(
+                _MENTIONS_MODEL.search(vendor_detail_of(current))
+            )
+    return False
+
+
+@contextlib.contextmanager
+def model_refusal_marked():
+    """Wrap the one request that carries the model id (never an upload, a
+    poll, a result fetch or a delete). A failure leaving it is marked as the
+    vendor refusing the model only when it is an HTTP refusal with a status
+    of `MODEL_REFUSAL_STATUSES` and the vendor's own detail is about a model
+    -- "Audio file is too short" on the same request is not. The id itself
+    is never searched for. A timeout or a connection error carries no status
+    and is never marked.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if _refuses_the_model(exc):
+            setattr(exc, _REFUSED_MODEL_ATTR, True)
+        raise
+
+
+def marks_model_refusal(method):
+    """`model_refusal_marked` around a method that sends exactly the request
+    carrying the model id."""
+
+    @functools.wraps(method)
+    def wrapper(*args, **kwargs):
+        with model_refusal_marked():
+            return method(*args, **kwargs)
+
+    return wrapper
+
+
+def is_marked_model_refusal(error: BaseException) -> bool:
+    """Whether `error`, or one it was raised from, is marked as the vendor
+    refusing the model."""
+    return any(getattr(item, _REFUSED_MODEL_ATTR, False) for item in _chain(error))
+
+
+def keep_model_refusal_mark(source: BaseException, target: BaseException) -> None:
+    """Carry the mark onto an exception raised in place of `source` without
+    chaining it (a redacted copy)."""
+    if is_marked_model_refusal(source):
+        setattr(target, _REFUSED_MODEL_ATTR, True)
+
+
+def _with_note(message: str, note: str) -> str:
+    message = message.rstrip()
+    if message and message[-1] not in ".!?":
+        message += "."
+    return f"{message} {note}"
 
 
 def names_a_typed_model(method):
-    """Decorate a provider's `transcribe_batch`: a failure that can be the
-    vendor refusing a typed model id gets `self._typed_model_note` (from
+    """Decorate a provider's `transcribe_batch`: a failure marked by
+    `model_refusal_marked` gets `self._typed_model_note` (from
     `typed_model_note`) appended; anything else passes unchanged.
 
     Only a plain `TranscriptionError` is reworded: a subclass carries state
@@ -146,10 +222,10 @@ def names_a_typed_model(method):
             if (
                 not note
                 or type(exc) is not TranscriptionError
-                or not _may_refuse_the_model(exc, self._model)
+                or not is_marked_model_refusal(exc)
             ):
                 raise
-            raise TranscriptionError(f"{exc} {note}") from exc
+            raise TranscriptionError(_with_note(str(exc), note)) from exc
 
     return wrapper
 

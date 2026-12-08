@@ -4,9 +4,11 @@ vendor refuses it.
 A vendor's new model must be usable before the next release, but the app must
 never change the user's model on its own. So a typed id survives a load and a
 save unchanged, goes out with the request shape of the engine's default
-model, and a refusal says which id it was and that it was typed in Settings.
-Every request here goes to a fake `open_request` or a fake SDK; nothing
-reaches the network.
+model, and a vendor's refusal of the request that carries the id, with a
+status and a detail about the model, says which id it was and that this app
+version was not tested with it. An upload, a poll, a fetch, a timeout or a
+refusal about something else gets no such sentence. Every request here goes
+to a fake `open_request` or a fake SDK; nothing reaches the network.
 """
 
 from __future__ import annotations
@@ -81,21 +83,85 @@ def test_a_retired_id_still_moves_to_its_successor(engine, old, new):
     assert remote_model_choice(engine, old) == new
 
 
+@pytest.mark.parametrize("value", ["", "   ", None, 5, ["gpt-transcribe"]])
+def test_damaged_values_fall_to_the_default(value):
+    assert remote_model_choice("openai", value) == DEFAULT_REMOTE_MODELS["openai"]
+
+
+# Every id an earlier release offered in an engine's roster, read from the git
+# history of `config.py` on 2026-12-08. A stored one of these is the app's own
+# old choice, never the user's typed id: it must be current or retired with a
+# successor, or it would be kept and sent as if the user had typed it.
+EVERY_ROSTER_ID_EVER_OFFERED = {
+    "assemblyai": (
+        "assemblyai-stt-3-7",
+        "best",
+        "nano",
+        "slam-1",
+        "universal",
+        "universal-2",
+        "universal-3-5-pro",
+        "universal-3-pro",
+    ),
+    "azure": ("mai-transcribe-1", "mai-transcribe-1.5", "mai-transcribe-2"),
+    "deepgram": ("nova-2", "nova-3"),
+    "elevenlabs": ("scribe_v1", "scribe_v2", "scribe_v3"),
+    "funasr": ("fun-asr-realtime",),
+    "groq": ("whisper-large-v3", "whisper-large-v3-turbo"),
+    "meta": ("muse-voice-transcribe-1.0",),
+    "mistral": (
+        "voxtral-mini-2602",
+        "voxtral-mini-transcribe-3-0",
+        "voxtral-small-transcribe-3",
+        "voxtral-small-transcribe-3-0",
+    ),
+    "openai": (
+        "gpt-4o-mini-transcribe",
+        "gpt-4o-transcribe",
+        "gpt-transcribe",
+        "whisper-1",
+    ),
+    "soniox": ("stt-async-v6",),
+    "speechmatics": ("enhanced", "melia-1", "standard"),
+}
+
+
 @pytest.mark.parametrize(
-    ("engine", "value"),
+    ("engine", "model"),
     [
-        ("openai", ""),
-        ("openai", "   "),
-        ("openai", None),
-        ("openai", 5),
-        ("openai", ["gpt-transcribe"]),
-        ("assemblyai", "nano"),
-        ("assemblyai", "best"),
-        ("elevenlabs", "scribe_v1"),
+        (engine, model)
+        for engine, models in EVERY_ROSTER_ID_EVER_OFFERED.items()
+        for model in models
     ],
 )
-def test_damage_and_vendor_removed_ids_fall_to_the_default(engine, value):
-    assert remote_model_choice(engine, value) == DEFAULT_REMOTE_MODELS[engine]
+def test_every_id_ever_offered_is_current_or_retired_with_a_successor(engine, model):
+    assert not is_typed_remote_model(engine, model)
+    assert remote_model_choice(engine, model) in REMOTE_MODEL_ROSTERS[engine]
+
+
+def test_the_list_of_ids_ever_offered_covers_every_engine_and_current_id():
+    # A roster change must extend the list above, or the test above cannot
+    # notice a dropped id.
+    assert set(EVERY_ROSTER_ID_EVER_OFFERED) == set(REMOTE_MODEL_ROSTERS)
+    for engine, roster in REMOTE_MODEL_ROSTERS.items():
+        assert set(roster) <= set(EVERY_ROSTER_ID_EVER_OFFERED[engine]), engine
+        assert set(RETIRED_REMOTE_MODELS.get(engine, {})) <= set(
+            EVERY_ROSTER_ID_EVER_OFFERED[engine]
+        ), engine
+
+
+@pytest.mark.parametrize(
+    ("engine", "value", "known"),
+    [
+        ("openai", "GPT-Transcribe", "gpt-transcribe"),
+        ("deepgram", " Nova-3 ", "nova-3"),
+        ("assemblyai", "BEST", "assemblyai-stt-3-7"),
+        ("openai", "Whisper-1", "gpt-transcribe"),
+    ],
+)
+def test_an_id_differing_only_in_case_or_spaces_is_the_known_id(engine, value, known):
+    assert remote_model_choice(engine, value) == known
+    assert not is_typed_remote_model(engine, value)
 
 
 def test_a_typed_id_is_not_lower_cased_or_corrected():
@@ -231,7 +297,7 @@ def test_a_refused_typed_id_is_named_as_typed_by_hand(
 
     message = str(raised.value)
     assert f"'{TYPED}'" in message
-    assert "typed by hand in Settings" in message
+    assert "is not one this app version was tested with" in message
     assert name in message
 
 
@@ -248,7 +314,7 @@ def test_a_key_refusal_of_a_typed_id_does_not_blame_the_model(
     with pytest.raises(TranscriptionError) as raised:
         build(TYPED).transcribe_batch(wav_seconds(1.0))
 
-    assert "typed by hand" not in str(raised.value)
+    assert "tested with" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -265,7 +331,7 @@ def test_a_refused_roster_model_says_nothing_about_typing(
     with pytest.raises(TranscriptionError) as raised:
         build(roster_model).transcribe_batch(wav_seconds(1.0))
 
-    assert "typed by hand" not in str(raised.value)
+    assert "tested with" not in str(raised.value)
 
 
 def test_a_typed_speechmatics_id_is_sent_with_melias_request(monkeypatch):
@@ -332,7 +398,7 @@ def test_a_typed_groq_id_is_sent_and_a_refusal_names_it(tmp_path):
         transcriber.transcribe_batch(str(wav))
 
     assert transcriptions.calls[0]["model"] == TYPED
-    assert "typed by hand in Settings" in str(raised.value)
+    assert "is not one this app version was tested with" in str(raised.value)
 
 
 def test_a_typed_funasr_id_goes_into_the_run_task_and_a_failure_names_it():
@@ -351,4 +417,133 @@ def test_a_typed_funasr_id_goes_into_the_run_task_and_a_failure_names_it():
         transcriber.transcribe_batch(_wav_bytes())
 
     assert json.loads(ws.sent_text[0])["payload"]["model"] == TYPED
-    assert "typed by hand in Settings" in str(raised.value)
+    assert "is not one this app version was tested with" in str(raised.value)
+
+
+# --- The sentence only for a refusal of the model -------------------------
+# Reviewer probes of 2026-12-08: each of these failures got the sentence and
+# blamed a model the vendor never refused.
+
+_NOTE = "not one this app version was tested with"
+
+
+def _message(call) -> str:
+    with pytest.raises(TranscriptionError) as raised:
+        call()
+    return str(raised.value)
+
+
+def test_a_400_about_the_audio_does_not_blame_a_typed_model(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        raise http_error(
+            request.full_url,
+            400,
+            b'{"error": {"message": "Audio file is too short. Minimum audio'
+            b' length is 0.1 seconds.", "code": "audio_too_short"}}',
+        )
+
+    monkeypatch.setattr(openai_module, "open_request", answer)
+
+    message = _message(
+        lambda: OpenAITranscriber("k" * 12, model=TYPED).transcribe_batch(
+            wav_seconds(1.0)
+        )
+    )
+
+    assert "Audio file is too short" in message
+    assert _NOTE not in message
+
+
+def test_a_timeout_whose_text_contains_the_id_does_not_blame_it(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        raise TimeoutError("OpenAI request timed out after 120 seconds.")
+
+    monkeypatch.setattr(openai_module, "open_request", answer)
+
+    message = _message(
+        lambda: OpenAITranscriber("k" * 12, model="out").transcribe_batch(
+            wav_seconds(1.0)
+        )
+    )
+
+    assert _NOTE not in message
+
+
+def test_a_status_poll_404_after_the_job_was_accepted_does_not_blame_it(
+    monkeypatch,
+):
+    def answer(request, timeout=None, **_kwargs):
+        if request.get_method() == "POST":
+            return json_response({"id": "job-1"}, status=201)
+        if request.get_method() == "DELETE":
+            return fake_response(b"", 204)
+        raise http_error(
+            request.full_url, 404, b'{"code": 404, "error": "Job not found"}'
+        )
+
+    monkeypatch.setattr(speechmatics_module, "open_request", answer)
+
+    message = _message(
+        lambda: SpeechmaticsTranscriber(
+            "k" * 12, model=TYPED, poll_interval_s=0.0
+        ).transcribe_batch(wav_seconds(1.0))
+    )
+
+    assert _NOTE not in message
+
+
+def test_an_upload_refusal_does_not_blame_the_model(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        raise http_error(request.full_url, 400, b'{"message": "File too large"}')
+
+    monkeypatch.setattr(soniox_module, "open_request", answer)
+
+    message = _message(
+        lambda: SonioxTranscriber(
+            "k" * 12, model=TYPED, poll_interval_s=0.0
+        ).transcribe_batch(wav_seconds(1.0))
+    )
+
+    assert _NOTE not in message
+    assert "File too large The" not in message
+
+
+def test_the_sentence_follows_a_full_stop(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        raise http_error(
+            request.full_url, 400, b'{"error": {"message": "invalid model"}}'
+        )
+
+    monkeypatch.setattr(openai_module, "open_request", answer)
+
+    message = _message(
+        lambda: OpenAITranscriber("k" * 12, model=TYPED).transcribe_batch(
+            wav_seconds(1.0)
+        )
+    )
+
+    assert f"invalid model. The model id '{TYPED}' is {_NOTE}" in message
+    assert "typed" not in message
+
+
+def test_a_funasr_task_failing_after_it_started_does_not_blame_the_model():
+    from unittest.mock import patch
+
+    from test_funasr_provider import FakeWS, _event, _wav_bytes
+
+    from stt_app.transcriber.funasr_provider import FunAsrTranscriber
+
+    ws = FakeWS(
+        [
+            _event("task-started"),
+            _event("task-failed", error_message="Model overloaded, try again"),
+        ]
+    )
+    transcriber = FunAsrTranscriber(api_key="k" * 12, model=TYPED)
+    with (
+        patch.object(FunAsrTranscriber, "_connect", return_value=ws),
+        pytest.raises(TranscriptionError) as raised,
+    ):
+        transcriber.transcribe_batch(_wav_bytes())
+
+    assert _NOTE not in str(raised.value)

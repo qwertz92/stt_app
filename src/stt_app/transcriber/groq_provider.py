@@ -39,6 +39,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     TranscriptionError,
+    marks_model_refusal,
     names_a_typed_model,
     typed_model_note,
 )
@@ -169,6 +170,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 silence_threshold=self._silence_gate_threshold,
             )
 
+    @marks_model_refusal
     def _transcribe_request(self, audio_source: AudioInput, progress_text: str) -> str:
         """One transcription call, for a whole recording or one part of it."""
         client = self._get_client()
