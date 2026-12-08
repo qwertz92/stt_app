@@ -3,6 +3,14 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Make benchmark transcript comparison checkboxes readable and usable in groups
+
+- The Windows item delegate drew a low-contrast check indicator inside the
+  Model cell, and missing transcripts had no indicator. The Transcripts
+  table now draws a distinct check and an inactive dash in a dedicated
+  column. Its header and row shortcuts use the same check states, and a
+  batch adds newly checked runs to Compare in table order.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a

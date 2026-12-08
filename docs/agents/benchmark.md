@@ -18,12 +18,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   when the selected format changes the filename.
 
 - **Transcripts are compared side by side in a Compare window**
-  (2026-12-07, window 2026-12-08). Every Transcripts row with text has a
-  tick box in its Model cell (Space toggles it from any cell of the row,
-  `_TranscriptsTable`: Qt toggles only from the box's own cell, and no
-  other cell of the read-only list uses Space); a row without text has
-  none, and its Preview says why ("No transcript text ..." or, for a failed
-  case, which now gets a row of its own, "Failed: <error>").
+  (2026-12-07, window 2026-12-08). The Transcripts table has a dedicated
+  first column for comparison. Its delegate draws the outline and tick
+  over the Qt cell, which keeps both visible on a light or selected row.
+  A row without text shows an inactive box with a dash, and both its
+  hover text and Preview give the reason (a missing transcript or the
+  failure from the case). The header has a focusable three-state check box
+  named "Select all transcripts": click or Space selects from none/some
+  and clears from all. Shift-click on a box applies the clicked box's
+  new state to the range from the last clicked box. Shift and Ctrl row
+  selection use Qt's extended selection, and Space gives all selected
+  eligible rows the opposite of the focused row's state. One batch
+  updates Compare once, keeping the existing order and adding new ticks
+  in table order (2026-12-09).
   "Compare (N)..." (N = ticked rows) sits in the action row of the owner of
   the results: the tab's one action row after Clear Loaded, and a results
   window's row on the left (`add_compare_controls`; the details view owns

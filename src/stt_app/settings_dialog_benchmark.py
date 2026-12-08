@@ -173,6 +173,10 @@ _BENCHMARK_DETAILS_STYLESHEET = f"""
         background-color: #ffffff;
         gridline-color: {_BENCHMARK_SURFACE_GRID};
     }}
+    QTableWidget#benchmarkTranscripts {{
+        selection-background-color: #c7ddfa;
+        selection-color: #17233c;
+    }}
     QHeaderView {{
         border: none;
         background: transparent;
@@ -646,32 +650,235 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         super().keyPressEvent(event)
 
 
-class _TranscriptsTable(QtWidgets.QTableWidget):
-    """The Transcripts list, where Space ticks the current row from any cell.
+_TRANSCRIPT_CHECK_COLUMN = 6
+_TRANSCRIPT_CHECK_SIZE = 16
+_TRANSCRIPT_CHECK_GUTTER = 28
 
-    Qt toggles a check box only when the current cell is the one holding it,
-    the Model cell. No other cell of this read-only list does anything with
-    Space (it went to the keyboard search), so the row's box takes it.
-    """
+
+def _draw_transcript_check(
+    painter: QtGui.QPainter,
+    rect: QtCore.QRect,
+    state: QtCore.Qt.CheckState,
+    enabled: bool,
+) -> None:
+    center = rect.center()
+    box = QtCore.QRect(0, 0, _TRANSCRIPT_CHECK_SIZE, _TRANSCRIPT_CHECK_SIZE)
+    box.moveCenter(center)
+    ink = QtGui.QColor("#33415c" if enabled else "#68778c")
+    painter.save()
+    painter.fillRect(box, ink)
+    painter.fillRect(box.adjusted(1, 1, -1, -1), QtGui.QColor("#ffffff"))
+    painter.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen = QtGui.QPen(ink, 2)
+    pen.setCapStyle(QtCore.Qt.RoundCap)
+    painter.setPen(pen)
+    if state == QtCore.Qt.Checked:
+        painter.drawPolyline(
+            QtGui.QPolygon(
+                [
+                    center + QtCore.QPoint(dx, dy)
+                    for dx, dy in [(-4, 0), (-1, 3), (5, -4)]
+                ]
+            )
+        )
+    elif state == QtCore.Qt.PartiallyChecked or not enabled:
+        painter.drawLine(center + QtCore.QPoint(-4, 0), center + QtCore.QPoint(4, 0))
+    painter.restore()
+
+
+class _TranscriptCheckDelegate(QtWidgets.QStyledItemDelegate):
+    """Keep the table style for the cell, and paint the check indication ourselves."""
+
+    def paint(self, painter, option, index) -> None:
+        option = QtWidgets.QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        option.features &= ~QtWidgets.QStyleOptionViewItem.HasCheckIndicator
+        style = option.widget.style()
+        style.drawControl(
+            QtWidgets.QStyle.CE_ItemViewItem, option, painter, option.widget
+        )
+        _draw_transcript_check(
+            painter,
+            option.rect,
+            option.checkState,
+            bool(index.flags() & QtCore.Qt.ItemIsUserCheckable),
+        )
+
+    def editorEvent(self, _event, _model, _option, _index) -> bool:
+        # Mouse and keyboard batches belong to the view.
+        return False
+
+
+class _TranscriptHeaderCheckBox(QtWidgets.QCheckBox):
+    focused = QtCore.Signal()
+
+    def focusInEvent(self, event: QtGui.QFocusEvent) -> None:
+        super().focusInEvent(event)
+        self.focused.emit()
+
+    def nextCheckState(self) -> None:
+        self.setCheckState(
+            QtCore.Qt.Unchecked
+            if self.checkState() == QtCore.Qt.Checked
+            else QtCore.Qt.Checked
+        )
+
+    def paintEvent(self, _event: QtGui.QPaintEvent) -> None:
+        painter = QtGui.QPainter(self)
+        _draw_transcript_check(
+            painter, self.rect(), self.checkState(), self.isEnabled()
+        )
+        if self.hasFocus():
+            option = QtWidgets.QStyleOptionFocusRect()
+            option.initFrom(self)
+            option.rect = self.rect().adjusted(2, 2, -2, -2)
+            self.style().drawPrimitive(
+                QtWidgets.QStyle.PE_FrameFocusRect, option, painter, self
+            )
+
+    def hitButton(self, pos: QtCore.QPoint) -> bool:
+        return self.rect().contains(pos)
+
+
+class _TranscriptsTable(QtWidgets.QTableWidget):
+    """Independent row navigation and check states for transcript comparison."""
+
+    checks_changed = QtCore.Signal()
+
+    def __init__(self) -> None:
+        super().__init__(0, _TRANSCRIPT_CHECK_COLUMN + 1)
+        self.setObjectName("benchmarkTranscripts")
+        self.setItemDelegateForColumn(
+            _TRANSCRIPT_CHECK_COLUMN, _TranscriptCheckDelegate(self)
+        )
+        self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.setHorizontalHeaderLabels(
+            ["Model", "Device", "Run", "Consistency", "Words", "Preview", ""]
+        )
+        header = self.horizontalHeader()
+        header.moveSection(header.visualIndex(_TRANSCRIPT_CHECK_COLUMN), 0)
+        header.setSectionResizeMode(
+            _TRANSCRIPT_CHECK_COLUMN, QtWidgets.QHeaderView.Fixed
+        )
+        header.resizeSection(_TRANSCRIPT_CHECK_COLUMN, _TRANSCRIPT_CHECK_GUTTER)
+        self.header_check = _TranscriptHeaderCheckBox(header.viewport())
+        self.header_check.setTristate(True)
+        self.header_check.setAccessibleName("Select all transcripts")
+        self.header_check.setToolTip("Select or clear every transcript in this list.")
+        self.header_check.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.setTabOrder(self.header_check, self)
+        self.header_check.clicked.connect(self._toggle_all)
+        self.header_check.focused.connect(
+            lambda: self.horizontalScrollBar().setValue(0)
+        )
+        header.geometriesChanged.connect(self._place_header_check)
+        self.horizontalScrollBar().valueChanged.connect(self._place_header_check)
+        self.itemChanged.connect(self._on_item_changed)
+        self.check_anchor: str | None = None
+        self._pressed_box = QtCore.QModelIndex()
+
+    def _place_header_check(self) -> None:
+        header = self.horizontalHeader()
+        self.header_check.setGeometry(
+            header.sectionViewportPosition(_TRANSCRIPT_CHECK_COLUMN),
+            0,
+            header.sectionSize(_TRANSCRIPT_CHECK_COLUMN),
+            header.height(),
+        )
+
+    def _on_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
+        if item.column() == _TRANSCRIPT_CHECK_COLUMN:
+            self.checks_changed.emit()
+
+    def check_item(self, row: int) -> QtWidgets.QTableWidgetItem | None:
+        item = self.item(row, _TRANSCRIPT_CHECK_COLUMN)
+        if item is not None and item.flags() & QtCore.Qt.ItemIsUserCheckable:
+            return item
+        return None
+
+    def _toggle_all(self) -> None:
+        self._set_checks(range(self.rowCount()), self.header_check.checkState())
+
+    def _set_checks(self, rows, state: QtCore.Qt.CheckState) -> None:
+        changed = False
+        with QtCore.QSignalBlocker(self):
+            for row in rows:
+                item = self.check_item(row)
+                if item is not None and item.checkState() != state:
+                    item.setCheckState(state)
+                    changed = True
+        if changed:
+            self.checks_changed.emit()
+
+    def _check_index_at(self, event: QtGui.QMouseEvent) -> QtCore.QModelIndex:
+        index = self.indexAt(event.position().toPoint())
+        if (
+            event.button() == QtCore.Qt.LeftButton
+            and index.column() == _TRANSCRIPT_CHECK_COLUMN
+            and self.check_item(index.row()) is not None
+        ):
+            return index
+        return QtCore.QModelIndex()
+
+    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
+        self._pressed_box = self._check_index_at(event)
+        if self._pressed_box.isValid():
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:
+        pressed = self._pressed_box
+        self._pressed_box = QtCore.QModelIndex()
+        if not pressed.isValid():
+            super().mouseReleaseEvent(event)
+            return
+        if pressed == self._check_index_at(event):
+            row = pressed.row()
+            state = _opposite_check_state(self.check_item(row))
+            anchor = row
+            if event.modifiers() & QtCore.Qt.ShiftModifier:
+                for candidate in range(self.rowCount()):
+                    if (
+                        self.check_anchor is not None
+                        and self._row_key(candidate) == self.check_anchor
+                    ):
+                        anchor = candidate
+                        break
+            self.check_anchor = self._row_key(row)
+            self.setCurrentCell(row, 0)
+            self._set_checks(range(min(anchor, row), max(anchor, row) + 1), state)
+        event.accept()
+
+    def _row_key(self, row: int) -> str | None:
+        item = self.item(row, 0)
+        return item.data(QtCore.Qt.UserRole + 2) if item is not None else None
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
-        item = self.item(self.currentRow(), 0) if self.currentRow() >= 0 else None
+        row = self.currentRow()
         if (
             event.key() in (QtCore.Qt.Key_Space, QtCore.Qt.Key_Select)
             and event.modifiers() == QtCore.Qt.NoModifier
-            and self.currentColumn() != 0
-            and item is not None
-            and item.flags() & QtCore.Qt.ItemIsUserCheckable
-            and item.flags() & QtCore.Qt.ItemIsEnabled
+            and row >= 0
         ):
-            item.setCheckState(
-                QtCore.Qt.Unchecked
-                if item.checkState() == QtCore.Qt.Checked
-                else QtCore.Qt.Checked
+            selected = sorted(
+                index.row() for index in self.selectionModel().selectedRows()
+            )
+            self._set_checks(
+                selected or [row], _opposite_check_state(self.check_item(row))
             )
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+def _opposite_check_state(
+    item: QtWidgets.QTableWidgetItem | None,
+) -> QtCore.Qt.CheckState:
+    if item is not None and item.checkState() == QtCore.Qt.Checked:
+        return QtCore.Qt.Unchecked
+    return QtCore.Qt.Checked
 
 
 _ZERO_WIDTH_SPACE = "\u200b"
@@ -812,31 +1019,24 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         transcript_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         transcript_splitter.setChildrenCollapsible(False)
 
-        self.transcripts_table = _TranscriptsTable(0, 6)
-        self.transcripts_table.setHorizontalHeaderLabels(
-            ["Model", "Device", "Run", "Consistency", "Words", "Preview"]
-        )
+        self.transcripts_table = _TranscriptsTable()
         self._configure_table(self.transcripts_table)
-        self.transcripts_table.setSelectionBehavior(
-            QtWidgets.QAbstractItemView.SelectRows
-        )
-        self.transcripts_table.setSelectionMode(
-            QtWidgets.QAbstractItemView.SingleSelection
-        )
         transcript_header = self.transcripts_table.horizontalHeader()
         for column in range(5):
             transcript_header.setSectionResizeMode(
                 column, QtWidgets.QHeaderView.ResizeToContents
             )
         transcript_header.setSectionResizeMode(5, QtWidgets.QHeaderView.Stretch)
-        self.transcripts_table.itemSelectionChanged.connect(
+        self.transcripts_table.currentCellChanged.connect(
             self._show_selected_transcript
         )
         # The keys of the ticked rows, in the order they were ticked: the
         # comparison's columns follow it and its first entry is the baseline.
         self._compare_order: list[str] = []
         self._building_transcript_rows = False
-        self.transcripts_table.itemChanged.connect(self._on_transcript_item_changed)
+        self.transcripts_table.checks_changed.connect(
+            self._on_transcript_checks_changed
+        )
         transcript_splitter.addWidget(self.transcripts_table)
 
         self.transcript_text = QtWidgets.QPlainTextEdit()
@@ -1058,6 +1258,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         ticked = self._ticked_transcripts()
 
         self._building_transcript_rows = True
+        self.transcripts_table._pressed_box = QtCore.QModelIndex()
         self.transcripts_table.setRowCount(len(transcript_rows))
         for row, (case, run, consistency, case_index) in enumerate(transcript_rows):
             transcript = run.transcript if run is not None else ""
@@ -1093,20 +1294,8 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                     # cases whose rows are identical in every visible column.
                     key = f"{case_index}\x1f{label}"
                     item.setData(QtCore.Qt.UserRole + 2, key)
-                    # Only a run with text can be compared; the others have
-                    # no box, and their Preview says why. (A table item is
-                    # user-checkable by default, so the flag is set both ways.)
-                    item.setFlags(
-                        item.flags() | QtCore.Qt.ItemIsUserCheckable
-                        if transcript
-                        else item.flags() & ~QtCore.Qt.ItemIsUserCheckable
-                    )
+                    item.setFlags(item.flags() & ~QtCore.Qt.ItemIsUserCheckable)
                     if transcript:
-                        item.setCheckState(
-                            QtCore.Qt.Checked
-                            if ticked.get(key) == transcript
-                            else QtCore.Qt.Unchecked
-                        )
                         item.setData(
                             _TRANSCRIPT_FIGURES_ROLE, _benchmark_run_figures(run)
                         )
@@ -1118,12 +1307,21 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                     else:
                         item.setBackground(QtGui.QColor("#e8f5e9"))
                 self.transcripts_table.setItem(row, column, item)
+            box = QtWidgets.QTableWidgetItem()
+            if transcript:
+                box.setCheckState(
+                    QtCore.Qt.Checked
+                    if ticked.get(key) == transcript
+                    else QtCore.Qt.Unchecked
+                )
+                box.setData(QtCore.Qt.AccessibleTextRole, f"Compare {label}")
+            else:
+                box.setFlags(box.flags() & ~QtCore.Qt.ItemIsUserCheckable)
+                box.setToolTip(values[5])
+                box.setData(QtCore.Qt.AccessibleTextRole, values[5])
+            self.transcripts_table.setItem(row, _TRANSCRIPT_CHECK_COLUMN, box)
         self._building_transcript_rows = False
-        still_ticked = self._ticked_transcripts()
-        self._compare_order = [
-            key for key in self._compare_order if key in still_ticked
-        ]
-        self._update_transcript_comparison()
+        self._on_transcript_checks_changed()
 
         if transcript_rows:
             # Identity, not row index: a finished case can insert rows above
@@ -1183,32 +1381,29 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         """Each ticked row's key and transcript."""
         ticked: dict[str, str] = {}
         for row in range(self.transcripts_table.rowCount()):
-            item = self.transcripts_table.item(row, 0)
-            if item is not None and item.checkState() == QtCore.Qt.Checked:
-                ticked[str(item.data(QtCore.Qt.UserRole + 2))] = str(
-                    item.data(QtCore.Qt.UserRole)
+            box = self.transcripts_table.check_item(row)
+            if box is not None and box.checkState() == QtCore.Qt.Checked:
+                model = self.transcripts_table.item(row, 0)
+                ticked[str(model.data(QtCore.Qt.UserRole + 2))] = str(
+                    model.data(QtCore.Qt.UserRole)
                 )
         return ticked
 
-    def _on_transcript_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
-        if self._building_transcript_rows or item.column() != 0:
+    def _on_transcript_checks_changed(self) -> None:
+        if self._building_transcript_rows:
             return
-        key = str(item.data(QtCore.Qt.UserRole + 2) or "")
-        checked = item.checkState() == QtCore.Qt.Checked
-        if checked == (key in self._compare_order):
-            return
-        if checked:
-            self._compare_order.append(key)
-        else:
-            self._compare_order.remove(key)
+        ticked = self._ticked_transcripts()
+        kept = dict.fromkeys(key for key in self._compare_order if key in ticked)
+        # Existing ticks keep their place. One gesture adds its new rows in list order.
+        self._compare_order = list(kept | ticked)
         self._update_transcript_comparison()
 
     def _ticked_for_comparison(self) -> tuple[list[ComparedTranscript], int]:
         """The ticked runs in tick order, and how many rows could be ticked."""
         rows: dict[str, QtWidgets.QTableWidgetItem] = {}
         for row in range(self.transcripts_table.rowCount()):
-            item = self.transcripts_table.item(row, 0)
-            if item is not None and item.flags() & QtCore.Qt.ItemIsUserCheckable:
+            if self.transcripts_table.check_item(row) is not None:
+                item = self.transcripts_table.item(row, 0)
                 rows[str(item.data(QtCore.Qt.UserRole + 2))] = item
         ticked = [
             ComparedTranscript(
@@ -1225,6 +1420,15 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         ticked, markable = self._ticked_for_comparison()
         self._fit_compare_button(markable)
         count = len(ticked)
+        master = self.transcripts_table.header_check
+        master.setEnabled(markable > 0)
+        master.setCheckState(
+            QtCore.Qt.Unchecked
+            if not count
+            else QtCore.Qt.Checked
+            if count == markable
+            else QtCore.Qt.PartiallyChecked
+        )
         self.compare_button.setText(compare_button_text(count))
         self.compare_button.setEnabled(count >= 2)
         if count >= 2:
@@ -1306,6 +1510,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         )
         if not same_run:
             self.close_transcript_comparison()
+            self.transcripts_table.check_anchor = None
         self._run_identity = identity
         self._run_title = title
         if self.compare_window is not None:

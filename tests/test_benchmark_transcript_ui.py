@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import threading
 
-from PySide6 import QtCore, QtTest, QtWidgets
+import pytest
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_settings_dialog_connection import (
     _FakeLogger,
     _FakeSecretStore,
@@ -66,6 +67,170 @@ def _entry(runs: list[BenchmarkRun]) -> BenchmarkHistoryEntry:
             )
         ],
     )
+
+
+@pytest.fixture
+def comparison_list():
+    view = _BenchmarkDetailsView()
+    view.resize(740, 410)
+    view.set_entry(
+        _entry(
+            [
+                _run(i, text)
+                for i, text in enumerate(["one", "two", "", "four", "five"], 1)
+            ]
+        )
+    )
+    view.setCurrentIndex(1)
+    view.show()
+    QtWidgets.QApplication.processEvents()
+    yield view
+    view.close()
+    view.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
+def _check_column(table):
+    return table.horizontalHeader().logicalIndex(0)
+
+
+def _checkbox_click(table, row, modifier=QtCore.Qt.NoModifier):
+    cell = table.model().index(row, _check_column(table))
+    QtTest.QTest.mouseClick(
+        table.viewport(),
+        QtCore.Qt.LeftButton,
+        modifier,
+        table.visualRect(cell).center(),
+    )
+
+
+def _compared_rows(view):
+    runs, _markable = view._ticked_for_comparison()
+    assert view.compare_button.text() == f"Compare ({len(runs)})..."
+    assert view.compare_button.isEnabled() == (len(runs) >= 2)
+    return [run.text for run in runs]
+
+
+def test_header_checkbox_accessible_and_cycles_none_some_all(comparison_list):
+    view = comparison_list
+    table = view.transcripts_table
+    header = table.horizontalHeader()
+    master = header.findChild(QtWidgets.QCheckBox)
+    assert master is not None and master.isVisible()
+    assert header.logicalIndexAt(master.mapTo(header, master.rect().center()).x()) == (
+        _check_column(table)
+    )
+    assert master.focusPolicy() & QtCore.Qt.TabFocus
+    interface = QtGui.QAccessible.queryAccessibleInterface(master)
+    assert interface.text(QtGui.QAccessible.Name) == "Select all transcripts"
+    assert master.checkState() == QtCore.Qt.Unchecked
+    master.setFocus()
+    QtTest.QTest.keyClick(master, QtCore.Qt.Key_Space)
+    assert master.checkState() == QtCore.Qt.Checked
+    assert _compared_rows(view) == ["one", "two", "four", "five"]
+    QtTest.QTest.mouseClick(master, QtCore.Qt.LeftButton)
+    assert master.checkState() == QtCore.Qt.Unchecked
+    _checkbox_click(table, 3)
+    assert master.checkState() == QtCore.Qt.PartiallyChecked
+    QtTest.QTest.mouseClick(master, QtCore.Qt.LeftButton)
+    assert master.checkState() == QtCore.Qt.Checked
+    assert _compared_rows(view) == ["four", "one", "two", "five"]
+
+
+def test_shift_click_batches_boxes_and_keeps_comparison_in_tick_order(comparison_list):
+    view = comparison_list
+    table = view.transcripts_table
+    _checkbox_click(table, 4)
+    _checkbox_click(table, 1)
+    _checkbox_click(table, 3, QtCore.Qt.ShiftModifier)
+    assert _compared_rows(view) == ["five", "two", "four"]
+    _checkbox_click(table, 0, QtCore.Qt.ShiftModifier)
+    assert _compared_rows(view) == ["five", "two", "four", "one"]
+    _checkbox_click(table, 4, QtCore.Qt.ShiftModifier)
+    assert _compared_rows(view) == []
+
+
+def test_native_row_selection_and_space_batch_toggle(comparison_list):
+    view = comparison_list
+    table = view.transcripts_table
+
+    def click_row(row, modifier=QtCore.Qt.NoModifier):
+        rect = table.visualRect(table.model().index(row, 0))
+        QtTest.QTest.mouseClick(
+            table.viewport(), QtCore.Qt.LeftButton, modifier, rect.center()
+        )
+
+    click_row(3)
+    click_row(0, QtCore.Qt.ControlModifier)
+    assert _compared_rows(view) == []
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
+    assert _compared_rows(view) == ["one", "four"]
+    click_row(0)
+    click_row(1, QtCore.Qt.ShiftModifier)
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Down, QtCore.Qt.ShiftModifier)
+    assert [index.row() for index in table.selectionModel().selectedRows()] == [0, 1, 2]
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_A, QtCore.Qt.ControlModifier)
+    assert (
+        table.currentRow() == 2
+    )  # A focused row without text leaves eligible rows tickable.
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
+    assert _compared_rows(view) == ["one", "four", "two", "five"]
+    table.setCurrentCell(1, 0, QtCore.QItemSelectionModel.NoUpdate)
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
+    assert _compared_rows(view) == []
+
+
+def _luminance(color):
+    channels = [color.redF(), color.greenF(), color.blueF()]
+    linear = [
+        value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+        for value in channels
+    ]
+    return sum(
+        value * weight
+        for value, weight in zip(linear, [0.2126, 0.7152, 0.0722], strict=True)
+    )
+
+
+def _contrast(first, second):
+    low, high = sorted([_luminance(first), _luminance(second)])
+    return (high + 0.05) / (low + 0.05)
+
+
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("selected", [False, True])
+def test_transcript_box_border_and_tick_in_rendered_cell(comparison_list, selected):
+    table = comparison_list.transcripts_table
+    index = table.model().index(1, _check_column(table))
+    if selected:
+        table.selectRow(1)
+    else:
+        table.clearSelection()
+    item = table.itemFromIndex(index)
+    rect = table.visualRect(index)
+    assert table.viewport().rect().contains(rect)
+
+    def pixels():
+        pixmap = table.viewport().grab(rect)
+        return pixmap.toImage(), pixmap.devicePixelRatio()
+
+    unticked, dpr = pixels()
+    item.setCheckState(QtCore.Qt.Checked)
+    checked, _dpr = pixels()
+    background = unticked.pixelColor(round(2 * dpr), round(rect.height() / 2 * dpr))
+    center_x = round(rect.width() / 2 * dpr)
+    center_y = round(rect.height() / 2 * dpr)
+    top_border = max(
+        _contrast(background, unticked.pixelColor(center_x, y))
+        for y in range(center_y - round(10 * dpr), center_y - round(4 * dpr))
+    )
+    assert top_border >= 3, top_border
+    mark_pixels = sum(
+        _contrast(unticked.pixelColor(x, y), checked.pixelColor(x, y)) >= 3
+        for x in range(center_x - round(5 * dpr), center_x + round(5 * dpr))
+        for y in range(center_y - round(5 * dpr), center_y + round(5 * dpr))
+    )
+    assert mark_pixels >= 8 * dpr**2, mark_pixels
 
 
 def test_benchmark_details_renders_all_runs_and_marks_variation():
