@@ -729,6 +729,20 @@ def test_a_web_page_on_a_5xx_is_the_services_or_the_one_in_front_of_it(status):
     )
 
 
+def test_a_web_page_error_without_a_host_does_not_end_in_reach_dot():
+    four = _http_utils.web_page_error("Acme", "Acme", 403, "an HTML page", "")
+    five = _http_utils.web_page_error("Acme", "Acme", 502, "an HTML page", "")
+    assert str(four) == (
+        "Acme: a proxy or firewall answered instead of Acme (HTTP 403, an HTML page). "
+        "Ask whoever runs the network to let this app reach it."
+    )
+    assert str(five) == (
+        "Acme: Acme or something in front of it answered with a web page (HTTP 502, "
+        "an HTML page). The service may be down: try again later. If it stays, ask "
+        "whoever runs the network whether this app may reach it."
+    )
+
+
 def test_a_rest_request_names_the_app_not_python_urllib():
     """Groq's edge (Cloudflare, error 1010) answers HTTP 403 to urllib's own
     `Python-urllib/3.x` and lets a named client through: measured 2026-12-08

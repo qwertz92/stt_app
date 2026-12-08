@@ -102,13 +102,20 @@ def _is_app_recording(audio: bytes) -> bool:
         return False
 
 
+# How many digits of an error code the message shows: a server may send any
+# integer, and the message reaches the overlay.
+_ERROR_CODE_MAX_DIGITS = 12
+
+
 def _error_of(parsed: object, redact) -> str:
     """What an `error` member of a 200 reply says, or "" when there is none.
 
     A member that is empty (`null`, `{}`, `[]`, `""`, `0`) or blank is no error. Any
     other is one, whether or not it holds a message: its message (as
     `reply_error_text` reads it for every engine), else its numeric `code`,
-    else a fixed sentence. Only the first is server text, and it is redacted.
+    else a fixed sentence. An object whose `code` is 0 and that has no message
+    is a success status, not an error. Only the first is server text, and it is
+    redacted.
     """
     error = parsed.get("error") if isinstance(parsed, dict) else None
     if not error or (isinstance(error, str) and not error.strip()):
@@ -118,7 +125,13 @@ def _error_of(parsed: object, redact) -> str:
         return text
     code = error.get("code") if isinstance(error, dict) else None
     if isinstance(code, int) and not isinstance(code, bool):
-        return f"error code {code}"
+        if code == 0:
+            # google.rpc `OK`: a status object that reports success.
+            return ""
+        digits = str(code)
+        if len(digits) > _ERROR_CODE_MAX_DIGITS:
+            digits = f"{digits[:_ERROR_CODE_MAX_DIGITS]}..."
+        return f"error code {digits}"
     return "an error object without a message"
 
 

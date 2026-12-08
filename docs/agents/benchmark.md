@@ -515,8 +515,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     hung on open): that case reads unmeasured, the counter is never
     collected on or closed again, `begin` starts no second sampler, and the
     later cases read unmeasured too. A call that returns after the source was
-    dropped (the reviewer's order: it hung in case 1 and returned inside case
-    2) records nothing: `sample()` keeps the source it collected on and drops
+    dropped (it hung in the first case, `end` abandoned the source, and the call
+    returned during the next case) records nothing: `sample()` keeps the source it collected on and drops
     the result unless that is still the monitor's. A failed `PdhCollectQueryData` raises
     in `_PdhProcessorClock.collect`; only an unusable counter value is
     `None`. The counter averages since its last successful collection, so a

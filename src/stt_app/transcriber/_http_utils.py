@@ -493,17 +493,18 @@ def web_page_error(
     whatever sits in front of it: the service may simply be down, so the wait
     comes first and the network only if it stays.
     """
+    target = host or "it"
     if 500 <= status <= 599:
         return TranscriptionError(
             f"{prefix}: {vendor} or something in front of it answered with a web "
             f"page (HTTP {status}, {page}). The service may be down: try again "
             "later. If it stays, ask whoever runs the network whether this app "
-            f"may reach {host}."
+            f"may reach {target}."
         )
     return TranscriptionError(
         f"{prefix}: a proxy or firewall answered instead of {vendor} (HTTP "
         f"{status}, {page}). Ask whoever runs the network to let this app reach "
-        f"{host}."
+        f"{target}."
     )
 
 

@@ -126,8 +126,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   front of it answered with a web page (HTTP 502, ...). The service may be
   down: try again later. If it stays, ask whoever runs the network whether
   this app may reach <host>" (an nginx or Cloudflare outage page is the
-  vendor's edge, not the network's verdict). A status without a standard
-  phrase ends "(HTTP 522)" with no phrase after it (`http_error_suffix`); `is_html_page` also sees a page
+  vendor's edge, not the network's verdict). `is_html_page` also sees a page
   that opens with `<!-- ... -->`, which `is_markup_page` always skipped, and
   still treats XML, an unterminated comment and a lone comment as no page. A listed
   id is offered only when `config.offered_listed_model` lets it through: not
@@ -449,8 +448,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   REST engine and the model list send through `open_request`, so the engines
   keep chaining `from exc` and the log keeps the frames below the raise;
   `from None` (as `errors_scrubbed` does for the SDK engines) would have lost
-  them. Callers that show `exc.reason` as a fallback (`http_error_suffix`,
-  Azure, ElevenLabs) now show the standard phrase ("Bad Request"). Tests:
+  them. One place decides what a body-less error shows after its status:
+  `http_error_suffix`, which Azure and ElevenLabs use too (they printed
+  `exc.reason` themselves). It shows the standard phrase (": Bad Request"),
+  and nothing for a status without one, so "(HTTP 522)" is not followed by
+  the placeholder "HTTP error". Tests:
   `test_the_reason_phrase_of_an_http_error_never_comes_from_the_server`,
   and a Gemini and a model-list round trip against a loopback server whose
   status line echoes the key, checking `format_exception`. **No text the
@@ -464,9 +466,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   error stays their `__context__` (and the deadline check that used to run
   first made it the context of a `TimeoutError`), which a traceback or
   `base._chain` still reaches. No exception leaving `open_request` has a raw
-  server-text error as cause or context (`test_nothing_that_leaves_open_
-  request_has_a_raw_server_error_behind_it`, with the deadline over exactly
-  when the answer is read). The user-facing message was
+  server-text error as cause or context (tested with the deadline over exactly when the answer is read). The user-facing message was
   "Google Gemini transcription failed: HTTP/1.1 Bad key [hidden]" and is now
   "Google Gemini transcription failed: the server answered with a malformed
   HTTP status line (not valid HTTP; a proxy or an endpoint that is not this
@@ -1038,9 +1038,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     <what it says>", and a `failed` or other unfinished status adds "Google
     said: <what it says>" to the status sentence. What it says is its message
     (`reply_error_text`, redacted, which also reads a non-empty string), else
-    its integer `code` ("error code 500"), else "an error object without a
+    its non-zero integer `code` ("error code 500", at most 12 digits shown),
+    else "an error object without a
     message" (a message that is not text, `details` only, a list, a number).
-    `null`, `{}`, `[]`, `""`, a blank string and `0` are no error. Only a
+    `null`, `{}`, `[]`, `""`, a blank string, `0` and an object whose code is
+    0 and that has no message (google.rpc `OK`) are no error. Only a
     completed answer with no error and no text is silence.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).

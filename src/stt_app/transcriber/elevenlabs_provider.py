@@ -32,7 +32,6 @@ from ._http_utils import (
     multipart_form_data,
     normalize_transcript_text,
     open_request,
-    read_http_error_detail,
     transcript_from_json,
 )
 from .base import (
@@ -294,13 +293,9 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             # The body, not `exc.reason`: that is only the status
             # phrase, and ElevenLabs puts the quota and format
             # reasons in the body.
-            detail = (
-                read_http_error_detail(exc, self._scrub)
-                or exc.reason
-                or ("unknown error")
-            )
             raise TranscriptionError(
-                f"ElevenLabs transcription failed (HTTP {exc.code}): {detail}"
+                f"ElevenLabs transcription failed (HTTP {exc.code})"
+                f"{http_error_suffix(exc, self._scrub)}"
             ) from exc
         except TranscriptionError:
             raise

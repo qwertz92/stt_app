@@ -362,6 +362,7 @@ def test_a_failed_interaction_without_steps_names_its_status(recorder):
     ("error", "says"),
     [
         ({"code": 500}, "HTTP 200 with an error: error code 500"),
+        ({"code": 0, "message": "Quota"}, "HTTP 200 with an error: Quota"),
         ({"code": 500, "details": [{"x": 1}]}, "error code 500"),
         ({"message": ["a"]}, "an error object without a message"),
         ({"details": [{"reason": "X"}]}, "an error object without a message"),
@@ -372,6 +373,7 @@ def test_a_failed_interaction_without_steps_names_its_status(recorder):
     ],
     ids=[
         "code",
+        "code-zero-with-a-message",
         "code-and-details",
         "message-not-text",
         "details-only",
@@ -392,8 +394,23 @@ def test_a_non_empty_error_in_a_completed_reply_is_an_error_without_a_message_to
     assert says in str(caught.value)
 
 
-@pytest.mark.parametrize("error", [None, {}, "", "  ", []], ids=repr)
+def test_a_huge_error_code_is_shown_capped(recorder):
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": {"code": 10**4000}}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert str(caught.value).endswith("with an error: error code 100000000000...")
+    assert len(str(caught.value)) < 200
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, {}, "", "  ", [], {"code": 0}, {"code": 0, "message": ""}],
+    ids=repr,
+)
 def test_an_empty_error_member_is_no_error(recorder, error):
+    """`{"code": 0}` is an OK status object (google.rpc.Code 0), not a failure."""
     recorder.answer = json_response(
         {"status": "completed", "steps": [], "error": error}
     )

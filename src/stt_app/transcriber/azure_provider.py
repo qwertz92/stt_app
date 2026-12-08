@@ -41,6 +41,7 @@ from ._audio_parts import transcribe_in_parts, wav_seconds
 from ._http_utils import (
     audio_content_type,
     format_ssl_error_message,
+    http_error_suffix,
     json_from_reply,
     key_redactor,
     missing_field_error,
@@ -365,9 +366,9 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
                 "supported in this region, or the audio/format is invalid."
                 f"{hint}"
             )
-        suffix = f": {detail}" if detail else f": {exc.reason}"
         return TranscriptionError(
-            f"Azure transcription failed (HTTP {exc.code}){suffix}"
+            f"Azure transcription failed (HTTP {exc.code})"
+            f"{http_error_suffix(exc, self._scrub)}"
         )
 
     def _read_error_detail(self, exc: urllib.error.HTTPError) -> str:
