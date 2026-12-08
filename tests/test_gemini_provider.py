@@ -351,6 +351,53 @@ def test_a_failed_interaction_without_steps_names_its_status(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        (
+            {
+                "status": "completed",
+                "steps": [],
+                "error": {"code": 500, "message": "Quota exceeded"},
+            },
+            "HTTP 200 with an error: Quota exceeded",
+        ),
+        (
+            {"status": "failed", "error": {"code": 500, "message": "Decode failed"}},
+            "status 'failed'",
+        ),
+        (
+            {
+                "status": "failed",
+                "steps": [],
+                "error": {"code": 500, "message": "Decode failed"},
+            },
+            "Decode failed",
+        ),
+    ],
+    ids=["completed-with-error", "failed-without-steps", "failed-with-steps"],
+)
+def test_an_error_object_in_a_200_reply_is_quoted_never_silence(recorder, answer, says):
+    """A `completed` reply holding an `error` object read as silence, and a
+    `failed` one dropped the object's message and named only its status."""
+    recorder.answer = json_response(answer)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert says in str(caught.value)
+    if "error" in answer:
+        assert answer["error"]["message"] in str(caught.value)
+
+
+def test_the_error_object_of_a_200_reply_is_quoted_without_the_key(recorder):
+    recorder.answer = json_response(
+        {"status": "failed", "error": {"message": f"bad token {_KEY}"}}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(1.0))
+    assert _KEY not in str(caught.value)
+    assert "bad token [hidden]" in str(caught.value)
+
+
 def test_an_html_page_is_never_a_transcript(recorder):
     recorder.answer = fake_response(
         "<!DOCTYPE html><html><head><title>Sign in</title></head></html>"

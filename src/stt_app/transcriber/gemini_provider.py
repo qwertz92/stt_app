@@ -48,6 +48,7 @@ from ._http_utils import (
     missing_field_error,
     open_request,
     recovered_text_suffix,
+    reply_error_text,
 )
 from .base import (
     AudioInput,
@@ -105,10 +106,11 @@ def _transcript_of(parsed: object, *, redact) -> str:
 
     The text is every `text` content block of the `model_output` steps,
     joined. A completed answer without one is silence (""); an answer
-    without a `steps` list, a text block whose `text` is not a string, or a
-    status other than `completed` is an error -- read as silence or as a
-    transcript, a part of a split recording would be dropped or a cut
-    transcript pasted as if whole.
+    without a `steps` list, a text block whose `text` is not a string, a
+    status other than `completed` or an `error` object is an error (the
+    object's message is quoted) -- read as silence or as a transcript, a part
+    of a split recording would be dropped or a cut transcript pasted as if
+    whole.
     """
     prefix = f"{_PROVIDER_NAME} transcription failed"
     status = parsed.get("status") if isinstance(parsed, dict) else None
@@ -134,12 +136,19 @@ def _transcript_of(parsed: object, *, redact) -> str:
                 )
             texts.append(text)
     transcript = " ".join(text.strip() for text in texts if text.strip())
-    if status != _COMPLETED:
+    error_text = reply_error_text(parsed, redact)
+    if status != _COMPLETED or error_text:
+        recovered = recovered_text_suffix([redact(transcript)], "")
+        if status == _COMPLETED:
+            raise TranscriptionError(
+                f"{prefix}: the server answered HTTP 200 with an error: "
+                f"{error_text}{recovered}"
+            )
         shown = redact(str(status))[:40]
+        said = f" Google said: {error_text}" if error_text else ""
         raise TranscriptionError(
             f"{prefix}: Google ended the transcription with status '{shown}', so "
-            "the text may be incomplete."
-            f"{recovered_text_suffix([redact(transcript)], '')}"
+            f"the text may be incomplete.{said}{recovered}"
         )
     return transcript
 
