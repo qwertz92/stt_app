@@ -173,10 +173,6 @@ _BENCHMARK_DETAILS_STYLESHEET = f"""
         background-color: #ffffff;
         gridline-color: {_BENCHMARK_SURFACE_GRID};
     }}
-    QTableWidget#benchmarkTranscripts {{
-        selection-background-color: #c7ddfa;
-        selection-color: #17233c;
-    }}
     QHeaderView {{
         border: none;
         background: transparent;
@@ -665,9 +661,13 @@ def _draw_transcript_check(
     box = QtCore.QRect(0, 0, _TRANSCRIPT_CHECK_SIZE, _TRANSCRIPT_CHECK_SIZE)
     box.moveCenter(center)
     ink = QtGui.QColor("#33415c" if enabled else "#68778c")
+    paper = QtGui.QColor("#ffffff")
     painter.save()
-    painter.fillRect(box, ink)
-    painter.fillRect(box.adjusted(1, 1, -1, -1), QtGui.QColor("#ffffff"))
+    # The white rim is visible against the native blue selection. The dark
+    # stroke stays visible where the rim blends into a light row background.
+    painter.fillRect(box, paper)
+    painter.fillRect(box.adjusted(1, 1, -1, -1), ink)
+    painter.fillRect(box.adjusted(2, 2, -2, -2), paper)
     painter.setRenderHint(QtGui.QPainter.Antialiasing)
     pen = QtGui.QPen(ink, 2)
     pen.setCapStyle(QtCore.Qt.RoundCap)
@@ -747,7 +747,6 @@ class _TranscriptsTable(QtWidgets.QTableWidget):
 
     def __init__(self) -> None:
         super().__init__(0, _TRANSCRIPT_CHECK_COLUMN + 1)
-        self.setObjectName("benchmarkTranscripts")
         self.setItemDelegateForColumn(
             _TRANSCRIPT_CHECK_COLUMN, _TranscriptCheckDelegate(self)
         )

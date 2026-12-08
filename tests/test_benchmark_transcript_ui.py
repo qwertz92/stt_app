@@ -217,13 +217,17 @@ def test_transcript_box_border_and_tick_in_rendered_cell(comparison_list, select
     unticked, dpr = pixels()
     item.setCheckState(QtCore.Qt.Checked)
     checked, _dpr = pixels()
-    background = unticked.pixelColor(round(2 * dpr), round(rect.height() / 2 * dpr))
-    center_x = round(rect.width() / 2 * dpr)
-    center_y = round(rect.height() / 2 * dpr)
-    top_border = max(
-        _contrast(background, unticked.pixelColor(center_x, y))
-        for y in range(center_y - round(10 * dpr), center_y - round(4 * dpr))
-    )
+    center_x = round((rect.center().x() - rect.left()) * dpr)
+    center_y = round((rect.center().y() - rect.top()) * dpr)
+    # Sample where the top edge of the box touches the row's background.
+    # A native selected row has a lighter margin near the cell's edges.
+    box_top = center_y - round(7 * dpr)
+    edge = max(1, round(dpr))
+    background = unticked.pixelColor(center_x, box_top - edge)
+    rim = unticked.pixelColor(center_x, box_top)
+    outline = unticked.pixelColor(center_x, box_top + edge)
+    assert outline != unticked.pixelColor(center_x, center_y)
+    top_border = max(_contrast(background, rim), _contrast(background, outline))
     assert top_border >= 3, top_border
     mark_pixels = sum(
         _contrast(unticked.pixelColor(x, y), checked.pixelColor(x, y)) >= 3
