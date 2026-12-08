@@ -51,11 +51,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   moves a column (`test_a_live_case_moves_no_results_column`, 9/11.25/13.5 pt).
   This also settles the stretched column's 13.5 pt cut (250 px at the minimum
   width against the 265 px a long name needs): the column is the name's
-  width, and a narrow window scrolls sideways. What the
-  user drags or moves is kept in one `BenchmarkResultsColumnLayout` per
-  dialog, shared by the tab and every results window, for the session only:
-  the app stores no window or header state anywhere, and the dialog lives as
-  long as the app. Before (2026-10-03) Model stretched and the rest were
+  width, and a narrow window scrolls sideways. **Each view owns its column
+  widths and order** (2026-12-08 review: a drag in one window changed the
+  open tab and every other window at their next sort or live case, because
+  all of them read one shared object on every fit). The dialog's one
+  `BenchmarkResultsColumnLayout` is a template: a panel copies its widths
+  and order once when it is built, and a drag or move updates that panel
+  and the template, never another open view, so a view opened later starts
+  with the last arrangement. Session only: the app stores no window or
+  header state anywhere, and the dialog lives as long as the app
+  (`test_a_column_arranged_in_one_view_moves_none_that_is_already_open`).
+  Before (2026-10-03) Model stretched and the rest were
   `ResizeToContents`. The device header reads "Device" (its tooltip says
   resolved): "Resolved Device" took 54 px.
 - **The Details overview never shows the multi-line text summary in a

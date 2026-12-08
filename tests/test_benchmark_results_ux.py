@@ -188,6 +188,44 @@ def test_a_column_the_user_arranged_stays_so_in_the_next_window():
     _ = app
 
 
+def test_a_column_arranged_in_one_view_moves_none_that_is_already_open():
+    """A width dragged in window A reached window B and the tab at their next
+    redraw (a sort click, every live case), so a live update could move a
+    column. The arrangement is a template a view reads once, when built."""
+    dialog, app = _dialog()
+    layout = dialog._benchmark_results_column_layout
+    entry = _entry([_run(1, "hello")])
+    first = _wide_results_window(entry, layout)
+    second = _wide_results_window(entry, layout)
+    tab_header = dialog.benchmark_results_table.horizontalHeader()
+    dialog.benchmark_results_panel.begin_run("Running", ["small"])
+    _settle_table(app, dialog.benchmark_results_table)
+    model = _RESULT_HEADERS.index("Model")
+    status = _RESULT_HEADERS.index("Status")
+    other = second.panel.results_table.horizontalHeader()
+    before = [other.sectionSize(c) for c in range(other.count())]
+    tab_before = [tab_header.sectionSize(c) for c in range(tab_header.count())]
+
+    header = first.panel.results_table.horizontalHeader()
+    header.resizeSection(model, 60)
+    header.moveSection(header.visualIndex(status), 0)
+    other.sectionClicked.emit(_RESULT_HEADERS.index("RTF"))
+    dialog.benchmark_results_panel.show_live("Running", [_measured_case("small", 0.1)])
+    _settle_table(app, second.panel.results_table)
+
+    assert [other.sectionSize(c) for c in range(other.count())] == before
+    assert other.visualIndex(status) == status
+    assert [tab_header.sectionSize(c) for c in range(tab_header.count())] == tab_before
+    # A view opened afterwards starts as the one arranged last.
+    third = _wide_results_window(entry, layout)
+    newest = third.panel.results_table.horizontalHeader()
+    assert newest.sectionSize(model) == 60
+    assert newest.visualIndex(status) == 0
+    for window in (first, second, third):
+        window.close()
+    _ = app
+
+
 def test_three_clicks_on_rtf_sort_up_then_down_then_back_to_the_run_order():
     """NaN rows carry no measurement, so they belong last in both directions."""
     dialog, app = _dialog()

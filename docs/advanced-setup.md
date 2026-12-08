@@ -900,6 +900,11 @@ History row does the same for that row, also while a benchmark runs); several su
 open at once and each sorts independently. They close with the Settings dialog,
 and with the history entry they show.
 
+Each results column starts as wide as its widest value; drag a header's edge to
+resize a column or the header itself to move it. A changed column applies to
+that view only, and every results view opened afterwards starts with it. The
+arrangement lasts until the app is closed; it is not saved.
+
 Local decoding is normally deterministic for a fixed model, runtime, device,
 audio file, and decoding configuration, but exact repeatability is not a safe
 universal assumption. GPU kernels, runtime upgrades, numerical precision,

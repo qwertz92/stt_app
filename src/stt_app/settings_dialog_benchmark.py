@@ -1015,13 +1015,16 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
 
 
 class BenchmarkResultsColumnLayout:
-    """The results columns' widths and order as the user arranged them.
+    """The results columns' widths and order as the user last arranged them.
 
     One instance per settings dialog, shared by the tab's panel and every
-    results window it opens, so a column dragged wider or moved in one is
-    arranged the same way in the next window. Kept for the session only: the
-    app has no store for window or header state, and the dialog lives as long
-    as the app does.
+    results window it opens, as a template: a view copies it once, when it is
+    built, and writes its own whole arrangement back on every drag or move.
+    So the next window starts like the view arranged last, and no view that
+    is already open changes because another was arranged (a width dragged in
+    one window reached the others at their next redraw, a sort click or a
+    live case). Kept for the session only: the app has no store for window or
+    header state, and the dialog lives as long as the app does.
     """
 
     def __init__(self) -> None:
@@ -1055,6 +1058,9 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._benchmark_results_cases: list[BenchmarkCase] = []
         self._benchmark_results_sort: tuple[int, QtCore.Qt.SortOrder] | None = None
         self._column_layout = column_layout or BenchmarkResultsColumnLayout()
+        # This view's own arrangement, from the template as it is now.
+        self._column_widths = dict(self._column_layout.widths)
+        self._column_order = list(self._column_layout.order)
         # True while the panel itself sizes or moves columns, so only what the
         # user does is remembered as their arrangement.
         self._arranging_columns = False
@@ -1217,7 +1223,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._arranging_columns = True
         try:
             for column in range(table.columnCount()):
-                width = self._column_layout.widths.get(column)
+                width = self._column_widths.get(column)
                 if width is None:
                     width = max(
                         header.sectionSizeFromContents(column).width(),
@@ -1250,7 +1256,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         return probe.sizeHintForColumn(0)
 
     def _apply_column_order(self) -> None:
-        order = self._column_layout.order
+        order = self._column_order
         if sorted(order) != list(range(self._results_table.columnCount())):
             return
         header = self._results_table.horizontalHeader()
@@ -1263,15 +1269,22 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
 
     def _remember_column_width(self, column: int, _old: int, new: int) -> None:
         if not self._arranging_columns:
-            self._column_layout.widths[int(column)] = int(new)
+            self._column_widths[int(column)] = int(new)
+            self._publish_column_arrangement()
 
     def _remember_column_order(self, *_args: int) -> None:
         if self._arranging_columns:
             return
         header = self._results_table.horizontalHeader()
-        self._column_layout.order = [
+        self._column_order = [
             header.logicalIndex(visual) for visual in range(header.count())
         ]
+        self._publish_column_arrangement()
+
+    def _publish_column_arrangement(self) -> None:
+        """This view's arrangement becomes the one the next view starts from."""
+        self._column_layout.widths = dict(self._column_widths)
+        self._column_layout.order = list(self._column_order)
 
     def set_status_text(self, text: str) -> None:
         """Show an interim line where a complete entry would go."""
