@@ -1965,3 +1965,141 @@ def test_a_block_at_an_empty_name_deletes_no_set_aside_copy(monkeypatch, tmp_pat
     files = _installed(folder)
     assert {name: files.get(name) for name in old} == old, files
     assert not [n for n in files if n.endswith(ms._SET_ASIDE_SUFFIX)], files
+
+
+# --------------------------------------------------------------------------
+# An undo the repair could not finish stops the download before any source
+# is asked (final review of round 41, re-read, finding 2): Hugging Face
+# writes into the same folder and knows nothing of set-aside copies.
+
+_SMALL = "config.json"
+
+
+def _killed_publication(folder: Path) -> dict[str, bytes]:
+    """An old install whose `config.json` and weights differ from `_FILES`,
+    and a publication of `_FILES` killed after it set both aside and moved
+    the new `config.json` in. Returns the old install."""
+    old = {**_FILES, _SMALL: b'{"model_type": "old"}', _WEIGHTS: b"old " * 64}
+    folder.mkdir(parents=True)
+    for name, data in _FILES.items():
+        if name not in (_SMALL, _WEIGHTS):
+            (folder / name).write_bytes(data)
+    for name in (_SMALL, _WEIGHTS):
+        (folder / f"{name}{ms._SET_ASIDE_SUFFIX}").write_bytes(old[name])
+    (folder / _SMALL).write_bytes(_FILES[_SMALL])
+    (folder / f"{_WEIGHTS}{ms._PARTIAL_SUFFIX}").write_bytes(_FILES[_WEIGHTS])
+    return old
+
+
+def _weights_cannot_return_once(patch) -> None:
+    """The repair's rename that puts the old weights back fails once (a
+    scanner holds the file for a moment)."""
+    real_replace = os.replace
+    failed: list[bool] = []
+
+    def replace(src, dst):
+        if not failed and Path(src).name == f"{_WEIGHTS}{ms._SET_ASIDE_SUFFIX}":
+            failed.append(True)
+            raise PermissionError(13, "The file is in use", str(src))
+        return real_replace(src, dst)
+
+    patch.setattr(ms.os, "replace", replace)
+
+
+def _hub_unreachable(repo_id, **kwargs):
+    """huggingface_hub 2.6.0 offline: a non-empty folder as it is."""
+    found = _hub_folder_as_it_is(repo_id, kwargs)
+    if found is None:
+        raise OSError("huggingface.co blocked by the proxy")
+    return found
+
+
+def test_an_unfinished_undo_stops_the_download_before_any_source_is_asked(
+    hosts, fluid, monkeypatch
+):
+    """The repair at the start of download 2 puts `config.json` back but not
+    the weights. Download 2 went on to Hugging Face, which wrote the new
+    `config.json` and was cut; download 3's repair put the old weights back
+    beside it, no set-aside copy was left, and the hub returned the folder:
+    the new `config.json` beside the old weights, accepted as installed."""
+    old = _killed_publication(fluid)
+    hub_calls: list[str] = []
+
+    def cut_after_the_small_file(repo_id, **kwargs):
+        hub_calls.append(repo_id)
+        (Path(kwargs["local_dir"]) / _SMALL).write_bytes(_FILES[_SMALL])
+        raise OSError("connection reset by peer")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", cut_after_the_small_file)
+    with monkeypatch.context() as patch:
+        _weights_cannot_return_once(patch)
+        with pytest.raises(RuntimeError) as excinfo:
+            local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+    asked = (list(hub_calls), list(hosts.requests))
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _hub_unreachable)
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    files = _installed(fluid)
+    assert {name: files.get(name) for name in _FILES} in (old, _FILES), files
+    assert not [n for n in files if n.endswith(ms._SET_ASIDE_SUFFIX)], files
+    assert asked == ([], []), asked
+    message = _readable(str(excinfo.value))
+    assert f"'{_WEIGHTS}{ms._SET_ASIDE_SUFFIX}'" in message, message
+    assert "could not be put back" in message, message
+
+
+def test_once_the_old_file_can_return_the_next_download_repairs_and_installs(
+    hosts, fluid, monkeypatch
+):
+    """Liveness: the download the unfinished undo stopped is followed by one
+    that finishes the undo, fetches nothing it already verified, and
+    installs the pinned model with no set-aside copy left."""
+    _killed_publication(fluid)
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+
+    def blocked(repo_id, **kwargs):  # a returned old install would stay old
+        raise OSError("huggingface.co blocked by the proxy")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
+    with monkeypatch.context() as patch:
+        _weights_cannot_return_once(patch)
+        with pytest.raises(RuntimeError):
+            local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+    assert hosts.requests == []
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert _WEIGHTS not in [name for _h, name, _r in hosts.fetches]
+
+
+def test_a_stale_set_aside_copy_beside_its_file_does_not_stop_the_download(
+    fluid, monkeypatch
+):
+    """A finished publication whose set-aside copy could not be deleted (nor
+    by the repair now): its file is in place, so nothing is unfinished and
+    Hugging Face is asked as usual."""
+    fluid.mkdir(parents=True)
+    for name, data in _FILES.items():
+        (fluid / name).write_bytes(data)
+    stale = fluid / f"{_SMALL}{ms._SET_ASIDE_SUFFIX}"
+    stale.write_bytes(b'{"model_type": "old"}')
+    real_unlink = Path.unlink
+
+    def held(path, missing_ok=False):
+        if path == stale:
+            raise PermissionError(13, "The file is in use", str(path))
+        return real_unlink(path, missing_ok=missing_ok)
+
+    hub_calls: list[str] = []
+
+    def hub(repo_id, **kwargs):
+        hub_calls.append(repo_id)
+        return kwargs["local_dir"]
+
+    monkeypatch.setattr(Path, "unlink", held)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", hub)
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert hub_calls == [FLUID_HUB_REPO]
+    assert stale.exists()

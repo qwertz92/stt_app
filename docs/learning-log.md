@@ -66,6 +66,16 @@ Agents and developers: use this as a knowledge base for past issues and solution
   at all of them before it deletes any. A file attribute is a way for a
   deletion to fail that no fault injection at `unlink` reproduces: probe it
   on the real file system.
+- The final reviewer's re-read found that guard on the ModelScope path only.
+  A repair whose undo stopped at a failed rename returned nothing, so the
+  download went on to Hugging Face, which wrote the new `config.json` and
+  was cut; the next repair put the old weights back beside it and left no
+  `.ms-old`, so an unreachable Hub accepted the mixed folder. The repair now
+  reports the set-aside copy whose name is still empty, and the download
+  stops before any source is asked (`UndoUnfinished`); a stale copy beside
+  its file blocks nothing. A guard placed inside one source's code protects
+  only that source: a state that every writer into the folder must respect
+  belongs before the first of them.
 - A 206 that starts at the byte asked for and ends short of the last one is
   now a refused resume (one fetch from byte 0 on the same copy), not a wrong
   file: it used to delete a good partial and fail the copy.

@@ -581,10 +581,11 @@ def download_webgpu_model_snapshot(
     pinned = PINNED_MODEL_FILES.get(model_name)
     if pinned is not None:
         # A ModelScope publication killed midway left old files set aside;
-        # put them back before any request, whichever source serves this run.
+        # put them back before any request, whichever source serves this run,
+        # and ask none while one could not return (`UndoUnfinished`).
         from . import modelscope_mirror as ms
 
-        ms.restore_interrupted_publication(local_dir, pinned.files)
+        ms.restore_before_download(local_dir, pinned.files)
 
     kwargs: dict[str, object] = {
         "allow_patterns": layout.allow_patterns,
