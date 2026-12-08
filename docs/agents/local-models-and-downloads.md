@@ -902,7 +902,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   modelscope.ai and `scripts/pinned_model_files.py --mirrors` shows every
   file equal (on 2026-12-08 it was on neither site): with Hugging Face
   unreachable the user reads `format_model_download_error`'s "no ModelScope
-  mirror yet ... point 'Model Dir' at it" text. The path is already wired: the
+  mirror yet ... point 'Model Folder' at it" text (`config.MODEL_FOLDER_LABEL`). The path is already wired: the
   table holds its seven files, so as a pinned model it asks modelscope.cn and
   modelscope.ai for a matching copy even now; the set decides only that error text, so removing the model from
   it (and from the docs' table) is the whole change after the upload. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
