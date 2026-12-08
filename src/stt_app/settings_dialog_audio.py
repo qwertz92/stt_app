@@ -179,9 +179,9 @@ class _AudioTabMixin:
         # recording stops, level check first, then the Silero speech check.
         self.silence_gate_hint_label = QtWidgets.QLabel(
             "Batch mode only. A recording is dropped, and kept for a manual "
-            "retry, when it is quieter than the level below or when a speech "
-            "check (Silero) hears no speech in it. On by default: Cohere and "
-            "Granite have no built-in no-speech detection at all."
+            "retry, when it is quieter than the level below or the Silero "
+            "speech check hears no speech. On by default: Cohere and Granite "
+            "have no no-speech detection of their own."
         )
         self.silence_gate_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.silence_gate_hint_label)
@@ -213,8 +213,8 @@ class _AudioTabMixin:
         self.silence_threshold_hint_label = QtWidgets.QLabel(
             "Silent means the loudest tenth of a second stays below this level "
             "(1.0 is full volume; speech usually reads 0.0075 or more). Also "
-            "used with the gate off: an empty part of a long cloud recording "
-            "counts as silence below it, otherwise as missing speech. "
+            "used with the gate off, to judge the parts of a long cloud "
+            "recording. "
             f"Default: {DEFAULT_SILENCE_GATE_THRESHOLD:.4f}."
         )
         self.silence_threshold_hint_label.setWordWrap(True)
