@@ -65,6 +65,7 @@ from .settings_dialog_helpers import (
     _REMOTE_MODEL_DEFAULTS,
     _THREAD_START_ERRORS,
     BENCHMARK_GPU_CPU_COMPARISON_LABEL,
+    GEMINI_FREE_TIER_NOTE,
     LOCAL_MODEL_LABELS,
     OPENROUTER_AUDIO_NOTE,
     _WheelPassthroughComboBox,
@@ -133,6 +134,7 @@ _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
         "{name} uses the custom vocabulary as the request prompt, which only "
         "some of the models behind it honour (batch only)."
     ),
+    "gemini": "{name} uses the custom vocabulary as words to listen for (batch only).",
 }
 
 # What the editable model field and its Refresh button say for each engine of
@@ -204,6 +206,11 @@ _PERSONAL_CORRECTIONS_SCOPE = (
     "Applied to batch results, imports and retranscriptions; not while streaming."
 )
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
+# Google does list its models, but no field says which of them transcribe, so
+# a Refresh would offer chat models (docs/agents/remote-providers.md). Shorter
+# than `_NO_MODEL_LIST_NOTE` on purpose: beside the free-tier sentence the
+# longer wording needed a third line at the 842 px minimum width (measured).
+_GEMINI_MODEL_LIST_NOTE = "Google's list marks no speech models; a new id can be typed."
 
 # Where the two things the Model row does not do are done. The tabs are named
 # Models and Providers, so both sentences name a tab the user can see; they are
@@ -937,6 +944,10 @@ class _GeneralTabMixin:
             note = f"Batch-only; Azure also needs an endpoint. {no_list}"
         elif provider == "funasr":
             note = f"Batch-only, 30 languages (German included). {no_list}"
+        elif provider == "gemini":
+            # What happens to the audio is said where the engine is chosen,
+            # and not only in the Providers row's tooltip.
+            note = f"{GEMINI_FREE_TIER_NOTE} {_GEMINI_MODEL_LIST_NOTE}"
         # Every remote engine needs a key, and the tab that holds it is no
         # longer called Remote. Inside the two reserved lines: measured, the
         # longest of these notes plus this sentence needs 30 px of the 42.

@@ -25,6 +25,7 @@ from .settings_dialog_helpers import (
     _REMOTE_PROVIDERS,
     _REMOTE_REGION_CHOICES,
     _THREAD_START_ERRORS,
+    GEMINI_DATA_USE_NOTE,
     OPENROUTER_AUDIO_NOTE,
     WrappedStatusLabel,
     _emit_background_signal,
@@ -48,6 +49,7 @@ _PROVIDER_ROW_TOOLTIPS: dict[str, str] = {
     "openrouter": (
         f"{OPENROUTER_AUDIO_NOTE} One OpenRouter key works for every model in its list."
     ),
+    "gemini": GEMINI_DATA_USE_NOTE,
 }
 # Engines whose import takes WAV files only (the picker offers more formats).
 _WAV_ONLY_IMPORT_ENGINES = ("funasr", "meta")
@@ -166,6 +168,12 @@ def _soniox_transcriber_factory(**kwargs: object) -> object:
     return SonioxTranscriber(**kwargs)
 
 
+def _gemini_transcriber_factory(**kwargs: object) -> object:
+    from .transcriber.gemini_provider import GeminiTranscriber
+
+    return GeminiTranscriber(**kwargs)
+
+
 def _openrouter_transcriber_factory(**kwargs: object) -> object:
     from .transcriber.openrouter_provider import OpenRouterTranscriber
 
@@ -199,6 +207,7 @@ _CONNECTION_TESTER_FACTORIES: dict[
     # A region is passed so the test asks the host the dictation uses: a
     # key belongs to one region's project.
     "soniox": (_soniox_transcriber_factory, ("language_mode", "region")),
+    "gemini": (_gemini_transcriber_factory, ("language_mode",)),
     "custom": (_custom_transcriber_factory, ("custom",)),
 }
 
@@ -338,6 +347,7 @@ class _RemoteProvidersMixin:
         self.meta_key_edit = self._provider_key_edits["meta"]
         self.openrouter_key_edit = self._provider_key_edits["openrouter"]
         self.soniox_key_edit = self._provider_key_edits["soniox"]
+        self.gemini_key_edit = self._provider_key_edits["gemini"]
 
         layout.addWidget(self._build_custom_endpoint_group(label_width, badge_width))
 

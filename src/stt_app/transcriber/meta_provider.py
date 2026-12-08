@@ -19,8 +19,6 @@ import urllib.request
 import wave
 from pathlib import Path
 
-import numpy as np
-
 from ..config import (
     DEFAULT_CUSTOM_VOCABULARY,
     DEFAULT_LANGUAGE_MODE,
@@ -34,7 +32,7 @@ from ..config import (
     remote_model_choice,
 )
 from ..ssl_utils import is_ssl_error as _is_ssl_error
-from ._audio_decode import decode_normalized_audio
+from ._audio_decode import pcm16_wav_of
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     format_ssl_error_message,
@@ -106,11 +104,7 @@ def _wav_for_meta(audio: bytes, filename: str) -> bytes:
         raise refusal(f"{width * 8}-bit WAV audio")
     if channels == 1 and rate in _ACCEPTED_SAMPLE_RATES:
         return audio
-    resampled = decode_normalized_audio(
-        io.BytesIO(audio), target_rate=_TARGET_SAMPLE_RATE
-    )
-    pcm = (np.clip(resampled, -1.0, 1.0) * 32767.0).astype("<i2")
-    return pcm16_wav_bytes(pcm.tobytes(), _TARGET_SAMPLE_RATE)
+    return pcm16_wav_of(io.BytesIO(audio), target_rate=_TARGET_SAMPLE_RATE)
 
 
 class MetaTranscriber(ProgressReporter, ITranscriber):

@@ -111,6 +111,23 @@ def test_the_error_detail_is_what_the_provider_said_not_the_status_phrase():
     )
 
 
+def test_an_error_object_wrapped_in_a_one_element_list_is_read():
+    """Google's Interactions API answered a refused key on 2026-12-08 with
+    its error object inside a list; read as raw text, the user would have got
+    a JSON fragment instead of "API key not valid"."""
+    body = (
+        b'[{"error": {"code": 400, "message": "API key not valid. Please pass a '
+        b'valid API key.", "status": "INVALID_ARGUMENT"}}]'
+    )
+    assert read_http_error_detail(_http_error(body)) == (
+        "API key not valid. Please pass a valid API key."
+    )
+    # A longer list is not one error object: it stays raw text.
+    assert read_http_error_detail(_http_error(b'[{"error": "a"}, {"error": "b"}]')) == (
+        '[{"error": "a"}, {"error": "b"}]'
+    )
+
+
 def test_a_non_json_error_body_is_passed_through_and_capped():
     assert read_http_error_detail(_http_error(b"upstream request timeout")) == (
         "upstream request timeout"
@@ -209,6 +226,78 @@ def test_an_unreadable_or_empty_body_falls_back_to_the_status_phrase():
     assert read_http_error_detail(_http_error(b"")) == ""
     assert http_error_suffix(_http_error(b"")) == ": Bad Request"
     assert http_error_suffix(_http_error(b'{"error": {"message": "nope"}}')) == ": nope"
+
+
+def test_a_status_phrase_that_echoes_the_key_is_redacted():
+    """A server can put anything into its status line (`HTTP/1.1 400 Bad key
+    <key>`); with an empty body that phrase is the whole detail."""
+    key = "sk-status-line-secret-123"
+    exc = urllib.error.HTTPError(
+        "https://api.example/x", 400, f"Bad key {key}", {}, io.BytesIO(b"")
+    )
+    suffix = _http_utils.http_error_suffix(exc, key_redactor(key))
+    assert key not in suffix
+    assert suffix == ": Bad key [hidden]"
+
+
+def _refused_redirect(request, new_url: str, code: int = 307) -> str:
+    guard = _http_utils.RedirectGuard("Example")
+    with pytest.raises(TranscriptionError) as raised:
+        guard.redirect_request(request, io.BytesIO(b""), code, "", {}, new_url)
+    return str(raised.value)
+
+
+def test_a_refused_redirect_never_shows_the_key_in_its_target():
+    """A `Location` whose path or query holds the key was quoted whole in the
+    refusal (review of 2026-12-08). The path stays (the custom endpoint's
+    refusal asks the user to enter that URL) with the key hidden in it; the
+    query is never shown."""
+    import urllib.request
+
+    key = "AIzaSy-redirect-secret-123"
+    upload = urllib.request.Request(
+        "http://127.0.0.1:8000/v1/upload", data=b"audio", method="POST"
+    )
+    upload.add_header("x-goog-api-key", key)
+    message = _refused_redirect(
+        upload, f"http://127.0.0.1:9000/{key}/x?key={key}&other=1"
+    )
+    assert key not in message
+    assert "http://127.0.0.1:9000/[hidden]/x" in message
+    assert "other=1" not in message
+
+    check = urllib.request.Request("https://api.example.com/v1/models")
+    check.add_header("Authorization", f"Bearer {key}")
+    message = _refused_redirect(check, f"https://other.example.com/{key}/models", 302)
+    assert key not in message
+    assert "https://other.example.com/[hidden]/models" in message
+
+
+def test_a_refused_redirect_still_names_the_host_the_request_was_sent_to():
+    """`Host` is a header of the request too, but never a credential: hiding
+    its value hid the very origin the message must name."""
+    import urllib.request
+
+    upload = urllib.request.Request(
+        "http://127.0.0.1:50099/v1/upload", data=b"audio", method="POST"
+    )
+    upload.add_unredirected_header("Host", "127.0.0.1:50099")
+    upload.add_header("Authorization", "Bearer sk-host-test-secret-1")
+    message = _refused_redirect(upload, "http://127.0.0.1:50099/v1/upload/")
+    assert "http://127.0.0.1:50099/v1/upload/" in message
+
+
+def test_a_refused_redirect_hides_a_key_the_server_put_into_the_host_name():
+    """The host is shown, so a key sent in a header is redacted from it,
+    whatever case the URL parser gave the host name."""
+    import urllib.request
+
+    key = "Lower-and-UPPER-secret-42"
+    check = urllib.request.Request("https://api.example.com/v1/models")
+    check.add_header("x-api-key", key)
+    message = _refused_redirect(check, f"https://{key}.evil.example/", 302)
+    assert key.lower() not in message.lower()
+    assert "[hidden].evil.example" in message
 
 
 def test_reading_a_body_that_raises_is_not_an_error_of_its_own():
@@ -324,6 +413,14 @@ def test_an_error_object_in_a_successful_reply_is_named():
     # Without an error member the old message stays.
     with pytest.raises(TranscriptionError, match="has no 'text' field"):
         transcript_from_json(b'{"result": "x"}', prefix="Custom endpoint", redact=str)
+
+
+def test_an_error_wrapped_in_a_one_element_list_in_a_200_reply_is_named():
+    """The list Google's Interactions route wraps its error object in is
+    unwrapped for a 200 reply as for an HTTP error, by the same code."""
+    wrapped = [{"error": {"message": "quota exceeded for project"}}]
+    assert _http_utils.reply_error_text(wrapped, str) == "quota exceeded for project"
+    assert _http_utils.reply_error_text([{"error": "a"}, {"error": "b"}], str) == ""
 
 
 def test_a_detail_that_is_a_plain_string_is_kept_as_before():

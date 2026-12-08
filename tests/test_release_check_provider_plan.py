@@ -120,6 +120,15 @@ def test_the_legacy_folder_is_read_without_being_renamed(tmp_path):
     assert not (tmp_path / "stt_app").exists()
 
 
+def test_gemini_is_called_in_batch_with_a_key_alone():
+    """Google Gemini has no region or endpoint, so a key is all it needs; it
+    has no streaming."""
+    assert "gemini" in REMOTE
+    assert "gemini" not in STREAMING_ENGINES
+    assert plan.skip_reason("gemini", True, {}) is None
+    assert "no gemini key" in plan.skip_reason("gemini", False, {})
+
+
 def test_soniox_is_called_in_batch_and_realtime_in_the_saved_region(tmp_path):
     """The engine is in both plans, a key is all it needs, and the owner's
     saved region reaches the settings, so the paid check calls the host the

@@ -23,6 +23,7 @@ from .custom_endpoint_provider import CustomEndpointTranscriber
 from .deepgram_provider import DeepgramTranscriber
 from .elevenlabs_provider import ElevenLabsTranscriber
 from .funasr_provider import FunAsrTranscriber
+from .gemini_provider import GeminiTranscriber
 from .groq_provider import GroqTranscriber
 from .local_faster_whisper import LocalFasterWhisperTranscriber
 from .local_nemotron import LocalNemotronTranscriber
@@ -223,6 +224,14 @@ def create_transcriber(
             api_key=_api_key(secret_store, "meta"),
             language_mode=settings.language_mode,
             model=settings.meta_model,
+            custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
+            silence_gate_threshold=_part_silence_threshold(settings),
+        )
+    if settings.engine == "gemini":
+        return GeminiTranscriber(
+            api_key=_api_key(secret_store, "gemini"),
+            language_mode=settings.language_mode,
+            model=settings.gemini_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
             silence_gate_threshold=_part_silence_threshold(settings),
         )

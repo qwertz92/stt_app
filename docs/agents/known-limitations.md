@@ -90,6 +90,9 @@ History layout and native runtime cleanup in its
   language detection runs per part, no previous-part prompt (vocabulary goes
   with every part). A cancel between parts discards finished parts (audio
   stays reachable via Import/recovery, not Retry); a request in flight runs on.
+  Neither Cancel nor Quit ends it; its socket bound does. For Google Gemini
+  that bound is 120 s plus the part's length (`_REQUEST_BASE_TIMEOUT_S`, the
+  request is synchronous), so up to about 32 minutes for a 30-minute part.
   By design: a previous-part prompt differs per provider and is not offered
   by all of them; the cut sits at the quietest point to keep splits rare.
 - **A gap marker can still stand for a stretch without words.** An empty

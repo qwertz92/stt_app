@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from _rest_fakes import wav_seconds
 
 from stt_app.config import (
     DEFAULT_ENGINE,
@@ -348,6 +349,7 @@ def test_a_missing_key_points_at_the_providers_tab(engine):
         "meta",
         "openrouter",
         "soniox",
+        "gemini",
     ],
 )
 def test_a_splitting_engine_judges_empty_parts_by_the_configured_threshold(
@@ -368,6 +370,7 @@ def test_a_splitting_engine_judges_empty_parts_by_the_configured_threshold(
             "mistral": "stt_app.transcriber.mistral_provider",
             "meta": "stt_app.transcriber.meta_provider",
             "soniox": "stt_app.transcriber.soniox_provider",
+            "gemini": "stt_app.transcriber.gemini_provider",
             # The same request code as the custom endpoint (a subclass).
             "openrouter": "stt_app.transcriber.custom_endpoint_provider",
         }[engine]
@@ -393,7 +396,9 @@ def test_a_splitting_engine_judges_empty_parts_by_the_configured_threshold(
     )
     transcriber = create_transcriber(settings, secret_store=FakeSecretStore())
 
-    assert transcriber.transcribe_batch(b"RIFF") == "ok"
+    # A real recording: Gemini decodes anything but the app's own format
+    # before splitting, and would refuse a bare header ahead of the splitter.
+    assert transcriber.transcribe_batch(wav_seconds(1.0)) == "ok"
     assert seen == [0.02]
 
 
@@ -490,6 +495,22 @@ def test_the_meta_model_language_and_vocabulary_reach_the_provider():
     assert built._model == "muse-voice-transcribe-1.0"
     assert built._language_mode == "de"
     assert built._keywords == ["Kubernetes", "Grafana"]
+
+
+def test_the_gemini_model_language_and_vocabulary_reach_the_provider():
+    built = create_transcriber(
+        AppSettings(
+            engine="gemini",
+            language_mode="de",
+            gemini_model="gemini-4-transcribe",
+            custom_vocabulary="Kubernetes, Grafana",
+        ),
+        secret_store=_AnyKeyStore(),
+    )
+    assert type(built).__name__ == "GeminiTranscriber"
+    assert built._model == "gemini-4-transcribe"
+    assert built._language_mode == "de"
+    assert built._vocabulary == ["Kubernetes", "Grafana"]
 
 
 def test_the_openrouter_model_language_and_vocabulary_reach_the_provider():

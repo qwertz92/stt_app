@@ -1413,6 +1413,95 @@ SONIOX_LANGUAGE_MODES = (
     "vi",
     "cy",
 )
+# Gemini 3.5 Transcribe's languages (https://aistudio.google.com/docs/
+# transcribe.md, "Supported languages", read 2026-12-08): `language_codes` takes
+# the BCP-47 codes of that table, so the app's code -> Google's code is this
+# map, and Auto sends no code (the model detects the language and handles
+# code-switching). Where the table lists several locales of one language, one
+# is chosen: the one with the most speakers (`en-US`, `es-419`, `pt-BR`,
+# `bn-BD`) and `pa-IN` (Gurmukhi, like `pa-Guru-IN`). The app's `tl` is
+# Google's Filipino, `jw` its Javanese, `no` its Bokmal, `zh` its Mandarin
+# (Simplified); Aromanian (`rup-BG`) has no app code. Tamil and Urdu are not
+# in the table.
+GEMINI_LANGUAGE_CODES: dict[str, str] = {
+    "de": "de-DE",
+    "en": "en-US",
+    "af": "af-ZA",
+    "am": "am-ET",
+    "ar": "ar-EG",
+    "as": "as-IN",
+    "hy": "hy-AM",
+    "az": "az-AZ",
+    "be": "be-BY",
+    "bn": "bn-BD",
+    "bs": "bs-BA",
+    "bg": "bg-BG",
+    "ca": "ca-ES",
+    "yue": "yue-Hant-HK",
+    "ceb": "ceb",
+    "zh": "cmn-Hans-CN",
+    "hr": "hr-HR",
+    "cs": "cs-CZ",
+    "da": "da-DK",
+    "nl": "nl-NL",
+    "et": "et-EE",
+    "fi": "fi-FI",
+    "fr": "fr-FR",
+    "gl": "gl-ES",
+    "gu": "gu-IN",
+    "el": "el-GR",
+    "he": "he-IL",
+    "ha": "ha-NG",
+    "hi": "hi-IN",
+    "hu": "hu-HU",
+    "is": "is-IS",
+    "id": "id-ID",
+    "it": "it-IT",
+    "ja": "ja-JP",
+    "jw": "jv-ID",
+    "ka": "ka-GE",
+    "kn": "kn-IN",
+    "kk": "kk-KZ",
+    "kea": "kea-CV",
+    "km": "km-KH",
+    "ko": "ko-KR",
+    "ky": "ky-KG",
+    "ln": "ln-CD",
+    "lv": "lv-LV",
+    "lt": "lt-LT",
+    "mk": "mk-MK",
+    "ms": "ms-MY",
+    "ml": "ml-IN",
+    "mn": "mn-MN",
+    "mr": "mr-IN",
+    "mt": "mt-MT",
+    "my": "my-MM",
+    "ne": "ne-NP",
+    "no": "nb-NO",
+    "or": "or-IN",
+    "pa": "pa-IN",
+    "fa": "fa-IR",
+    "pl": "pl-PL",
+    "pt": "pt-BR",
+    "ro": "ro-RO",
+    "ru": "ru-RU",
+    "sd": "sd-Arab-IN",
+    "sr": "sr-RS",
+    "sk": "sk-SK",
+    "sl": "sl-SI",
+    "es": "es-419",
+    "sw": "sw-KE",
+    "sv": "sv-SE",
+    "tl": "fil-PH",
+    "tg": "tg-TJ",
+    "te": "te-IN",
+    "th": "th-TH",
+    "tr": "tr-TR",
+    "uk": "uk-UA",
+    "uz": "uz-UZ",
+    "vi": "vi-VN",
+}
+GEMINI_LANGUAGE_MODES = ("auto", *GEMINI_LANGUAGE_CODES)
 # Only providers with implemented runtime paths should be user-selectable.
 VALID_ENGINES = (
     "local",
@@ -1429,6 +1518,7 @@ VALID_ENGINES = (
     "meta",
     "openrouter",
     "soniox",
+    "gemini",
 )
 ENGINE_LANGUAGE_MODES: dict[str, tuple[str, ...]] = {
     "local": WHISPER_LANGUAGE_MODES,
@@ -1451,6 +1541,7 @@ ENGINE_LANGUAGE_MODES: dict[str, tuple[str, ...]] = {
     "mistral": MISTRAL_LANGUAGE_MODES,
     "meta": META_LANGUAGE_MODES,
     "soniox": SONIOX_LANGUAGE_MODES,
+    "gemini": GEMINI_LANGUAGE_MODES,
 }
 # Every local model but Nemotron. The Whisper sizes joined on 2026-12-07, when
 # their rolling-window streaming was removed: its live text had 1.7 to 6 times
@@ -1557,7 +1648,8 @@ def language_modes_for_selection(
 # entries (Enhanced), Mistral as repeated `context_bias`
 # fields, Meta as the `keywords` list of its request part, OpenRouter as the
 # multipart `prompt` (honoured by the providers behind it that support
-# contextual prompting, ignored by the rest), Soniox as `context.terms`.
+# contextual prompting, ignored by the rest), Soniox as `context.terms`,
+# Gemini as `transcription_config.custom_vocabulary`.
 # ElevenLabs, Azure LLM Speech and Fun-ASR expose no biasing input
 # at all.
 CUSTOM_VOCABULARY_ENGINES: tuple[str, ...] = (
@@ -1571,6 +1663,7 @@ CUSTOM_VOCABULARY_ENGINES: tuple[str, ...] = (
     "meta",
     "openrouter",
     "soniox",
+    "gemini",
 )
 # A model of one of those engines that has no biasing input. Melia 1:
 # "Custom Dictionary: ... Not yet."
@@ -1589,7 +1682,8 @@ CUSTOM_VOCABULARY_LOCAL_RUNTIMES: tuple[str, ...] = ("faster-whisper",)
 # A test pins that every engine above appears in it.
 CUSTOM_VOCABULARY_SUPPORTED_SUMMARY = (
     "Whisper models, OpenAI, Groq, AssemblyAI, Deepgram, Speechmatics "
-    "Enhanced, Mistral, Meta, OpenRouter, Soniox, and a custom endpoint"
+    "Enhanced, Mistral, Meta, OpenRouter, Soniox, Google Gemini, and a custom "
+    "endpoint"
 )
 
 
@@ -1701,6 +1795,7 @@ ENGINE_LABELS: dict[str, str] = {
     "meta": "Meta (Muse Voice)",
     "openrouter": "OpenRouter",
     "soniox": "Soniox",
+    "gemini": "Google Gemini",
     "custom": "Custom endpoint",
 }
 
@@ -2050,6 +2145,21 @@ OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
 OPENROUTER_MODELS_QUERY = "output_modalities=transcription"
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-transcribe"
 
+# Google's speech-to-text model, Gemini 3.5 Transcribe (pages read 2026-12-08:
+# https://aistudio.google.com/docs/models/gemini-3.5-transcribe.md and
+# https://aistudio.google.com/docs/transcribe.md), called through the
+# Interactions API with `generation_config.transcription_config`; its live
+# sibling `gemini-3.5-transcribe-live` (a WebSocket session) is not built yet.
+# Google's model list marks no transcription model (its entries carry
+# `supportedGenerationMethods` only, and this one says `generateContent`, like
+# every chat model), so the engine has no Refresh list; an id can be typed.
+GEMINI_MODELS = ("gemini-3.5-transcribe",)
+DEFAULT_GEMINI_MODEL = "gemini-3.5-transcribe"
+# "Supply up to 1,000 terms in the `custom_vocabulary` array (best results are
+# typically achieved with up to 100 terms)"; the app's own cap,
+# `CUSTOM_VOCABULARY_MAX_TERMS`, is below both.
+GEMINI_CUSTOM_VOCABULARY_MAX_TERMS = 1000
+
 # --- Cloud model rosters, typed model ids and model lists -------------------
 #
 # Each cloud engine with a roster: the models this app version was built and
@@ -2073,6 +2183,7 @@ REMOTE_MODEL_ROSTERS: dict[str, tuple[str, ...]] = {
     "mistral": MISTRAL_MODELS,
     "meta": META_MODELS,
     "soniox": SONIOX_MODELS,
+    "gemini": GEMINI_MODELS,
 }
 DEFAULT_REMOTE_MODELS: dict[str, str] = {
     "groq": DEFAULT_GROQ_MODEL,
@@ -2086,6 +2197,7 @@ DEFAULT_REMOTE_MODELS: dict[str, str] = {
     "mistral": DEFAULT_MISTRAL_MODEL,
     "meta": DEFAULT_META_MODEL,
     "soniox": DEFAULT_SONIOX_MODEL,
+    "gemini": DEFAULT_GEMINI_MODEL,
 }
 # What "Refresh list" does not offer from a vendor's list, besides current and
 # retired ids, their dated snapshots and `-latest` aliases
@@ -2132,8 +2244,8 @@ REMOTE_MODEL_OLDER_FAMILIES: dict[str, tuple[str, ...]] = {
 # `settings_store.LISTED_MODEL_ENGINES`. The others publish no usable list:
 # AssemblyAI, ElevenLabs (its list documents no speech-to-text marker),
 # Azure (its list holds batch base models, not MAI-Transcribe), Fun-ASR (the
-# Singapore list needs a workspace host the app does not know) and
-# Speechmatics.
+# Singapore list needs a workspace host the app does not know), Speechmatics
+# and Google Gemini (no field tells a transcription model from a chat model).
 REMOTE_MODEL_LIST_ENGINES: tuple[str, ...] = (
     "groq",
     "openai",
@@ -2388,6 +2500,18 @@ OPENROUTER_MAX_REQUEST_BYTES = 25_000_000
 # points well inside both documented bounds.
 SONIOX_MAX_PART_SECONDS = 3600.0
 SONIOX_MAX_REQUEST_BYTES = 250_000_000
+# Gemini 3.5 Transcribe: "Standard unary requests support audio files up to 1
+# hour", and "Audio exceeding these limits is truncated at the limit while
+# still returning `status: "completed"`, so split longer recordings into chunks
+# of 30 minutes or less" (https://aistudio.google.com/docs/transcribe.md, read
+# 2026-12-08). The audio goes inline, base64 in a JSON body, and inline data is
+# "100 MB per request or payload" (https://aistudio.google.com/docs/
+# file-input-methods.md): an hour of the app's WAV (115 MB, 154 MB as base64)
+# would not fit. So a part is the documented 30 minutes, 57.6 MB of the app's
+# WAV and 77 MB as base64. The byte cap is the inline limit as raw WAV: 72 MB
+# is 96 MB as base64, with room for the JSON around it.
+GEMINI_MAX_PART_SECONDS = 1800.0
+GEMINI_MAX_REQUEST_BYTES = 72_000_000
 REMOTE_BATCH_MAX_PART_SECONDS: dict[str, float] = {
     "openai": OPENAI_MAX_PART_SECONDS,
     "groq": GROQ_MAX_PART_SECONDS,
@@ -2398,6 +2522,7 @@ REMOTE_BATCH_MAX_PART_SECONDS: dict[str, float] = {
     "meta": META_MAX_PART_SECONDS,
     "openrouter": OPENROUTER_MAX_PART_SECONDS,
     "soniox": SONIOX_MAX_PART_SECONDS,
+    "gemini": GEMINI_MAX_PART_SECONDS,
 }
 REMOTE_BATCH_MAX_REQUEST_BYTES: dict[str, int] = {
     "openai": OPENAI_MAX_REQUEST_BYTES,
@@ -2409,6 +2534,7 @@ REMOTE_BATCH_MAX_REQUEST_BYTES: dict[str, int] = {
     "meta": META_MAX_REQUEST_BYTES,
     "openrouter": OPENROUTER_MAX_REQUEST_BYTES,
     "soniox": SONIOX_MAX_REQUEST_BYTES,
+    "gemini": GEMINI_MAX_REQUEST_BYTES,
 }
 # An API style whose limit differs from its engine's: (engine, api_mode) ->
 # (seconds, bytes). Only the custom endpoint has more than one style.

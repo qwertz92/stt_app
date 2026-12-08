@@ -19,6 +19,7 @@ from stt_app.transcriber import azure_provider as azure_module
 from stt_app.transcriber import custom_endpoint_provider as custom_module
 from stt_app.transcriber import deepgram_provider as deepgram_module
 from stt_app.transcriber import elevenlabs_provider as elevenlabs_module
+from stt_app.transcriber import gemini_provider as gemini_module
 from stt_app.transcriber import meta_provider as meta_module
 from stt_app.transcriber import mistral_provider as mistral_module
 from stt_app.transcriber import openai_provider as openai_module
@@ -29,6 +30,7 @@ from stt_app.transcriber.base import TranscriptionError
 from stt_app.transcriber.custom_endpoint_provider import CustomEndpointTranscriber
 from stt_app.transcriber.deepgram_provider import DeepgramTranscriber
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
+from stt_app.transcriber.gemini_provider import GeminiTranscriber
 from stt_app.transcriber.meta_provider import MetaTranscriber
 from stt_app.transcriber.mistral_provider import MistralTranscriber
 from stt_app.transcriber.openai_provider import OpenAITranscriber
@@ -75,6 +77,7 @@ _ENGINES = [
         "Soniox",
         lambda key: SonioxTranscriber(key, poll_interval_s=0.0),
     ),
+    ("gemini", gemini_module, "Google Gemini", lambda key: GeminiTranscriber(key)),
     (
         "custom-transcriptions",
         custom_module,

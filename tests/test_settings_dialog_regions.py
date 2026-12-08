@@ -87,6 +87,7 @@ def test_a_save_records_the_keys_of_the_new_providers(tmp_path):
             "meta": "me-key",
             "openrouter": "or-key",
             "soniox": "so-key",
+            "gemini": "ge-key",
         },
     )
     try:
@@ -101,6 +102,7 @@ def test_a_save_records_the_keys_of_the_new_providers(tmp_path):
         assert saved.has_meta_key is True
         assert saved.has_openrouter_key is True
         assert saved.has_soniox_key is True
+        assert saved.has_gemini_key is True
     finally:
         dialog.deleteLater()
     _ = app
@@ -115,6 +117,7 @@ def test_the_new_engines_have_a_label_models_and_a_key_row(tmp_path):
             ("meta", "Meta (Muse Voice)"),
             ("openrouter", "OpenRouter"),
             ("soniox", "Soniox"),
+            ("gemini", "Google Gemini"),
         ):
             index = dialog.engine_combo.findData(engine)
             assert index >= 0, engine
@@ -327,6 +330,42 @@ def test_meta_connection_test_builds_the_meta_transcriber(tmp_path):
 
         assert error is None
         assert type(tester.__self__).__name__ == "MetaTranscriber"
+    finally:
+        dialog.deleteLater()
+    _ = app
+
+
+def test_gemini_connection_test_builds_the_gemini_transcriber(tmp_path):
+    dialog, _store, app = _dialog(tmp_path, AppSettings(), secrets={"gemini": "k"})
+    try:
+        snapshot = dialog._connection_test_snapshot(
+            "gemini", dialog._provider_key_edits["gemini"]
+        )
+
+        tester, error = remote_module._build_connection_tester("gemini", snapshot)
+
+        assert error is None
+        assert type(tester.__self__).__name__ == "GeminiTranscriber"
+    finally:
+        dialog.deleteLater()
+    _ = app
+
+
+def test_the_gemini_row_and_model_note_say_what_google_does_with_the_audio(tmp_path):
+    """Google's terms differ by tier: unpaid use feeds its products, paid
+    use does not, and the EEA, Switzerland and the UK get the paid terms
+    either way. Said in the Providers row and where the engine is chosen."""
+    dialog, _store, app = _dialog(tmp_path, AppSettings(), secrets={"gemini": "k"})
+    try:
+        tooltip = dialog._provider_key_edits["gemini"].toolTip()
+        assert "free tier" in tooltip
+        assert "paid tier it does not" in tooltip
+        assert "EEA, Switzerland and the UK" in tooltip
+        dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("gemini"))
+        app.processEvents()
+        note = dialog.remote_model_note_label.text()
+        assert note.startswith("Google's free tier uses the audio")
+        assert "Providers tab" in note
     finally:
         dialog.deleteLater()
     _ = app

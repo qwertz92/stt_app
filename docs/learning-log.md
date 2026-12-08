@@ -44,6 +44,83 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: Gemini texts that were not true, after the engine's review
+
+- A proxy's block page with a 403 read "the key may not use this model or
+  the project is restricted"; the owner works behind a company proxy, so
+  that sentence would have sent him to Google's key settings for a network
+  block. An HTML body now leads with "a proxy or firewall answered instead
+  of Google", its status and its title, at any status.
+- The Test (a model list) said "transcription failed" and "this model";
+  the Transcription tab said Google "publishes no model list" (it lists
+  them; none is marked as transcribing); the vocabulary note repeated its
+  own name. Each now says what is true. The text of an `incomplete` answer
+  is redacted like other server text. The model-list sentence had to be
+  short: a longer wording took a third line at the 842 px minimum width.
+
+## 2026-12-08: two places where a server could put the key into a message
+
+- Found by the review of the Gemini engine with a local fake server, fixed in
+  `_http_utils` for every REST engine. An error with an empty body fell back
+  to the HTTP status phrase unredacted, so `HTTP/1.1 400 Bad key <key>`
+  showed the key in the error and in the Test's result. A refused redirect
+  quoted its target's path, so a `Location` with the key in its path or
+  query did the same. The phrase now goes through the engine's redaction;
+  the refusal drops the query and hides every credential header value of
+  the request from the shown URL. The path stays, against the review's
+  "scheme and host only": the custom endpoint asks the user to enter the
+  URL the server redirects to, and its own test is a redirect that adds
+  only a trailing slash. A first version also hid the `Host` header's value
+  and with it the origin; the focused run caught it.
+- The same review found that only the HTTP error reader unwrapped Google's
+  one-element error list: an error in a 200 reply showed "no 'steps' field
+  (it holds: list)". Both readers now share one helper.
+
+## 2026-12-08: Google Gemini 3.5 Transcribe added as the `gemini` engine
+
+- A batch engine of its own on Google's Interactions API (design and pages
+  read: `docs/agents/remote-providers.md`, "Google Gemini"). The API is newer
+  than the agents' training data; every request and answer shape was taken
+  from the documentation and from live answers.
+- Live, with the owner's free-tier key, 56 requests in all (14 raw shape
+  probes, 42 through the app's factory and `GeminiTranscriber`, 8 of which
+  Google refused with 429). Seconds are the whole `transcribe_batch` call
+  from this PC; the clips are 12.4 s German and 4.1 s English:
+
+  | Case | Runs | Median | Range |
+  | --- | --- | --- | --- |
+  | de, Auto, verbatim | 5 | 1.72 s | 1.34-4.27 s |
+  | de, `de-DE`, verbatim | 5 | 1.94 s | 1.58-2.88 s |
+  | de, Auto, smart | 5 | 2.12 s | 1.56-7.66 s |
+  | en, Auto, verbatim | 5 | 1.19 s | 1.14-2.06 s |
+  | en, `en-US`, verbatim | 5 | 2.41 s | 1.78-7.47 s |
+  | en, Auto, smart | 6 | 1.25 s | 1.19-10.05 s |
+  | en, Auto, verbatim, vocabulary | 3 | 1.64 s | 1.52-1.95 s |
+
+  The runs came in two sessions: Google stopped the key after 25 requests on
+  the first day ("limit: 25 requests per day on Free Tier", on top of the 3
+  per minute it had reported earlier), and the quota came back at 09:00
+  Vienna time (midnight Pacific). The second session's runs were the slower
+  ones; single answers took up to 10 s for a 4 s clip, so a free-tier delay
+  of several seconds is normal.
+- German: every run, Auto or `de-DE`, verbatim or smart, returned the same
+  text, word for word the reference (only casing and punctuation added).
+  English: "Then, like a singer to lead in singing the bhajans." (Auto,
+  verbatim, every run), "Then, like a singer to the lead and singing the
+  bhajans." (`en-US`), "Then like a thing to delete and singing the
+  bhajans." (smart, every run); the reference is "then lakkha singh took the
+  lead in singing the bhajans". Every case returned the same text in every
+  run. The vocabulary fixed the name and nothing else: through the app with
+  "Lakkha Singh" all three runs read "Then Lakkha Singh to delete and singing
+  the bhajans."; a raw probe with "Lakkha Singh, bhajans" read "Then Lakkha
+  Singh started leading in singing the bhajans." Smart made the English clip
+  worse and the German one no different; the clips hold no fillers, so its
+  gain was not measurable here. `verbatim` stays, see the area file.
+- Found live and fixed in the shared reader: the Interactions route sends its
+  error object inside a one-element list; `read_http_error_detail` showed it
+  as raw JSON. A bare `de` and an invalid `xx-YY` language code were accepted
+  with HTTP 200, so the app's table is the only check of a code.
+
 ## 2026-12-08: Settings wording and enabled states (round 41)
 
 - Thirteen label, hint and enabled-state changes, no key, default or

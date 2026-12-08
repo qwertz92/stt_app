@@ -941,6 +941,24 @@ OPENROUTER_AUDIO_NOTE = (
     "you pick."
 )
 
+# What Google's Gemini API terms say about the audio (read 2026-12-08,
+# https://aistudio.google.com/docs/terms, "How Google Uses Your Data"): content
+# sent on the unpaid tier is used to improve Google's products and may be read
+# by human reviewers; on the paid tier it is not; in the EEA, Switzerland and
+# the UK the paid-tier terms cover unpaid use too. The short form goes where
+# the engine is chosen (the Transcription tab's model note), the long one into
+# the Providers row's tooltip.
+GEMINI_FREE_TIER_NOTE = (
+    "Google's free tier uses the audio to improve Google's products (not in "
+    "the EEA, Switzerland or the UK); the paid tier does not."
+)
+GEMINI_DATA_USE_NOTE = (
+    "On Google's free tier, Google uses the audio and the transcript to improve "
+    "its products, and human reviewers may read them; on the paid tier it does "
+    "not. In the EEA, Switzerland and the UK the paid-tier terms apply to free "
+    "use too (Gemini API terms, aistudio.google.com/docs/terms)."
+)
+
 _DEFAULT_SETTINGS_DIALOG_SIZE = QtCore.QSize(860, 1010)
 
 
@@ -1105,6 +1123,7 @@ _REMOTE_PROVIDERS: tuple[_RemoteProviderInfo, ...] = (
     _RemoteProviderInfo("meta", "Meta", "Meta (Muse Voice)"),
     _RemoteProviderInfo("openrouter", "OpenRouter", "OpenRouter"),
     _RemoteProviderInfo("soniox", "Soniox", "Soniox"),
+    _RemoteProviderInfo("gemini", "Gemini", "Google Gemini"),
     _RemoteProviderInfo("custom", "Custom", "Custom endpoint"),
 )
 

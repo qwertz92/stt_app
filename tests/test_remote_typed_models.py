@@ -34,6 +34,7 @@ from stt_app.settings_store import _REMOTE_MODEL_FIELDS, SettingsStore
 from stt_app.transcriber import azure_provider as azure_module
 from stt_app.transcriber import deepgram_provider as deepgram_module
 from stt_app.transcriber import elevenlabs_provider as elevenlabs_module
+from stt_app.transcriber import gemini_provider as gemini_module
 from stt_app.transcriber import meta_provider as meta_module
 from stt_app.transcriber import mistral_provider as mistral_module
 from stt_app.transcriber import openai_provider as openai_module
@@ -49,6 +50,7 @@ from stt_app.transcriber.base import (
 )
 from stt_app.transcriber.deepgram_provider import DeepgramTranscriber
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
+from stt_app.transcriber.gemini_provider import GeminiTranscriber
 from stt_app.transcriber.meta_provider import MetaTranscriber
 from stt_app.transcriber.mistral_provider import MistralTranscriber
 from stt_app.transcriber.openai_provider import OpenAITranscriber
@@ -114,6 +116,7 @@ EVERY_ROSTER_ID_EVER_OFFERED = {
     "deepgram": ("nova-2", "nova-3"),
     "elevenlabs": ("scribe_v1", "scribe_v2", "scribe_v3"),
     "funasr": ("fun-asr-realtime",),
+    "gemini": ("gemini-3.5-transcribe",),
     "groq": ("whisper-large-v3", "whisper-large-v3-turbo"),
     "meta": ("muse-voice-transcribe-1.0",),
     "mistral": (
@@ -261,6 +264,12 @@ _ENGINES = [
         "Soniox",
         lambda m: SonioxTranscriber("k" * 12, model=m, poll_interval_s=0.0),
     ),
+    (
+        "gemini",
+        gemini_module,
+        "Google Gemini",
+        lambda m: GeminiTranscriber("k" * 12, model=m),
+    ),
 ]
 
 
@@ -299,6 +308,18 @@ def _service(sent: list, refuse_model: str = "", status: int = 400):
             return json_response({"combinedPhrases": [{"text": "hello"}]})
         if "meta.ai" in url:
             return json_response({"transcript": "hello"})
+        if "generativelanguage" in url:
+            return json_response(
+                {
+                    "status": "completed",
+                    "steps": [
+                        {
+                            "type": "model_output",
+                            "content": [{"type": "text", "text": "hello"}],
+                        }
+                    ],
+                }
+            )
         return json_response({"text": "hello"})
 
     return answer

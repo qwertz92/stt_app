@@ -66,6 +66,16 @@ taking it out of this list; deleting one needs no ceremony.
   medium (about the size of the Deepgram streaming client: a WebSocket thread, the handshake,
   partial/final merging into the app's append-only insertion, teardown). Why it waits: none of it
   can be checked without a key, and the batch engine comes first.
+- **Google Gemini streaming** (2026-12-08). `gemini-3.5-transcribe-live` would give the Gemini
+  engine live text over the Live API WebSocket
+  (https://aistudio.google.com/docs/live-api/live-transcribe.md): raw 16-bit little-endian mono
+  PCM at 16 kHz, base64 in JSON messages (`audio/pcm;rate=16000`), about $0.009 per minute
+  against the batch model's $0.005 (https://aistudio.google.com/docs/pricing.md). The page's
+  example puts the key into the WebSocket URL (`?key=`), which the app's rule forbids; whether
+  the handshake takes `x-goog-api-key` as a header, or an ephemeral token, must be checked
+  first. Effort: medium (the size of the Soniox stream: a WebSocket thread, the setup message,
+  partial/final merging, teardown). Why it waits: the batch engine comes first; the Live model's
+  free-tier limits were not read (the batch model allowed the owner's key 3 requests per minute).
 - **A GPU path for Granite Speech 5.0** (2026-09-27, measured 2026-09-19). DirectML
   runs the FP32 graph in 0.107 s against 0.28 s for the INT8 graph on the CPU, for a
   29.4 s clip. Gain: about 0.2 s per half-minute dictation. Why it waits: it needs a

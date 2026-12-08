@@ -1928,6 +1928,7 @@ def test_the_speechmatics_and_mistral_fields_round_trip(tmp_path):
         ("meta", "meta_model", "muse-voice-transcribe-1.0"),
         ("soniox", "soniox_model", "stt-async-v6"),
         ("openrouter", "openrouter_model", "google/chirp-3"),
+        ("gemini", "gemini_model", "gemini-3.5-transcribe"),
     ],
 )
 def test_the_new_engines_take_a_model_selection(engine, field, model):
@@ -1947,6 +1948,7 @@ def test_a_plaintext_key_of_the_new_engines_is_never_written(tmp_path):
             "meta_api_key": "x",
             "soniox_api_key": "z",
             "openrouter_api_key": "y",
+            "gemini_api_key": "g",
         },
     )
     raw = (tmp_path / "settings.json").read_text(encoding="utf-8")
@@ -1955,6 +1957,7 @@ def test_a_plaintext_key_of_the_new_engines_is_never_written(tmp_path):
     assert "meta_api_key" not in raw
     assert "soniox_api_key" not in raw
     assert "openrouter_api_key" not in raw
+    assert "gemini_api_key" not in raw
 
 
 _RETIRED = {"openai": {"gpt-4o-transcribe": "gpt-transcribe"}}

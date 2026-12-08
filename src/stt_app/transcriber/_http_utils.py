@@ -243,15 +243,19 @@ def is_page_instead_of_text(payload: bytes) -> bool:
     return is_html_page(payload) and b"</" in payload
 
 
-def markup_page_description(payload: bytes, redact: Redactor = _unredacted) -> str:
+def markup_page_description(
+    payload: bytes, redact: Redactor = _unredacted, *, hint: bool = True
+) -> str:
     """What to say about an HTML page that came where JSON was expected.
 
     The page's own `<title>` ("Zscaler - Access Denied", "413 Request Entity
     Too Large") as text only -- tags dropped, entities decoded, one line, 80
     characters -- or a fixed sentence when there is none. The page itself is
     never shown: it is a proxy's, not the provider's, and as markup it
-    filled the message (review of 2026-10-03).
+    filled the message (review of 2026-10-03). Without `hint` the guess at
+    whose page it is stays off, for a caller whose sentence already says so.
     """
+    suffix = f" {_MARKUP_ERROR_HINT}" if hint else ""
     match = _PAGE_TITLE.search(payload[:_PAGE_HEAD_BYTES])
     if match:
         title = _PAGE_TAG.sub(
@@ -259,8 +263,8 @@ def markup_page_description(payload: bytes, redact: Redactor = _unredacted) -> s
         )
         title = body_excerpt(title, redact)
         if title:
-            return f'an HTML page titled "{title}" {_MARKUP_ERROR_HINT}'
-    return f"an HTML page {_MARKUP_ERROR_HINT}"
+            return f'an HTML page titled "{title}"{suffix}'
+    return f"an HTML page{suffix}"
 
 
 def json_from_reply(payload: bytes, *, prefix: str, redact: Redactor) -> object:
@@ -410,6 +414,19 @@ def nested_error_text(value: object) -> str:
     return ""
 
 
+def _single_error_object(parsed: object) -> object:
+    """The object inside a one-element list, else `parsed` unchanged.
+
+    Google's Interactions API wraps its error object in a one-element list
+    (`[{"error": {"code": 400, "message": "API key not valid. ..."}}]`,
+    answered live on 2026-12-08); its other routes send the object bare. A
+    longer list is not one error object and stays as it is.
+    """
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        return parsed[0]
+    return parsed
+
+
 def reply_error_text(parsed: object, redact: Redactor) -> str:
     """The text of an `error` member of a reply that answered HTTP 200, or "".
 
@@ -419,6 +436,7 @@ def reply_error_text(parsed: object, redact: Redactor) -> str:
     thing the user could act on (review of 2026-10-03). Capped like an HTTP
     error detail.
     """
+    parsed = _single_error_object(parsed)
     if not isinstance(parsed, dict):
         return ""
     error = parsed.get("error")
@@ -442,6 +460,18 @@ def read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str
     return detail
 
 
+def html_error_page(exc: urllib.error.HTTPError, redact: Redactor) -> str:
+    """`an HTML page titled "..."` when the error's body was a web page, else "".
+
+    For an engine whose own sentence for a status would blame the key or the
+    model: a page instead of the vendor's JSON is a proxy's or a firewall's
+    answer, and the sentence should say that (review of 2026-12-08).
+    """
+    read_http_error_detail(exc, redact)
+    page = getattr(exc, "stt_html_page", "")
+    return page if isinstance(page, str) else ""
+
+
 def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     """Return what the provider actually said, or "" when it said nothing.
 
@@ -460,6 +490,12 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
     if is_html_page(payload):
         # A proxy's block page (403 Zscaler, 407, nginx 413), not the
         # provider's answer: reported by its title instead of pasted.
+        try:
+            exc.stt_html_page = markup_page_description(  # type: ignore[attr-defined]
+                payload, redact, hint=False
+            )
+        except AttributeError:
+            pass
         return f"the reply was {markup_page_description(payload, redact)}"
     # Credentials come out of the body before it is parsed and out of every
     # extracted text before it is cut to 300 characters (a JSON-escaped form of
@@ -471,6 +507,7 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
         parsed = json.loads(raw)
     except Exception:
         return raw.strip()[:300]
+    parsed = _single_error_object(parsed)
     if isinstance(parsed, dict):
         # Two nesting levels cover every documented shape: OpenAI's
         # `{"error": {"message"}}`, ElevenLabs' `{"detail": {"message"}}`,
@@ -511,9 +548,14 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
 
 
 def http_error_suffix(exc: urllib.error.HTTPError, redact: Redactor) -> str:
-    """`": <what the provider said>"`, falling back to the status phrase."""
+    """`": <what the provider said>"`, falling back to the status phrase.
+
+    The phrase is the server's text like the body: a status line such as
+    `HTTP/1.1 400 Bad key <key>` with an empty body put the key into the
+    message (review of 2026-12-08), so it is redacted and capped the same way.
+    """
     detail = read_http_error_detail(exc, redact)
-    return f": {detail}" if detail else f": {exc.reason}"
+    return f": {detail}" if detail else f": {redact(str(exc.reason))[:300]}"
 
 
 def format_ssl_error_message(provider_name: str) -> str:
@@ -576,15 +618,41 @@ def redirect_keeps_origin(old_url: str, new_url: str) -> bool:
     return (old_scheme, old_port, new_scheme, new_port) == ("http", 80, "https", 443)
 
 
-def _display_url(url: str) -> str:
-    """Scheme, host, port and path of a URL the server named; no query."""
+# Headers whose values are never credentials; `Host` above all, whose value is
+# the origin the message must still name.
+_PLAIN_HEADERS = frozenset(
+    {"host", "content-type", "content-length", "accept", "user-agent", "connection"}
+)
+
+
+def _display_url(url: str, request: urllib.request.Request) -> str:
+    """Scheme, host, port and path of a URL the server named, without its
+    query and without the request's credentials.
+
+    The path stays: the custom endpoint's refusal asks the user to enter the
+    URL the server redirects to, and a trailing slash or a `/v1` is often the
+    whole difference. But a `Location` can carry the key in its path or its
+    host (review of 2026-12-08: it was quoted whole), so every credential
+    header value of the request, and each word of one (`Bearer <key>`), is
+    hidden from the shown URL in any case (the parser lower-cases a host),
+    before it is cut to length.
+    """
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    return f"{parts.scheme}://{host}{port}{parts.path}"[:_DISPLAY_URL_MAX_CHARS]
+    shown = f"{parts.scheme}://{host}{port}{parts.path}"
+    for name, value in request.header_items():
+        if name.lower() in _PLAIN_HEADERS:
+            continue
+        for secret in {str(value), *str(value).split()}:
+            if len(secret) >= _MIN_SECRET_CHARS:
+                shown = re.sub(
+                    re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE
+                )
+    return shown[:_DISPLAY_URL_MAX_CHARS]
 
 
 class RedirectGuard(urllib.request.HTTPRedirectHandler):
@@ -605,7 +673,7 @@ class RedirectGuard(urllib.request.HTTPRedirectHandler):
         self._hint = hint
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = _display_url(newurl)
+        target = _display_url(newurl, req)
         if req.data is not None:
             refusal = (
                 f"{self._provider_name}: the server redirected the upload (HTTP "

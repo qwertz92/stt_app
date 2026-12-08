@@ -152,6 +152,10 @@ def _build(engine: str, key: str):
         from stt_app.transcriber.soniox_provider import SonioxTranscriber
 
         return "soniox_provider", SonioxTranscriber(api_key=key)
+    if engine == "gemini":
+        from stt_app.transcriber.gemini_provider import GeminiTranscriber
+
+        return "gemini_provider", GeminiTranscriber(api_key=key)
     if engine == "openrouter":
         from stt_app.transcriber.openrouter_provider import OpenRouterTranscriber
 
@@ -174,6 +178,7 @@ ENGINES = (
     "assemblyai",
     "openrouter",
     "soniox",
+    "gemini",
     "custom",
 )
 # AssemblyAI's batch transcription goes through its SDK, which is not covered.
@@ -190,6 +195,7 @@ NAMES = {
     "assemblyai": "AssemblyAI",
     "openrouter": ENGINE_LABELS["openrouter"],
     "soniox": ENGINE_LABELS["soniox"],
+    "gemini": ENGINE_LABELS["gemini"],
     "custom": ENGINE_LABELS["custom"],
 }
 

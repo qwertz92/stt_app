@@ -469,9 +469,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **The Providers tab is one compact grid per group** (2026-10-03, UX
   review item 5). Columns: name, key field (the only stretch, minimum
   140 px), Test, Remove, a fixed-width last-test mark, the key-source badge.
-  "Cloud providers" holds the twelve key providers (Meta and OpenRouter
-  joined 2026-11-26, then Soniox; the OpenRouter row's tooltip says that
-  audio goes to OpenRouter, which forwards it to the model's vendor). **A
+  "Cloud providers" holds the thirteen key providers (Meta and OpenRouter
+  joined 2026-11-26, then Soniox, and Google Gemini on 2026-12-08; the
+  OpenRouter row's tooltip says that audio goes to OpenRouter, which forwards
+  it to the model's vendor, and the Gemini row's what Google's terms say about
+  the audio per tier). **The Gemini row (2026-12-08), measured on the real
+  platform plugin at the 860 x 1010 default** (scratch script of the
+  `gemini-engine` agent, not kept), before -> after: dialog minimum width
+  842 / 923 / 1026 px at 9 / 11.25 / 13.5 pt, unchanged; page content
+  minimum height 817 -> 847, 913 -> 947 and 1006 -> 1044 px; cloud group 453
+  -> 483, 513 -> 547, 572 -> 610 px. At 9 pt the page plus chrome needs 978 of
+  the 1010 px (948 before), so the tab still shows without a scroll bar; at
+  11.25 and 13.5 pt it scrolled before (42 and 166 px) and now scrolls 76 and
+  204 px. No horizontal scrolling at the minimum width at any size. **A
   provider's region picker sits in its own row, right of the key field,
   inside the key column** (`_REMOTE_REGION_CHOICES`, each choice's vendor
   guarantee as an item tooltip; since 2026-11-26, it was an indented
