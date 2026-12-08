@@ -1204,22 +1204,22 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         )
 
     def _set_transcript_rows(self, cases: list[BenchmarkCase]) -> None:
-        transcript_rows: list[tuple[BenchmarkCase, BenchmarkRun | None, str, int]] = []
+        transcript_rows: list[
+            tuple[BenchmarkCase, BenchmarkRun | None, str, str, int]
+        ] = []
         for case_index, case in enumerate(cases):
             if not case.runs:
                 # A failed case gets a row too, so the list says why it has
                 # no transcript to read or compare.
-                transcript_rows.append((case, None, "Failed", case_index))
+                transcript_rows.append((case, None, "", "Failed", case_index))
                 continue
-            reference = case.runs[0].transcript
-            available = [run.transcript for run in case.runs if run.transcript]
-            all_identical = (
-                bool(available)
-                and len(available) == len(case.runs)
-                and all(transcript == reference for transcript in available)
-            )
-            for run in case.runs:
-                if not run.transcript:
+            texts = [
+                run.transcript if run.transcript.strip() else "" for run in case.runs
+            ]
+            reference = texts[0]
+            all_identical = bool(reference) and all(text == reference for text in texts)
+            for run, text in zip(case.runs, texts, strict=True):
+                if not text:
                     consistency = "No text"
                 elif run.run_index == case.runs[0].run_index:
                     consistency = (
@@ -1227,11 +1227,11 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                         if all_identical and len(case.runs) > 1
                         else "Reference"
                     )
-                elif run.transcript == reference:
+                elif text == reference:
                     consistency = "Identical to run 1"
                 else:
                     consistency = "Differs from run 1"
-                transcript_rows.append((case, run, consistency, case_index))
+                transcript_rows.append((case, run, text, consistency, case_index))
 
         # What the reader is looking at, before the table is rebuilt. While a
         # benchmark runs this method is called once per finished case, and
@@ -1260,8 +1260,9 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         self._building_transcript_rows = True
         self.transcripts_table._pressed_box = QtCore.QModelIndex()
         self.transcripts_table.setRowCount(len(transcript_rows))
-        for row, (case, run, consistency, case_index) in enumerate(transcript_rows):
-            transcript = run.transcript if run is not None else ""
+        for row, (case, run, transcript, consistency, case_index) in enumerate(
+            transcript_rows
+        ):
             preview = " ".join(transcript.split())
             if len(preview) > 140:
                 preview = f"{preview[:137].rstrip()}..."
@@ -1545,7 +1546,8 @@ class BenchmarkResultsColumnLayout(QtCore.QObject):
         self._save_timer.start()
 
     def flush(self) -> None:
-        if self._save_timer.isActive():
+        # Qt can destroy the timer before a results panel's last hide event.
+        if shiboken6.isValid(self._save_timer) and self._save_timer.isActive():
             self._save_timer.stop()
             self._save()
 

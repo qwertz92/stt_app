@@ -1,9 +1,10 @@
 """Benchmark windows and column preferences survive a fresh dialog."""
 
 import pytest
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_benchmark_results_ux import _dialog, _dispose, _stored_entry
 from test_benchmark_transcript_ui import _entry, _run
+from test_settings_dialog_general_ux import _AppFont
 
 from stt_app.benchmark_ui_state import BenchmarkUIStateStore, WindowSize
 from stt_app.settings_dialog_benchmark import BenchmarkResultsWindow
@@ -31,7 +32,9 @@ def test_window_sizes_and_layout_round_trip_through_a_fresh_store(tmp_path):
     [b'{"a partially written file":', b'{"results_window": {"width": 9}}'],
 )
 def test_corrupt_state_stays_in_place_and_defaults_are_used(tmp_path, corrupt):
-    path = tmp_path / "benchmark_ui_state.json"
+    state_dir = tmp_path / "benchmark_state"
+    state_dir.mkdir()
+    path = state_dir / "benchmark_ui_state.json"
     path.write_bytes(corrupt)
     store = BenchmarkUIStateStore(path)
     assert store.window_size("results_window") is None
@@ -40,7 +43,7 @@ def test_corrupt_state_stays_in_place_and_defaults_are_used(tmp_path, corrupt):
     store.save_columns(("Model", "RTF"), {1: 246}, [1, 0])
     store.clear_columns()
     assert path.read_bytes() == corrupt
-    assert list(tmp_path.iterdir()) == [path]
+    assert list(state_dir.iterdir()) == [path]
 
 
 def test_unreadable_state_is_preserved_and_can_be_read_later(
@@ -73,6 +76,25 @@ def test_a_size_that_cannot_fit_is_ignored_even_if_it_was_maximized():
         _dispose(window)
 
 
+def test_the_results_window_restores_its_explicit_minimum_size():
+    with _AppFont(13.5):
+        screen_room = QtCore.QSize(1000, 720)
+        store = BenchmarkUIStateStore()
+        store.save_window_size("results_window", WindowSize(560, 400, False))
+        window = BenchmarkResultsWindow(
+            _stored_entry("sample"),
+            export_entry=lambda _: None,
+            run_again=lambda _: None,
+            available_size=screen_room,
+        )
+        try:
+            window.resize(940, 690)
+            assert window.restore_remembered_size(screen_room)
+            assert window.size() == window.minimumSize() == QtCore.QSize(560, 400)
+        finally:
+            _dispose(window)
+
+
 def test_the_three_windows_restore_their_own_sizes_after_close():
     dialog, app = _dialog()
     entry = _entry([_run(1, "one"), _run(2, "two")])
@@ -87,6 +109,14 @@ def test_the_three_windows_restore_their_own_sizes_after_close():
     run_size = QtCore.QSize(700, 590).expandedTo(run.minimumSizeHint())
     results_size = QtCore.QSize(780, 500).expandedTo(results.minimumSizeHint())
     compare_size = QtCore.QSize(740, 410).expandedTo(compare.minimumSize())
+    available = dialog._available_dialog_size()
+    needed = run_size.expandedTo(results_size).expandedTo(compare_size)
+    if needed != needed.boundedTo(available):
+        _dispose(dialog)
+        pytest.skip(
+            f"The screen allows {available.width()}x{available.height()} px. "
+            f"This test needs {needed.width()}x{needed.height()} px."
+        )
     for window, size in (
         (run, run_size),
         (results, results_size),
@@ -154,7 +184,10 @@ def test_arrangement_coalesces_writes_and_reset_works_from_keyboard(monkeypatch)
     finally:
         _dispose(next_start)
 
+    dialog.raise_()
+    dialog.activateWindow()
     table.setFocus()
+    app.processEvents()
     QtTest.QTest.keyClick(table, QtCore.Qt.Key_F10, QtCore.Qt.ShiftModifier)
     app.processEvents()
     menu = QtWidgets.QApplication.activePopupWidget()
@@ -176,3 +209,13 @@ def test_arrangement_coalesces_writes_and_reset_works_from_keyboard(monkeypatch)
         assert header.sectionSize(1) == initial_width
     finally:
         _dispose(after_reset)
+
+
+def test_results_panel_can_hide_after_qt_has_destroyed_its_save_timer():
+    dialog, _ = _dialog()
+    try:
+        dialog._benchmark_results_column_layout._save_timer.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+        dialog.benchmark_results_panel.hideEvent(QtGui.QHideEvent())
+    finally:
+        _dispose(dialog)

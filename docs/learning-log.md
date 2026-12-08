@@ -24,6 +24,13 @@ Agents and developers: use this as a knowledge base for past issues and solution
   own JSON file. Fit-checking the restored normal size also guards restored
   maximization when reopening on a smaller screen. Reset removes the
   arrangement immediately, including any pending save from a header drag.
+- Qt's layout hint can exceed a dialog's explicit minimum. The results
+  window can be resized to 560x400, so the restore uses that explicit
+  minimum too. Comparison treats a whitespace-only historical transcript
+  as empty in both the check column and the preview.
+- On Qt shutdown the results panel can receive its final hide event
+  after Qt destroys the pending-save timer. Flush checks that the timer
+  still exists before asking if a save is pending.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

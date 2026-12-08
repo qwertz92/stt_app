@@ -167,9 +167,8 @@ class RememberedBenchmarkWindow(QtWidgets.QDialog):
             available -= frame
         if not available.isValid() or size != size.boundedTo(available):
             return False
-        if size != size.expandedTo(
-            self.minimumSize().expandedTo(self.minimumSizeHint())
-        ):
+        # These dialogs set an explicit minimum, which overrides their layout hint.
+        if size != size.expandedTo(self.minimumSize()):
             return False
         self.resize(size)
         if saved.maximized:

@@ -21,7 +21,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   (2026-12-07, window 2026-12-08). The Transcripts table has a dedicated
   first column for comparison. Its delegate draws the outline and tick
   over the Qt cell, which keeps both visible on a light or selected row.
-  A row without text shows an inactive box with a dash, and both its
+  A row without visible text shows an inactive box with a dash, and both its
   hover text and Preview give the reason (a missing transcript or the
   failure from the case). The header has a focusable three-state check box
   named "Select all transcripts": click or Space selects from none/some
@@ -202,7 +202,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     before scheduling deletion; hiding emits no `finished`.
   - The results, Run Benchmark and Compare windows remember their normal
     sizes and maximization separately. They check the size against the
-    opening screen before restoring it, and let Qt place the window on
+    opening screen before restoring it, and use each dialog's explicit minimum
+    as the lower bound. Qt places the window on
     each launch. Results first opens at up to 1100x870. The Run Benchmark
     first-open calculation still fits the case rows when screen space allows
     (2026-12-09).

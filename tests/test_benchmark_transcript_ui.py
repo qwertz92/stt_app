@@ -273,6 +273,17 @@ def test_benchmark_details_shows_when_a_fresh_run_produces_no_text():
     )
 
 
+def test_whitespace_only_runs_do_not_count_toward_comparison():
+    view = _BenchmarkDetailsView()
+    view.set_entry(_entry([_run(1, " 	\n "), _run(2, "one transcript")]))
+    table = view.transcripts_table
+    table.header_check.click()
+    assert table.item(0, 3).text() == "No text"
+    assert table.check_item(0) is None
+    assert "No transcript text is available" in view.transcript_text.toPlainText()
+    assert _compared_rows(view) == ["one transcript"]
+
+
 def test_benchmark_details_shows_a_legacy_run_without_a_stored_transcript():
     _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     view = _BenchmarkDetailsView()
