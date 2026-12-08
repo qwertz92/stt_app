@@ -20,6 +20,7 @@ from ..config import (
     LOCAL_NEMOTRON_MODEL_SIZES,
     NEMOTRON_LANGUAGE_IDS,
     NEMOTRON_MODEL_SIZE,
+    NEVER_DOWNLOAD_LABEL,
     STREAMING_ABORT_JOIN_TIMEOUT_S,
     language_modes_for_selection,
 )
@@ -157,7 +158,8 @@ class LocalNemotronTranscriber(ProgressReporter, ITranscriber):
         if self.offline_mode:
             raise ModelNotCachedError(
                 f"Nemotron model '{self.model_size}' is not cached locally. "
-                f"Disable Offline mode or download it first. See {DOC_MODELS_PATH}."
+                f'Turn off "{NEVER_DOWNLOAD_LABEL}" or download it first. '
+                f"See {DOC_MODELS_PATH}."
             )
         try:
             # Through the single slot: a cache miss here is a real download and

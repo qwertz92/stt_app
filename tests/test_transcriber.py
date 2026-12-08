@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from stt_app.config import NEVER_DOWNLOAD_LABEL
 from stt_app.transcriber import local_faster_whisper
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.local_faster_whisper import LocalFasterWhisperTranscriber
@@ -255,7 +256,7 @@ def test_local_transcriber_hub_offline_message_is_actionable():
 
     message = str(error.value)
     assert "not cached locally" in message
-    assert "Offline mode" in message
+    assert NEVER_DOWNLOAD_LABEL in message
     assert "restricted" in message.lower()
 
 

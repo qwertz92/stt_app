@@ -209,6 +209,9 @@ DEFAULT_PASTE_MODE = "auto"
 DEFAULT_KEEP_TRANSCRIPT_IN_CLIPBOARD = False
 DEFAULT_ALLOW_INSECURE_KEY_STORAGE = False
 DEFAULT_OFFLINE_MODE = False
+# What the `offline_mode` setting is called on screen. A message that points
+# the user at it quotes this name, so a rename is made here once.
+NEVER_DOWNLOAD_LABEL = "Never download models"
 # On by default: the setting only takes effect once a Cohere/Granite model is
 # selected, and a user who selects one wants to dictate with it. Without it
 # every single dictation pays the full Node + ONNX model load, while

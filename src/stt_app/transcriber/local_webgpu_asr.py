@@ -31,6 +31,7 @@ from ..config import (
     LOCAL_WEBGPU_MODEL_SIZES,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
+    NEVER_DOWNLOAD_LABEL,
     PARAKEET_MODEL_SIZE,
     TRAY_MESSAGE_MAX_CHARS,
     effective_preferred_device,
@@ -1238,7 +1239,8 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         if self.offline_mode:
             raise ModelNotCachedError(
                 f"ONNX/WebGPU model '{self.model_size}' is not cached locally. "
-                f"Disable Offline mode or download it first. See {DOC_MODELS_PATH}."
+                f'Turn off "{NEVER_DOWNLOAD_LABEL}" or download it first. '
+                f"See {DOC_MODELS_PATH}."
             )
         try:
             # Through the single slot: a cache miss here is a real download and

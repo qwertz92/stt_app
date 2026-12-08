@@ -24,7 +24,7 @@ from conftest import (
 from PySide6 import QtWidgets
 
 from stt_app import settings_store as settings_store_module
-from stt_app.config import FALLBACK_HOTKEY, GRANITE_CTC_MODEL_SIZE
+from stt_app.config import FALLBACK_HOTKEY, GRANITE_CTC_MODEL_SIZE, NEVER_DOWNLOAD_LABEL
 from stt_app.controller import DictationController
 from stt_app.persistence import store_unavailable_error
 from stt_app.settings_store import AppSettings, SettingsStore
@@ -341,7 +341,7 @@ def test_a_user_of_the_english_only_turboctc_is_never_left_with_a_silent_failure
     assert "English-only is no longer offered, your choice is now" in text
     assert "IBM Granite Speech 5.0 470M (seven languages)." in text
     if offline_mode:
-        assert "Offline mode is on" in text
+        assert f'"{NEVER_DOWNLOAD_LABEL}" is on' in text
         assert "Settings > Models" in text
     else:
         assert "Downloading it now (~552 MB); dictation works when it is done." in text
@@ -413,7 +413,7 @@ def test_a_model_missing_in_offline_mode_gets_the_readable_text(
     text = _preload_failure_text(settings, OSError(_RAW_OFFLINE_LOAD_ERROR), None)
 
     assert f"{name} ({size}) is not on this PC" in text
-    assert "Offline mode is on" in text
+    assert f'"{NEVER_DOWNLOAD_LABEL}" is on' in text
     assert "Settings > Models" in text
     assert "Settings > Transcription" in text
     # Library wording, the raw id and the docs path are for the log.
@@ -473,7 +473,7 @@ def test_the_offline_preload_reaches_the_overlay_as_the_readable_text(
     )
 
     assert done and done[-1][1] is False
-    assert "Offline mode is on" in done[-1][2]
+    assert f'"{NEVER_DOWNLOAD_LABEL}" is on' in done[-1][2]
     assert "local_files_only" not in done[-1][2]
     controller.shutdown()
     _ = app
@@ -650,7 +650,7 @@ def test_a_dictation_without_a_preload_names_the_missing_model_offline(tmp_path,
 
     assert len(emitted) == 1
     text = emitted[0][-1]
-    assert "is not on this PC" in text and "Offline mode is on" in text
+    assert "is not on this PC" in text and f'"{NEVER_DOWNLOAD_LABEL}" is on' in text
     assert "Settings > Models" in text
     assert f"'{model}'" not in text and "docs/" not in text
     controller.shutdown()

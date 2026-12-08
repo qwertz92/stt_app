@@ -31,6 +31,7 @@ from stt_app.config import (
     DEFAULT_SILENCE_GATE_THRESHOLD,
     DEFAULT_START_BEEP_TONE,
     DEFAULT_VAD_ENERGY_THRESHOLD,
+    NEVER_DOWNLOAD_LABEL,
     RECORDINGS_MAX_COUNT_CEILING,
     RECORDINGS_MAX_COUNT_UNLIMITED,
     RETIRED_LOCAL_MODEL_SUCCESSORS,
@@ -2035,7 +2036,7 @@ def test_the_local_notice_in_offline_mode_says_where_to_download(tmp_path):
     notice = _notice(_local_retirement_store(tmp_path), offline_mode=True)
 
     assert "your choice is now IBM Granite Speech 5.0 2B" in notice
-    assert "Offline mode is on" in notice
+    assert f'"{NEVER_DOWNLOAD_LABEL}" is on' in notice
     assert "Settings > Models" in notice
     assert "~1.73 GB" in notice
     assert "ownloading" not in notice

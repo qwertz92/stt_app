@@ -18,13 +18,17 @@ from .config import (
     ASSEMBLYAI_REGION_US,
     DEEPGRAM_REGION_EU,
     DEEPGRAM_REGION_GLOBAL,
+    DEFAULT_CONCURRENT_TRANSCRIPTION_MODE,
     DEFAULT_ENGINE,
+    DEFAULT_IMMEDIATE_BACKGROUND_INSERT,
+    DEFAULT_MODE,
     DEFAULT_OPENROUTER_MODEL,
     DEFAULT_REMOTE_MODELS,
     ENGINE_LABELS,
     GRANITE_CTC_MODEL_SIZE,
     LOCAL_ONNX_MODEL_PRECISION,
     MODEL_ESTIMATED_SIZE_MB,
+    NEVER_DOWNLOAD_LABEL,
     REMOTE_MODEL_ROSTERS,
     TRAY_MESSAGE_MAX_CHARS,
     VALID_MODEL_SIZES,
@@ -522,11 +526,35 @@ _MODE_LABELS: dict[str, str] = {
 _STREAMING_EXPERIMENTAL_LABEL = "Streaming (Experimental)"
 
 
+# The mark a picker puts on the entry that is the setting's default, so a user
+# can see what the app chose for them where they change it. The value itself
+# comes from `config` at each call site, never written out a second time.
+DEFAULT_CHOICE_MARK = "(default)"
+
+
+def default_choice_label(label: str) -> str:
+    """`label` as the text of the picker entry that is the default."""
+    return f"{label} {DEFAULT_CHOICE_MARK}"
+
+
+def mark_default_choice(combo: QtWidgets.QComboBox, default_value: object) -> None:
+    """Put the default mark on the entry holding `default_value`, once.
+
+    A picker whose list is rebuilt calls it after each fill. An entry that is
+    not there (a language the selected engine does not offer) marks nothing.
+    """
+    index = combo.findData(default_value)
+    if index >= 0 and not combo.itemText(index).endswith(DEFAULT_CHOICE_MARK):
+        combo.setItemText(index, default_choice_label(combo.itemText(index)))
+
+
 def mode_label(mode: str, engine: str, model: str = "") -> str:
     """The Mode picker's text: "Experimental" only where it is still true."""
     if mode == "streaming" and streaming_is_experimental(engine, model):
-        return _STREAMING_EXPERIMENTAL_LABEL
-    return _MODE_LABELS.get(mode, mode)
+        text = _STREAMING_EXPERIMENTAL_LABEL
+    else:
+        text = _MODE_LABELS.get(mode, mode)
+    return default_choice_label(text) if mode == DEFAULT_MODE else text
 
 
 # UI choices for the "While busy" combo. The first element is the
@@ -539,6 +567,13 @@ _CONCURRENT_MODE_UI_CHOICES: tuple[tuple[str, str], ...] = (
     ("cancel", "Cancel previous; keep any result that already finished"),
 )
 _CONCURRENT_MODE_IMMEDIATE_UI_VALUE = "insert_immediate"
+# The entry the stored defaults select: the combo has no value of its own for
+# "Insert mode without the immediate flag".
+_CONCURRENT_MODE_DEFAULT_UI_VALUE = (
+    _CONCURRENT_MODE_IMMEDIATE_UI_VALUE
+    if DEFAULT_IMMEDIATE_BACKGROUND_INSERT
+    else DEFAULT_CONCURRENT_TRANSCRIPTION_MODE
+)
 
 
 # The Run Benchmark window's device choice that measures a model on a GPU and
@@ -789,7 +824,7 @@ def model_move_notices(
         size = f" ({size})" if size else ""
         if offline_mode and not successor_on_disk:
             line += (
-                f" Offline mode is on: download it{size} under Settings > Models,"
+                f' "{NEVER_DOWNLOAD_LABEL}" is on: download it{size} under Settings > Models,'
                 " or choose another model."
             )
         elif not successor_on_disk:

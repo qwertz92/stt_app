@@ -57,6 +57,7 @@ from .config import (
     LOCAL_NEMOTRON_MODEL_SIZES,
     LOCAL_ONNX_ASR_MODEL_SIZES,
     LOCAL_WEBGPU_MODEL_SIZES,
+    NEVER_DOWNLOAD_LABEL,
     NODE_PACKAGES_UPDATING_TEXT,
     OVERLAY_ERROR_ACTION_INSERT,
     OVERLAY_ERROR_ACTION_NONE,
@@ -271,14 +272,14 @@ def _local_model_name_and_size(model_size: str) -> tuple[str, str]:
 
 
 def _model_missing_offline_text(model_size: str) -> str:
-    """The text for a selected local model that is not on this PC while Offline
-    mode forbids fetching it: shared by the preload's failure and by a dictation
-    that ran without a preload."""
+    """The text for a selected local model that is not on this PC while
+    "Never download models" forbids fetching it: shared by the preload's failure
+    and by a dictation that ran without a preload."""
     name, size = _local_model_name_and_size(model_size)
     return (
-        f"{name}{size} is not on this PC, and Offline mode is on, so nothing "
-        "was downloaded. Turn Offline mode off under Settings > Models and "
-        "download it there, or choose a model that is already on this PC "
+        f'{name}{size} is not on this PC, and "{NEVER_DOWNLOAD_LABEL}" is on, so '
+        "nothing was downloaded. Turn it off under Settings > Models and "
+        "download the model there, or choose a model that is already on this PC "
         "under Settings > Transcription. No fallback model was used."
     )
 

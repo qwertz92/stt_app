@@ -23,6 +23,7 @@ from ..config import (
     LOCAL_ONNX_MODEL_SIZES,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
+    NEVER_DOWNLOAD_LABEL,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     language_modes_for_selection,
@@ -877,8 +878,8 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                         if self._offline_mode:
                             raise ModelNotCachedError(
                                 f"Whisper model '{self.model_size}' is not cached "
-                                "locally. Disable Offline mode or download it "
-                                f"first. See {DOC_MODELS_PATH}."
+                                f'locally. Turn off "{NEVER_DOWNLOAD_LABEL}" or '
+                                f"download it first. See {DOC_MODELS_PATH}."
                             )
                         raise TranscriptionError(
                             f"Downloaded '{self.model_size}', but no complete "
@@ -989,7 +990,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                 "Fix: download the model on a machine with internet access "
                 "(run the app once), then copy the folder "
                 "%USERPROFILE%\\.cache\\huggingface to this machine. "
-                "Alternatively, enable 'Offline mode' in Settings "
+                f"Alternatively, enable '{NEVER_DOWNLOAD_LABEL}' in Settings "
                 "if the model is already cached."
                 f" See {DOC_MODELS_PATH}."
             )
