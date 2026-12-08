@@ -478,8 +478,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     the higher class is shown as performance cores, the lower as
     efficiency cores. With more classes show the numbered classes. One
     class keeps the physical/logical rows. The Ryzen 5 7600X reported six
-    cores in class 0 and 12 threads. The fallback counts remain the WMI
-    physical count and Python's logical count.
+    cores in class 0 and 12 threads. The native query has its own 1 s wait
+    budget, separate from DXGI. The fallback counts remain the WMI physical
+    count and Python's logical count.
   - Benchmark Details gives each adapter a wrappable row. Rich GPU data
     and the hybrid CPU label are additive JSON keys, with the old GPU
     labels and numeric core counts still stored for earlier readers.

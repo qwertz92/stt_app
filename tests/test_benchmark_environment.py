@@ -631,27 +631,36 @@ def test_dxgi_filters_software_and_preserves_a_large_capacity(monkeypatch):
     assert gpu.shared_bytes == 16 * 2**30
 
 
-def test_dxgi_timeout_does_not_call_a_hung_driver_twice(monkeypatch):
+@pytest.mark.parametrize(
+    ("read_name", "query_name", "lock_name"),
+    [
+        ("read_dxgi_adapters", "_enumerate_adapters", "_DXGI_QUERY_LOCK"),
+        ("read_windows_core_topology", "_query_processor_cores", "_CPU_QUERY_LOCK"),
+    ],
+)
+def test_native_hardware_timeout_does_not_repeat_a_hung_query(
+    monkeypatch, read_name, query_name, lock_name
+):
     from stt_app import benchmark_windows_hardware as hardware
 
     started = threading.Event()
     release = threading.Event()
     calls = []
 
-    def enumerate_adapters():
+    def query():
         calls.append(True)
         started.set()
         assert release.wait(5)
-        return []
 
     monkeypatch.setattr(hardware.sys, "platform", "win32")
-    monkeypatch.setattr(hardware, "_enumerate_adapters", enumerate_adapters)
+    monkeypatch.setattr(hardware, query_name, query)
     query_lock = threading.Lock()
-    monkeypatch.setattr(hardware, "_DXGI_QUERY_LOCK", query_lock)
+    monkeypatch.setattr(hardware, lock_name, query_lock)
+    read = getattr(hardware, read_name)
     try:
-        assert hardware.read_dxgi_adapters(timeout_s=0.01) is None
+        assert read(timeout_s=0.01) is None
         assert started.wait(1)
-        assert hardware.read_dxgi_adapters() is None
+        assert read() is None
         assert calls == [True]
     finally:
         release.set()

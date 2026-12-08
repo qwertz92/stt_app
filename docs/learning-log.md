@@ -14,6 +14,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   AMD Ryzen 5 7600X returned six cores of one class and 12 threads. A
   synthetic hybrid CPU now displays both class counts and the thread
   total, with the same details in the copied text and exports.
+- The review reproduced a topology query holding benchmark startup for the
+  full 1.25 s of an injected stall. CPU topology and DXGI now each give up
+  waiting after 1 s. The CPU and GPU queries use separate locks so one
+  stalled query cannot suppress either the other query or the benchmark.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

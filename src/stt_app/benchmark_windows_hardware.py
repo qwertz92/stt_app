@@ -6,6 +6,8 @@ import ctypes
 import struct
 import sys
 import uuid
+from _thread import LockType
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock, Thread
 
@@ -15,6 +17,7 @@ _DXGI_ERROR_NOT_FOUND = 0x887A0002
 _DXGI_ADAPTER_FLAG_SOFTWARE = 2
 _IID_DXGI_FACTORY1 = uuid.UUID("770aae78-f26f-4dba-a829-253c83d1b387")
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+_CPU_QUERY_LOCK = Lock()
 _DXGI_QUERY_LOCK = Lock()
 
 
@@ -59,31 +62,22 @@ def parse_processor_cores(
     return ProcessorCores(classes, threads) if classes else None
 
 
-def read_windows_core_topology() -> ProcessorCores | None:
-    if sys.platform != "win32":
+def _query_processor_cores() -> ProcessorCores | None:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = kernel.GetLogicalProcessorInformationEx
+    query.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    query.restype = ctypes.c_int  # BOOL
+    size = ctypes.c_uint32()
+    query(_RELATION_PROCESSOR_CORE, None, ctypes.byref(size))
+    if ctypes.get_last_error() != _ERROR_INSUFFICIENT_BUFFER or not (
+        0 < size.value <= 1024 * 1024
+    ):
         return None
-    try:
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        query = kernel.GetLogicalProcessorInformationEx
-        query.argtypes = [
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_uint32),
-        ]
-        query.restype = ctypes.c_int  # BOOL
-        size = ctypes.c_uint32()
-        query(_RELATION_PROCESSOR_CORE, None, ctypes.byref(size))
-        if ctypes.get_last_error() != _ERROR_INSUFFICIENT_BUFFER or not (
-            0 < size.value <= 1024 * 1024
-        ):
-            return None
-        data = ctypes.create_string_buffer(size.value)
-        if query(_RELATION_PROCESSOR_CORE, data, ctypes.byref(size)):
-            return parse_processor_cores(
-                data.raw[: size.value], pointer_size=ctypes.sizeof(ctypes.c_void_p)
-            )
-    except (OSError, AttributeError, ctypes.ArgumentError):
-        pass
+    data = ctypes.create_string_buffer(size.value)
+    if query(_RELATION_PROCESSOR_CORE, data, ctypes.byref(size)):
+        return parse_processor_cores(
+            data.raw[: size.value], pointer_size=ctypes.sizeof(ctypes.c_void_p)
+        )
     return None
 
 
@@ -185,27 +179,40 @@ def _enumerate_adapters() -> list[DxgiAdapter] | None:
         _release(factory)
 
 
-def read_dxgi_adapters(*, timeout_s: float = 1.0) -> list[DxgiAdapter] | None:
-    """Read adapter descriptions, giving up if a driver stalls enumeration."""
+def _read_windows_query[T](
+    query: Callable[[], T | None], lock: LockType, thread_name: str, timeout_s: float
+) -> T | None:
     if sys.platform != "win32":
         return None
-    result: list[list[DxgiAdapter] | None] = []
+    result: list[T | None] = []
 
     def collect() -> None:
-        # A driver still stuck from an earlier run must not accumulate threads.
-        if not _DXGI_QUERY_LOCK.acquire(blocking=False):
+        # A query still stuck from an earlier run must not accumulate threads.
+        if not lock.acquire(blocking=False):
             return
         try:
-            result.append(_enumerate_adapters())
+            result.append(query())
         except (OSError, AttributeError, ValueError, ctypes.ArgumentError):
             pass
         finally:
-            _DXGI_QUERY_LOCK.release()
+            lock.release()
 
-    worker = Thread(target=collect, name="stt_app_dxgi", daemon=True)
+    worker = Thread(target=collect, name=thread_name, daemon=True)
     try:
         worker.start()
     except RuntimeError:
         return None
     worker.join(timeout_s)
     return result[0] if result else None
+
+
+def read_windows_core_topology(*, timeout_s: float = 1.0) -> ProcessorCores | None:
+    return _read_windows_query(
+        _query_processor_cores, _CPU_QUERY_LOCK, "stt_app_cpu_topology", timeout_s
+    )
+
+
+def read_dxgi_adapters(*, timeout_s: float = 1.0) -> list[DxgiAdapter] | None:
+    return _read_windows_query(
+        _enumerate_adapters, _DXGI_QUERY_LOCK, "stt_app_dxgi", timeout_s
+    )
