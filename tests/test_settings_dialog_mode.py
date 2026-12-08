@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 import stt_app.settings_dialog as settings_dialog_module
 import stt_app.settings_dialog_import as settings_dialog_import_module
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, local_model_download
 from stt_app.app_paths import debug_audio_path
 from stt_app.benchmark_history import (
     BenchmarkHistoryEntry,
@@ -2501,6 +2501,45 @@ def test_local_tab_can_download_selected_model(monkeypatch):
 
     assert "Downloaded: large-v3-turbo" in dialog.local_models_action_label.text()
     assert "large-v3-turbo" in dialog.local_models_label.text()
+    _ = app
+
+
+def test_local_tab_names_the_modelscope_host_that_served_a_download(monkeypatch):
+    """Hugging Face failed and modelscope.ai served the files: the finished
+    line says so, so a blocked network is visible, not silent."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    cached: list[str] = []
+    state = local_model_download._ProgressState()
+    state.set_mirror_host("modelscope.ai")
+
+    def _start(model_name, _model_dir=""):
+        cached.append(model_name)
+        process = _CompletedDownloadProcess()
+        process._stt_progress = state
+        return process
+
+    monkeypatch.setattr(
+        "stt_app.settings_dialog._scan_cached_models",
+        lambda _model_dir="": list(cached),
+    )
+    monkeypatch.setattr("stt_app.settings_dialog.start_model_download_process", _start)
+    monkeypatch.setattr("stt_app.settings_dialog.threading.Thread", _ImmediateThread)
+
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog.tabs.setCurrentIndex(dialog._local_tab_index)
+    _wait_for_local_models(dialog, "large-v3-turbo")
+    _select_local_model_names(dialog, "large-v3-turbo")
+
+    dialog._download_selected_local_models()
+
+    assert (
+        "Downloaded: large-v3-turbo (from modelscope.ai)"
+        in dialog.local_models_action_label.text()
+    )
     _ = app
 
 

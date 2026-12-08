@@ -32,6 +32,7 @@ from ..config import (
 )
 from ..model_download_coordinator import cache_directory_key
 from ..model_download_progress import (
+    MirrorHook,
     ProgressHook,
     completed_download_bytes,
     hub_progress_tqdm_class,
@@ -523,7 +524,11 @@ def _settle_symlink_probe(destination: Path | None) -> None:
         logger.warning("hub_symlink_probe_unavailable", exc_info=True)
 
 
-def format_model_download_error(model_name: str, exc: Exception) -> str:
+def format_model_download_error(
+    model_name: str, exc: Exception, *, mirror_note: str = ""
+) -> str:
+    """The text for a failed download. `mirror_note` says what the ModelScope
+    hosts that were really asked answered; without one the text names none."""
     ssl_hint = (
         " The failure looked like a certificate error, which a corporate proxy "
         "also produces; if the network does allow Hugging Face, point "
@@ -536,12 +541,14 @@ def format_model_download_error(model_name: str, exc: Exception) -> str:
         # sends people chasing the one thing that is fine. This model simply
         # has no second source. A TLS-intercepting proxy reports the block as a
         # certificate failure, so both causes are named rather than guessed at.
+        asked = f" (on ModelScope: {mirror_note})" if mirror_note else ""
         return (
             f"'{model_name}' could not be downloaded: Hugging Face is not "
             "reachable from this machine and this model has no ModelScope "
-            "mirror, so there is no second source to fall back to. Download it "
-            f"on an unrestricted machine and point '{MODEL_FOLDER_LABEL}' at "
-            "it, pick a mirrored model, or ask IT to allow huggingface.co. See "
+            f"mirror yet{asked}, so there is no second source to fall back to. "
+            "Download it on an unrestricted machine and point "
+            f"'{MODEL_FOLDER_LABEL}' at it, pick a mirrored model, or ask IT "
+            "to allow huggingface.co. See "
             f"{DOC_MODELS_PATH}.{ssl_hint}"
         )
     if _is_ssl_error(exc):
@@ -559,6 +566,7 @@ def download_model_snapshot(
     model_dir: str = "",
     *,
     progress_hook: ProgressHook | None = None,
+    mirror_hook: MirrorHook | None = None,
 ) -> str:
     """Fetch one model, optionally reporting its byte counts.
 
@@ -568,7 +576,8 @@ def download_model_snapshot(
     measured and no bar is installed, which is the call `scripts/download_model.py`
     makes. The transcribers' own load-path downloads run in the worker process
     (`local_model_download.download_model_via_worker_process`), which passes a
-    hook but does not display it.
+    hook but does not display it. `mirror_hook` hears the ModelScope host when
+    one takes over from a failed Hugging Face download.
 
     The two pieces of housekeeping below run either way, because both are
     about the download itself rather than about reporting it.
@@ -577,7 +586,10 @@ def download_model_snapshot(
         from .local_webgpu_asr import download_webgpu_model_snapshot
 
         return download_webgpu_model_snapshot(
-            model_name, model_dir, progress_hook=progress_hook
+            model_name,
+            model_dir,
+            progress_hook=progress_hook,
+            mirror_hook=mirror_hook,
         )
 
     try:
@@ -620,7 +632,12 @@ def download_model_snapshot(
         return str(snapshot_download(repo_id, **kwargs))
     except Exception as exc:
         return _download_faster_whisper_via_modelscope(
-            repo_id, model_dir, model_name, exc, progress_hook=progress_hook
+            repo_id,
+            model_dir,
+            model_name,
+            exc,
+            progress_hook=progress_hook,
+            mirror_hook=mirror_hook,
         )
 
 
@@ -631,29 +648,46 @@ def _download_faster_whisper_via_modelscope(
     hf_error: Exception,
     *,
     progress_hook: ProgressHook | None = None,
+    mirror_hook: MirrorHook | None = None,
 ) -> str:
-    """Fall back to the ModelScope mirror when Hugging Face is unreachable.
+    """Fall back to ModelScope when Hugging Face is unreachable.
 
-    Corporate proxies (e.g. Zscaler) may block Hugging Face wholesale. ModelScope
-    hosts the same repo IDs and serves the weights from its own CDN. The files
-    are written into the standard Hugging Face hub cache layout so faster-whisper
-    resolves them exactly like a real download.
+    Corporate proxies (e.g. Zscaler) may block Hugging Face wholesale.
+    modelscope.cn hosts the same repo IDs and serves the weights from its own
+    CDN. These models are not hash-checked against a table, so only
+    modelscope.cn (or the user's override) is asked, never modelscope.ai
+    (`modelscope_mirror.modelscope_endpoints`). The files are written into the
+    standard Hugging Face hub cache layout so faster-whisper resolves them
+    exactly like a real download.
     """
     from . import modelscope_mirror as ms
 
-    if not ms.modelscope_fallback_enabled() or not ms.repo_available(repo_id):
+    if not ms.modelscope_fallback_enabled():
         raise RuntimeError(
-            format_model_download_error(model_name, hf_error)
+            f"{format_model_download_error(model_name, hf_error)} "
+            f"{ms.SWITCHED_OFF_TEXT}"
+        ) from hf_error
+    attempts: list[ms.CopyAttempt] = []
+    copy = ms.find_repo(repo_id, attempts)
+    if copy is None:
+        raise RuntimeError(
+            f"{format_model_download_error(model_name, hf_error)} "
+            f"{ms.unchecked_miss_text(attempts)}"
         ) from hf_error
 
     cache_dir = (
         model_dir.strip() if model_dir and model_dir.strip() else default_hf_cache_dir()
     )
     logger.warning(
-        "Hugging Face download failed for %s (%s); trying ModelScope mirror.",
+        "Hugging Face download failed for %s (%s); downloading from ModelScope "
+        "%s (%s).",
         repo_id,
         hf_error,
+        copy.host,
+        copy.repo_id,
     )
+    if mirror_hook is not None:
+        mirror_hook(copy.host)
     # The mirror has no progress hook, so the last reported figure would have
     # stayed frozen on screen for the whole transfer. Retire it: the mirror
     # writes its files sequentially into the destination, which is exactly the
@@ -661,14 +695,17 @@ def _download_faster_whisper_via_modelscope(
     report_unknown_download_progress(progress_hook)
     try:
         path = ms.download_faster_whisper_to_cache(
-            repo_id, cache_dir, allow_patterns=_DOWNLOAD_ALLOW_PATTERNS
+            copy.repo_id,
+            cache_dir,
+            allow_patterns=_DOWNLOAD_ALLOW_PATTERNS,
+            endpoint=copy.endpoint,
         )
     except Exception as ms_error:
         raise RuntimeError(
             f"Model download for '{model_name}' failed on Hugging Face "
-            f"({hf_error}) and on the ModelScope mirror ({ms_error})."
+            f"({hf_error}) and on ModelScope {copy.host} ({ms_error})."
         ) from ms_error
-    logger.info("Downloaded %s from ModelScope mirror.", repo_id)
+    logger.info("Downloaded %s from ModelScope %s.", repo_id, copy.host)
     return path
 
 

@@ -3,6 +3,128 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
+
+- Keeping the partial whenever a resume was answered wrongly (a 206 for
+  another range, one without a readable range, a 416) left a download stuck
+  for good when a host always answers that way: every run asked both copies,
+  wrote nothing and promised a resume. Such an answer now means this copy
+  cannot resume the file, and the same copy sends it once from byte 0,
+  inside the existing bound of two fetches per file per copy, which the
+  fetch loop now reads instead of only the docs.
+- Five mechanisms of the second round (the repair of a killed publication,
+  putting back files already moved in, the set-aside step, the "resumes"
+  sentence only when a partial remains, a blocked publication ending the
+  attempt) had no test that failed without them; the reviewer's mutants all
+  passed. Each now has one. Write the test that a mutant of the mechanism
+  fails, not only the one the bug report describes.
+- The repair of a killed publication ran only when a ModelScope copy got as
+  far as fetching; it now runs first in every download of a pinned model,
+  under the download slot and before any request, whatever the source.
+  Moving it earlier exposed a flaw the old place hid: the repair deleted the
+  set-aside copy of every file already replaced, which was harmless while a
+  publication followed at once, but a run in which no host answered then
+  left old and new files side by side (the reviewer's `pubprobe`). An
+  unfinished publication is now undone as a whole. Moving a step changes
+  what runs after it: rerun the probes that cover the step's neighbours.
+- `urlsplit` raises for `https://[x` and reading `.port` for a port that is
+  not a number; both now refuse the override like any other non-URL instead
+  of leaking a bare `ValueError` or the port into a text. Error texts lose a
+  detail's closing full stop where the sentence goes on, and the resume
+  sentence names the files it keeps.
+
+## 2026-12-08: ModelScope second review: a cut is a short read, and a failed copy moves on
+
+- The first fix round broke resume for every mirrored model. Python 3.12's
+  `HTTPResponse.read(amt)` returns b"" without raising when the connection
+  closes mid-body after a Content-Length (a FIN; over TLS an RST too, since
+  `ssl` suppresses ragged EOFs), so a cut looked like a short wrong file and
+  its partial was deleted. The unit test passed because its fake raised
+  `IncompleteRead`, which `http.client` does not do here. Now the bytes
+  received are compared with what the answer announced; the fake behaves
+  like the real class, and one test runs over a real local socket.
+- "An interruption stops the search" (my decision in the first round) was
+  refuted: a modelscope.cn whose weights answer 403/429 or redirect to a
+  blocked CDN host stranded the user for good with a good copy on
+  modelscope.ai never asked. The lead decided instead: for a hash-checked
+  model any failure of a copy moves on and keeps what arrived, because every
+  copy must hold the same bytes and the hash decides. Bounded at two
+  requests per file per copy.
+- A refused override echoed `user:token@` into the text and the log; labels
+  are now the host name only. Two texts named hosts that were never asked;
+  they now come from the attempt records. Publication sets old files aside
+  first and rolls back, so a file held open fails cleanly with nothing
+  changed and the next run publishes without fetching.
+
+## 2026-12-08: ModelScope review fixes: modelscope.ai only for hash-checked models
+
+- The first version asked modelscope.ai for every model after a miss on
+  modelscope.cn. For Whisper, Cohere and Nemotron the app has no hash table,
+  whoever creates a repository under an upstream name on `.ai` (Systran,
+  nvidia, CohereLabs; none of those repositories exists there today) could
+  have served them. `modelscope_endpoints(
+  hash_checked=)` now decides alone: pinned models ask `.cn` then `.ai`, the
+  rest `.cn` only, even when `.cn` errors, answers 429 or times out; the user's
+  `STT_APP_MODELSCOPE_ENDPOINT` is still asked for everything.
+- A pinned copy that passed the listing but failed the hash ended the search;
+  the next copy (the owner's on `.ai`) was never tried. `install_verified_copy`
+  now discards the failed candidate's partials and tries the next, and the
+  error names every copy and why it failed.
+- `http.client.IncompleteRead` and `BadStatusLine` are not `OSError`, so they
+  escaped the host-failure catch and ended the lookup; they now count as a
+  host that could not be reached. The texts tell "could not be reached" from
+  "does not exist", name a refused override instead of saying it "was asked",
+  and name `STT_APP_DISABLE_MODELSCOPE` instead of blaming the hosts.
+- A file that ended short kept its `.ms-part`, and the next attempt resumed
+  from the wrong bytes. A size or hash failure now deletes it; only an
+  interrupted transfer keeps it for resuming, and a resumed file whose hash
+  fails is fetched once more from byte 0.
+- Found by the reviewer's mutation `ignore_listed_size`, which passed all 65
+  tests: no test noticed when the listed-size check was gone. One now does.
+- Recorded, not built: no overall deadline on a mirror transfer, and the
+  unpinned models' trust in modelscope.cn's checksum
+  (`docs/agents/known-limitations.md`).
+
+## 2026-12-08: ModelScope fallback asks modelscope.ai too, and pinned models are hash-checked
+
+- ModelScope runs two sites with separate accounts and catalogues. The owner's
+  copies of Parakeet v3 and Fluid Speech Pro exist on modelscope.ai only, and
+  the app asked modelscope.cn alone, so a blocked network got "no mirror" for
+  both. The fallback now asks `.cn`, then `.ai` (for pinned models only since
+  the review fixes above); a 404 is a normal miss. The
+  host that served the files is named in the log, the error, the status line
+  ("Hugging Face failed, downloading from modelscope.ai", through a new
+  `mirror` worker event) and the finished line ("Downloaded: X (from host)").
+- A pinned model used to skip the mirror entirely, because a mirror serves a
+  name, not a commit. It now takes a copy only when every downloaded file's
+  locally computed SHA-256 equals `config.PINNED_MODEL_FILES` (generated from
+  the Hub by `scripts/pinned_model_files.py`); the files stay at `.ms-part`
+  names until all matched. The hash ModelScope's listing reports is used only
+  to pass a copy over, never to accept one. Parakeet v3 was pinned for this
+  (head `8f23f0c`, unchanged since 2026-02-17).
+- Found while comparing copies file by file: the owner's copies replace
+  README.md (the upstream one is kept as README.upstream.md), ModelScope
+  rewrites `.gitattributes` on every repository, and the owner's Parakeet copy
+  lacks `nemo128.onnx`, which onnx-asr never reads (it ships its own). All
+  three left the pinned layouts' file lists, on the Hub path too, so both
+  paths install the same files.
+- Verified 2026-12-08: the listings of Parakeet (`.ai`), Fluid (`.cn` and
+  `.ai`) and Granite 5.0 2B (`.cn`) match the table file for file; TurboCTC is
+  on neither site, so it stays in `MODELS_WITHOUT_MODELSCOPE_MIRROR`. One real
+  download of Parakeet through the download worker with Hugging Face refused
+  (`HF_ENDPOINT` at a closed port): modelscope.ai served it in 68 s for
+  670 MB including the hashing, the four files equalled the table (checked
+  again with `sha256sum`), the inventory found the folder, and no `.ms-part`
+  was left. Hashing the 652 MB encoder took 0.72 s from a warm file cache.
+- A test that stubbed only `repo_available` reached the real modelscope.cn
+  once Granite 5.0 2B became a pinned model (the pinned path lists files
+  instead), and installed its 1.73 GB copy into the test's temp folder: every
+  file passed the hash check, an unplanned second end-to-end proof. The test
+  now stubs both lookups, and `tests/test_unmirrored_models.py` fails any
+  test that reaches `modelscope_mirror._open`. The suite's
+  `STT_APP_DISABLE_MODELSCOPE=1` does not protect a test that switches the
+  fallback back on.
+
 ## 2026-12-08: a test file that passed and still ended with a crash code
 
 - `tests/test_benchmark_results_ux.py`, run alone, printed `46 passed` and

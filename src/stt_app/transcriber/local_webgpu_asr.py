@@ -34,13 +34,17 @@ from ..config import (
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
     NEVER_DOWNLOAD_LABEL,
     PARAKEET_MODEL_SIZE,
+    PINNED_MODEL_FILES,
     TRAY_MESSAGE_MAX_CHARS,
+    PinnedModelFiles,
     effective_preferred_device,
     language_modes_for_selection,
+    modelscope_mirror_repos,
 )
 from ..local_model_download import download_model_via_worker_process
 from ..model_download_coordinator import run_coordinated_download
 from ..model_download_progress import (
+    MirrorHook,
     ProgressHook,
     completed_download_bytes,
     hub_progress_tqdm_class,
@@ -129,11 +133,13 @@ class _OnnxModelLayout:
     precision: str
     allow_patterns: tuple[str, ...]
     required_files: tuple[str, ...]
-    # The commit `snapshot_download` fetches. None is the repository's default
-    # branch at the moment of the download, which is what every layout used
-    # before this field existed; a pinned layout never falls back to the
-    # ModelScope mirror (see `_download_onnx_via_modelscope`).
-    revision: str | None = None
+
+
+def _pinned_allow_patterns(model_name: str) -> tuple[str, ...]:
+    """A pinned model downloads exactly the files `PINNED_MODEL_FILES` lists,
+    by name: the commit (`pinned_revision`) and the names come from the one
+    table that also holds the hashes a mirror copy is checked against."""
+    return tuple(PINNED_MODEL_FILES[model_name].files)
 
 
 _BASE_DOWNLOAD_ALLOW_PATTERNS = (
@@ -220,34 +226,19 @@ _GRANITE_5_0_Q4_REQUIRED_FILES = (
 _GRANITE_5_0_Q4_LAYOUT = _OnnxModelLayout(
     name="granite_5_0_q4",
     precision="q4",
-    allow_patterns=(
-        *_BASE_DOWNLOAD_ALLOW_PATTERNS,
-        "onnx/audio_encoder_q4.onnx",
-        "onnx/audio_encoder_q4.onnx_data",
-        "onnx/embed_tokens_q4f16.onnx",
-        "onnx/embed_tokens_q4f16.onnx_data",
-        "onnx/decoder_model_merged_q4f16.onnx",
-        "onnx/decoder_model_merged_q4f16.onnx_data",
-    ),
+    allow_patterns=_pinned_allow_patterns("granite-speech-5.0-2b"),
     required_files=_GRANITE_5_0_Q4_REQUIRED_FILES,
-    revision="a9cf1d13d045d65813b4bc80bde8fdd62db4c35c",
 )
 
 # NeMo exports served by the pure-Python onnx-asr runtime. Both repos also ship
-# fp32 graphs (2.4 GB / 3.3 GB of `.onnx.data`); the allow-patterns deliberately
-# fetch only the int8 tier, which is what the app runs.
-_ONNX_ASR_INT8_BASE_ALLOW_PATTERNS = (
-    ".gitattributes",
-    "README.md",
-    "config.json",
-    "vocab.txt",
-    "*.int8.onnx",
-)
-
+# fp32 graphs (2.4 GB / 3.3 GB of `.onnx.data`); the pinned names fetch only
+# the int8 tier, which is what the app runs. Parakeet is pinned since
+# 2026-12-08, at the head it had held since 2026-02-17: the pin is what lets a
+# ModelScope copy be proven identical file by file.
 _PARAKEET_INT8_LAYOUT = _OnnxModelLayout(
     name="parakeet_tdt_int8",
     precision="int8",
-    allow_patterns=(*_ONNX_ASR_INT8_BASE_ALLOW_PATTERNS, "nemo128.onnx"),
+    allow_patterns=_pinned_allow_patterns(PARAKEET_MODEL_SIZE),
     required_files=(
         "config.json",
         "vocab.txt",
@@ -267,18 +258,7 @@ _PARAKEET_INT8_LAYOUT = _OnnxModelLayout(
 _FLUID_SPEECH_PRO_INT8_LAYOUT = _OnnxModelLayout(
     name="fluid_speech_pro_int8",
     precision="int8",
-    allow_patterns=(
-        ".gitattributes",
-        "LICENSE",
-        "NOTICE",
-        "README.md",
-        "config.json",
-        "vocab.txt",
-        "encoder-model.int8.onnx",
-        "encoder-model.int8.onnx.data",
-        "decoder_joint-model.int8.onnx",
-        "decoder_joint-model.int8.onnx.data",
-    ),
+    allow_patterns=_pinned_allow_patterns(FLUID_SPEECH_PRO_MODEL_SIZE),
     required_files=(
         "config.json",
         "vocab.txt",
@@ -287,7 +267,6 @@ _FLUID_SPEECH_PRO_INT8_LAYOUT = _OnnxModelLayout(
         "decoder_joint-model.int8.onnx",
         "decoder_joint-model.int8.onnx.data",
     ),
-    revision="fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581",
 )
 
 _NEMOTRON_INT4_LAYOUT = _OnnxModelLayout(
@@ -301,21 +280,13 @@ _NEMOTRON_INT4_LAYOUT = _OnnxModelLayout(
 # `onnx/model_int8.onnx` (551 MB). The earlier English-only export repository
 # also held `onnx/model.onnx` (1.76 GiB) and `onnx/model_fp16.onnx`, so the file
 # is still named exactly rather than matched with `onnx/*.onnx`, which would
-# fetch 3.2 GiB for a 552 MB model if a repository ever carried all three.
+# fetch 3.2 GiB for a 552 MB model if a repository ever carried all three. The
+# owner's export repository, public since 2026-11-26, is pinned like Fluid
+# Speech Pro's, so the files cannot be replaced under the name.
 _GRANITE_CTC_INT8_LAYOUT = _OnnxModelLayout(
     name="granite_ctc_int8",
     precision="int8",
-    allow_patterns=(
-        ".gitattributes",
-        "README.md",
-        "config.json",
-        "generation_config.json",
-        "preprocessor_config.json",
-        "processor_config.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "onnx/model_int8.onnx",
-    ),
+    allow_patterns=_pinned_allow_patterns(GRANITE_CTC_MODEL_SIZE),
     required_files=(
         "config.json",
         # Read at load time and compared against the extractor's hard-coded
@@ -325,10 +296,6 @@ _GRANITE_CTC_INT8_LAYOUT = _OnnxModelLayout(
         "tokenizer.json",
         "onnx/model_int8.onnx",
     ),
-    # The owner's export repository, public since 2026-11-26. The commit is
-    # pinned like Fluid Speech Pro's: the files cannot be replaced under the
-    # name, and the download never falls back to a mirror.
-    revision="208430c2b4f47a7211e6984fbee9f790fac92e60",
 )
 
 _MODEL_LAYOUTS: dict[str, _OnnxModelLayout] = {
@@ -427,8 +394,8 @@ def pinned_revision(model_name: str) -> str | None:
     Public for `scripts/download_model.py`, whose manual workarounds (a git
     clone, a browser download) have to fetch the same commit the app does.
     """
-    layout = _MODEL_LAYOUTS.get(model_name)
-    return layout.revision if layout is not None else None
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    return pinned.revision if pinned is not None else None
 
 
 def webgpu_download_destination(model_name: str, model_dir: str = "") -> Path | None:
@@ -582,11 +549,12 @@ def download_webgpu_model_snapshot(
     model_dir: str = "",
     *,
     progress_hook: ProgressHook | None = None,
+    mirror_hook: MirrorHook | None = None,
 ) -> str:
     """Fetch one local ONNX model, optionally reporting its byte counts.
 
-    See `download_model_snapshot` for what the hook is; without one nothing is
-    measured and no bar is installed.
+    See `download_model_snapshot` for what the hooks are; without one nothing
+    is measured and no bar is installed.
     """
     try:
         from huggingface_hub import snapshot_download  # type: ignore
@@ -610,6 +578,13 @@ def download_webgpu_model_snapshot(
     from .local_faster_whisper import remove_orphaned_hub_partials
 
     remove_orphaned_hub_partials(model_name, model_dir)
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    if pinned is not None:
+        # A ModelScope publication killed midway left old files set aside;
+        # put them back before any request, whichever source serves this run.
+        from . import modelscope_mirror as ms
+
+        ms.restore_interrupted_publication(local_dir, pinned.files)
 
     kwargs: dict[str, object] = {
         "allow_patterns": layout.allow_patterns,
@@ -627,8 +602,9 @@ def download_webgpu_model_snapshot(
         # costs another concurrent writer per download.
         "max_workers": 2,
     }
-    if layout.revision is not None:
-        kwargs["revision"] = layout.revision
+    revision = pinned_revision(model_name)
+    if revision is not None:
+        kwargs["revision"] = revision
     if progress_hook is not None:
         # Files already complete in the flat destination never reach the hook:
         # huggingface_hub returns them before it builds a bar. See
@@ -644,14 +620,13 @@ def download_webgpu_model_snapshot(
         path = str(snapshot_download(repo_id, **kwargs))
     except Exception as hf_error:
         # Hugging Face may be unreachable (e.g. a corporate proxy blocking the
-        # whole "Generative AI and ML Applications" category). Fall back to the
-        # ModelScope mirror, which hosts the same repo IDs and serves the LFS
-        # weights from its own CDN. The flat local_dir layout is identical to
-        # what snapshot_download produces, so the app finds it unchanged.
-        # The mirror reports nothing, so the last figure would freeze on
-        # screen for the whole transfer; retire it and let the caller fall
-        # back to directory growth, which the mirror's sequential writes make
-        # exact.
+        # whole "Generative AI and ML Applications" category). Fall back to
+        # ModelScope, which serves the LFS weights from its own CDN. The flat
+        # local_dir layout is identical to what snapshot_download produces, so
+        # the app finds it unchanged. The mirror reports nothing, so the last
+        # figure would freeze on screen for the whole transfer; retire it and
+        # let the caller fall back to directory growth, which the mirror's
+        # sequential writes make exact.
         report_unknown_download_progress(progress_hook)
         path = _download_onnx_via_modelscope(
             repo_id,
@@ -659,7 +634,7 @@ def download_webgpu_model_snapshot(
             layout.allow_patterns,
             hf_error,
             model_name,
-            revision=layout.revision,
+            mirror_hook=mirror_hook,
         )
     _verify_downloaded_layout(model_name or repo_id, repo_id, local_dir, layout)
     return path
@@ -704,45 +679,148 @@ def _download_onnx_via_modelscope(
     hf_error: Exception,
     model_name: str = "",
     *,
-    revision: str | None = None,
+    mirror_hook: MirrorHook | None = None,
 ) -> str:
+    """Fetch the model from ModelScope after Hugging Face failed.
+
+    A pinned model (`PINNED_MODEL_FILES`) is installed from a copy only when
+    every file's SHA-256, computed over the downloaded bytes, equals the
+    table: a mirror serves a repository by name at whatever it holds now,
+    uploaded by whoever owns that name, and the pin exists so that other
+    weights under the same name are never run. Such a model may use either
+    ModelScope site and tries copy after copy (`install_verified_copy`). An
+    unpinned model has nothing but the host's own listing to check it by, so
+    it asks modelscope.cn only (`find_repo`).
+    """
     from . import modelscope_mirror as ms
 
-    # A pinned download never falls back, and the mirror is not even asked
-    # whether it has the repository: it serves a repository by name at
-    # whatever it holds now, so a copy there could be another commit -- other
-    # weights under the same name, which is exactly what the pin rules out.
-    if (
-        revision is not None
-        or not ms.modelscope_fallback_enabled()
-        or not ms.repo_available(repo_id)
-    ):
-        if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR:
-            from .local_faster_whisper import format_model_download_error
-
-            raise RuntimeError(
-                format_model_download_error(model_name, hf_error)
-            ) from hf_error
+    if not ms.modelscope_fallback_enabled():
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed: {hf_error}. See {DOC_MODELS_PATH}."
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. {ms.SWITCHED_OFF_TEXT} "
+            f"See {DOC_MODELS_PATH}."
         ) from hf_error
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    if pinned is not None:
+        return _install_pinned_from_modelscope(
+            repo_id, local_dir, hf_error, model_name, pinned, mirror_hook
+        )
 
+    attempts: list[ms.CopyAttempt] = []
+    copy = ms.find_repo(repo_id, attempts)
+    if copy is None:
+        raise RuntimeError(
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. {ms.unchecked_miss_text(attempts)} "
+            f"See {DOC_MODELS_PATH}."
+        ) from hf_error
     logger.warning(
-        "Hugging Face download failed for %s (%s); trying ModelScope mirror.",
+        "Hugging Face download failed for %s (%s); downloading from ModelScope "
+        "%s (%s).",
         repo_id,
         hf_error,
+        copy.host,
+        copy.repo_id,
     )
+    if mirror_hook is not None:
+        mirror_hook(copy.host)
     try:
         path = ms.download_repo_to_dir(
-            repo_id, local_dir, allow_patterns=allow_patterns
+            copy.repo_id,
+            local_dir,
+            allow_patterns=allow_patterns,
+            endpoint=copy.endpoint,
         )
     except Exception as ms_error:
         raise RuntimeError(
             f"Model download for '{repo_id}' failed on Hugging Face ({hf_error}) "
-            f"and on the ModelScope mirror ({ms_error})."
+            f"and on ModelScope {copy.host} ({copy.repo_id}: {ms_error})."
         ) from ms_error
-    logger.info("Downloaded %s from ModelScope mirror.", repo_id)
+    logger.info(
+        "Downloaded %s from ModelScope %s (%s).", repo_id, copy.host, copy.repo_id
+    )
     return path
+
+
+def _install_pinned_from_modelscope(
+    repo_id: str,
+    local_dir: Path,
+    hf_error: Exception,
+    model_name: str,
+    pinned: PinnedModelFiles,
+    mirror_hook: MirrorHook | None,
+) -> str:
+    from . import modelscope_mirror as ms
+
+    def announce(copy: ms.MirrorCopy) -> None:
+        logger.warning(
+            "Hugging Face download failed for %s (%s); downloading from ModelScope "
+            "%s (%s).",
+            repo_id,
+            hf_error,
+            copy.host,
+            copy.repo_id,
+        )
+        if mirror_hook is not None:
+            mirror_hook(copy.host)
+
+    try:
+        copy = ms.install_verified_copy(
+            modelscope_mirror_repos(model_name),
+            local_dir,
+            pinned.files,
+            on_copy=announce,
+        )
+    except ms.NoVerifiedCopy as missing:
+        if (
+            model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR
+            and missing.attempts
+            and all(attempt.outcome == "missing" for attempt in missing.attempts)
+        ):
+            # Every host asked answered that it has no copy: what the set
+            # records. The text names those hosts, not the default ones.
+            from .local_faster_whisper import format_model_download_error
+
+            raise RuntimeError(
+                format_model_download_error(
+                    model_name, hf_error, mirror_note=str(missing)
+                )
+            ) from hf_error
+        found = (
+            ""
+            if missing.any_reached
+            else " No ModelScope host could be checked for a copy."
+        )
+        resume = ""
+        if missing.kept_partials:
+            names = [f"'{name}'" for name in missing.kept_partials]
+            shown = ", ".join(names[:3])
+            if len(names) > 3:
+                shown = f"{shown} and {len(names) - 3} more"
+            resume = (
+                f" What arrived of {shown} is kept, so downloading again "
+                "resumes it where it stopped."
+            )
+        raise RuntimeError(
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. On ModelScope, which must hold a "
+            f"copy whose files all match commit {pinned.revision[:7]}: "
+            f"{missing}.{found} Nothing was installed.{resume} See {DOC_MODELS_PATH}."
+        ) from hf_error
+    except ms.PublishBlocked as blocked:
+        raise RuntimeError(
+            f"Model download for '{repo_id}' from ModelScope did not finish: {blocked}"
+        ) from blocked
+    logger.info(
+        "Downloaded %s from ModelScope %s (%s); the SHA-256 of all %d files "
+        "equals Hugging Face commit %s.",
+        model_name,
+        copy.host,
+        copy.repo_id,
+        len(pinned.files),
+        pinned.revision,
+    )
+    return str(local_dir)
 
 
 def _default_runner_path() -> Path:

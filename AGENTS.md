@@ -232,6 +232,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `transcriber/_http_utils.py` | Safe multipart construction, audio MIME inference, HTTP error detail and the JSON transcript reader (`transcript_from_json`, `is_markup_page`) shared by REST providers |
 | `scripts/import_model.py` | Import manually downloaded models; validates for Git LFS pointers |
 | `scripts/download_model.py` | Automated model download for offline/corporate use |
+| `scripts/pinned_model_files.py` | Prints `config.PINNED_MODEL_FILES` from the Hub (size, SHA-256 per file at the pinned commit); `--check` against the table, `--mirrors` against every ModelScope copy |
 
 
 ## Design decisions by area

@@ -120,6 +120,7 @@ from .last_recording_store import SELECTED_RECORDING_UNAVAILABLE, LastRecordingS
 from .local_model_download import (
     DownloadBytesSample,
     model_download_process_error,
+    model_download_process_mirror_host,
     model_download_process_progress,
     release_model_download_process,
     start_model_download_process,
@@ -7119,6 +7120,12 @@ class DictationController(QtCore.QObject):
             process = self._preload_download_process
         return model_download_process_progress(process)
 
+    def preload_download_mirror_host(self) -> str:
+        """The ModelScope host serving the preload download, "" for the Hub."""
+        with self._preload_download_lock:
+            process = self._preload_download_process
+        return model_download_process_mirror_host(process)
+
     def _preload_progress_detail(self) -> str:
         from .transcriber.local_faster_whisper import estimate_cached_model_bytes
 
@@ -7206,6 +7213,7 @@ class DictationController(QtCore.QObject):
         detail = format_model_download_progress(
             progress,
             include_progress_bar=True,
+            mirror_host=self.preload_download_mirror_host(),
         )
 
         return (

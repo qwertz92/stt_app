@@ -155,7 +155,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     rate series and, when the new reading is below the peak, the peak
     (`ModelDownloadProgress.restarted`): the bar goes back to the mirror's real
     figure, not backwards in silence, the rate is measured afresh, and the
-    status line says "Hugging Face failed, retrying from the ModelScope mirror".
+    status line says "Hugging Face failed, retrying from the ModelScope mirror";
+    once the worker has named the host that holds the copy (its `mirror`
+    event, `model_download_process_mirror_host`), it says "Hugging Face
+    failed, downloading from modelscope.ai" and the finished line reads
+    "Downloaded: <model> (from modelscope.ai)".
     The percentage may therefore step back once, only at this switch.
     Losing the downloader with a reading at or above the peak (a download
     that finished, or a mirror that already holds more than the Hub did) is
@@ -293,6 +297,186 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   endpoint and redirects. Write only to `*.incomplete`; resume only on a
   matching HTTP 206 and `Content-Range`, else restart. Publish after flush,
   sync, exact-size check and atomic replace; never a partial at a final name.
+- **modelscope.ai is asked only for a hash-checked model; every other model
+  asks modelscope.cn only** (2026-12-08, review of round 41). One function
+  decides: `modelscope_mirror.modelscope_endpoints(hash_checked=)`. A model
+  with an entry in `config.PINNED_MODEL_FILES` (Parakeet v3, Fluid Speech Pro,
+  TurboCTC, Granite 2B) asks `UPSTREAM_MIRROR_ENDPOINT` (`.cn`), then
+  `OWNER_COPIES_ENDPOINT` (`.ai`); Whisper large-v3, large-v3-turbo, Cohere
+  and Nemotron ask `.cn` only (`find_repo`), whether `.cn` misses, errors,
+  answers 429 or times out. Why: an unpinned model is trusted on the host's
+  own listing and checksum, so every extra host is one more namespace whose
+  owner could serve other bytes; on `.ai` none of the upstream repositories
+  (Systran, mobiuslabsgmbh, nvidia, CohereLabs) exists today, so whoever
+  creates one there would be the source. A pinned model's bytes are checked against the repository's
+  table, so a second host adds availability and no trust.
+  - The sites have separate accounts and catalogues: `.cn` mirrors upstream
+    repositories under their Hugging Face names (Systran, mobiuslabsgmbh,
+    Cohere, Nemotron, FluidVoice, IBM Granite 2B on 2026-12-08), `.ai` holds
+    the owner's own copies (`qwertz92/...`) and none of the upstream names.
+    The order is host-major (every candidate repository on `.cn`, then on
+    `.ai`); `.cn` first because it holds the upstream repositories under
+    their own names and served every download so far.
+  - `STT_APP_MODELSCOPE_ENDPOINT`, when set, is the ONLY host asked, for every
+    model, pinned or not: it is the user's own choice (a company mirror, a
+    test, keeping the app off one site). An endpoint that is not plain HTTPS
+    is refused before any request and the error says so instead of "was
+    asked". `STT_APP_DISABLE_MODELSCOPE` turns the fallback off, and the error
+    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host.
+  - The host that served the files is in the log line, the error text, the
+    status line and the "Downloaded: X (from host)" line.
+- **A host failure is told apart from a missing copy** (2026-12-08). A 404 or
+  `Success: false` is "does not exist" (`RepoMissing`); a listing that came
+  but cannot be used (a bad path or size) is "failed: <why>"; any other HTTP status, a network error,
+  a malformed answer and `http.client.HTTPException` (IncompleteRead,
+  BadStatusLine: not an `OSError`, so it escaped the old catch and ended the
+  whole lookup) raise `HostUnreachable`, the host's remaining repository names
+  are skipped, the next host is asked, and the text says "could not be
+  reached (<error>)". When no host answered, the error adds "No ModelScope
+  host could be checked for a copy."
+- **A pinned model takes a mirror copy only when every file's locally
+  computed SHA-256 equals `config.PINNED_MODEL_FILES`** (2026-12-08). Why: a
+  mirror copy is a re-upload by someone else, and the pin promises the bytes
+  of one Hugging Face commit. Why a table in the repository: it is the only
+  record of those bytes that a mirror cannot change; ModelScope's listing
+  reports a `Sha256` per file, but that number comes from the same server as
+  the bytes, so it can rule a copy out (a listed size or hash that differs, a
+  missing file) and never vouch for one. Why local hashing: the bytes that
+  get installed are the bytes hashed, after they reached the disk, so a
+  truncated, altered or swapped transfer fails. The table holds size and
+  SHA-256 per file, generated from the Hub's tree API (`lfs.oid`; a plain git
+  file is downloaded and checked against its git blob SHA-1) by
+  `scripts/pinned_model_files.py`, and its keys are the layout's allow
+  patterns (`_pinned_allow_patterns`), so the Hub path and the mirror path
+  download the same file set. `install_verified_copy` walks the candidates
+  (per host: the model's own repository name, then
+  `config.MODELSCOPE_EXTRA_REPOS`); a candidate whose listing lacks a file or
+  lists another size or SHA-256 is passed over before a byte is fetched; the
+  first that fits is downloaded to the `.ms-part` names, each file hashed,
+  and none moved to its final name until all matched. Files a listing has
+  beyond the table are never downloaded. Hashing runs in the download worker
+  process, so it never blocks the Qt thread and Cancel (killing the worker)
+  stops it.
+  - **Any failure of a copy moves on to the next copy, keeping what
+    arrived** (2026-12-08, lead's decision after the second review of round
+    41). A transfer that fails on the way (any HTTP error status, a network
+    error, `http.client.HTTPException`, fewer bytes than announced) records
+    an "interrupted" `CopyAttempt`, a wrong file a "failed" one, and the next
+    copy is tried in the same run. Why keep the partials: every copy of a
+    hash-checked file must be the same bytes, so a file verified from one
+    copy, or a prefix one copy delivered before it was cut off, is valid for
+    the next, and the SHA-256 of the finished file against the table decides.
+    Why move on after a mere interruption: the first version stopped there so
+    the next run would resume the same copy, and a modelscope.cn whose
+    weights answer 403 or 429, or redirect to a CDN host
+    (`cdn-lfs-cn-1.modelscope.cn`) a proxy blocks, then stranded the user for
+    good with a good copy on modelscope.ai never asked (the reviewer's
+    probe_e, three runs in a row). Only a wrong file loses its partial, where
+    it is detected. When none succeeds, `NoVerifiedCopy` names every copy and
+    why ("lists other files than the commit", "was interrupted: ...",
+    "failed: ModelScope checksum mismatch for ...", "could not be reached",
+    "does not exist"), the error says "Nothing was installed", and it adds
+    "What arrived of '<file>', ... is kept, so downloading again resumes it
+    where it stopped" only when a `.ms-part` of the model really remains,
+    naming those files, the ones cut off on the way first, three at most
+    (`NoVerifiedCopy.kept_partials`).
+  - **Interrupted is fewer bytes than the answer announced**
+    (`_fetch_and_finish`). Python 3.12's `HTTPResponse.read(amt)` returns
+    b"" without raising when a connection closes mid-body after a
+    Content-Length (a FIN, or over TLS an RST, since `ssl` suppresses ragged
+    EOFs), so "the read ended" says nothing. The bytes received are compared
+    with the Content-Length, or the span of a 206's Content-Range. What each
+    answer does to the file's `.ms-part`, exactly:
+    - Kept for a resume (the copy is "interrupted", the next copy or the
+      next run resumes it): fewer bytes than announced (a 200 or a 206 cut
+      off), any HTTP error status but 404 and, on a resume, 416, a network
+      error, `http.client.HTTPException`. Also kept: a 404 for the file (the
+      copy "failed"; the prefix is still the commit's bytes).
+    - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
+      a resume answered with a 416, or with a 206 whose Content-Range cannot
+      be read, does not start at the byte asked for, has the total `*` or
+      another total than the file's size, or ends past the file's last byte
+      (`_ResumeRefused`; nothing of
+      that answer is written, log `modelscope_partial_resume_refused`).
+      Until the third review of round 41 this kept the partial and failed
+      the copy, so a host that always answers resumes that way left the
+      download stuck for good: every run asked both copies and kept the
+      partial (reviewer's `probe3 badseed`).
+    - Deleted (a wrong file, "failed"): a 200 announcing another length than
+      the file's, also when it answers a resume request (a proxy's page); all
+      announced bytes received but the final size is wrong, also a 206 that
+      starts at the right byte and sends a shorter span than asked; more
+      bytes than the file has; an answer with no length that ends short (it
+      cannot be told from a cut one, and this is the side on which nothing
+      is glued); a finished file whose SHA-256 differs (if it was resumed,
+      it is fetched once more from byte 0 in the same attempt, log
+      `modelscope_partial_rejected`).
+    The same rules apply to the unchecked models on modelscope.cn, which
+    keep the resume they had before this branch; they use one repository
+    name, so no partial crosses names.
+  - **The work is bounded** (`MAX_FETCHES_PER_COPY` = 2, the bound of
+    `_download_file`'s loop): per copy, one request that resumes and one
+    from byte 0, over a finite list of copies walked once (two hosts times
+    at most two names), so at most 8 requests for one file in one attempt.
+    Measured with four lying copies and a stale partial: 5 (one resume, four
+    whole fetches).
+  - **Publication changes all files or none** (`_publish_all`). An older
+    file at a final name is first set aside as `.ms-old`, all of them before
+    any new file moves; on Windows a file a loaded model holds open cannot be
+    renamed, and finding that out first keeps the folder from mixing two
+    downloads. Then the verified files move in and the set-aside ones are
+    deleted. If a rename fails, what moved is put back, and `PublishBlocked`
+    ends the attempt (the next copy would end the same way) and says which
+    file and to close what uses the model; the verified files stay staged,
+    so the next run publishes without fetching. Measured on Windows: a file
+    held open by `open()` blocks the publication and leaves the folder
+    unchanged (test and the reviewer's `lockprobe`); a file mapped the way
+    a runtime maps weights, with its handle closed, did not block it, and
+    the publication succeeded (reviewer, round 41). A model really loaded
+    by ONNX Runtime was not tried.
+  - **A publication killed midway is repaired at the start of the next
+    download** (`restore_interrupted_publication`). If any set-aside file's
+    name is empty, the new files had not all moved in: every set-aside file
+    goes back and a new file already at its name returns to its `.ms-part`
+    name, so the folder is the old install again. If every name holds its
+    new file, the crash came while the old copies were deleted, and they are
+    deleted now. The first version only deleted the set-aside copy of a
+    replaced file; once the repair ran before any request, a run in which no
+    host answered left every name filled, one with the new file and the
+    rest with the old ones (the reviewer's `pubprobe`, crash at the 10th
+    rename, run in round 4).
+    `download_webgpu_model_snapshot` runs it for every pinned model before
+    any request, whether Hugging Face or ModelScope then serves the run, so
+    a run in which no host answers still restores the old files and a
+    Hugging Face download leaves no `.ms-old`. It runs only there, under the
+    download slot; never from the inventory scan or any path outside the
+    slot, because another process may be publishing at that moment.
+  - **Texts name only the hosts really asked, by host name only**.
+    `CopyAttempt.host` is `host_label(endpoint)`, never the endpoint as
+    given, so an override's credentials, query or fragment never reach a
+    text or log line; `find_repo` records its attempts too, so an unchecked
+    model with a refused override says so instead of "has no copy", and the
+    TurboCTC text names the override it asked instead of modelscope.cn and
+    modelscope.ai (`format_model_download_error(mirror_note=)`). An override
+    that cannot be split (`https://[x`) or whose port is not a number is
+    refused like any other address that is not a URL, with nothing of its
+    value shown (`_validated_endpoint`).
+  - **No double full stop, and every sentence about a partial names its
+    file.** An error's own text that ends in a full stop loses it where a
+    sentence goes on (`without_full_stop`: `CopyAttempt.describe`, the
+    Hugging Face error in the ModelScope texts). "The partial was deleted"
+    always sits in the sentence naming the file, and the resume sentence
+    names the files kept, so a copy whose wrong file was deleted and another
+    whose cut transfer was kept do not read as a contradiction.
+  - Not in the table, and so not downloaded from either source: README.md
+    (the owner's copies replace it with their own and keep the upstream one
+    as README.upstream.md), `.gitattributes` (ModelScope rewrites it on
+    every repository checked), and Parakeet's `nemo128.onnx` (onnx-asr loads
+    its mel graph from its own package data; the repository's copy is never
+    read). LICENSE and NOTICE stay where a repository has them.
+  - Regenerate after moving a pin: `uv run python scripts/pinned_model_files.py`
+    prints the entries; `--check` exits 1 when the table differs from the Hub,
+    `--mirrors` compares every host's copy with the table.
 - **Manual imports are transactional**: `scripts/import_model.py` hashes
   files, stages a complete snapshot under a temporary name, repairs legacy
   partials, renames atomically, then updates `refs/main`; a failed copy leaves
@@ -681,10 +865,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   the community Ultra export (`Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx`),
   which needed a copy of `vocab.txt` and `config.json` into `int8/`
   (`prepare_onnx_inference_dir`, removed).
-  - Pinned (`_OnnxModelLayout.revision`, commit `fa588e9`), because the
-    repository is days old and `main` can change under one name; pinned
-    layouts never use the ModelScope mirror; `scripts/download_model.py`
-    gives the commit. **Granite 5.0 2B is pinned for the same reason**
+  - Pinned (`config.PINNED_MODEL_FILES`, commit `fa588e9`), because the
+    repository is days old and `main` can change under one name; a pinned
+    model takes a ModelScope copy only when every file's SHA-256 matches the
+    table (above); `scripts/download_model.py` gives the commit. **Parakeet
+    v3 is pinned too since 2026-12-08** (`istupakov/parakeet-tdt-0.6b-v3-onnx`,
+    commit `8f23f0c`, the Hub's head since 2026-02-17), so that its mirror copy
+    can be checked against named bytes. **Granite 5.0 2B is pinned for the same reason**
     (`ibm-granite/granite-speech-5.0-2b-ONNX`, commit `a9cf1d1`, the
     repository's head and second commit on 2026-11-25, verified against the
     Hub API): both repositories are young, and the size table and the
@@ -696,7 +883,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     is (`local_webgpu_asr._valid_snapshot_path`), so a user who downloaded
     before the pin keeps working without a new download.
   - Allow-patterns name the six files exactly (config, vocab, int8 encoder and
-    decoder_joint with their `.data`) plus README, LICENSE and NOTICE: the
+    decoder_joint with their `.data`) plus LICENSE and NOTICE (README since
+    2026-12-08 no longer, see the hash-table rule): the
     repository also holds fp32 copies (2.67 GB), clean-mode graphs and
     sherpa-onnx's decoder and joiner, 3.6 GB in all against 801 MB here.
   - Measured against Parakeet v3 on the same 25 + 25 FLEURS clips: WER de 3.25
@@ -717,10 +905,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   (our own INT8 export, public since 2026-11-26, Apache-2.0, pinned to commit
   `208430c2b4f47a7211e6984fbee9f790fac92e60`: `onnx/model_int8.onnx`
   551,294,349 bytes, sha256 `373123d8...1110f`; IBM publishes no ONNX of it).
-  The pin means no ModelScope fallback, and the model is in
-  `MODELS_WITHOUT_MODELSCOPE_MIRROR`: with Hugging Face unreachable the user
-  reads `format_model_download_error`'s "no ModelScope mirror ... point 'Model
-  Dir' at it" text. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
+  The model stays in `MODELS_WITHOUT_MODELSCOPE_MIRROR` until its copy
+  `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` is on
+  modelscope.ai and `scripts/pinned_model_files.py --mirrors` shows every
+  file equal (on 2026-12-08 it was on neither site): with Hugging Face
+  unreachable the user reads `format_model_download_error`'s "no ModelScope
+  mirror yet ... point 'Model Folder' at it" text (`config.MODEL_FOLDER_LABEL`). The path is already wired: the
+  table holds its seven files, so as a pinned model it asks modelscope.cn and
+  modelscope.ai for a matching copy even now; the set decides only that error text, so removing the model from
+  it (and from the docs' table) is the whole change after the upload. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
   and fp16 if a repository held them).
   - **The English-only export is retired (2026-11-26, owner decision)**:
     `qwertz92/granite-speech-5.0-470m-turboctc-onnx` (rev `e6e3b4d`, nine files,

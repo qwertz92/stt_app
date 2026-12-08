@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import urllib.error
 from pathlib import Path
 
 import huggingface_hub
@@ -72,10 +73,24 @@ def test_fallback_enabled_default_and_opt_out(monkeypatch):
 
 
 def test_modelscope_endpoint_must_use_https(monkeypatch):
-    monkeypatch.setattr(ms, "MODELSCOPE_ENDPOINT", "http://mirror.invalid")
+    monkeypatch.setenv(ms.ENDPOINT_OVERRIDE_ENV, "http://mirror.invalid")
 
     with pytest.raises(ms.ModelScopeError, match="HTTPS"):
-        ms._api_files_url("org/model", "master")
+        ms.list_repo_files("org/model")
+
+
+def test_only_a_hash_checked_model_may_use_modelscope_ai(monkeypatch):
+    monkeypatch.delenv(ms.ENDPOINT_OVERRIDE_ENV, raising=False)
+    assert ms.modelscope_endpoints(hash_checked=True) == (
+        "https://www.modelscope.cn",
+        "https://www.modelscope.ai",
+    )
+    assert ms.modelscope_endpoints(hash_checked=False) == ("https://www.modelscope.cn",)
+    monkeypatch.setenv(ms.ENDPOINT_OVERRIDE_ENV, "https://mirror.example/")
+    for hash_checked in (True, False):
+        assert ms.modelscope_endpoints(hash_checked=hash_checked) == (
+            "https://mirror.example",
+        )
 
 
 @pytest.mark.parametrize(
@@ -210,7 +225,17 @@ def test_resume_restarts_when_server_ignores_range(monkeypatch, tmp_path):
     assert seen_headers == [{"Range": "bytes=3-"}]
 
 
-def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "answer",
+    ["bytes 2-4/6", "bytes 0-5/6", "bytes 0-5/*", "", "416"],
+    ids=["another start", "from 0", "total *", "unreadable", "416"],
+)
+def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path, answer):
+    """The host answers the resume of a good partial with another range, one
+    that cannot be read, or a 416: it cannot resume this file. None of that
+    answer is written; the same copy sends the file once from byte 0, which
+    replaces the partial, instead of every later run keeping the partial and
+    ending the same way."""
     destination = tmp_path / "models"
     destination.mkdir()
     incomplete = destination / f"weights.bin{ms._PARTIAL_SUFFIX}"
@@ -220,27 +245,36 @@ def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path):
         "list_repo_files",
         lambda *_args, **_kwargs: [("weights.bin", 6)],
     )
-    monkeypatch.setattr(
-        ms,
-        "_open",
-        lambda *_args, **_kwargs: _FakeResponse(
-            [b"def"],
+    seen_headers = []
+
+    def fake_open(url, headers=None, **_kwargs):
+        seen_headers.append(dict(headers or {}))
+        if not headers:
+            return _FakeResponse([b"abcdef"], status=200)
+        if answer == "416":
+            raise urllib.error.HTTPError(url, 416, "Range Not Satisfiable", {}, None)
+        return _FakeResponse(
+            [b"XXXdef"],
             status=206,
-            headers={"Content-Range": "bytes 2-4/6"},
-        ),
-    )
+            headers={"Content-Range": answer} if answer else {},
+        )
 
-    with pytest.raises(ms.ModelScopeError, match="requested byte range"):
-        ms.download_repo_to_dir("org/model", destination)
+    monkeypatch.setattr(ms, "_open", fake_open)
 
-    assert incomplete.read_bytes() == b"abc"
-    assert not (destination / "weights.bin").exists()
+    ms.download_repo_to_dir("org/model", destination)
+
+    assert (destination / "weights.bin").read_bytes() == b"abcdef"
+    assert not incomplete.exists()
+    assert seen_headers == [{"Range": "bytes=3-"}, {}]
 
 
-def test_resume_rolls_back_body_that_disagrees_with_content_range(
+def test_resume_body_shorter_than_its_range_is_kept_for_the_next_resume(
     monkeypatch,
     tmp_path,
 ):
+    """The 206 announced bytes 3-5 and the connection closed after two of
+    them: an interrupted transfer, so what came stays and the next run asks
+    from byte 5."""
     destination = tmp_path / "models"
     destination.mkdir()
     incomplete = destination / f"weights.bin{ms._PARTIAL_SUFFIX}"
@@ -260,10 +294,10 @@ def test_resume_rolls_back_body_that_disagrees_with_content_range(
         ),
     )
 
-    with pytest.raises(ms.ModelScopeError, match="does not match Content-Range"):
+    with pytest.raises(ms.TransferInterrupted, match="2 of 3 announced bytes"):
         ms.download_repo_to_dir("org/model", destination)
 
-    assert incomplete.read_bytes() == b"abc"
+    assert incomplete.read_bytes() == b"abcde"
     assert not (destination / "weights.bin").exists()
 
 

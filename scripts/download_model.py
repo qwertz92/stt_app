@@ -31,13 +31,17 @@ uses the INT4 ONNX Runtime GenAI streaming export.
 
 If Hugging Face is unreachable (e.g. a corporate proxy such as Zscaler that
 blocks the whole "Generative AI and ML Applications" category), most models
-fall back automatically to the ModelScope mirror (modelscope.cn), which serves
-the same weights from its own CDN. Set the environment variable
-STT_APP_DISABLE_MODELSCOPE=1 to turn that fallback off.
+fall back automatically to ModelScope, which serves the same weights from its
+own CDN. A model pinned to one commit is taken from ModelScope only when the
+SHA-256 of every downloaded file equals config.PINNED_MODEL_FILES; it asks
+modelscope.cn first, then modelscope.ai. Every other model asks modelscope.cn
+only, because nothing but that host's own listing checks its files. Set the
+environment variable STT_APP_DISABLE_MODELSCOPE=1 to turn that fallback off,
+or STT_APP_MODELSCOPE_ENDPOINT=https://<host> to ask that one host only, for
+every model.
 
-Some models are not mirrored there and have Hugging Face as their only
-source: the default granite-5.0-470m-turboctc-multi, parakeet-tdt-0.6b-v3
-and fluid-speech-pro (see
+One model has no ModelScope copy yet, so Hugging Face is its only working
+source: the default granite-5.0-470m-turboctc-multi (see
 MODELS_WITHOUT_MODELSCOPE_MIRROR in config.py). On a network that blocks Hugging
 Face, clone from a machine that
 can reach it (`git lfs install` first, or the clone yields 130-byte pointer
@@ -111,14 +115,15 @@ def _print_ssl_help(model_name: str) -> None:
         "SSL certificate chain that Python / huggingface_hub expects.\n"
         "\n"
         + (
-            "NOTE: This model has no ModelScope mirror, so Hugging Face\n"
-            "was the only source tried. Every workaround below targets it.\n"
+            "NOTE: This model has no ModelScope copy yet: ModelScope was\n"
+            "asked and could not stand in for Hugging Face. Every\n"
+            "workaround below targets Hugging Face.\n"
             if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR
-            else "NOTE: The download already tries the ModelScope mirror\n"
-            "(modelscope.cn) automatically when Hugging Face fails. If you\n"
-            "see this message, both sources were unreachable. The\n"
-            "workarounds below target Hugging Face directly; ModelScope\n"
-            "needs no extra setup.\n"
+            else "NOTE: The download already tries ModelScope automatically when\n"
+            "Hugging Face fails (modelscope.cn; modelscope.ai too for a model\n"
+            "whose files the app hash-checks). If you see this message,\n"
+            "ModelScope could not stand in either. The workarounds below\n"
+            "target Hugging Face directly; ModelScope needs no extra setup.\n"
         )
         + "\n"
         "Workarounds (pick one):\n"

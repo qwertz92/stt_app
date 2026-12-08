@@ -12,6 +12,37 @@ for Windows paste timing, device identity, existing export targets,
 History layout and native runtime cleanup in its
 [remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
 
+- **A ModelScope transfer has no overall deadline** (2026-12-08, review of
+  round 41, P3, recorded only). A file from the mirror
+  (`modelscope_mirror._fetch_and_finish`) is bounded only by the socket's
+  120 s timeout per read, so a host that sends one byte every few seconds
+  keeps the download alive for as long as it likes: the progress bar creeps
+  and the user must press Cancel (killing the worker stops it at once).
+  Reproduced by the reviewer with a local socket that drips one byte per
+  second against a timeout scaled down to 2 s: the 12-byte file finished
+  after about 12 s without an error. Fix sketch: a deadline per file of its table size divided by a
+  minimum rate (say 50 kB/s) plus a constant, checked between reads, raising
+  `TransferInterrupted` so the next run resumes; about an hour with a test.
+- **Whisper, Cohere and Nemotron trust modelscope.cn's own checksum**
+  (2026-12-08, review of round 41, P3, recorded only). These four models
+  (`large-v3`, `large-v3-turbo`, `cohere-transcribe-03-2026`, Nemotron 3.5)
+  have no entry in `config.PINNED_MODEL_FILES`, so a copy fetched from
+  modelscope.cn after a Hugging Face failure is checked only against the
+  size and SHA-256 that the same host lists. Whoever controls those
+  repositories on modelscope.cn (the upstream names, `Systran/...`,
+  `mobiuslabsgmbh/...`, `CohereLabs/...`, `nvidia/...` as mirrored there)
+  could serve other weights, and the app would install them. Exposure is
+  limited to that namespace on `.cn`: since this review they never ask
+  modelscope.ai, and `STT_APP_DISABLE_MODELSCOPE` removes it. Closing it
+  means hash-gating them like the pinned four: pin each to a Hugging Face
+  commit (`revision=` for faster-whisper, the ONNX layouts for Cohere and
+  Nemotron), add their files to the generator and the table, and make
+  `download_faster_whisper_to_cache` stage a verified copy into
+  `models--org--name/snapshots/<commit>` with `refs/main`, which the
+  faster-whisper cache layout needs. About half a day to a day with tests.
+  Risk: modelscope.cn's copies may not equal the pinned commits byte for
+  byte, and a model whose copy differs would then lose its fallback
+  entirely (`scripts/pinned_model_files.py --mirrors` shows it first).
 - **The Compare transcripts window compares on the Qt thread, so long
   transcripts freeze the Settings dialog while it computes** (recorded
   2026-12-08; the lead kept the work on the Qt thread for round 41). Measured

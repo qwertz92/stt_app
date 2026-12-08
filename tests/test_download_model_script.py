@@ -251,22 +251,28 @@ def test_a_certificate_failure_reaches_the_help_box_whatever_the_wording(
 
 
 def test_the_help_box_does_not_claim_a_mirror_was_tried_when_there_is_none(capsys):
-    """Telling the user "both sources were unreachable" was a falsehood.
+    """The note must match what the download did for the model.
 
-    For a model in `MODELS_WITHOUT_MODELSCOPE_MIRROR` the mirror is never
-    contacted -- the exception text that triggered the box says so itself --
-    so the note contradicted the failure it was explaining.
+    For a model in `MODELS_WITHOUT_MODELSCOPE_MIRROR` ModelScope is asked
+    (a pinned model's hash-checked lookup runs whether or not a copy is known
+    to exist) and has none, so neither "Hugging Face was the only source
+    tried" nor "both sources were unreachable" is true. modelscope.ai is
+    asked only for a hash-checked model, so the note for the others must not
+    say every model asks both hosts.
     """
     module = _load_download_model()
 
-    module._print_ssl_help("parakeet-tdt-0.6b-v3")
+    module._print_ssl_help("granite-5.0-470m-turboctc-multi")
     unmirrored = capsys.readouterr().err
-    assert "no ModelScope mirror" in unmirrored
-    assert "both sources were unreachable" not in unmirrored
+    assert "no ModelScope copy" in unmirrored
+    assert "only source tried" not in unmirrored
+    assert "unreachable" not in unmirrored
 
     module._print_ssl_help("large-v3")
     mirrored = capsys.readouterr().err
-    assert "both sources were unreachable" in mirrored
+    assert "ModelScope could not stand in either" in mirrored
+    assert "then modelscope.ai" not in mirrored
+    assert "modelscope.ai too for a model" in mirrored
 
 
 def test_the_manual_download_step_does_not_send_onnx_models_to_the_wrong_guide(
@@ -308,10 +314,11 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     )
     assert "/tree/main" not in pinned
 
-    module._print_ssl_help("parakeet-tdt-0.6b-v3")
+    # Parakeet v3 is pinned too since 2026-12-08; Cohere is not.
+    module._print_ssl_help("cohere-transcribe-03-2026")
     unpinned = capsys.readouterr().err
     assert "checkout" not in unpinned
-    assert "istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main" in unpinned
+    assert "onnx-community/cohere-transcribe-03-2026-ONNX/tree/main" in unpinned
 
 
 def test_the_model_list_names_each_model_s_runtime_and_mode(capsys, monkeypatch):

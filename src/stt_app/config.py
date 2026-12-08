@@ -352,24 +352,26 @@ LOCAL_ONNX_MODEL_SIZES = (
 # the same way.
 DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZES
 
-# Models whose upstream repo has no ModelScope counterpart (the first three
-# verified against the ModelScope API on 2026-08-18; the English-only
-# TurboCTC export on 2026-09-19). On a network that blocks Hugging Face wholesale
-# -- a proxy denying the whole "Generative AI and ML Applications" category is
-# the common case -- these cannot be fetched at all. Naming them up front beats
-# a download that ends in "check your internet connection", which is exactly the
-# one thing that is not wrong. Fluid Speech Pro is here by design and was not
-# probed: it is fetched at one pinned commit (its layout's `revision`), and a
-# mirror serves a repository by name at whatever it holds now, so the download
-# never falls back to one. The multilingual TurboCTC export is pinned the same
-# way and is published on Hugging Face only (its owner has no ModelScope copy).
-MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset(
-    {
-        PARAKEET_MODEL_SIZE,
-        FLUID_SPEECH_PRO_MODEL_SIZE,
-        GRANITE_CTC_MODEL_SIZE,
-    }
-)
+# Models with no ModelScope copy the app can use. On a network that blocks
+# Hugging Face wholesale -- a proxy denying the whole "Generative AI and ML
+# Applications" category is the common case -- these cannot be fetched at all,
+# and naming them up front beats a download that ends in "check your internet
+# connection", which is exactly the one thing that is not wrong.
+#
+# The multilingual TurboCTC export is wired for a mirror (`PINNED_MODEL_FILES`
+# holds its hashes, and the owner's modelscope.ai copy is to carry its
+# Hugging Face name) but that copy is not uploaded yet: on 2026-12-08 neither
+# site had the repository. As a pinned model it already asks modelscope.cn
+# and modelscope.ai, and a copy whose every file matches would be installed; this set only decides the error text
+# when none does. Remove it here once
+# `python scripts/pinned_model_files.py --check --mirrors` reports a copy whose
+# every file is equal.
+#
+# Parakeet v3 and Fluid Speech Pro left the set on 2026-12-08: the owner's
+# modelscope.ai copies (and, for Fluid, modelscope.cn's copy under the upstream
+# name) list every downloaded file at the pinned commit's size and SHA-256, and
+# a real download of the Parakeet copy matched byte for byte.
+MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset({GRANITE_CTC_MODEL_SIZE})
 
 LOCAL_ONNX_MODEL_PRECISION: dict[str, str] = {
     "cohere-transcribe-03-2026": "q4",
@@ -597,6 +599,207 @@ MODEL_ESTIMATED_SIZE_MB: dict[str, int] = {
     # fp32 and fp16 graphs beside it (1.76 GiB and 0.88 GiB) are never fetched.
     GRANITE_CTC_MODEL_SIZE: 552,
 }
+
+
+class PinnedFile(NamedTuple):
+    """One file of a pinned download: its size in bytes and its SHA-256."""
+
+    size: int
+    sha256: str
+
+
+class PinnedModelFiles(NamedTuple):
+    """The Hugging Face commit a model is downloaded at, and every file it
+    downloads there."""
+
+    revision: str
+    files: dict[str, PinnedFile]
+
+
+# The models downloaded at one pinned Hugging Face commit, with the size and
+# SHA-256 of every file the app downloads at that commit. Two jobs:
+#
+# * The commit is what `snapshot_download` fetches, and the names are the
+#   download's allow-patterns (`local_webgpu_asr`), so a push to the repository
+#   cannot change what a user gets.
+# * A ModelScope mirror serves a repository by name at whatever it holds now,
+#   uploaded by whoever owns that name there. A mirror copy of one of these
+#   models is installed only when the SHA-256 of every file, computed locally
+#   over the downloaded bytes, equals this table; the hash the mirror's API
+#   reports is used only to skip a copy that cannot match.
+#
+# `README.md` and `.gitattributes` are not downloaded for these models: the app
+# reads neither, and every mirror copy checked on 2026-12-08 carried its own
+# version of both (ModelScope rewrites `.gitattributes`; the owner's mirrors
+# replace the README), so neither could ever match. Parakeet's `nemo128.onnx`
+# is not either: onnx-asr loads its own copy from the package
+# (`onnx_asr/preprocessors/data/nemo128.onnx`), never the repository's.
+#
+# Generated from Hugging Face's own file metadata at each commit (Git LFS
+# files carry their SHA-256; plain git files are fetched and checked against
+# their git blob id) by `python scripts/pinned_model_files.py`, which prints
+# this table and, with `--check`, fails when it differs. Moving a pin means
+# editing the revision here, running that script, and re-measuring size and
+# accuracy (docs/agents/local-models-and-downloads.md).
+PINNED_MODEL_FILES: dict[str, PinnedModelFiles] = {
+    # Pinned 2026-12-08 at the repository's head, unchanged since 2026-02-17,
+    # which is the commit every measurement of the model describes.
+    PARAKEET_MODEL_SIZE: PinnedModelFiles(
+        "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+        {
+            "config.json": PinnedFile(
+                97, "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"
+            ),
+            "vocab.txt": PinnedFile(
+                93939,
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+            "encoder-model.int8.onnx": PinnedFile(
+                652183999,
+                "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+            ),
+            "decoder_joint-model.int8.onnx": PinnedFile(
+                18202004,
+                "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+            ),
+        },
+    ),
+    FLUID_SPEECH_PRO_MODEL_SIZE: PinnedModelFiles(
+        "fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581",
+        {
+            "LICENSE": PinnedFile(
+                18657,
+                "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+            ),
+            "NOTICE": PinnedFile(
+                451, "fb46bca8b337792a755ec6c77e0e33ebd27d181f46540e4b88382d179942625c"
+            ),
+            "config.json": PinnedFile(
+                98, "21565538716b1cb134a096e3df9fa3f27f0470bc09c596d9faa578dc27d945d5"
+            ),
+            "vocab.txt": PinnedFile(
+                93939,
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+            "encoder-model.int8.onnx": PinnedFile(
+                955592,
+                "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451",
+            ),
+            "encoder-model.int8.onnx.data": PinnedFile(
+                745971712,
+                "d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c",
+            ),
+            "decoder_joint-model.int8.onnx": PinnedFile(
+                8586,
+                "59e3ff4b22b6629bc5a23e627daff7697ec232d2d4e6de50597c907f4038bd29",
+            ),
+            "decoder_joint-model.int8.onnx.data": PinnedFile(
+                53817344,
+                "3c7a1e90be06acc16d858b989700cdb51f761c6129a45b0bdc0378f2b40a28a4",
+            ),
+        },
+    ),
+    GRANITE_CTC_MODEL_SIZE: PinnedModelFiles(
+        "208430c2b4f47a7211e6984fbee9f790fac92e60",
+        {
+            "config.json": PinnedFile(
+                921, "aabd64a2da736a1a1c21237c896b71628f6dd7364f1f5ec8a77f5e04b3ef1011"
+            ),
+            "generation_config.json": PinnedFile(
+                153, "ad32e8b87734e621ede4a52e64072a90b42b1599973a7c008efc1268541ea034"
+            ),
+            "preprocessor_config.json": PinnedFile(
+                327, "4ff826570a74cd33092d467b16eb1c5c22c46c6f1b78a35aed1decdf90f4a3fe"
+            ),
+            "processor_config.json": PinnedFile(
+                430, "3d7c14d3ed7a5218b2fd6797eaa5b3aa615c681938bd1734a510d7a6f8c1b9fb"
+            ),
+            "tokenizer.json": PinnedFile(
+                1699784,
+                "a1c3ca763ce0690faf0df3456365358547acfdf766122c9e4a69be8e8708042e",
+            ),
+            "tokenizer_config.json": PinnedFile(
+                223, "2f61ece3468bf7ca7a1b6dd3fd5b809814315bea9c298feea035fda4931b9f02"
+            ),
+            "onnx/model_int8.onnx": PinnedFile(
+                551294349,
+                "373123d8250a65fe04a4465ab9b2c7b128f3f730831a65a75beee26bef31110f",
+            ),
+        },
+    ),
+    "granite-speech-5.0-2b": PinnedModelFiles(
+        "a9cf1d13d045d65813b4bc80bde8fdd62db4c35c",
+        {
+            "chat_template.jinja": PinnedFile(
+                193, "e3219da52634178f68696475ea4518ade9d1b5c9a71b825f28312b73afc432c0"
+            ),
+            "config.json": PinnedFile(
+                2589,
+                "02b51bee4d1d43b5a97b3790b4bfa6b33eba10615b6e95a3a1b664ddc72ec793",
+            ),
+            "generation_config.json": PinnedFile(
+                234, "49e27b593a1057329889c68003977df06a12b1b2218568644c5bd45d5cba3e82"
+            ),
+            "preprocessor_config.json": PinnedFile(
+                335, "8fe82953593c3bd01c3577e5849f4c659122074e2cca632138892f378f148167"
+            ),
+            "processor_config.json": PinnedFile(
+                415, "a9da8ef4f301c6d189bb5aba7ecf1fa64eee4a752853ae3533d18def74149a27"
+            ),
+            "tokenizer.json": PinnedFile(
+                4131268,
+                "66e62df31f24dbae69a580f0eb05966504c8b5946d09bc1efbd1a2da1af5b5af",
+            ),
+            "tokenizer_config.json": PinnedFile(
+                675, "874a26731ee9f4f9932f8e2f21951ce08b36efb5e5b704a58d39d4c21b7a809d"
+            ),
+            "onnx/audio_encoder_q4.onnx": PinnedFile(
+                349494,
+                "65ea640f0557bc1c0bed768ed42ee12b0c0afd57ff22a1f202e91345d43f2ad4",
+            ),
+            "onnx/audio_encoder_q4.onnx_data": PinnedFile(
+                658277008,
+                "210bf66d52d0c8aced5dd0819f5d0958cd5f2cae75acde163fc49a78c3275a58",
+            ),
+            "onnx/embed_tokens_q4f16.onnx": PinnedFile(
+                1064,
+                "5bd332cac37108126d86a686e1683bdcdc3ef62dc02caa99bdadad552a365cea",
+            ),
+            "onnx/embed_tokens_q4f16.onnx_data": PinnedFile(
+                118817952,
+                "b265c93bb0628ae21177033fd80bee89859210c9cc0674886ef9a8198ed5c687",
+            ),
+            "onnx/decoder_model_merged_q4f16.onnx": PinnedFile(
+                437192,
+                "fff26602eb8fc32e8861ef730b8db8ebdcba588599a6b82f8643aab86641448c",
+            ),
+            "onnx/decoder_model_merged_q4f16.onnx_data": PinnedFile(
+                947786912,
+                "74b722b1d979c0457049fb224b93a4d3d8b11e5c008e93d126382f080dedc38e",
+            ),
+        },
+    ),
+}
+
+# ModelScope repositories that hold a copy of a model under another name than
+# its Hugging Face repository: the owner's own mirrors on modelscope.ai
+# (account `qwertz92`). Each host the model may use is asked for the Hugging
+# Face name first and then for these; only a pinned model asks modelscope.ai,
+# and its copy is installed only when every file matches `PINNED_MODEL_FILES`. The TurboCTC export is owned by the same
+# account under the same name on both sites, so it needs no entry here.
+MODELSCOPE_EXTRA_REPOS: dict[str, tuple[str, ...]] = {
+    PARAKEET_MODEL_SIZE: ("qwertz92/parakeet-tdt-0.6b-v3-onnx",),
+    FLUID_SPEECH_PRO_MODEL_SIZE: ("qwertz92/fluid-speech-pro-onnx",),
+}
+
+
+def modelscope_mirror_repos(model_name: str) -> tuple[str, ...]:
+    """The ModelScope repository ids asked for `model_name`, in order."""
+    return (
+        MODEL_REPO_MAP[model_name],
+        *MODELSCOPE_EXTRA_REPOS.get(model_name, ()),
+    )
+
 
 LANGUAGE_MODE_LABELS: dict[str, str] = {
     "auto": "Auto",

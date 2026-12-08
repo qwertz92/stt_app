@@ -31,15 +31,15 @@ def test_download_worker_initializes_trust_and_downloads(monkeypatch):
     monkeypatch.setattr(
         worker,
         "download_model_snapshot",
-        lambda model, model_dir, progress_hook=None: calls.append(
-            (model, model_dir, callable(progress_hook))
+        lambda model, model_dir, progress_hook=None, mirror_hook=None: calls.append(
+            (model, model_dir, callable(progress_hook), callable(mirror_hook))
         ),
     )
 
     result = worker.main(["--model", "small", "--model-dir", "/tmp/models"])
 
     assert result == 0
-    assert calls == ["trust", "env", ("small", "/tmp/models", True)]
+    assert calls == ["trust", "env", ("small", "/tmp/models", True, True)]
 
 
 def test_download_worker_streams_the_downloaders_byte_counts(monkeypatch, capsys):
@@ -51,7 +51,7 @@ def test_download_worker_streams_the_downloaders_byte_counts(monkeypatch, capsys
     monkeypatch.setattr(worker, "inject_system_trust_store", lambda: None)
     monkeypatch.setattr(worker, "sync_ca_bundle_env_vars", lambda: None)
 
-    def fake_download(_model, _model_dir, progress_hook=None):
+    def fake_download(_model, _model_dir, progress_hook=None, mirror_hook=None):
         progress_hook(0, 552_442_697, 0)
         progress_hook(100_000_000, 552_442_697, 100_000_000)
         progress_hook(552_442_697, 552_442_697, 505_288_753)
@@ -208,12 +208,30 @@ def test_download_worker_reports_failure(monkeypatch, capsys):
     monkeypatch.setattr(
         worker,
         "download_model_snapshot",
-        lambda _model, _model_dir, progress_hook=None: (_ for _ in ()).throw(
-            RuntimeError("failed")
-        ),
+        lambda _model, _model_dir, progress_hook=None, mirror_hook=None: (
+            _ for _ in ()
+        ).throw(RuntimeError("failed")),
     )
 
     result = worker.main(["--model", "small"])
 
     assert result == 1
     assert capsys.readouterr().err == "failed\n"
+
+
+def test_download_worker_names_the_modelscope_host(monkeypatch, capsys):
+    """The parent shows which site served the files; the worker is the only
+    process that knows."""
+    monkeypatch.setattr(worker, "inject_system_trust_store", lambda: None)
+    monkeypatch.setattr(worker, "sync_ca_bundle_env_vars", lambda: None)
+
+    def fake_download(_model, _model_dir, progress_hook=None, mirror_hook=None):
+        mirror_hook("modelscope.ai")
+
+    monkeypatch.setattr(worker, "download_model_snapshot", fake_download)
+
+    assert worker.main(["--model", "parakeet-tdt-0.6b-v3"]) == 0
+
+    assert {"event": "mirror", "host": "modelscope.ai"} in _events(
+        capsys.readouterr().out
+    )

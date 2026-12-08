@@ -66,6 +66,9 @@ class _ProgressState:
         self._lock = threading.Lock()
         self._sample: DownloadBytesSample | None = None
         self._ever_reported = False
+        # The ModelScope host serving the download once Hugging Face failed;
+        # "" while Hugging Face does (or nothing said otherwise).
+        self._mirror_host = ""
         # One warning per download child, not one per process: a module-level
         # latch keyed by model name exempted the second download of the same
         # model in a session from ever reporting a damaged event.
@@ -85,6 +88,15 @@ class _ProgressState:
     def ever_reported(self) -> bool:
         with self._lock:
             return self._ever_reported
+
+    @property
+    def mirror_host(self) -> str:
+        with self._lock:
+            return self._mirror_host
+
+    def set_mirror_host(self, host: str) -> None:
+        with self._lock:
+            self._mirror_host = host
 
 
 def start_model_download_process(
@@ -295,7 +307,7 @@ def _pump_progress(stream, state: _ProgressState, model_name: str) -> None:
             sample = _sample_from_event(
                 text[len(DOWNLOAD_EVENT_PREFIX) :], state, model_name
             )
-            if sample is _MALFORMED:
+            if sample is _NO_SAMPLE:
                 continue
             state.set(sample)  # type: ignore[arg-type]
     except Exception:
@@ -313,11 +325,12 @@ def _pump_progress(stream, state: _ProgressState, model_name: str) -> None:
             pass
 
 
-class _Malformed:
-    """Sentinel: this line said nothing, so the last sample still stands."""
+class _NoSample:
+    """Sentinel: this line carried no byte count (a damaged line, or the
+    worker naming its ModelScope host), so the last sample still stands."""
 
 
-_MALFORMED = _Malformed()
+_NO_SAMPLE = _NoSample()
 
 
 def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
@@ -325,6 +338,13 @@ def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
         event = json.loads(payload)
     except ValueError:
         return _log_malformed(state, model_name, payload)
+    if isinstance(event, dict) and event.get("event") == "mirror":
+        host = event.get("host")
+        if not isinstance(host, str) or not host.strip():
+            return _log_malformed(state, model_name, payload)
+        state.set_mirror_host(host.strip()[:64])
+        # Not a byte count: the sample standing before it still stands.
+        return _NO_SAMPLE
     if not isinstance(event, dict) or event.get("event") != "bytes":
         return _log_malformed(state, model_name, payload)
     done = event.get("done")
@@ -360,7 +380,15 @@ def _log_malformed(state: _ProgressState, model_name: str, payload: str):
             model_name,
             payload[:200],
         )
-    return _MALFORMED
+    return _NO_SAMPLE
+
+
+def model_download_process_mirror_host(
+    process: subprocess.Popen[str] | None,
+) -> str:
+    """The ModelScope host serving this download, or "" for Hugging Face."""
+    state = getattr(process, "_stt_progress", None) if process is not None else None
+    return state.mirror_host if state is not None else ""
 
 
 def model_download_process_progress(
