@@ -246,9 +246,8 @@ def test_two_ticked_runs_show_side_by_side_in_tick_order_with_their_figures():
         "parakeet-tdt-0.6b-v3 · cpu · run 1",
         "large-v3-turbo · cpu · run 1",
     ]
-    assert (
-        pane.columns[0].summary_label.text() == "RTF 0.031 · 1.25s · 8 words · Baseline"
-    )
+    assert pane.columns[0].figures_label.text() == "RTF 0.031 · 1.25s · 8 words"
+    assert pane.columns[0].status_label.text() == "Baseline"
     # The first ticked run is the baseline.
     assert pane.baseline_key == pane.columns[0].key
     assert pane.columns[0].status == "Baseline"
@@ -687,6 +686,67 @@ def test_a_fast_comparison_does_not_flash_the_pending_status(monkeypatch):
     assert "Comparing..." not in statuses
 
 
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_comparison_status_does_not_move_the_transcript_views(monkeypatch, point_size):
+    original = compare_module.compare_to_baseline
+    release = threading.Event()
+
+    def blocked(baseline, other, *, exact=False):
+        assert release.wait(5)
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", blocked)
+    monkeypatch.setattr(compare_module, "_PENDING_DELAY_MS", 250)
+    with _AppFont(point_size):
+        owner = QtWidgets.QWidget()
+        window = TranscriptCompareWindow(owner)
+        window.resize(1100, 720)
+        pane = window.pane
+        runs = [
+            ComparedTranscript(
+                str(index),
+                f"Model {index} · run 2",
+                "RTF 0.050 · 1.25s · 691 words",
+                "first line" if index == 0 else "changed line",
+            )
+            for index in range(8)
+        ]
+        try:
+            pane.set_transcripts(runs, 8)
+            window.show()
+            QtTest.QTest.qWait(20)
+            assert pane.columns[1].status == ""
+            before = [_geometry(column.view, window) for column in pane.columns]
+
+            _wait_for(lambda: pane.columns[1].status == "Comparing...")
+            QtTest.QTest.qWait(20)
+            pending = [_geometry(column.view, window) for column in pane.columns]
+
+            release.set()
+            _wait_for_comparisons(pane)
+            QtTest.QTest.qWait(20)
+            finished = [_geometry(column.view, window) for column in pane.columns]
+            assert before == pending == finished
+        finally:
+            release.set()
+            window.close()
+
+
+def test_a_refused_comparison_thread_leaves_plain_text_and_an_error(monkeypatch):
+    def refused(_thread):
+        raise MemoryError("no room for a comparison thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    pane = TranscriptComparePane()
+    pane.set_transcripts(_compared("first line", "changed line"), 2)
+
+    other = pane.columns[1]
+    assert other.status == "Comparison failed"
+    assert other.view.toPlainText() == "changed line"
+    _assert_unmarked(other.view)
+
+
 def test_case_and_punctuation_are_ignored_until_the_comparison_is_made_exact():
     view = _view([_case("large-v3-turbo", _BASE), _case("fluid-speech-pro", _THIRD)])
     _tick(view, 0, 1)
@@ -755,6 +815,36 @@ _EMOJI = chr(0x1F600)
 _CJK_EXTENSION_B = chr(0x20000)
 
 
+def test_a_finished_comparison_keeps_text_selected_while_it_was_pending(monkeypatch):
+    original = compare_module.compare_to_baseline
+    release = threading.Event()
+
+    def blocked(baseline, other, *, exact=False):
+        assert release.wait(5)
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", blocked)
+    pane = TranscriptComparePane()
+    text = f"eins drei {_EMOJI} vier"
+    try:
+        pane.set_transcripts(_compared(f"eins zwei drei {_EMOJI} vier", text), 2)
+        other = pane.columns[1]
+        assert (
+            _select(other.view, text.index("drei"), len(text)) == f"drei {_EMOJI} vier"
+        )
+
+        release.set()
+        _wait_for_comparisons(pane)
+
+        assert missing_marker_text(1) in other.view.toPlainText()
+        assert other.view.createMimeDataFromSelection().text() == f"drei {_EMOJI} vier"
+        pane.highlight_checkbox.setChecked(False)
+        assert other.view.toPlainText() == text
+        assert other.view.createMimeDataFromSelection().text() == f"drei {_EMOJI} vier"
+    finally:
+        release.set()
+
+
 def _select(view: QtWidgets.QPlainTextEdit, start: int, end: int) -> str:
     """Copy the shown text's characters ``start`` to ``end``."""
     shown = view.toPlainText()
@@ -806,15 +896,19 @@ def test_a_copy_counts_wide_characters_before_and_after_a_marker(wide: str):
 def test_the_columns_scroll_together():
     long_base = "\n".join(f"Line-{index} baseline-{index}." for index in range(300))
     long_other = "\n".join(f"Line-{index} alternative-{index}." for index in range(400))
+    wrapped = "\n".join(
+        f"Line-{index} alternative-{index} continuation-{index}-long-enough-to-wrap."
+        for index in range(350)
+    )
     view = _view(
         [
             _case(f"model-{index}", text)
-            for index, text in enumerate([long_base] + [long_other] * 7)
+            for index, text in enumerate([long_base, wrapped] + [long_other] * 6)
         ]
     )
     _tick(view, *range(8))
     pane = _compare(view)
-    _app().processEvents()
+    QtTest.QTest.qWait(20)
     first, *others = (column.view for column in pane.columns)
     assert first.verticalScrollBar().maximum() > 0
     viewport = pane.columns_area.viewport()
@@ -825,9 +919,21 @@ def test_the_columns_scroll_together():
 
     first.verticalScrollBar().setValue(first.verticalScrollBar().maximum() // 2)
 
-    for other in others:
-        share = other.verticalScrollBar().value() / other.verticalScrollBar().maximum()
-        assert abs(share - 0.5) < 0.05
+    def assert_scroll_shares(expected):
+        for editor in (first, *others):
+            bar = editor.verticalScrollBar()
+            assert abs(bar.value() / bar.maximum() - expected) < 0.02
+
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.5)
+    window = view.compare_window
+    window.resize(window.minimumSize())
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.5)
+    source = others[-1].verticalScrollBar()
+    source.setValue(round(0.6 * source.maximum()))
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.6)
     view.close_transcript_comparison()
 
 

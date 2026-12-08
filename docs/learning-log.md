@@ -12,6 +12,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   viewport's width. Pending pairs show plain text while a daemon thread
   computes the differences. The view checks the text pair and mode before
   painting a result.
+- Review caught three behaviors while reading or copying. A completed
+  comparison now preserves selected text, changes to the status leave the
+  view in place, and reflow keeps the last scroll share even if Qt adjusts
+  the scrollbar range later. A refused worker start shows a failure in
+  its column.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

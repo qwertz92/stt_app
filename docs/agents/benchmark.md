@@ -47,16 +47,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   same run), and when the owning window closes or is hidden by the program
   (an event filter on `window()`; a minimise is a spontaneous hide and keeps
   it). Inside, `TranscriptComparePane` shows one column per tick in tick
-  order (title; one line of RTF / time / words and "Baseline" or the
-  differing-word count), with Baseline (first tick until changed),
+  order (title, RTF / time / words and a comparison status), with
+  Baseline (first tick until changed),
   "Highlight differences" and "Ignore case and punctuation" (both on; the
   three share a row when it is wide enough, else two). The columns area
   takes the remaining height. It fits as many 30-average-character columns
   as the viewport allows and distributes the ticked runs evenly over the
   resulting rows, in tick order. Resizing reflows the same text views.
   Rows share a height, including enough room for the tallest heading and
-  six lines of text. A short window scrolls the rows vertically. Within
-  every text view, scrolling stays synchronized by share of length. On
+  six lines of text. The figures and status share one line where they fit
+  and stack at narrower widths. Width alone chooses the arrangement, so a
+  status update leaves the transcript in place. A shortened label keeps
+  its full text in the tooltip and can be copied. A short window scrolls
+  the rows vertically. Within each view, scroll position is a share of
+  length, restored across reflow and applied again when Qt updates the
+  scroll ranges as it lays out wrapped lines. On
   Windows at 9 pt, a 1100 × 720 px window gives eight columns two rows of
   four, each column 264 px wide and 299 px tall including headings. At
   the 601 × 312 px minimum it gives rows of 3, 3 and 2, with a 362 px
@@ -80,7 +85,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   amber with a dotted underline. The legend explains why those baseline
   words are marked. Reset the editor's current character format before
   writing plain text: Qt otherwise applies the format of the previous
-  first word to the whole transcript. One colour for "differs", text in
+  first word to the whole transcript. Preserve the user's selection when
+  a result paints by translating its UTF-16 offsets through old and new
+  missing-word markers. One colour for "differs", text in
   `dialog_style.DIALOG_TEXT_COLOR` (contrast 11.8 and 13.4 to 1). There was
   no earlier word-difference figure to reuse: "Differs from run 1" is exact
   string equality and stays. Runs carry no reference text, so the reference
@@ -92,7 +99,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   it. A running pair may finish after a switch or close. Its result can be
   cached, and new work starts only for the current open view. A pending
   column keeps plain text and shows `Comparing...` after 100 ms. Shorter
-  waits show only the key figures until the count is ready. The alignment
+  waits show only the key figures until the count is ready. If a thread
+  cannot start or a comparison raises, the affected column keeps plain
+  text and shows `Comparison failed`. The alignment
   strategy stays the same, so repeated words can still take several seconds
   to compare even while the window can process input.
 - **The Results view is one widget, `BenchmarkResultsPanel`**, in the tab and
