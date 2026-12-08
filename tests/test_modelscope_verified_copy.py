@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1889,3 +1890,78 @@ def test_a_set_aside_copy_that_cannot_be_deleted_blocks_the_publication(
     files = _installed(folder)
     assert {name: files.get(name) for name in before} == before
     assert files[f"a{ms._PARTIAL_SUFFIX}"] == _ORPHAN_V1["a"]
+
+
+def _staged_for(folder: Path, files: dict[str, bytes], names: tuple[str, ...]):
+    for name in names:
+        (folder / f"{name}{ms._PARTIAL_SUFFIX}").write_bytes(files[name])
+    return [
+        (name, folder / f"{name}{ms._PARTIAL_SUFFIX}", folder / name, len(files[name]))
+        for name in names
+    ]
+
+
+def test_read_only_old_files_leave_no_set_aside_copy_and_block_nothing(tmp_path):
+    """Old files with the Windows read-only attribute (`scripts/import_model.py`
+    copies with `shutil.copy2`, which keeps it) are set aside by a rename,
+    which the attribute allows, but their deletion is refused (WinError 5).
+    The attribute is cleared and the copy deleted, so no `.ms-old` file is
+    left and the next publication is not blocked by it."""
+    folder = tmp_path / "m"
+    folder.mkdir()
+    old = {"a": b"A0" * 10, "b": b"B0" * 20}
+    new = {"a": b"A1" * 10, "b": b"B1" * 20}
+    targets = [folder / "a", folder / "b"]
+    for name, data in old.items():
+        (folder / name).write_bytes(data)
+        os.chmod(folder / name, stat.S_IREAD)
+    try:
+        ms._publish_all(_staged_for(folder, new, ("a", "b")), targets)
+
+        files = _installed(folder)
+        assert not [n for n in files if n.endswith(ms._SET_ASIDE_SUFFIX)], files
+        assert files == new
+
+        (folder / "a").write_bytes(b"AX" * 10)  # damaged: the next one replaces it
+        ms._publish_all(_staged_for(folder, new, ("a",)), targets)
+
+        assert _installed(folder) == new
+    finally:
+        for path in folder.iterdir():
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_a_block_at_an_empty_name_deletes_no_set_aside_copy(monkeypatch, tmp_path):
+    """A publication under one pinned table was killed with `a` replaced
+    (`a.ms-old` beside it) and `b` set aside with its name empty; the app was
+    updated to another table, and the repair at the next download failed at
+    its first rename. That download's publication must not delete `a.ms-old`
+    before it blocks at `b`: the next repair then undoes the whole killed
+    publication, back to the old folder, never the new `a` beside the old
+    `b`."""
+    folder = tmp_path / "m"
+    folder.mkdir()
+    old = {"a": b"A0" * 10, "b": b"B0" * 40}
+    killed = {"a": b"A1" * 10, "b": b"B1" * 40}
+    current = {"a": b"A2" * 10, "b": b"B2" * 40}
+    (folder / f"a{ms._SET_ASIDE_SUFFIX}").write_bytes(old["a"])
+    (folder / f"b{ms._SET_ASIDE_SUFFIX}").write_bytes(old["b"])
+    (folder / "a").write_bytes(killed["a"])
+    (folder / f"b{ms._PARTIAL_SUFFIX}").write_bytes(killed["b"])
+    table = _pinned(current).files
+
+    renames, _raised = _broken(
+        monkeypatch,
+        lambda: ms.restore_interrupted_publication(folder, table),
+        {1: "fail"},
+    )
+    assert renames.count >= 1
+    with pytest.raises(ms.PublishBlocked):
+        ms._publish_all(
+            _staged_for(folder, current, ("a", "b")), [folder / "a", folder / "b"]
+        )
+    ms.restore_interrupted_publication(folder, table)
+
+    files = _installed(folder)
+    assert {name: files.get(name) for name in old} == old, files
+    assert not [n for n in files if n.endswith(ms._SET_ASIDE_SUFFIX)], files

@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1194,10 +1195,7 @@ def restore_interrupted_publication(
             set_aside.append((aside, target))
     if all(target.exists() for _aside, target in set_aside):
         for aside, _target in set_aside:
-            try:
-                aside.unlink()
-            except OSError:
-                logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
+            _delete_set_aside_or_log(aside)
         return
     _undo_publication(
         [
@@ -1209,10 +1207,43 @@ def restore_interrupted_publication(
     )
 
 
+def _delete_set_aside(aside: Path) -> None:
+    """Delete a set-aside copy. When Windows refuses because the file carries
+    the read-only attribute (an old file `scripts/import_model.py` copied with
+    `shutil.copy2`, which keeps it: a rename sets it aside, the deletion fails
+    with WinError 5), clear the attribute and try once more. A refusal for any
+    other reason (a file held open) raises as before.
+    """
+    try:
+        aside.unlink()
+    except PermissionError:
+        try:
+            read_only = not aside.stat().st_mode & stat.S_IWRITE
+        except OSError:
+            read_only = False
+        if not read_only:
+            raise
+        os.chmod(aside, stat.S_IREAD | stat.S_IWRITE)
+        aside.unlink()
+
+
+def _delete_set_aside_or_log(aside: Path) -> None:
+    try:
+        _delete_set_aside(aside)
+    except OSError:
+        logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
+
+
 def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
     """Delete the set-aside copies an earlier publication left, before this
-    one sets anything aside; raise `PublishBlocked` with nothing changed when
-    one cannot go.
+    one sets anything aside; raise `PublishBlocked` when one cannot go.
+
+    Two passes: when any copy's final name is empty, nothing is deleted, so
+    the repair finds every set-aside copy of that unfinished undo and puts the
+    whole folder back (a pinned-table change between a killed publication
+    and the next download stages a file whose set-aside copy, deleted first,
+    the repair would then miss: the killed publication's new file stayed
+    beside a restored old one).
 
     The repair tells a publication's files only by the set-aside copies
     beside them, so one left over from an earlier, finished publication (two
@@ -1224,22 +1255,25 @@ def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
     """
     earlier = [(_set_aside_name(t), t) for t in targets]
     earlier = [(aside, target) for aside, target in earlier if aside.exists()]
-    for aside, target in earlier:
-        error: OSError | None = None
+    unfinished = next((a for a, target in earlier if not target.exists()), None)
+    if unfinished is not None:  # an undo that did not finish: delete nothing
+        raise _earlier_set_aside_blocks(unfinished, "could not be put back")
+    for aside, _target in earlier:
         try:
-            if target.exists():
-                aside.unlink()
-                continue
-            problem = "could not be put back"  # an undo that did not finish
+            _delete_set_aside(aside)
         except OSError as exc:
-            problem, error = f"could not be deleted ({_error_text(exc)})", exc
-        raise PublishBlocked(
-            "Every file was downloaded and its SHA-256 matched, but the copy "
-            f"'{aside.name}' an earlier download set aside {problem}. It is most "
-            "likely in use: close what has the model loaded (a transcription, the "
-            "benchmark) and download again. The verified files are kept, so "
-            "nothing is fetched again, and the installed files were not changed."
-        ) from error
+            problem = f"could not be deleted ({_error_text(exc)})"
+            raise _earlier_set_aside_blocks(aside, problem) from exc
+
+
+def _earlier_set_aside_blocks(aside: Path, problem: str) -> PublishBlocked:
+    return PublishBlocked(
+        "Every file was downloaded and its SHA-256 matched, but the copy "
+        f"'{aside.name}' an earlier download set aside {problem}. It is most "
+        "likely in use: close what has the model loaded (a transcription, the "
+        "benchmark) and download again. The verified files are kept, so "
+        "nothing is fetched again, and the installed files were not changed."
+    )
 
 
 def _publish_all(
@@ -1312,10 +1346,7 @@ def _publish_all(
             f"again{outcome}"
         ) from exc
     for aside, _target in set_aside:
-        try:
-            aside.unlink()
-        except OSError:
-            logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
+        _delete_set_aside_or_log(aside)
 
 
 def _download_verified_files(

@@ -55,6 +55,17 @@ Agents and developers: use this as a knowledge base for past issues and solution
   Whisper switched-off text points to `docs/models.md` like the ONNX one;
   a roll-back that could not finish behind a model listed as installed is
   recorded in `known-limitations.md`.
+- The lead's re-check of that settlement found two follow-ups in the new
+  guard. Old files with the Windows read-only attribute (imports keep it)
+  are set aside by a rename but their deletion fails with WinError 5, which
+  was only logged until the guard made every later download of that model
+  stop at `PublishBlocked`; every deletion of a set-aside copy now clears
+  the attribute and tries once more. And the guard deleted copies one by
+  one before it blocked at one whose name was empty, so after a pinned-table
+  change the repair missed part of an unfinished publication; it now looks
+  at all of them before it deletes any. A file attribute is a way for a
+  deletion to fail that no fault injection at `unlink` reproduces: probe it
+  on the real file system.
 - A 206 that starts at the byte asked for and ends short of the last one is
   now a refused resume (one fetch from byte 0 on the same copy), not a wrong
   file: it used to delete a good partial and fail the copy.
