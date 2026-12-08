@@ -72,10 +72,20 @@ def test_fallback_enabled_default_and_opt_out(monkeypatch):
 
 
 def test_modelscope_endpoint_must_use_https(monkeypatch):
-    monkeypatch.setattr(ms, "MODELSCOPE_ENDPOINT", "http://mirror.invalid")
+    monkeypatch.setenv(ms.ENDPOINT_OVERRIDE_ENV, "http://mirror.invalid")
 
     with pytest.raises(ms.ModelScopeError, match="HTTPS"):
-        ms._api_files_url("org/model", "master")
+        ms.list_repo_files("org/model")
+
+
+def test_both_modelscope_sites_are_asked_cn_first(monkeypatch):
+    monkeypatch.delenv(ms.ENDPOINT_OVERRIDE_ENV, raising=False)
+    assert ms.modelscope_endpoints() == (
+        "https://www.modelscope.cn",
+        "https://www.modelscope.ai",
+    )
+    monkeypatch.setenv(ms.ENDPOINT_OVERRIDE_ENV, "https://mirror.example/")
+    assert ms.modelscope_endpoints() == ("https://mirror.example",)
 
 
 @pytest.mark.parametrize(

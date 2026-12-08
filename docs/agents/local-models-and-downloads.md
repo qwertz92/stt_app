@@ -155,7 +155,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     rate series and, when the new reading is below the peak, the peak
     (`ModelDownloadProgress.restarted`): the bar goes back to the mirror's real
     figure, not backwards in silence, the rate is measured afresh, and the
-    status line says "Hugging Face failed, retrying from the ModelScope mirror".
+    status line says "Hugging Face failed, retrying from the ModelScope mirror";
+    once the worker has named the host that holds the copy (its `mirror`
+    event, `model_download_process_mirror_host`), it says "Hugging Face
+    failed, downloading from modelscope.ai" and the finished line reads
+    "Downloaded: <model> (from modelscope.ai)".
     The percentage may therefore step back once, only at this switch.
     Losing the downloader with a reading at or above the peak (a download
     that finished, or a mirror that already holds more than the Hub did) is
@@ -293,6 +297,53 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   endpoint and redirects. Write only to `*.incomplete`; resume only on a
   matching HTTP 206 and `Content-Range`, else restart. Publish after flush,
   sync, exact-size check and atomic replace; never a partial at a final name.
+- **Two ModelScope hosts, `.cn` first, then `.ai`** (2026-12-08):
+  `modelscope_mirror.DEFAULT_MODELSCOPE_ENDPOINTS`. The sites have separate
+  accounts and catalogues: `.cn` mirrors upstream repositories under their
+  Hugging Face names (Systran, mobiuslabsgmbh, Cohere, Nemotron, FluidVoice,
+  IBM Granite 2B on 2026-12-08), `.ai` holds the owner's own copies
+  (`qwertz92/...`) and none of the upstream names. A repository missing on one
+  host (404, `Success: false`) is a normal miss, logged as
+  `modelscope_repo_missing` / `modelscope_copy_missing`, and the next host is
+  asked; the order is host-major (every candidate repository on `.cn`, then on
+  `.ai`). `.cn` first because it holds the upstream repositories under their
+  own names and served every download so far. `STT_APP_MODELSCOPE_ENDPOINT`,
+  when set, is the ONLY host asked (a company mirror, a test, or keeping the
+  app off one site); `STT_APP_DISABLE_MODELSCOPE` still turns the fallback off.
+  The host that served the files is in the log line, the error text, the
+  status line and the "Downloaded: X (from host)" line.
+- **A pinned model takes a mirror copy only when every file's locally
+  computed SHA-256 equals `config.PINNED_MODEL_FILES`** (2026-12-08). Why: a
+  mirror copy is a re-upload by someone else, and the pin promises the bytes
+  of one Hugging Face commit. Why a table in the repository: it is the only
+  record of those bytes that a mirror cannot change; ModelScope's listing
+  reports a `Sha256` per file, but that number comes from the same server as
+  the bytes, so it can rule a copy out (a listed size or hash that differs, a
+  missing file) and never vouch for one. Why local hashing: the bytes that
+  get installed are the bytes hashed, after they reached the disk, so a
+  truncated, altered or swapped transfer fails. The table holds size and
+  SHA-256 per file, generated from the Hub's tree API (`lfs.oid`; a plain git
+  file is downloaded and checked against its git blob SHA-1) by
+  `scripts/pinned_model_files.py`, and its keys are the layout's allow
+  patterns (`_pinned_allow_patterns`), so the Hub path and the mirror path
+  download the same file set. `find_verified_copy` lists each candidate (the
+  model's own repository name, then `config.MODELSCOPE_EXTRA_REPOS`) and
+  picks the first whose listing has every file at its size;
+  `download_verified_files` writes all of them to their `.ms-part` names,
+  hashes each, and moves none to its final name until all matched. A mismatch
+  raises "ModelScope checksum mismatch for '<file>'", nothing is installed,
+  and the error says "Nothing was installed". Files a listing has beyond the
+  table are never downloaded. Hashing runs in the download worker process, so
+  it never blocks the Qt thread and Cancel (killing the worker) stops it.
+  - Not in the table, and so not downloaded from either source: README.md
+    (the owner's copies replace it with their own and keep the upstream one
+    as README.upstream.md), `.gitattributes` (ModelScope rewrites it on
+    every repository checked), and Parakeet's `nemo128.onnx` (onnx-asr loads
+    its mel graph from its own package data; the repository's copy is never
+    read). LICENSE and NOTICE stay where a repository has them.
+  - Regenerate after moving a pin: `uv run python scripts/pinned_model_files.py`
+    prints the entries; `--check` exits 1 when the table differs from the Hub,
+    `--mirrors` compares every host's copy with the table.
 - **Manual imports are transactional**: `scripts/import_model.py` hashes
   files, stages a complete snapshot under a temporary name, repairs legacy
   partials, renames atomically, then updates `refs/main`; a failed copy leaves
@@ -681,10 +732,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   the community Ultra export (`Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx`),
   which needed a copy of `vocab.txt` and `config.json` into `int8/`
   (`prepare_onnx_inference_dir`, removed).
-  - Pinned (`_OnnxModelLayout.revision`, commit `fa588e9`), because the
-    repository is days old and `main` can change under one name; pinned
-    layouts never use the ModelScope mirror; `scripts/download_model.py`
-    gives the commit. **Granite 5.0 2B is pinned for the same reason**
+  - Pinned (`config.PINNED_MODEL_FILES`, commit `fa588e9`), because the
+    repository is days old and `main` can change under one name; a pinned
+    model takes a ModelScope copy only when every file's SHA-256 matches the
+    table (above); `scripts/download_model.py` gives the commit. **Parakeet
+    v3 is pinned too since 2026-12-08** (`istupakov/parakeet-tdt-0.6b-v3-onnx`,
+    commit `8f23f0c`, the Hub's head since 2026-02-17), so that its mirror copy
+    can be checked against named bytes. **Granite 5.0 2B is pinned for the same reason**
     (`ibm-granite/granite-speech-5.0-2b-ONNX`, commit `a9cf1d1`, the
     repository's head and second commit on 2026-11-25, verified against the
     Hub API): both repositories are young, and the size table and the
@@ -696,7 +750,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     is (`local_webgpu_asr._valid_snapshot_path`), so a user who downloaded
     before the pin keeps working without a new download.
   - Allow-patterns name the six files exactly (config, vocab, int8 encoder and
-    decoder_joint with their `.data`) plus README, LICENSE and NOTICE: the
+    decoder_joint with their `.data`) plus LICENSE and NOTICE (README since
+    2026-12-08 no longer, see the hash-table rule): the
     repository also holds fp32 copies (2.67 GB), clean-mode graphs and
     sherpa-onnx's decoder and joiner, 3.6 GB in all against 801 MB here.
   - Measured against Parakeet v3 on the same 25 + 25 FLEURS clips: WER de 3.25
@@ -717,10 +772,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   (our own INT8 export, public since 2026-11-26, Apache-2.0, pinned to commit
   `208430c2b4f47a7211e6984fbee9f790fac92e60`: `onnx/model_int8.onnx`
   551,294,349 bytes, sha256 `373123d8...1110f`; IBM publishes no ONNX of it).
-  The pin means no ModelScope fallback, and the model is in
-  `MODELS_WITHOUT_MODELSCOPE_MIRROR`: with Hugging Face unreachable the user
-  reads `format_model_download_error`'s "no ModelScope mirror ... point 'Model
-  Dir' at it" text. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
+  The model stays in `MODELS_WITHOUT_MODELSCOPE_MIRROR` until its copy
+  `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` is on
+  modelscope.ai and `scripts/pinned_model_files.py --mirrors` shows every
+  file equal (on 2026-12-08 it was on neither site): with Hugging Face
+  unreachable the user reads `format_model_download_error`'s "no ModelScope
+  mirror yet ... point 'Model Dir' at it" text. The path is already wired: the
+  table holds its seven files and both hosts are asked for a matching copy
+  even now; the set decides only that error text, so removing the model from
+  it (and from the docs' table) is the whole change after the upload. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
   and fp16 if a repository held them).
   - **The English-only export is retired (2026-11-26, owner decision)**:
     `qwertz92/granite-speech-5.0-470m-turboctc-onnx` (rev `e6e3b4d`, nine files,

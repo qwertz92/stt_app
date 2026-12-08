@@ -28,6 +28,7 @@ from stt_app.config import (
     LOCAL_WEBGPU_MODEL_SIZES,
     MODEL_REPO_MAP,
     PARAKEET_MODEL_SIZE,
+    PINNED_MODEL_FILES,
 )
 from stt_app.transcriber import local_webgpu_asr
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
@@ -585,16 +586,7 @@ def test_the_multilingual_turboctc_is_fetched_at_its_pinned_revision(
 
 @pytest.mark.parametrize(
     "model_name",
-    [
-        name
-        for name in LOCAL_ONNX_MODEL_SIZES
-        if name
-        not in (
-            FLUID_SPEECH_PRO_MODEL_SIZE,
-            "granite-speech-5.0-2b",
-            GRANITE_CTC_MODEL_SIZE,
-        )
-    ],
+    [name for name in LOCAL_ONNX_MODEL_SIZES if name not in PINNED_MODEL_FILES],
 )
 def test_a_model_without_a_pin_sends_no_revision(monkeypatch, tmp_path, model_name):
     """Absent rather than `None`: every other model's call stays exactly the
@@ -624,13 +616,26 @@ def test_fluid_speech_pro_fetches_only_the_int8_pair_onnx_asr_runs():
     assert not [
         pattern for pattern in layout.allow_patterns if set(pattern) & set("*?[")
     ]
-    assert fetched == set(_FLUID_FILES) | {
-        ".gitattributes",
-        "LICENSE",
-        "NOTICE",
-        "README.md",
-    }
+    # README.md and `.gitattributes` are not fetched: a ModelScope copy
+    # replaces the one and rewrites the other, so neither can be checked
+    # against the pinned commit's hash table.
+    assert fetched == set(_FLUID_FILES) | {"LICENSE", "NOTICE"}
     assert set(layout.required_files) == set(_FLUID_FILES)
+
+
+@pytest.mark.parametrize("model_name", sorted(PINNED_MODEL_FILES))
+def test_a_pinned_model_fetches_exactly_the_files_its_hash_table_names(model_name):
+    """The Hub path and the mirror path must install the same file set: the
+    mirror can only install files whose SHA-256 the table holds, so a file
+    the Hub fetched beyond the table would be missing after a mirror
+    download, and a table entry the Hub skipped would never be checked."""
+    layout = local_webgpu_asr._MODEL_LAYOUTS[model_name]
+
+    assert set(layout.allow_patterns) == set(PINNED_MODEL_FILES[model_name].files)
+    assert set(layout.required_files) <= set(PINNED_MODEL_FILES[model_name].files)
+    assert local_webgpu_asr.pinned_revision(model_name) == (
+        PINNED_MODEL_FILES[model_name].revision
+    )
 
 
 def test_the_inventory_finds_fluid_speech_pro_where_the_download_puts_it(tmp_path):

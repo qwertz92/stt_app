@@ -352,24 +352,26 @@ LOCAL_ONNX_MODEL_SIZES = (
 # the same way.
 DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZES
 
-# Models whose upstream repo has no ModelScope counterpart (the first three
-# verified against the ModelScope API on 2026-08-18; the English-only
-# TurboCTC export on 2026-09-19). On a network that blocks Hugging Face wholesale
-# -- a proxy denying the whole "Generative AI and ML Applications" category is
-# the common case -- these cannot be fetched at all. Naming them up front beats
-# a download that ends in "check your internet connection", which is exactly the
-# one thing that is not wrong. Fluid Speech Pro is here by design and was not
-# probed: it is fetched at one pinned commit (its layout's `revision`), and a
-# mirror serves a repository by name at whatever it holds now, so the download
-# never falls back to one. The multilingual TurboCTC export is pinned the same
-# way and is published on Hugging Face only (its owner has no ModelScope copy).
-MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset(
-    {
-        PARAKEET_MODEL_SIZE,
-        FLUID_SPEECH_PRO_MODEL_SIZE,
-        GRANITE_CTC_MODEL_SIZE,
-    }
-)
+# Models with no ModelScope copy the app can use. On a network that blocks
+# Hugging Face wholesale -- a proxy denying the whole "Generative AI and ML
+# Applications" category is the common case -- these cannot be fetched at all,
+# and naming them up front beats a download that ends in "check your internet
+# connection", which is exactly the one thing that is not wrong.
+#
+# The multilingual TurboCTC export is wired for a mirror (`PINNED_MODEL_FILES`
+# holds its hashes, and the owner's modelscope.ai copy is to carry its
+# Hugging Face name) but that copy is not uploaded yet: on 2026-12-08 neither
+# site had the repository. Both hosts are still asked for it, and a copy whose
+# every file matches would be installed; this set only decides the error text
+# when none does. Remove it here once
+# `python scripts/pinned_model_files.py --check --mirrors` reports a copy whose
+# every file is equal.
+#
+# Parakeet v3 and Fluid Speech Pro left the set on 2026-12-08: the owner's
+# modelscope.ai copies (and, for Fluid, modelscope.cn's copy under the upstream
+# name) list every downloaded file at the pinned commit's size and SHA-256, and
+# a real download of the Parakeet copy matched byte for byte.
+MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset({GRANITE_CTC_MODEL_SIZE})
 
 LOCAL_ONNX_MODEL_PRECISION: dict[str, str] = {
     "cohere-transcribe-03-2026": "q4",

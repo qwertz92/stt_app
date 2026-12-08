@@ -388,32 +388,45 @@ for you. See
 ## Automatic ModelScope fallback
 
 If a Hugging Face download fails for any reason, the app and the download script
-**automatically retry against the [ModelScope](https://modelscope.cn) mirror**
-(Alibaba's model hub) -- for every model except the five listed below, which
-are not mirrored there and have Hugging Face as their only source. ModelScope mirrors the same repository IDs
-(`onnx-community/…`, `Systran/…`, etc.) and serves the large LFS weights from its
-own CDN instead of redirecting back to Hugging Face, so it usually works even
-when a corporate proxy blocks Hugging Face wholesale under a "Generative AI and
-ML Applications" category rule (see
+**automatically retry against ModelScope** (Alibaba's model hub), which runs two
+sites with separate catalogues: [modelscope.cn](https://www.modelscope.cn) is
+asked first, then [modelscope.ai](https://www.modelscope.ai). modelscope.cn
+mirrors many upstream repositories under their Hugging Face IDs (`Systran/…`,
+`onnx-community/…`, etc.); modelscope.ai holds the project owner's own copies
+(`qwertz92/…`). Both serve the large weights from their own CDN instead of
+redirecting back to Hugging Face, so the fallback usually works even when a
+corporate proxy blocks Hugging Face wholesale under a "Generative AI and ML
+Applications" category rule (see
 [SSL / proxy issues → Category block](advanced-setup.md#category-block-hugging-face-fully-blocked-not-an-ssl-error)).
 
-- No setup is required; the fallback is transparent and lands the files in the
-  same cache location a Hugging Face download would use.
+- No setup is required; the fallback lands the files in the same location a
+  Hugging Face download would use. The download status says which site serves
+  them ("Hugging Face failed, downloading from modelscope.ai"), and so does the
+  finished line ("Downloaded: parakeet-tdt-0.6b-v3 (from modelscope.ai)").
 - Disable it with the environment variable `STT_APP_DISABLE_MODELSCOPE=1`.
-- Override the mirror host with `STT_APP_MODELSCOPE_ENDPOINT` if needed.
-- Some repositories are **not** mirrored on ModelScope. Verified against the
-  ModelScope API on 2026-08-18:
+- `STT_APP_MODELSCOPE_ENDPOINT=https://<host>` makes that host the **only** one
+  asked (a company mirror, or to keep the app off one of the two sites); with
+  it set, neither modelscope.cn nor modelscope.ai is asked unless it names one.
+- **Pinned models are checked byte for byte.** Parakeet v3, Fluid Speech Pro,
+  Granite 5.0 2B and Granite TurboCTC are downloaded at one fixed Hugging Face
+  commit. A mirror copy of one of them is used only when the SHA-256 of every
+  downloaded file, computed on your machine, equals the table in
+  `config.PINNED_MODEL_FILES`; otherwise the download fails naming the file
+  and nothing is installed. The hashes ModelScope itself reports are not taken
+  as proof. On 2026-12-08 the listings of Parakeet v3's copy on modelscope.ai,
+  Fluid Speech Pro on both sites and Granite 5.0 2B on modelscope.cn matched
+  the table file for file (the check on your machine still runs on every
+  download).
+- One model has **no** verified ModelScope copy yet (checked 2026-12-08):
 
   | Model | Upstream repo |
   |-------|---------------|
-  | `parakeet-tdt-0.6b-v3` | `istupakov/parakeet-tdt-0.6b-v3-onnx` |
-  | `fluid-speech-pro` | `FluidVoice-Labs/fluid-speech-pro-onnx` (by design, not probed: the app downloads it at one pinned commit, and a mirror serves a repository by name at whatever it holds now) |
-  | `granite-5.0-470m-turboctc-multi` | `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` (not probed: ModelScope's API answered "too many requests" on 2026-11-26; the owner publishes it on Hugging Face only, and the app downloads it at one pinned commit, so no mirror is asked) |
+  | `granite-5.0-470m-turboctc-multi` | `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` (on neither site yet; the owner's copy for modelscope.ai is prepared) |
 
-  On a network that blocks Hugging Face wholesale these models cannot be
-  fetched at all, and the app says so instead of blaming the connection. The
-  list lives in `config.MODELS_WITHOUT_MODELSCOPE_MIRROR`. Download them on an
-  unrestricted machine and point **Model Folder** at the result, or have IT allow
+  On a network that blocks Hugging Face wholesale it cannot be fetched at all,
+  and the app says so instead of blaming the connection. The list lives in
+  `config.MODELS_WITHOUT_MODELSCOPE_MIRROR`. Download it on an unrestricted
+  machine and point **Model Folder** at the result, or have IT allow
   `huggingface.co`, `hf.co` and `cas-bridge.xethub.hf.co`.
 
 ## Offline download
@@ -526,10 +539,10 @@ git clone https://huggingface.co/qwertz92/granite-speech-5.0-470m-turboctc-multi
 ```
 
 `istupakov/parakeet-tdt-0.6b-v3-onnx` and `FluidVoice-Labs/fluid-speech-pro-onnx`
-are the onnx-asr models. They matter most here: together with the default,
-`granite-5.0-470m-turboctc-multi`, they are the three models with no
-ModelScope mirror, so on a network that blocks Hugging Face a clone from a
-machine that can reach it is the only route.
+are the onnx-asr models; both now have a verified ModelScope copy (above).
+The default, `granite-5.0-470m-turboctc-multi`, matters most here: it is the
+one model with no ModelScope copy yet, so on a network that blocks Hugging
+Face a clone from a machine that can reach it is the only route.
 
 A plain clone fetches every weight file a repository holds, which is far more
 than the app runs: the `istupakov` Parakeet repository also ships fp32

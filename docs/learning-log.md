@@ -44,6 +44,45 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: ModelScope fallback asks modelscope.ai too, and pinned models are hash-checked
+
+- ModelScope runs two sites with separate accounts and catalogues. The owner's
+  copies of Parakeet v3 and Fluid Speech Pro exist on modelscope.ai only, and
+  the app asked modelscope.cn alone, so a blocked network got "no mirror" for
+  both. The fallback now asks `.cn`, then `.ai`; a 404 is a normal miss. The
+  host that served the files is named in the log, the error, the status line
+  ("Hugging Face failed, downloading from modelscope.ai", through a new
+  `mirror` worker event) and the finished line ("Downloaded: X (from host)").
+- A pinned model used to skip the mirror entirely, because a mirror serves a
+  name, not a commit. It now takes a copy only when every downloaded file's
+  locally computed SHA-256 equals `config.PINNED_MODEL_FILES` (generated from
+  the Hub by `scripts/pinned_model_files.py`); the files stay at `.ms-part`
+  names until all matched. The hash ModelScope's listing reports is used only
+  to pass a copy over, never to accept one. Parakeet v3 was pinned for this
+  (head `8f23f0c`, unchanged since 2026-02-17).
+- Found while comparing copies file by file: the owner's copies replace
+  README.md (the upstream one is kept as README.upstream.md), ModelScope
+  rewrites `.gitattributes` on every repository, and the owner's Parakeet copy
+  lacks `nemo128.onnx`, which onnx-asr never reads (it ships its own). All
+  three left the pinned layouts' file lists, on the Hub path too, so both
+  paths install the same files.
+- Verified 2026-12-08: the listings of Parakeet (`.ai`), Fluid (`.cn` and
+  `.ai`) and Granite 5.0 2B (`.cn`) match the table file for file; TurboCTC is
+  on neither site, so it stays in `MODELS_WITHOUT_MODELSCOPE_MIRROR`. One real
+  download of Parakeet through the download worker with Hugging Face refused
+  (`HF_ENDPOINT` at a closed port): modelscope.ai served it in 68 s for
+  670 MB including the hashing, the four files equalled the table (checked
+  again with `sha256sum`), the inventory found the folder, and no `.ms-part`
+  was left. Hashing the 652 MB encoder took 0.72 s from a warm file cache.
+- A test that stubbed only `repo_available` reached the real modelscope.cn
+  once Granite 5.0 2B became a pinned model (the pinned path lists files
+  instead), and installed its 1.73 GB copy into the test's temp folder: every
+  file passed the hash check, an unplanned second end-to-end proof. The test
+  now stubs both lookups, and `tests/test_unmirrored_models.py` fails any
+  test that reaches `modelscope_mirror._open`. The suite's
+  `STT_APP_DISABLE_MODELSCOPE=1` does not protect a test that switches the
+  fallback back on.
+
 ## 2026-12-08: Gemini texts that were not true, after the engine's review
 
 - A proxy's block page with a 403 read "the key may not use this model or

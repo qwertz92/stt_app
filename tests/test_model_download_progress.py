@@ -273,6 +273,9 @@ def test_the_percentage_restarts_when_the_mirror_starts_over():
     assert progress.percent == 9
     assert progress.speed_bytes_per_second == pytest.approx(5_000_000)
     assert progress.restarted is True
+    named = format_model_download_progress(progress, mirror_host="modelscope.ai")
+    assert named.endswith("Hugging Face failed, downloading from modelscope.ai.")
+    assert "retrying" not in named
 
 
 def test_losing_the_downloader_at_the_end_is_not_a_restart():

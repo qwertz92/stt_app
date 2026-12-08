@@ -123,6 +123,9 @@ _SNAPSHOT_DIR = "snapshots"
 # expected, and the bytes that crossed the network (what the rate is measured
 # on). `DOWNLOAD_PROGRESS_UNKNOWN` in all three retires the reporter.
 ProgressHook = Callable[[int, int, int], None]
+# Told the ModelScope host (`modelscope.cn`, `modelscope.ai`) once a mirror
+# takes over a download Hugging Face failed, so the status line can name it.
+MirrorHook = Callable[[str], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,6 +591,7 @@ def format_model_download_progress(
     *,
     queued_count: int = 0,
     include_progress_bar: bool = False,
+    mirror_host: str = "",
 ) -> str:
     downloaded_mb = progress.downloaded_bytes / 1_000_000.0
     if progress.estimated_total_bytes > 0:
@@ -617,7 +621,10 @@ def format_model_download_progress(
     if eta:
         detail = f"{detail}, {eta}"
 
-    if progress.restarted:
+    if mirror_host:
+        # The download worker said which ModelScope site serves the files.
+        detail = f"{detail}. Hugging Face failed, downloading from {mirror_host}"
+    elif progress.restarted:
         # The percentage began again; a bar that falls says why.
         detail = f"{detail}. Hugging Face failed, retrying from the ModelScope mirror"
     if queued_count > 0:

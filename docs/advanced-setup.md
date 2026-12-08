@@ -286,16 +286,20 @@ your internet connection"* — because no bytes ever arrive. Setting a CA bundle
 does **not** help here; the connection is refused before TLS matters.
 
 **Automatic fallback: ModelScope.** When a Hugging Face download fails for any
-reason, the app and `scripts/download_model.py` automatically retry against the
-[ModelScope](https://modelscope.cn) mirror (a Chinese model hub operated by
-Alibaba). ModelScope mirrors the same repository IDs (`onnx-community/…`,
-`Systran/…`, etc.) and serves the large LFS weights from its own CDN instead of
-redirecting back to Hugging Face, so it is typically reached even when the
-Hugging Face category is blocked. No configuration is required. To disable the
-fallback, set `STT_APP_DISABLE_MODELSCOPE=1`. A few repositories are not
-mirrored there (e.g. the Parakeet ONNX repository and the default
-Granite TurboCTC); for those, use a machine without the category block or ask IT to
-allow the Hugging Face hosts above.
+reason, the app and `scripts/download_model.py` automatically retry against
+ModelScope (a model hub operated by Alibaba), first
+[modelscope.cn](https://www.modelscope.cn), then
+[modelscope.ai](https://www.modelscope.ai). Both serve the large weights from
+their own CDN instead of redirecting back to Hugging Face, so they are
+typically reached even when the Hugging Face category is blocked; a proxy may
+treat the two domains differently, so allow both if you ask IT. No
+configuration is required. To disable the fallback, set
+`STT_APP_DISABLE_MODELSCOPE=1`; to ask one host only (a company mirror), set
+`STT_APP_MODELSCOPE_ENDPOINT=https://<host>`. A model downloaded at a fixed
+commit is accepted from ModelScope only when every file's SHA-256 matches the
+app's own table ([Models → Automatic ModelScope fallback](models.md#automatic-modelscope-fallback)).
+The default Granite TurboCTC has no ModelScope copy yet; for it, use a machine
+without the category block or ask IT to allow the Hugging Face hosts above.
 
 **If ModelScope is *also* blocked.** ModelScope worked in our environment, but
 another proxy may block it too. Other public sources that host the same weights
@@ -303,7 +307,8 @@ and are often in a different category than Hugging Face (verify what your proxy
 actually allows — `curl -I <url>` should return a normal `200`/`302`, not a
 `307` to a corporate block page):
 
-- **ModelScope** (`modelscope.cn`) — automatic fallback, tried first.
+- **ModelScope** (`modelscope.cn`, then `modelscope.ai`) — automatic fallback,
+  tried first.
 - **gitee.com** — a Chinese Git host that serves LFS from its own domain; some
   models are mirrored there and can be `git clone`d.
 - **Kaggle Models / Datasets** (`kaggle.com`) — hosts many model mirrors behind

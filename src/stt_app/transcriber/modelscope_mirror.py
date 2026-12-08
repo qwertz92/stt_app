@@ -5,25 +5,28 @@ Some corporate proxies (e.g. Zscaler) block Hugging Face wholesale under a
 Hugging Face download fails before a single byte arrives, and the app cannot
 fetch local transcription models at all.
 
-`modelscope.cn` (Alibaba's ModelScope) mirrors the same `onnx-community/…`,
-`Systran/…` and related repositories under identical repo IDs and serves the
-large LFS weights from its own CDN instead of redirecting back to Hugging Face.
-It is a separate domain that is typically not caught by the same category
-block, so it works as a drop-in fallback source.
+Alibaba's ModelScope mirrors the same `onnx-community/…`, `Systran/…` and
+related repositories under identical repo IDs and serves the large LFS weights
+from its own CDN instead of redirecting back to Hugging Face. It is a separate
+domain that is typically not caught by the same category block, so it works as
+a fallback source. It runs two sites with separate accounts and catalogues,
+`modelscope.cn` and `modelscope.ai` (`modelscope.com` redirects to `.cn`), and
+both are asked, `.cn` first (`modelscope_endpoints`).
 
 This module implements a minimal, dependency-free downloader (stdlib only) that:
 
+* finds a host that holds a repository (`find_repo`), or a copy of a pinned
+  commit whose listing matches every expected file (`find_verified_copy`),
 * lists a repo's files through the ModelScope API,
 * filters them with the same ``allow_patterns`` the Hugging Face paths use,
 * downloads them (resumable, size- and checksum-verified) into either
   - a flat repo folder (ONNX / Nemotron models, which the app loads from a
     plain directory), or
   - the Hugging Face hub cache ``models--<repo>/snapshots/<rev>`` layout
-    (faster-whisper models, which are loaded through ``huggingface_hub``).
-
-The public entry points are :func:`download_repo_to_dir`,
-:func:`download_faster_whisper_to_cache`, :func:`repo_available` and
-:func:`list_repo_files`.
+    (faster-whisper models, which are loaded through ``huggingface_hub``),
+* or, for a pinned model, downloads exactly the expected files, compares the
+  SHA-256 of each one's bytes on disk with the expected table, and publishes
+  none of them until all of them matched (`download_verified_files`).
 """
 
 from __future__ import annotations
@@ -31,19 +34,34 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import TYPE_CHECKING
 
-# ModelScope is API-compatible enough for our narrow needs. The endpoint can be
-# overridden for testing or if a different mirror host becomes preferable.
-MODELSCOPE_ENDPOINT = os.environ.get(
-    "STT_APP_MODELSCOPE_ENDPOINT", "https://www.modelscope.cn"
-).rstrip("/")
+if TYPE_CHECKING:
+    from ..config import PinnedFile
+
+logger = logging.getLogger(__name__)
+
+# The two ModelScope sites, in the order they are asked. They hold different
+# catalogues: `.cn` mirrors many upstream repositories under their Hugging Face
+# names, and the owner's own copies of Parakeet v3 and Fluid Speech Pro exist
+# on `.ai` only (checked 2026-12-08). A repository missing on one is a normal
+# miss and the next is asked.
+DEFAULT_MODELSCOPE_ENDPOINTS = (
+    "https://www.modelscope.cn",
+    "https://www.modelscope.ai",
+)
+# Set to one HTTPS endpoint, it is the only host asked: for a company mirror,
+# for testing, or to keep the app off one of the two sites.
+ENDPOINT_OVERRIDE_ENV = "STT_APP_MODELSCOPE_ENDPOINT"
 
 # ModelScope's default branch is "master" (not "main").
 DEFAULT_REVISION = "master"
@@ -88,8 +106,32 @@ def modelscope_fallback_enabled() -> bool:
     return flag not in {"1", "true", "yes", "on"}
 
 
-def _validated_endpoint() -> str:
-    endpoint = str(MODELSCOPE_ENDPOINT or "").strip().rstrip("/")
+def modelscope_endpoints() -> tuple[str, ...]:
+    """The ModelScope hosts to ask, in order: the override alone, if set."""
+    override = os.environ.get(ENDPOINT_OVERRIDE_ENV, "").strip().rstrip("/")
+    return (override,) if override else DEFAULT_MODELSCOPE_ENDPOINTS
+
+
+def host_label(endpoint: str) -> str:
+    """`modelscope.ai` for `https://www.modelscope.ai`: what a person reads."""
+    host = urllib.parse.urlsplit(endpoint).hostname or endpoint
+    return host.removeprefix("www.")
+
+
+@dataclass(frozen=True)
+class MirrorCopy:
+    """A repository on one ModelScope host that the download will use."""
+
+    endpoint: str
+    repo_id: str
+
+    @property
+    def host(self) -> str:
+        return host_label(self.endpoint)
+
+
+def _validated_endpoint(endpoint: str) -> str:
+    endpoint = str(endpoint or "").strip().rstrip("/")
     parsed = urllib.parse.urlsplit(endpoint)
     if (
         parsed.scheme.lower() != "https"
@@ -149,8 +191,8 @@ def _contained_destination(root: Path, repo_path: str) -> Path:
     return candidate
 
 
-def _api_files_url(repo_id: str, revision: str) -> str:
-    endpoint = _validated_endpoint()
+def _api_files_url(repo_id: str, revision: str, endpoint: str) -> str:
+    endpoint = _validated_endpoint(endpoint)
     encoded_repo = urllib.parse.quote(repo_id, safe="/")
     query = urllib.parse.urlencode(
         {"Revision": _validated_revision(revision), "Recursive": "true"},
@@ -159,14 +201,14 @@ def _api_files_url(repo_id: str, revision: str) -> str:
     return f"{endpoint}/api/v1/models/{encoded_repo}/repo/files?{query}"
 
 
-def _revisions_url(repo_id: str) -> str:
-    endpoint = _validated_endpoint()
+def _revisions_url(repo_id: str, endpoint: str) -> str:
+    endpoint = _validated_endpoint(endpoint)
     encoded_repo = urllib.parse.quote(repo_id, safe="/")
     return f"{endpoint}/api/v1/models/{encoded_repo}/revisions"
 
 
-def _resolve_url(repo_id: str, revision: str, path: str) -> str:
-    endpoint = _validated_endpoint()
+def _resolve_url(repo_id: str, revision: str, path: str, endpoint: str) -> str:
+    endpoint = _validated_endpoint(endpoint)
     encoded_repo = urllib.parse.quote(repo_id, safe="/")
     encoded_revision = urllib.parse.quote(_validated_revision(revision), safe="")
     safe_path = _validated_repo_path(path)
@@ -183,24 +225,102 @@ def _open(url: str, headers: dict[str, str] | None = None, timeout: float = 60):
     return _HTTPS_OPENER.open(request, timeout=timeout)
 
 
+def _endpoint_or_first(endpoint: str | None) -> str:
+    return endpoint if endpoint else modelscope_endpoints()[0]
+
+
 def repo_available(
-    repo_id: str, revision: str = DEFAULT_REVISION, timeout: float = 15
+    repo_id: str,
+    revision: str = DEFAULT_REVISION,
+    timeout: float = 15,
+    *,
+    endpoint: str | None = None,
 ) -> bool:
-    """Best-effort check whether ModelScope hosts ``repo_id``.
+    """Best-effort check whether one ModelScope host has ``repo_id``.
 
     Never raises; returns False on any network or parsing error so callers can
     use it as a cheap guard before attempting a fallback download.
     """
     try:
-        with _open(_revisions_url(repo_id), timeout=timeout) as response:
+        url = _revisions_url(repo_id, _endpoint_or_first(endpoint))
+        with _open(url, timeout=timeout) as response:
             data = json.load(response)
     except (ModelScopeError, urllib.error.URLError, OSError, ValueError):
         return False
     return isinstance(data, dict) and bool(data.get("Success"))
 
 
+def find_repo(repo_ids: Iterable[str]) -> MirrorCopy | None:
+    """The first host, in `modelscope_endpoints` order, that has one of
+    `repo_ids`; None when none has any."""
+    candidates = tuple(repo_ids)
+    for endpoint in modelscope_endpoints():
+        for repo_id in candidates:
+            if repo_available(repo_id, endpoint=endpoint):
+                return MirrorCopy(endpoint, repo_id)
+            logger.info(
+                "modelscope_repo_missing host=%s repo=%s", host_label(endpoint), repo_id
+            )
+    return None
+
+
+def find_verified_copy(
+    repo_ids: Iterable[str], expected: Mapping[str, PinnedFile]
+) -> MirrorCopy | None:
+    """The first copy whose listing has every expected file at its size and,
+    where the host reports one, its SHA-256.
+
+    The reported hash proves nothing about the bytes a download will get --
+    `download_verified_files` hashes those itself -- but a copy that lists
+    another hash or size is another version, and fetching it would only end
+    in a mismatch. A missing repository, a missing file and a differing one
+    are all ordinary misses: the next candidate is asked, and the reason is
+    logged.
+    """
+    candidates = tuple(repo_ids)
+    for endpoint in modelscope_endpoints():
+        host = host_label(endpoint)
+        for repo_id in candidates:
+            try:
+                listing = {
+                    path: (size, digest)
+                    for path, size, digest in list_repo_files(
+                        repo_id, endpoint=endpoint
+                    )
+                }
+            except ModelScopeError as exc:
+                logger.info(
+                    "modelscope_copy_missing host=%s repo=%s reason=%s",
+                    host,
+                    repo_id,
+                    exc,
+                )
+                continue
+            differing = [
+                path
+                for path, pinned in expected.items()
+                if path not in listing
+                or listing[path][0] != pinned.size
+                or listing[path][1] not in (None, pinned.sha256)
+            ]
+            if differing:
+                logger.info(
+                    "modelscope_copy_differs host=%s repo=%s files=%s",
+                    host,
+                    repo_id,
+                    ", ".join(differing[:4]),
+                )
+                continue
+            return MirrorCopy(endpoint, repo_id)
+    return None
+
+
 def list_repo_files(
-    repo_id: str, revision: str = DEFAULT_REVISION, timeout: float = 30
+    repo_id: str,
+    revision: str = DEFAULT_REVISION,
+    timeout: float = 30,
+    *,
+    endpoint: str | None = None,
 ) -> list[tuple[str, int, str | None]]:
     """Return ``[(relative_path, size_bytes, sha256_or_None), …]`` for the repo.
 
@@ -208,7 +328,8 @@ def list_repo_files(
     meant to; ModelScope omits it for some entries, hence the ``None``.
     """
     try:
-        with _open(_api_files_url(repo_id, revision), timeout=timeout) as response:
+        url = _api_files_url(repo_id, revision, _endpoint_or_first(endpoint))
+        with _open(url, timeout=timeout) as response:
             data = json.load(response)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise ModelScopeError(
@@ -301,7 +422,17 @@ def _download_file(
     size: int,
     progress: ProgressCallback | None = None,
     sha256: str | None = None,
-) -> None:
+    *,
+    endpoint: str | None = None,
+    publish: bool = True,
+) -> bool:
+    """Fetch one file to `dest`; True when it waits at its partial name.
+
+    With `publish=False` (`download_verified_files`) the verified bytes stay
+    in the `.ms-part` file for the caller to publish once every file of the
+    model has matched, and a file already at `dest` is never touched unless
+    it is the verified one: replacing it is the publication's job.
+    """
     _validated_repo_path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     _discard_foreign_partials(dest)
@@ -311,18 +442,23 @@ def _download_file(
         raise ModelScopeError(f"ModelScope returned a negative size for '{path}'.")
 
     try:
+        # A staged download leaves a differing file at `dest` to the
+        # publication, which replaces it only once the whole model matched.
         if dest.exists():
             final_size = dest.stat().st_size
-            if final_size == expected_size:
+            if final_size == expected_size and (
+                not sha256 or _file_sha256(dest) == sha256
+            ):
                 # A published file of the right length is not proof of a clean
                 # one: the append bug this module now guards against produced
                 # exactly that. Re-verify when a digest is available so an
                 # already-corrupt file heals instead of being trusted forever.
-                if sha256 and _file_sha256(dest) != sha256:
-                    dest.unlink()
-                else:
-                    incomplete.unlink(missing_ok=True)
-                    return
+                incomplete.unlink(missing_ok=True)
+                return False
+            if not publish:
+                pass  # see above: the publication replaces it
+            elif final_size == expected_size:
+                dest.unlink()
             elif sha256 and final_size < expected_size and not incomplete.exists():
                 # An older version of this module published its partials at
                 # the final name, so a short file there may be a resumable
@@ -348,13 +484,14 @@ def _download_file(
         # *foreign* prefix, which the suffix and _discard_foreign_partials now
         # rule out.
         if have == expected_size:
-            _publish_download(incomplete, dest, expected_size, sha256)
-            return
+            return _finish_download(
+                incomplete, dest, path, expected_size, sha256, publish
+            )
         if have > expected_size:
             incomplete.unlink()
             have = 0
 
-        url = _resolve_url(repo_id, revision, path)
+        url = _resolve_url(repo_id, revision, path, _endpoint_or_first(endpoint))
         headers = {"Range": f"bytes={have}-"} if have > 0 else {}
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if have > 0 else "wb"
@@ -422,7 +559,22 @@ def _download_file(
             f"ModelScope size mismatch for '{path}': "
             f"got {final_size}, want {expected_size}."
         )
-    _publish_download(incomplete, dest, expected_size, sha256)
+    return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
+
+
+def _finish_download(
+    incomplete: Path,
+    dest: Path,
+    path: str,
+    expected_size: int,
+    sha256: str | None,
+    publish: bool,
+) -> bool:
+    _verify_download(incomplete, path, expected_size, sha256)
+    if not publish:
+        return True
+    _publish_verified(incomplete, dest, expected_size)
+    return False
 
 
 def _response_status(response) -> int:
@@ -461,28 +613,31 @@ def _validate_content_range(response, *, start: int, total: int) -> int:
     return actual_end - actual_start + 1
 
 
-def _publish_download(
+def _verify_download(
     incomplete: Path,
-    dest: Path,
+    path: str,
     expected_size: int,
-    sha256: str | None = None,
+    sha256: str | None,
 ) -> None:
     if incomplete.stat().st_size != expected_size:
         raise ModelScopeError(
-            f"Refusing to publish an incomplete ModelScope download for '{dest.name}'."
+            f"Refusing to publish an incomplete ModelScope download for '{path}'."
         )
     # Size alone cannot tell a clean transfer from a resumed one that glued two
-    # different sources together, so verify the checksum whenever ModelScope
-    # published one. A corrupt file is deleted rather than kept, otherwise the
-    # next run would "resume" it and reproduce the same broken result.
+    # different sources together, so verify the checksum whenever one is
+    # expected. A corrupt file is deleted rather than kept, otherwise the next
+    # run would "resume" it and reproduce the same broken result.
     if sha256:
         actual = _file_sha256(incomplete)
         if actual != sha256:
             incomplete.unlink(missing_ok=True)
             raise ModelScopeError(
-                f"ModelScope checksum mismatch for '{dest.name}': "
-                f"got {actual}, want {sha256}."
+                f"ModelScope checksum mismatch for '{path}': the SHA-256 of the "
+                f"downloaded bytes is {actual}, want {sha256}."
             )
+
+
+def _publish_verified(incomplete: Path, dest: Path, expected_size: int) -> None:
     # Windows requires a writable descriptor for ``FlushFileBuffers``.
     with incomplete.open("r+b") as handle:
         os.fsync(handle.fileno())
@@ -513,9 +668,10 @@ def _select_files(
     repo_id: str,
     revision: str,
     allow_patterns: tuple[str, ...] | list[str] | None,
+    endpoint: str | None,
 ) -> list[tuple[str, int, str | None]]:
     files: list[tuple[str, int, str | None]] = []
-    for entry in list_repo_files(repo_id, revision):
+    for entry in list_repo_files(repo_id, revision, endpoint=endpoint):
         # Older callers (and the tests) hand back ``(path, size)`` pairs; the
         # live API also carries a checksum. Accept both shapes.
         path, size = entry[0], entry[1]
@@ -538,6 +694,8 @@ def download_repo_to_dir(
     allow_patterns: tuple[str, ...] | list[str] | None = None,
     revision: str = DEFAULT_REVISION,
     progress: ProgressCallback | None = None,
+    *,
+    endpoint: str | None = None,
 ) -> str:
     """Flat mirror used for ONNX / Nemotron models.
 
@@ -545,11 +703,64 @@ def download_repo_to_dir(
     path (e.g. ``onnx/audio_encoder_q4.onnx_data``). Returns ``dest_dir``.
     """
     dest = Path(dest_dir)
-    for path, size, digest in _select_files(repo_id, revision, allow_patterns):
+    for path, size, digest in _select_files(
+        repo_id, revision, allow_patterns, endpoint
+    ):
         if progress is not None:
             progress(f"ModelScope {repo_id}: {path}")
         target = _contained_destination(dest, path)
-        _download_file(repo_id, revision, path, target, size, progress, digest)
+        _download_file(
+            repo_id, revision, path, target, size, progress, digest, endpoint=endpoint
+        )
+    return str(dest)
+
+
+def download_verified_files(
+    copy: MirrorCopy,
+    dest_dir: str | Path,
+    expected: Mapping[str, PinnedFile],
+    progress: ProgressCallback | None = None,
+) -> str:
+    """Install exactly `expected`'s files from `copy`, proven byte for byte.
+
+    The pinned model's integrity boundary. Each file is fetched by its exact
+    name (nothing else the copy holds is asked for), capped at the expected
+    size, and its SHA-256 is computed over the bytes on disk and compared with
+    `expected` -- the table generated from Hugging Face's metadata, never the
+    hash the host reports. The verified bytes wait at their `.ms-part` names
+    until every file has matched, and only then are all of them moved into
+    place, so a mismatch leaves no file of this download at a final name: the
+    model is either complete and identical to the commit, or not installed.
+    A file already at its final name with the expected hash is kept.
+
+    Raises `ModelScopeError` naming the file that differs.
+    """
+    dest = Path(dest_dir)
+    staged: list[tuple[Path, Path, int]] = []
+    for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
+        if progress is not None:
+            progress(f"ModelScope {copy.repo_id}: {path}")
+        target = _contained_destination(dest, path)
+        if _download_file(
+            copy.repo_id,
+            DEFAULT_REVISION,
+            path,
+            target,
+            pinned.size,
+            progress,
+            pinned.sha256,
+            endpoint=copy.endpoint,
+            publish=False,
+        ):
+            staged.append(
+                (
+                    target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"),
+                    target,
+                    pinned.size,
+                )
+            )
+    for incomplete, target, size in staged:
+        _publish_verified(incomplete, target, size)
     return str(dest)
 
 
@@ -559,6 +770,8 @@ def download_faster_whisper_to_cache(
     allow_patterns: tuple[str, ...] | list[str] | None = None,
     revision: str = DEFAULT_REVISION,
     progress: ProgressCallback | None = None,
+    *,
+    endpoint: str | None = None,
 ) -> str:
     """Mirror a faster-whisper repo into the Hugging Face hub cache layout.
 
@@ -571,11 +784,15 @@ def download_faster_whisper_to_cache(
     root = Path(cache_dir) / folder
     safe_revision = _validated_revision(revision)
     snapshot = root / "snapshots" / safe_revision
-    for path, size, digest in _select_files(repo_id, revision, allow_patterns):
+    for path, size, digest in _select_files(
+        repo_id, revision, allow_patterns, endpoint
+    ):
         if progress is not None:
             progress(f"ModelScope {repo_id}: {path}")
         target = _contained_destination(snapshot, path)
-        _download_file(repo_id, revision, path, target, size, progress, digest)
+        _download_file(
+            repo_id, revision, path, target, size, progress, digest, endpoint=endpoint
+        )
     refs = root / "refs"
     refs.mkdir(parents=True, exist_ok=True)
     ref_path = refs / "main"

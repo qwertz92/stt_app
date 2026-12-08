@@ -6,12 +6,27 @@ import pytest
 
 from stt_app.config import (
     FLUID_SPEECH_PRO_MODEL_SIZE,
+    GRANITE_CTC_MODEL_SIZE,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
     PARAKEET_MODEL_SIZE,
+    PINNED_MODEL_FILES,
+    modelscope_mirror_repos,
 )
 from stt_app.transcriber import local_webgpu_asr
 from stt_app.transcriber.local_faster_whisper import format_model_download_error
+
+
+@pytest.fixture(autouse=True)
+def _no_real_modelscope(monkeypatch):
+    """These tests switch the fallback on, so a lookup left unstubbed would
+    reach the real sites (one did, and downloaded 1.73 GB): fail instead."""
+    from stt_app.transcriber import modelscope_mirror as ms
+
+    def refuse(url, *_args, **_kwargs):
+        pytest.fail(f"a test reached the real ModelScope: {url}")
+
+    monkeypatch.setattr(ms, "_open", refuse)
 
 
 def test_unmirrored_models_are_named_not_guessed():
@@ -21,38 +36,22 @@ def test_unmirrored_models_are_named_not_guessed():
 
 
 def test_the_unmirrored_set_is_exactly_what_was_verified():
-    """Pin the set, so shrinking it cannot pass silently.
+    """Pin the set, so changing it cannot pass silently.
 
     Deriving the parametrization below from the set itself would keep every
     test green if an entry were dropped -- the models would quietly go back to
-    "check your internet connection". Parakeet v3 was probed against the
-    ModelScope API on 2026-08-18 and answered 404 (with `distil-large-v3.5`,
-    retired on 2026-12-08), Granite Speech 5.0 TurboCTC
-    on 2026-09-19. Fluid Speech Pro is in the set by design and was not probed:
-    it is fetched at one pinned commit, and a mirror cannot promise that
-    commit. The two raw-graph Granite 4.1 variants that were also in this set
-    were retired on 2026-08-26.
+    "check your internet connection". The multilingual TurboCTC's owner copy
+    on modelscope.ai is not uploaded yet (neither site had the repository on
+    2026-12-08). Parakeet v3 and Fluid Speech Pro left the set on 2026-12-08,
+    when their ModelScope copies were checked file by file against the pinned
+    commits (`scripts/pinned_model_files.py --check --mirrors`).
     """
-    assert (
-        frozenset(
-            {
-                "parakeet-tdt-0.6b-v3",
-                "fluid-speech-pro",
-                "granite-5.0-470m-turboctc-multi",
-            }
-        )
-        == MODELS_WITHOUT_MODELSCOPE_MIRROR
+    assert frozenset({"granite-5.0-470m-turboctc-multi"}) == (
+        MODELS_WITHOUT_MODELSCOPE_MIRROR
     )
 
 
-@pytest.mark.parametrize(
-    "model_name",
-    [
-        "parakeet-tdt-0.6b-v3",
-        "fluid-speech-pro",
-        "granite-5.0-470m-turboctc-multi",
-    ],
-)
+@pytest.mark.parametrize("model_name", ["granite-5.0-470m-turboctc-multi"])
 def test_unmirrored_download_error_does_not_blame_the_connection(model_name):
     """The old wording sent people to debug the one thing that was fine."""
     message = format_model_download_error(model_name, RuntimeError("hub is gone"))
@@ -69,30 +68,24 @@ def test_mirrored_model_keeps_the_generic_error():
     assert "small" in message
 
 
-@pytest.mark.parametrize(
-    "model_name", [PARAKEET_MODEL_SIZE, FLUID_SPEECH_PRO_MODEL_SIZE]
-)
-def test_onnx_asr_models_report_the_missing_mirror(monkeypatch, tmp_path, model_name):
-    """The onnx-asr repos have no ModelScope counterpart.
-
-    Regression test: this path used to end in the generic "check your internet
-    connection" text, which is exactly wrong when the proxy denies the whole
-    Generative-AI category and no mirror exists.
-    """
+def test_an_unmirrored_model_reports_the_missing_mirror(monkeypatch, tmp_path):
+    """Regression test: this path used to end in the generic "check your
+    internet connection" text, which is exactly wrong when the proxy denies
+    the whole Generative-AI category and no mirror exists."""
     from stt_app.transcriber import modelscope_mirror as ms
 
-    # ModelScope is reachable but does not host the repo.
-    monkeypatch.setattr(ms, "repo_available", lambda *_a, **_k: False)
+    # ModelScope is reachable but holds no copy.
+    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
 
-    repo_id = MODEL_REPO_MAP[model_name]
+    repo_id = MODEL_REPO_MAP[GRANITE_CTC_MODEL_SIZE]
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr._download_onnx_via_modelscope(
             repo_id,
             tmp_path,
             ("*.onnx",),
             RuntimeError("hub unreachable"),
-            model_name,
+            GRANITE_CTC_MODEL_SIZE,
         )
     assert "no ModelScope mirror" in str(excinfo.value)
 
@@ -176,12 +169,7 @@ def test_missing_file_list_is_summarised_not_dumped(tmp_path):
     assert "more" in str(excinfo.value)
 
 
-@pytest.mark.parametrize(
-    "model_name", [PARAKEET_MODEL_SIZE, FLUID_SPEECH_PRO_MODEL_SIZE]
-)
-def test_public_download_path_reports_the_missing_mirror(
-    monkeypatch, tmp_path, model_name
-):
+def test_public_download_path_reports_the_missing_mirror(monkeypatch, tmp_path):
     """Go through the real entry point, not the helper.
 
     Testing _download_onnx_via_modelscope directly still passes if the caller
@@ -196,9 +184,9 @@ def test_public_download_path_reports_the_missing_mirror(
         raise OSError("huggingface blocked by proxy")
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
-    # ModelScope answers, but does not host this repo.
+    # ModelScope answers, but holds no copy of this repo.
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
-    monkeypatch.setattr(ms, "repo_available", lambda *_a, **_k: False)
+    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
@@ -206,20 +194,24 @@ def test_public_download_path_reports_the_missing_mirror(
     )
 
     with pytest.raises(RuntimeError) as excinfo:
-        local_webgpu_asr.download_webgpu_model_snapshot(model_name)
+        local_webgpu_asr.download_webgpu_model_snapshot(GRANITE_CTC_MODEL_SIZE)
 
     message = str(excinfo.value)
     assert "no ModelScope mirror" in message
-    assert model_name in message
+    assert GRANITE_CTC_MODEL_SIZE in message
     assert "internet connection" not in message
 
 
-def test_a_pinned_download_never_falls_back_to_the_mirror(monkeypatch, tmp_path):
-    """The mirror serves a repository by name at whatever it holds now; the pin
-    exists so that a replaced or retagged upstream cannot hand the app other
-    weights under the same name. Falling back to ModelScope would undo exactly
-    that, so a pinned layout does not even ask whether the mirror has the repo
-    -- here it claims to, and it is still not used."""
+@pytest.mark.parametrize(
+    "model_name", [PARAKEET_MODEL_SIZE, FLUID_SPEECH_PRO_MODEL_SIZE]
+)
+def test_a_pinned_model_asks_for_a_verified_copy_of_its_commit(
+    monkeypatch, tmp_path, model_name
+):
+    """The mirror serves a repository by name at whatever it holds now, so a
+    pinned model never takes the plain "first host that has the repo" path:
+    it asks for a copy whose files match the table, under every name that
+    copy may carry."""
     import huggingface_hub
 
     from stt_app.transcriber import modelscope_mirror as ms
@@ -230,17 +222,16 @@ def test_a_pinned_download_never_falls_back_to_the_mirror(monkeypatch, tmp_path)
         hub_calls.append(kwargs)
         raise OSError("huggingface blocked by proxy")
 
-    probed: list[str] = []
-    fetched: list[str] = []
+    asked: list[tuple] = []
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
     monkeypatch.setattr(
-        ms, "repo_available", lambda repo_id, *_a, **_k: probed.append(repo_id) or True
+        ms,
+        "find_verified_copy",
+        lambda repo_ids, expected: asked.append((repo_ids, expected)) or None,
     )
     monkeypatch.setattr(
-        ms,
-        "download_repo_to_dir",
-        lambda repo_id, *_a, **_k: fetched.append(repo_id) or "",
+        ms, "find_repo", lambda *_a, **_k: pytest.fail("unverified lookup")
     )
     monkeypatch.setattr(
         local_webgpu_asr,
@@ -249,20 +240,26 @@ def test_a_pinned_download_never_falls_back_to_the_mirror(monkeypatch, tmp_path)
     )
 
     with pytest.raises(RuntimeError) as excinfo:
-        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+        local_webgpu_asr.download_webgpu_model_snapshot(model_name)
 
-    assert hub_calls and hub_calls[0].get("revision")
-    assert probed == []
-    assert fetched == []
+    pinned = PINNED_MODEL_FILES[model_name]
+    assert hub_calls[0]["revision"] == pinned.revision
+    assert asked == [(modelscope_mirror_repos(model_name), pinned.files)]
+    assert asked[0][0][0] == MODEL_REPO_MAP[model_name]
+    assert asked[0][0][-1].startswith("qwertz92/")
     message = str(excinfo.value)
-    assert "no ModelScope mirror" in message
-    assert FLUID_SPEECH_PRO_MODEL_SIZE in message
+    assert pinned.revision[:7] in message
+    assert "internet connection" not in message
 
 
 def test_public_download_path_keeps_the_repo_error_for_mirrored_models(
     monkeypatch, tmp_path
 ):
-    """A mirrored model that fails for another reason must not be mislabelled."""
+    """A mirrored model that fails for another reason must not be mislabelled.
+
+    Both lookups are stubbed: with only `repo_available` patched, the pinned
+    Granite 2B this test used once went through `find_verified_copy` to the
+    real modelscope.cn and downloaded 1.73 GB into the test's folder."""
     import huggingface_hub
 
     from stt_app.transcriber import modelscope_mirror as ms
@@ -272,17 +269,19 @@ def test_public_download_path_keeps_the_repo_error_for_mirrored_models(
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
-    monkeypatch.setattr(ms, "repo_available", lambda *_a, **_k: False)
+    monkeypatch.setattr(ms, "find_repo", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
         lambda *_a, **_k: tmp_path / "dest",
     )
 
-    with pytest.raises(RuntimeError) as excinfo:
-        local_webgpu_asr.download_webgpu_model_snapshot("granite-speech-5.0-2b")
+    for model_name in ("cohere-transcribe-03-2026", "granite-speech-5.0-2b"):
+        with pytest.raises(RuntimeError) as excinfo:
+            local_webgpu_asr.download_webgpu_model_snapshot(model_name)
 
-    assert "no ModelScope mirror" not in str(excinfo.value)
+        assert "no ModelScope mirror" not in str(excinfo.value)
 
 
 def test_the_download_script_names_every_model_without_a_mirror():

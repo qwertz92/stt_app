@@ -122,6 +122,10 @@ class ProgressReporter:
         self._pending = timer
         timer.start()
 
+    def report_mirror(self, host: str) -> None:
+        """Say which ModelScope host took over, for the status line."""
+        _emit({"event": "mirror", "host": str(host)})
+
     def flush(self) -> None:
         """Publish the last sample the throttle held back."""
         with self._lock:
@@ -157,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             args.model,
             args.model_dir,
             progress_hook=reporter.report,
+            mirror_hook=reporter.report_mirror,
         )
     except Exception as exc:
         if sys.stderr is not None:

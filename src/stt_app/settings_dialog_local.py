@@ -30,6 +30,7 @@ from .dialog_style import make_label_selectable
 from .file_lock import FileLockUnavailable
 from .local_model_download import (
     model_download_process_error,
+    model_download_process_mirror_host,
     model_download_process_progress,
     terminate_model_download_process,
 )
@@ -1672,7 +1673,9 @@ class _LocalModelsMixin:
 
             detail = model_download_process_error(process)
             if process.returncode == 0:
-                return "success", "", _CleanupOutcome()
+                # A success's detail is the ModelScope host that served it.
+                mirror_host = model_download_process_mirror_host(process)
+                return "success", mirror_host, _CleanupOutcome()
             if self._local_model_download_cancel_event.is_set():
                 return (
                     "canceled",
@@ -1801,7 +1804,9 @@ class _LocalModelsMixin:
             cleaned_bytes += cleanup.removed_bytes
             cleanups.append((model_name, cleanup))
             if status == "success":
-                successes.append(model_name)
+                successes.append(
+                    f"{model_name} (from {detail})" if detail else model_name
+                )
                 events.append(("downloaded", model_name))
                 with self._local_model_download_lock:
                     self._local_model_download_completed_names.add(model_name)
@@ -2053,7 +2058,12 @@ class _LocalModelsMixin:
         )
 
         self.local_models_action_label.setStyleSheet("color: #0d47a1;")
-        self.local_models_action_label.setText(format_model_download_progress(progress))
+        self.local_models_action_label.setText(
+            format_model_download_progress(
+                progress,
+                mirror_host=self._download_mirror_host(from_preload=from_preload),
+            )
+        )
         if progress.percent is None:
             self.local_model_download_progress_bar.setRange(0, 0)
         else:
@@ -2098,6 +2108,20 @@ class _LocalModelsMixin:
             return getter()
         except Exception:
             return None
+
+    def _download_mirror_host(self, *, from_preload: bool) -> str:
+        """The ModelScope host serving the shown download, "" for the Hub."""
+        if from_preload:
+            getter = getattr(
+                getattr(self, "_controller", None), "preload_download_mirror_host", None
+            )
+            try:
+                return str(getter() or "") if callable(getter) else ""
+            except Exception:
+                return ""
+        with self._local_model_download_lock:
+            process = getattr(self, "_local_model_download_process", None)
+        return model_download_process_mirror_host(process)
 
     def _set_download_queue_line(self, queued_labels: list[str]) -> None:
         label = getattr(self, "local_model_download_queue_label", None)

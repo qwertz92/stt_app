@@ -274,6 +274,46 @@ def test_the_unknown_sentinel_drops_the_sample():
     assert state.ever_reported is True
 
 
+def test_the_mirror_event_names_the_host_and_keeps_the_sample():
+    """The worker names the ModelScope site once it found a copy; that is
+    what the status line and the finished line show."""
+    state = _drain(
+        _worker_stdout(
+            {"event": "bytes", "done": 5, "total": 9},
+            {"event": "mirror", "host": " modelscope.ai "},
+        )
+    )
+    process = SimpleNamespace(_stt_progress=state)
+
+    assert local_model_download.model_download_process_mirror_host(process) == (
+        "modelscope.ai"
+    )
+    assert state.get().downloaded_bytes == 5
+
+
+def test_a_mirror_event_without_a_host_is_malformed(caplog):
+    with caplog.at_level(logging.WARNING, logger=local_model_download.__name__):
+        state = _drain(_worker_stdout({"event": "mirror", "host": 7}))
+
+    assert state.mirror_host == ""
+    assert "model_download_progress_event_malformed" in caplog.text
+
+
+def test_a_hugging_face_download_has_no_mirror_host():
+    state = _drain(_worker_stdout({"event": "bytes", "done": 5, "total": 9}))
+
+    assert (
+        local_model_download.model_download_process_mirror_host(
+            SimpleNamespace(_stt_progress=state)
+        )
+        == ""
+    )
+    assert local_model_download.model_download_process_mirror_host(None) == ""
+    assert (
+        local_model_download.model_download_process_mirror_host(SimpleNamespace()) == ""
+    )
+
+
 def test_model_download_process_progress_tolerates_a_process_without_one():
     assert local_model_download.model_download_process_progress(None) is None
     assert (
