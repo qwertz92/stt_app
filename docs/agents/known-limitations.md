@@ -48,6 +48,12 @@ History layout and native runtime cleanup in its
   remained present in the probe. A journal of the files in the publication
   and whether each had an old version would let recovery finish or undo
   the whole operation, about half a day including crash tests.
+- **A full cache drive can produce an incorrect local publication hint**
+  (2026-12-09, P4). If the final rename fails with a full-disk error, the
+  app includes the actual OS error but also suggests closing the program
+  using the file. The user needs free space on the cache drive. The reviewer
+  reproduced this with a simulated full-disk rename. Matching that OS error
+  to its own hint would take about half an hour with a regression test.
 - **The Compare transcripts window compares on the Qt thread, so long
   transcripts freeze the Settings dialog while it computes** (recorded
   2026-12-08; the lead kept the work on the Qt thread for round 41). Measured

@@ -185,9 +185,9 @@ class ModelDownloadSpeedTracker:
     network (`rate_bytes`), because the two disagree by design: the file
     fills in blocks and past the network count (Xet deduplicates inside a
     file), and a rate taken from it reads 23 MB/s for a 14 MB/s line in the
-    window where the file catches up. A source that has no network figure
-    (directory growth, the ModelScope mirror, a worker of an older build)
-    leaves `rate_bytes` out and the rate is measured on the file bytes.
+    window where the file catches up. Both download sources report network
+    counts. A legacy sample without a network figure uses the file bytes
+    for its rate.
 
     A count that moves in steps (huggingface_hub's plain HTTP path adds one
     10 MiB chunk at a time) is timed by the moment each step happened, not by
@@ -198,13 +198,9 @@ class ModelDownloadSpeedTracker:
     between one chunk and the next (a 4 MB/s local server, 2026-12-08). A count that does not change for longer than a step lasts
     pulls the rate down as before.
 
-    When the downloader's figures disappear and the destination is behind
-    them (the Hugging Face download failed midway and the ModelScope mirror
-    starts over) the high-water mark would hold the old percentage, and a rate
-    of 0.0 B/s, until the mirror had passed it: 28 s in a simulation at
-    10 MB/s, minutes for a 3 GB model. The tracker then
-    starts again from the destination's size, forgets the rate, and says so
-    (`ModelDownloadProgress.restarted`).
+    A pinned download keeps its last percentage when the worker is released.
+    For a legacy unpinned reading, losing the downloader can still use
+    the directory's lower byte count and report a restart.
     """
 
     def __init__(self, *, window_seconds: float = _DEFAULT_SPEED_WINDOW_SECONDS):
