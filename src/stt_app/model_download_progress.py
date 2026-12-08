@@ -242,13 +242,20 @@ class ModelDownloadSpeedTracker:
         downloaded_bytes: int = 0,
         *,
         from_downloader: bool = False,
+        rate_bytes: int | None = None,
+        reading_at: float | None = None,
         now: float | None = None,
     ) -> None:
+        """Start tracking `model_name`; `rate_bytes` and `reading_at` start the
+        rate series from the downloader's own figures, as `measure` does for the
+        first reading of a model it has not seen."""
         self._model_name = str(model_name or "")
         self._samples.clear()
         self._peak_bytes = max(0, int(downloaded_bytes)) if self._model_name else 0
-        self._rate_peak = self._peak_bytes
-        self._rate_in_network_bytes = False
+        self._rate_in_network_bytes = rate_bytes is not None
+        self._rate_peak = (
+            self._peak_bytes if rate_bytes is None else max(0, int(rate_bytes))
+        )
         self._rate = None
         self._saw_growth = False
         self._from_downloader = bool(from_downloader)
@@ -256,7 +263,10 @@ class ModelDownloadSpeedTracker:
         self._last_gap = 0.0
         if self._model_name:
             measured_at = time.monotonic() if now is None else float(now)
-            self._samples.append((measured_at, self._rate_peak))
+            taken_at = (
+                measured_at if reading_at is None else min(reading_at, measured_at)
+            )
+            self._samples.append((taken_at, self._rate_peak))
 
     def measure(
         self,
@@ -279,6 +289,8 @@ class ModelDownloadSpeedTracker:
                 model_name,
                 reading,
                 from_downloader=from_downloader,
+                rate_bytes=rate_bytes,
+                reading_at=reading_at,
                 now=measured_at,
             )
             return self._build(reported_total_bytes, display_name)

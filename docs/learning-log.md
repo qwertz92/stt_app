@@ -140,11 +140,14 @@ Agents and developers: use this as a knowledge base for past issues and solution
   gap with the evicted sample (0.0 B/s for the last second of every 6 s step),
   a series started at a source switch used the poll's time instead of the
   count's, bytes served from Xet's chunk cache were counted as transferred, and
-  `true` read as one byte. Fixed. Not changed: the percentage that can fall once
-  when the reported total passes the table size (cannot occur for a roster model
-  in the real callback order) and the first call ignoring the network count
-  (one 0.5 s poll). Real downloads of the 78 MB faster-whisper `tiny` on
-  huggingface-hub 2.6.0 through the app's worker: see the area file.
+  `true` read as one byte. Fixed. Not changed: the percentage that can fall
+  (once without a baseline, repeatedly when a download re-fetches bytes the
+  baseline already counts; no normal flow reaches either, figures in the area
+  file). A second read of the fixes found that the first reading of a model
+  started its rate series without the downloader's figures, so the second
+  reading was taken for a source switch (fixed). Real downloads of the 78 MB
+  faster-whisper `tiny` on huggingface-hub 2.6.0 through the app's worker: see
+  the area file.
 
 ## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
 

@@ -164,22 +164,40 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     late chunk after a 580 s stall kept a rate of about 18 KB/s alive for
     about 14 minutes (1.5 times the gap) before a real stop read 0 B/s; now it
     reaches 0 about 160 s after that chunk.
-  - **The percentage can fall once if the reported total outgrows the table**
-    (2026-12-08, final review, left as is): `total` is `max(reported, table)`,
-    so a repository bigger than the table's `MODEL_ESTIMATED_SIZE_MB` figure shows
-    a lower percentage once its reported total passes that figure (synthetic: 92 % to
-    79 % for `large-v3-turbo` at 1.5 GB done, 1.9 GB reported against a 1,622 MB
-    table). It cannot happen for a roster model in the real callback order: the
-    totals arrive in the first 1.4 s, before bytes count (Granite: 4 KB to
-    551 MB at 1.4 s, 553.0 MB at 2.2 s, table 552 MB), and every roster model
-    has a table size. A floor would trade a one-time correction for a bar that
-    stands still until the truth passes it, so there is none.
-  - The tracker's first `measure()` call does not take `rate_bytes`, so the
-    rate series starts at the second call. What a user sees: at the start of a
-    download "measuring speed" stays one poll (0.5 s) longer, the first rate
-    appearing 1.5 s after the first poll instead of 1.0 s (a line moving from
-    the first poll at 2 MB/s). That is too small to matter, so `reset` is
-    unchanged.
+  - **The percentage can fall when a download fetches bytes the baseline already
+    counts, and then it can fall repeatedly** (2026-12-08, final review, left as
+    is). The shown total is `max(baseline + the hub's total, table)`, and the hub
+    adds each file's size to its total only when that file starts. A fresh
+    download (baseline 0) and a resume of missing files (the files left are known
+    at once) never fall. A download that re-fetches files whose old versions are
+    already in the baseline does: every starting file adds to the denominator
+    while the baseline is in the numerator. Real tracker and offset hook,
+    `granite-speech-5.0-2b` (table 1,730 MB), files of 400, 300 and 1,000 MB
+    starting one after another: baseline 1,730 MB shows 81, 71, 88, 62, 71, 100 %
+    (three falls of 10 to 26 points; the directory reading before the first
+    worker event shows 100 %); baseline 1,000 MB shows 58, 58, 81, 52, 63, 100 %;
+    baseline 0 shows 0, 0, 23, 23, 40, 98 %; a resume with 1,330 MB present and
+    400 MB left shows 77, 100 %. So the condition is not `baseline >= table`
+    alone but overlap between the baseline and the files fetched again. No
+    normal flow reaches it: it takes replaced or damaged files over an existing
+    folder, for example a release that changes a model's pin while the hub cache
+    still holds the earlier revision's blobs (`completed_download_bytes` caps the
+    baseline at the table for exactly that reason). Not seen live. Without a
+    baseline the same mechanism can lower the percentage once, when the reported
+    total passes the table (synthetic: 92 % to 79 % for `large-v3-turbo`, 1.5 GB
+    done, 1.9 GB reported against 1,622 MB); that cannot happen for a roster model
+    in the real order, because the totals arrive in the first 1.4 s before bytes
+    count (Granite: 4 KB to 551 MB at 1.4 s, 553.0 MB at 2.2 s, table 552 MB) and
+    every roster model has a table size. There is no percentage floor: with the
+    baseline at the table it would show 100 % for the whole download.
+  - The tracker's first reading of a model starts the rate series from the
+    downloader's figures like a source switch does (`reset(rate_bytes=,
+    reading_at=)`, 2026-12-08, final review): it used to start from the poll's
+    time and without the network flag, so the second reading looked like a
+    switch, dropped the first and showed "measuring speed" once more (reader's
+    two calls: 10 MB at 8 s seen at 10 s, 20 MB at 12 s: no rate, now 2.5 MB/s).
+    The app's own tracker is reset with the directory's size first and reaches
+    that second reading through the real switch, which was always right.
   - **The mirror takes over mid-download** (2026-12-08). The mirror's reading
     is directory growth, which starts again from what the failed Hub download
     left on disk and is below the high-water mark. The tracker restarts its

@@ -904,3 +904,14 @@ History layout and native runtime cleanup in its
   patched available screen size; no real small screen was tested. The fix,
   not built: one vertical scroller, where the page scrolls and the Cases
   table always shows all its rows; about half a day with its layout tests.
+- **The Models-tab percentage falls when a download re-fetches bytes the baseline already
+  counts** (accepted 2026-12-08, final review, P3). The bar shows `baseline + done` of
+  `max(baseline + the hub's total, table)`, and the hub adds each file's size to its total when
+  that file starts, so replaced or damaged files over an existing folder (for example a model
+  whose pin changed while the hub cache still holds the earlier revision) make it fall at every
+  file start and rise between: a probe with the real tracker, files of 400, 300 and 1,000 MB
+  and a 1,730 MB table shows 81, 71, 88, 62, 71, 100 % for a baseline of 1,730 MB and 58, 58,
+  81, 52, 63, 100 % for 1,000 MB; a fresh download and a resume of missing files rise only. No
+  normal flow does this and it was never seen live. There is no floor, because it would read
+  100 % for the whole download when the baseline is at the table. Detail:
+  `docs/agents/local-models-and-downloads.md`.
