@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import threading
 
+import pytest
 from test_benchmark_results_ux import _history_dialog, _stored_entry
+from test_settings_dialog_general_ux import _AppFont
 
 from stt_app.settings_dialog_helpers import local_model_short_label
 
@@ -137,6 +139,66 @@ def test_run_again_fills_the_run_window_with_that_runs_choices(tmp_path):
     assert dialog.benchmark_models_list.isEnabled() is True
     assert dialog.benchmark_runs_spin.isEnabled() is True
     dialog.benchmark_window.hide()
+
+
+# What the owner's 0.9.0 run of 2026-08-26 measured: retired models with a
+# successor, two without one, and models offered today.
+_RUN_OF_0_9_0 = [
+    "tiny",
+    "base",
+    "small",
+    "medium",
+    "large-v3",
+    "large-v3-turbo",
+    "cohere-transcribe-03-2026",
+    "granite-4.0-1b-speech",
+    "granite-speech-4.1-2b",
+    "granite-speech-4.1-2b-plus",
+    "granite-speech-4.1-2b-nar",
+    "nemotron-3.5-asr-streaming-0.6b-int4",
+    "parakeet-tdt-0.6b-v3",
+    "canary-1b-v2",
+]
+
+
+def test_a_model_no_roster_offers_is_never_called_not_installed(tmp_path):
+    """Two Granite 4.1 variants have no successor and were reported as
+    "(not installed)", which no download could change."""
+    picked = _entry("picked run", model_names=list(_RUN_OF_0_9_0))
+    dialog, app = _history_dialog(tmp_path, [picked])
+    _with_installed_models(dialog)
+
+    dialog._run_benchmark_again(picked)
+    app.processEvents()
+
+    note = dialog.benchmark_window_status_label.text()
+    for name in ("granite-speech-4.1-2b-plus", "granite-speech-4.1-2b-nar"):
+        assert f"{local_model_short_label(name)} (no longer offered)" in note, note
+    # Offered today and simply not on this disk.
+    assert f"{local_model_short_label('large-v3')} (not installed)" in note
+    # Large v3, Cohere, Nemotron and Parakeet.
+    assert note.count("(not installed)") == 4, note
+    dialog.benchmark_window.hide()
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_the_run_again_note_shows_whole(point_size, tmp_path):
+    """The note the reader's click produced was cut to its 42 px area at
+    13.5 pt (the 0.9.0 run's needs 64 px), the rest only in a tooltip."""
+    picked = _entry("picked run", model_names=list(_RUN_OF_0_9_0))
+    with _AppFont(point_size) as app:
+        dialog, _ = _history_dialog(tmp_path, [picked])
+        _with_installed_models(dialog)
+        dialog._run_benchmark_again(picked)
+        for _ in range(10):
+            app.processEvents()
+        label = dialog.benchmark_window_status_label
+        shown, needed = label.height(), label.heightForWidth(label.width())
+        tooltip = label.toolTip()
+        dialog.benchmark_window.hide()
+
+    assert shown >= needed, (point_size, shown, needed)
+    assert tooltip == ""
 
 
 def test_run_again_from_a_results_window_and_not_during_a_run(tmp_path):

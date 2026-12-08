@@ -227,10 +227,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     audio, options and exact model selection, expands Run Options and opens
     the window (`_run_benchmark_again`). A stored model the list lacks is
     left out and named on the status line: a retired one with its
-    successor, never substituted (the strict-model invariant), any other as
-    "not installed". A stored value no control offers leaves that control
-    as it is. A run that measured nothing is not in History, so the first
-    open restores the run before it.
+    successor, never substituted (the strict-model invariant), one in
+    today's roster (`config.VALID_MODEL_SIZES`) as "not installed", any
+    other as "no longer offered" (2026-12-08 review: the 0.9.0 run's two
+    Granite 4.1 variants read "not installed", which no download could
+    fix). A stored choice no combo offers leaves that combo as it is; a
+    number outside a spin box's range is set to its nearest bound (beam size
+    99 becomes 10, runs 0 becomes 1). The status note of Run Again is the
+    one window status that grows to its whole text (`asked_for=True`; the
+    0.9.0 run's note needs 64 px at 13.5 pt and was cut at the reserved
+    42 px); every other status keeps the reserved two lines, so a long
+    failure moves nothing, and carries its whole text as a tooltip. A run
+    that measured nothing is not in History, so the first open restores the
+    run before it.
   - **Each Run option names the selected models it changes; one that changes
     none is disabled with the reason** (2026-12-07,
     `_refresh_benchmark_option_scopes`, from `_update_benchmark_actions` on

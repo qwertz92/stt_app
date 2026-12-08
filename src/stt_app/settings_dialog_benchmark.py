@@ -31,6 +31,7 @@ from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
     RETIRED_LOCAL_MODEL_SUCCESSORS,
+    VALID_MODEL_SIZES,
 )
 from .dialog_style import make_label_selectable
 from .local_benchmark import (
@@ -2059,8 +2060,10 @@ class _BenchmarkMixin:
         make_label_selectable(self.benchmark_window_status_label)
         self.benchmark_window_status_label.setWordWrap(True)
         # Reserve the area: every extra wrapped line of a failure message
-        # otherwise took 16 px off the scroll viewport above it. The minimum
-        # width as for the audio line: a path in an error is one long word.
+        # otherwise took 16 px off the scroll viewport above it. Only a note
+        # the reader asked for grows past it (`_set_benchmark_status`). The
+        # minimum width as for the audio line: a path in an error is one
+        # long word.
         self._reserve_dynamic_hint_height(self.benchmark_window_status_label)
         self.benchmark_window_status_label.setMinimumWidth(1)
         outer_layout.addWidget(self.benchmark_window_status_label)
@@ -2594,19 +2597,23 @@ class _BenchmarkMixin:
                 f"Filled in from the run of {created}. Left out: "
                 f"{', '.join(left_out)}.",
                 "#b26a00",
+                asked_for=True,
             )
         else:
             self._set_benchmark_status(
                 f"Filled in from the run of {created}. Nothing starts until "
                 "you click Run Benchmark.",
                 "#555",
+                asked_for=True,
             )
 
     def _apply_benchmark_run_options(self, options: BenchmarkOptions) -> None:
         """Set the Run Options controls to what *options* stored.
 
-        A value no control offers (an ONNX target list no choice expands
-        to, a language the combo lacks) leaves that control as it is.
+        A choice no combo offers (an ONNX target list no choice expands to,
+        a language the combo lacks) leaves that combo as it is; a number
+        outside a spin box's range is set to its nearest bound (beam size 99
+        becomes 10, runs 0 becomes 1).
         """
         compute_index = self.benchmark_compute_type_combo.findData(options.compute_type)
         if compute_index >= 0:
@@ -2629,7 +2636,11 @@ class _BenchmarkMixin:
         self._refresh_benchmark_plan_from_widgets()
 
     def _check_only_benchmark_models(self, model_names: list[str]) -> list[str]:
-        """Tick exactly *model_names*; return the ones the list lacks, named."""
+        """Tick exactly *model_names*; return the ones the list lacks, named.
+
+        "Not installed" only for a model today's roster offers: the others
+        cannot be installed any more, whether or not they have a successor.
+        """
         wanted = set(model_names)
         offered = self._set_benchmark_model_checks(lambda name: name in wanted)
         left_out: list[str] = []
@@ -2643,6 +2654,8 @@ class _BenchmarkMixin:
                     f"{label} (no longer offered; its successor is "
                     f"{local_model_short_label(successor)})"
                 )
+            elif name not in VALID_MODEL_SIZES:
+                left_out.append(f"{label} (no longer offered)")
             else:
                 left_out.append(f"{label} (not installed)")
         return left_out
@@ -2816,7 +2829,9 @@ class _BenchmarkMixin:
             "#555",
         )
 
-    def _set_benchmark_status(self, text: str, color: str) -> None:
+    def _set_benchmark_status(
+        self, text: str, color: str, *, asked_for: bool = False
+    ) -> None:
         """Update every visible benchmark status label from one place.
 
         The tab's header status label is always present; the pop-out
@@ -2824,17 +2839,26 @@ class _BenchmarkMixin:
         built (always true after ``_build_benchmark_window`` runs, but the
         ``hasattr`` guard keeps this safe to call before that or in tests
         that build a bare mixin instance).
+
+        The window's label keeps its two reserved lines, so a run's failure
+        arriving later moves nothing, and the whole text is on hover. A note
+        the reader's own click produced (*asked_for*, Run Again) takes the
+        lines it needs instead: the note of a run with models no longer
+        offered needs 64 px at 13.5 pt, and 42 px cut it.
         """
         style = f"color: {color};"
         if hasattr(self, "benchmark_status_label"):
             self.benchmark_status_label.setText(text)
             self.benchmark_status_label.setStyleSheet(style)
         if hasattr(self, "benchmark_window_status_label"):
-            self.benchmark_window_status_label.setText(text)
-            self.benchmark_window_status_label.setStyleSheet(style)
-            # Its reserved area holds two lines; a failure message can be
-            # longer, so the whole text stays readable on hover.
-            self.benchmark_window_status_label.setToolTip(text)
+            label = self.benchmark_window_status_label
+            label.setText(text)
+            label.setStyleSheet(style)
+            reserved = self._dynamic_hint_height(label, None)
+            label.setMinimumHeight(reserved)
+            # 16777215 is Qt's QWIDGETSIZE_MAX: no maximum.
+            label.setMaximumHeight(16777215 if asked_for else reserved)
+            label.setToolTip("" if asked_for else text)
 
     def _set_benchmark_options_visible(self, visible: bool) -> None:
         if hasattr(self, "benchmark_options_box"):
