@@ -427,7 +427,7 @@ def test_controller_history_uses_transcription_settings_snapshot(tmp_path):
     )
     transcribe_settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
-        model_size="distil-large-v3.5",
+        model_size="large-v3",
         keep_transcript_in_clipboard=False,
     )
     history_store = TranscriptHistoryStore(tmp_path / "history.json")
@@ -446,7 +446,7 @@ def test_controller_history_uses_transcription_settings_snapshot(tmp_path):
     controller._on_transcription_ready("model snapshot")
 
     entries = history_store.load()
-    assert entries[0].model == "distil-large-v3.5"
+    assert entries[0].model == "large-v3"
 
     controller.shutdown()
     _ = app
@@ -463,7 +463,7 @@ def test_stream_finalize_keeps_settings_snapshot_for_queued_result(tmp_path):
     stream_settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         mode="streaming",
-        model_size="distil-large-v3.5",
+        model_size="nemotron-3.5-asr-streaming-0.6b-int4",
         keep_transcript_in_clipboard=False,
     )
     history_store = TranscriptHistoryStore(tmp_path / "history.json")
@@ -492,9 +492,9 @@ def test_stream_finalize_keeps_settings_snapshot_for_queued_result(tmp_path):
     )
 
     entries = history_store.load()
-    assert entries[0].model == "distil-large-v3.5"
+    assert entries[0].model == "nemotron-3.5-asr-streaming-0.6b-int4"
     assert last_recording_store.transcribing == [
-        ("local", "distil-large-v3.5", "streaming")
+        ("local", "nemotron-3.5-asr-streaming-0.6b-int4", "streaming")
     ]
     assert last_recording_store.transcribing_ids == ["rec-1"]
 

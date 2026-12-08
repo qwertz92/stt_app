@@ -284,7 +284,6 @@ DEFAULT_MODEL_DIR = ""
 FASTER_WHISPER_MODEL_SIZES = (
     "large-v3",
     "large-v3-turbo",  # Multilingual, ~1.6 GB, pruned large-v3 (4 decoder layers)
-    "distil-large-v3.5",  # English-only, ~1.5 GB, improved v3 (98k h training data)
 )
 
 LOCAL_WEBGPU_MODEL_SIZES = (
@@ -361,7 +360,6 @@ DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZE
 # way and is published on Hugging Face only (its owner has no ModelScope copy).
 MODELS_WITHOUT_MODELSCOPE_MIRROR = frozenset(
     {
-        "distil-large-v3.5",
         PARAKEET_MODEL_SIZE,
         FLUID_SPEECH_PRO_MODEL_SIZE,
         GRANITE_CTC_MODEL_SIZE,
@@ -523,6 +521,10 @@ RETIRED_LOCAL_MODEL_SUCCESSORS: dict[str, str] = {
     "base": "large-v3-turbo",
     "small": "large-v3-turbo",
     "medium": "large-v3-turbo",
+    # English only, and on 25 English FLEURS clips (2026-12-08) neither more
+    # accurate nor faster than `large-v3-turbo`, which also covers German
+    # (docs/agents/local-models-and-downloads.md).
+    "distil-large-v3.5": "large-v3-turbo",
 }
 
 # The repository each retired model's files came from. Only what lets the
@@ -538,6 +540,7 @@ RETIRED_LOCAL_MODEL_REPOS: dict[str, str] = {
     "base": "Systran/faster-whisper-base",
     "small": "Systran/faster-whisper-small",
     "medium": "Systran/faster-whisper-medium",
+    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
 }
 
 # Short model name → HuggingFace repo ID.
@@ -545,7 +548,6 @@ RETIRED_LOCAL_MODEL_REPOS: dict[str, str] = {
 MODEL_REPO_MAP: dict[str, str] = {
     "large-v3": "Systran/faster-whisper-large-v3",
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
     "cohere-transcribe-03-2026": "onnx-community/cohere-transcribe-03-2026-ONNX",
     "granite-speech-5.0-2b": "ibm-granite/granite-speech-5.0-2b-ONNX",
     NEMOTRON_MODEL_SIZE: ("onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4"),
@@ -567,13 +569,13 @@ LOCAL_MODEL_RUNTIME: dict[str, str] = {
 # Approximate model sizes for UI progress estimation.
 # Values are decimal megabytes (MB), not MiB.
 # Measured against the actual repositories with the download allow-patterns,
-# not copied from a model card: `distil-large-v3.5` was listed at 756 MB while
-# its CTranslate2 `model.bin` is 1513 MB, so the download bar reached "approx.
-# 100%" at half the transfer and then kept counting.
+# not copied from a model card: the since retired `distil-large-v3.5` was
+# listed at 756 MB while its CTranslate2 `model.bin` is 1513 MB, so the
+# download bar reached "approx. 100%" at half the transfer and then kept
+# counting.
 MODEL_ESTIMATED_SIZE_MB: dict[str, int] = {
     "large-v3": 3_091,
     "large-v3-turbo": 1_622,
-    "distil-large-v3.5": 1_516,
     # Selectable local ONNX downloads. Cohere and Granite 5.0 2B
     # are q4 Transformers.js packages.
     "cohere-transcribe-03-2026": 2_128,
@@ -1445,7 +1447,6 @@ ENGINE_LANGUAGE_MODES: dict[str, tuple[str, ...]] = {
     "meta": META_LANGUAGE_MODES,
     "soniox": SONIOX_LANGUAGE_MODES,
 }
-LOCAL_ENGLISH_ONLY_MODELS = ("distil-large-v3.5",)
 # Every local model but Nemotron. The Whisper sizes joined on 2026-12-07, when
 # their rolling-window streaming was removed: its live text had 1.7 to 6 times
 # the word errors of their batch mode (docs/agents/streaming.md).
@@ -1527,11 +1528,6 @@ def language_modes_for_selection(
     if normalized_engine == "assemblyai" and normalized_mode == "streaming":
         # Streaming always runs STT-3.7-Realtime, whatever the batch model is.
         return ASSEMBLYAI_STT_3_7_LANGUAGE_MODES
-    if (
-        normalized_engine == DEFAULT_ENGINE
-        and normalized_model in LOCAL_ENGLISH_ONLY_MODELS
-    ):
-        return ("auto", "en")
     model_key = (normalized_engine, normalized_model)
     if model_key in MODEL_LANGUAGE_MODES:
         return MODEL_LANGUAGE_MODES[model_key]

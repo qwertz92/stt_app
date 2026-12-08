@@ -686,9 +686,7 @@ _SNAPSHOT_VOCABULARY_PREFIX = "vocabulary."
 # retired (2026-12-07) every offered Whisper size is here; the set stays its
 # own because a future size may not need the file.
 # `scripts/import_model.py` validates an import against the same set.
-PREPROCESSOR_CONFIG_MODELS = frozenset(
-    {"large-v3", "large-v3-turbo", "distil-large-v3.5"}
-)
+PREPROCESSOR_CONFIG_MODELS = frozenset({"large-v3", "large-v3-turbo"})
 
 
 def _snapshot_is_complete(directory: Path, model_name: str) -> bool:

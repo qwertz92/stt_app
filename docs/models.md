@@ -64,7 +64,6 @@ language handling, see [Local ONNX Runtime Guide](local-onnx-runtime.md).
 |-------|---------|------|-----------|----------|
 | `large-v3` | CTranslate2 | ~3.09 GB | Multilingual | Best Whisper quality (NVIDIA GPU recommended) |
 | `large-v3-turbo` | CTranslate2 | ~1.62 GB | Multilingual | Fast + high quality — pruned version of large-v3 |
-| `distil-large-v3.5` | CTranslate2 | ~1.52 GB | **English only** | Fastest high-quality English transcription |
 | `cohere-transcribe-03-2026` | ONNX/WebGPU | ~2.13 GB q4 | 14 explicit languages; no Auto | High-quality local ASR, batch mode only |
 | `granite-speech-5.0-2b` | ONNX/WebGPU | ~1.73 GB q4 | Auto + the languages IBM lists | IBM's newest speech model (Apache-2.0); German 3.5 % and English 4.9 % in Auto (5.3 % with a language chosen) on the 2026-11-25 test; batch mode only |
 | `nemotron-3.5-asr-streaming-0.6b-int4` | ORT GenAI INT4 | ~793 MB | Auto + 28 transcription-ready/broad-coverage languages | True cache-aware local streaming at fixed 560 ms chunks |
@@ -101,7 +100,6 @@ hardware.
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` |
 | 25 European languages, no GPU and no Node.js | `parakeet-tdt-0.6b-v3` (CPU) |
 | Whisper on CPU, broadest language coverage | `large-v3-turbo` |
-| English only, punctuated text at Whisper quality | `distil-large-v3.5` |
 | Zero setup: accurate, fast, seven languages, punctuated, no GPU and no Node.js | `granite-5.0-470m-turboctc-multi` (default, CPU) |
 | Very limited resources | `granite-5.0-470m-turboctc-multi` (the smallest download, ~552 MB) |
 
@@ -131,7 +129,6 @@ Lower is better. These are published benchmark values — your results depend on
 |-------|--------:|
 | large-v3 | ~2.5 (est. from large-v2) |
 | large-v3-turbo | ~2.5 |
-| distil-large-v3.5 | ~2.5 |
 
 Sources: [Whisper paper](https://arxiv.org/abs/2212.04356), [faster-whisper benchmarks](https://github.com/SYSTRAN/faster-whisper).
 
@@ -196,8 +193,8 @@ laptop performance and German dictation quality still need real user samples.
 
 The Transcription tab's **Custom vocabulary** field biases transcription
 toward names, product terms, and jargon you type in — but only some engines
-and models read it. It is sent to the Whisper models (`large-v3` through
-`distil-large-v3.5`), OpenAI, Groq, AssemblyAI, Deepgram, Speechmatics
+and models read it. It is sent to the Whisper models (`large-v3` and
+`large-v3-turbo`), OpenAI, Groq, AssemblyAI, Deepgram, Speechmatics
 Enhanced, Mistral, Meta, Soniox, OpenRouter (only some of the models behind it), and a custom endpoint. It is **ignored**
 by Parakeet, Nemotron, Cohere, every Granite model (Granite Speech 5.0
 2B and 470M TurboCTC), ElevenLabs, Azure LLM Speech, Fun-ASR, and
@@ -409,7 +406,6 @@ ML Applications" category rule (see
 
   | Model | Upstream repo |
   |-------|---------------|
-  | `distil-large-v3.5` | `distil-whisper/distil-large-v3.5-ct2` |
   | `parakeet-tdt-0.6b-v3` | `istupakov/parakeet-tdt-0.6b-v3-onnx` |
   | `fluid-speech-pro` | `FluidVoice-Labs/fluid-speech-pro-onnx` (by design, not probed: the app downloads it at one pinned commit, and a mirror serves a repository by name at whatever it holds now) |
   | `granite-5.0-470m-turboctc-multi` | `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` (not probed: ModelScope's API answered "too many requests" on 2026-11-26; the owner publishes it on Hugging Face only, and the app downloads it at one pinned commit, so no mirror is asked) |
@@ -521,7 +517,6 @@ symlink privilege errors.
 git lfs install           # one-time setup (skip if already done)
 git clone https://huggingface.co/Systran/faster-whisper-large-v3
 git clone https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo
-git clone https://huggingface.co/distil-whisper/distil-large-v3.5-ct2
 git clone https://huggingface.co/onnx-community/cohere-transcribe-03-2026-ONNX
 git clone https://huggingface.co/ibm-granite/granite-speech-5.0-2b-ONNX
 git clone https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
@@ -530,16 +525,15 @@ git clone https://huggingface.co/onnx-community/nemotron-3.5-asr-streaming-0.6b-
 git clone https://huggingface.co/qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx
 ```
 
-The two `istupakov` repositories and `FluidVoice-Labs/fluid-speech-pro-onnx`
-are the onnx-asr models, and `parakeet-tdt-0.6b-v3` is the app's
-default. They matter most here: together with `distil-large-v3.5` and
-`granite-5.0-470m-turboctc-multi` they are the
-five models with no ModelScope mirror, so on a network that blocks Hugging
-Face a clone from a machine that can reach it is the only route.
+`istupakov/parakeet-tdt-0.6b-v3-onnx` and `FluidVoice-Labs/fluid-speech-pro-onnx`
+are the onnx-asr models. They matter most here: together with the default,
+`granite-5.0-470m-turboctc-multi`, they are the three models with no
+ModelScope mirror, so on a network that blocks Hugging Face a clone from a
+machine that can reach it is the only route.
 
 A plain clone fetches every weight file a repository holds, which is far more
-than the app runs: the two `istupakov` repositories also ship fp32 graphs
-(2.4 GB and 3.3 GB), and
+than the app runs: the `istupakov` Parakeet repository also ships fp32
+graphs (2.4 GB), and
 `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` ships the
 one INT8 graph, `onnx/model_int8.onnx` (551 MB: the weight file alone; the ~552 MB the app lists and
 downloads is that file plus the config and tokenizer files), with its conversion scripts and
@@ -594,7 +588,6 @@ Download these files from the HuggingFace model page: `config.json`, `model.bin`
 |-------|---------------|
 | large-v3 | [Systran/faster-whisper-large-v3](https://huggingface.co/Systran/faster-whisper-large-v3/tree/main) |
 | large-v3-turbo | [mobiuslabsgmbh/faster-whisper-large-v3-turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/tree/main) |
-| distil-large-v3.5 | [distil-whisper/distil-large-v3.5-ct2](https://huggingface.co/distil-whisper/distil-large-v3.5-ct2/tree/main) |
 
 Place the files in a folder (e.g. `C:\Downloads\faster-whisper-large-v3-turbo\`) and run the import script:
 
@@ -679,6 +672,7 @@ never touches it). The retired models and the files they leave:
 | Whisper `base` (2026-11-25) | `large-v3-turbo` | `models--Systran--faster-whisper-base` | ~148 MB |
 | Whisper `small` (2026-12-07) | `large-v3-turbo` | `models--Systran--faster-whisper-small` | ~486 MB |
 | Whisper `medium` (2026-11-25) | `large-v3-turbo` | `models--Systran--faster-whisper-medium` | ~1.53 GB |
+| `distil-large-v3.5` (2026-12-08) | `large-v3-turbo` | `models--distil-whisper--distil-large-v3.5-ct2` | ~1.52 GB |
 | Granite 4.1 Plus and NAR (2026-08-26) | | see below | up to 3.8 GB each |
 
 The sizes of the Whisper and 2026-11-25 rows are the app's own download estimates, not a

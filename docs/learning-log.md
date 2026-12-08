@@ -3,6 +3,36 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: `distil-large-v3.5` retired, and the English-only rule with it
+
+- Owner decision after a fresh measurement on this PC (25 English FLEURS
+  clips, 234 s, 542 words, app defaults int8 / beam 5 / VAD off): WER 5.72 %
+  at RTF 0.62-0.65 against `large-v3-turbo`'s 5.17 % at 0.65-0.70 in the
+  same session, a difference within the noise of ~540 words. It is English
+  only and a 1.52 GB download; casing and punctuation do not differ. The
+  RTFs were taken while other work ran. Figures and the other three models
+  measured: `docs/agents/local-models-and-downloads.md`.
+- A saved choice moves once to `large-v3-turbo` with the shared notice,
+  whatever its language; its folder becomes a "No longer offered" row.
+- It was the only member of `LOCAL_ENGLISH_ONLY_MODELS`, so the constant and
+  every branch that existed for it went too: the language picker's
+  Auto/English restriction and note, the "English only" marks on the Models
+  tab and in the benchmark list, the Run Benchmark window's German refusal,
+  the runner's refusal of another language, and the language column of
+  `download_model.py --list` (all offered models are multilingual).
+- With eight models listed the Models tab's four-row floor scrolled the page
+  again during a download at 9 / 11.25 / 13.5 pt (list stopped at 86 / 102 /
+  118 px); three rows fit (92 / 98 / 116 px kept, no page scroll bar).
+  Three rows (66 px) are less than a list's own minimum size hint (76 px),
+  which a layout takes as the preferred height when it is larger: the group's
+  height cap came out 10 px too tall, a label above the buttons took them and
+  the buttons moved 6-10 px when a download started (three layout tests
+  caught it). `MinimumHeightHintListWidget` now reports its minimum as both
+  hints.
+- A new test scans `src` and `scripts` for a hyphenated retired id written as
+  a string literal outside the retired tables, so a half-done retirement
+  (an id left in a size table, a mirror list or a script) fails.
+
 ## 2026-12-08: retiring Whisper `small` met tests written for it on main
 
 - The branch that retired `small` was rebased onto main, which had meanwhile

@@ -1533,7 +1533,7 @@ def test_a_plain_message_keeps_a_plain_tooltip():
     assert label.toolTip() == "Saved."
 
 
-@pytest.mark.parametrize("downloaded", [1, 7, 8])
+@pytest.mark.parametrize("downloaded", [1, 6, 7])
 def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     dialog: SettingsDialog,
     downloaded: int,
@@ -1550,9 +1550,10 @@ def test_the_model_popup_paints_no_empty_strip_under_the_last_model(
     where the separator falls outside the first ten entries so the popup is a
     full 300 px while its last ten entries measure 272 px.
 
-    The roster has 9 models since 2026-12-07 and the popup shows 10 entries
-    unscrolled, so the test lowers `maxVisibleItems` to 8: the guard is about
-    any list longer than the popup, and the roster may grow again.
+    The roster has 8 models since 2026-12-08 (9 entries with the separator)
+    and the popup shows 10 entries unscrolled, so the test lowers
+    `maxVisibleItems` to 8: the guard is about any list longer than the popup,
+    and the roster may grow again.
     """
     from stt_app.config import VALID_MODEL_SIZES
 

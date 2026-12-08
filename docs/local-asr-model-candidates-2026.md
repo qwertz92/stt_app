@@ -691,7 +691,8 @@ Per runtime:
 1. **Wait for a community ONNX export** (recommended). That is how Granite
    Speech 4.1 2B arrived. The integration is then the familiar shape: an
    `_OnnxModelLayout` entry, `MODEL_REPO_MAP`, `MODEL_ESTIMATED_SIZE_MB`,
-   `LOCAL_MODEL_LABELS`, `LOCAL_ENGLISH_ONLY_MODELS`, and a benchmark run --
+   `LOCAL_MODEL_LABELS` (an English-only model would also bring back an
+   English-only language rule, removed on 2026-12-08), and a benchmark run --
    with the caveat that the runner needs a CTC path.
 2. **Export it here.** That means torch plus `transformers >= 5.16` as dev
    dependencies, exporting a days-old architecture with block self-attention

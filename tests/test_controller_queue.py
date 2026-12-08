@@ -5252,7 +5252,7 @@ def test_a_second_retry_is_ignored_while_the_first_runs_with_the_same_engine_and
 
 @pytest.mark.parametrize(
     "change",
-    [{"engine": "groq"}, {"model_size": "distil-large-v3.5"}],
+    [{"engine": "groq"}, {"model_size": "large-v3"}],
     ids=["another engine", "another model"],
 )
 def test_a_retry_with_another_engine_or_model_is_allowed_while_the_first_runs(

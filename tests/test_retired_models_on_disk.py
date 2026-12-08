@@ -47,9 +47,12 @@ def test_every_retired_model_folder_is_found_by_its_exact_name(cache):
         "models--Systran--faster-whisper-base",
         "models--Systran--faster-whisper-small",
         "models--Systran--faster-whisper-medium",
+        "models--distil-whisper--distil-large-v3.5-ct2",
     )
 
-    assert find_retired_models_on_disk(str(cache)) == list(RETIRED_LOCAL_MODEL_REPOS)
+    found = find_retired_models_on_disk(str(cache))
+    assert found == list(RETIRED_LOCAL_MODEL_REPOS)
+    assert "distil-large-v3.5" in found
 
 
 def test_neighbouring_folders_are_not_retired_models(cache):
@@ -72,6 +75,7 @@ def test_neighbouring_folders_are_not_retired_models(cache):
         ("granite-speech-4.1-2b", "granite-speech-4.1-2b-ONNX"),
         ("medium", "models--Systran--faster-whisper-medium"),
         ("small", "models--Systran--faster-whisper-small"),
+        ("distil-large-v3.5", "models--distil-whisper--distil-large-v3.5-ct2"),
         ("parakeet-tdt-0.6b-v3-ultra", "parakeet-tdt-0.6b-v3-ultra-onnx"),
         # The English-only TurboCTC export sits next to the multilingual one.
         ("granite-speech-5.0-470m-turboctc", "granite-speech-5.0-470m-turboctc-onnx"),

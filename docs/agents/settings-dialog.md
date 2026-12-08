@@ -39,13 +39,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   hidden; the group (`ContentCappedGroupBox`) is no taller than its content (its
   maximum is its preferred height with the list at all its rows, recomputed on
   every layout request); and **the list is the flexible part**
-  (`MinimumHeightHintListWidget`): minimum four rows (`_LOCAL_LIST_MIN_ROWS`;
-  six until 2026-11-26, five until 2026-12-07; fewer if the roster is
-  shorter), maximum all rows, preferred height = the minimum, stretch 1 in the
+  (`MinimumHeightHintListWidget`): minimum three rows (`_LOCAL_LIST_MIN_ROWS`;
+  six until 2026-11-26, five until 2026-12-07, four until 2026-12-08; fewer if
+  the roster is shorter), maximum all rows, preferred height = the minimum, stretch 1 in the
   page. The preferred height has to be the minimum because a settings page is
   a `QScrollArea` whose content never gets less than its layout's preferred
   height (wrapped labels make the layout height-for-width): a list preferring
-  all rows made the page scroll before the list gave up any. Measured on his
+  all rows made the page scroll before the list gave up any. Its minimum
+  size hint is the minimum too: a layout prefers the larger of the two
+  hints, and Qt's own list minimum hint (76 px here) above a three-row
+  minimum (66 px) made the group's height cap 10 px too tall, so a label
+  above the buttons took them and the buttons moved when a download started
+  (2026-12-08, `test_nothing_clickable_moves_when_the_download_area_comes_and_goes`).
+  Measured on his
   data: idle at 860 x 960 the group is 481 px with no page scroll bar; a
   download's status line, bar and queue line (+47 px) and a four-line error path
   (+63 px) shrink the list instead (860 x 900: 306 -> 260 -> 244 px, the list
@@ -59,10 +65,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   page exactly as tall as the idle group, download area with a four-line
   error shown, at 9 / 11.25 / 13.5 pt: a five-row floor scrolled the page at
   every size (the list stopped at 106 / 126 / 146 px); with four the page
-  does not scroll and the list keeps 102 / 122 / 144 px, about five of its
-  nine rows, scrolling inside itself. So the minimum is four: a short page
-  still shows four model rows, enough to see the selected row and its
-  neighbours (test
+  did not scroll and the list kept 102 / 122 / 144 px, about five of its
+  nine rows. When `distil-large-v3.5` was retired (2026-12-08, eight models
+  listed) four left too few too: the same measurement scrolled the page at
+  every size with a four-row floor (the list stopped at 86 / 102 / 118 px);
+  with three it does not scroll and the list keeps 92 / 98 / 116 px, about
+  four of its eight rows (166 / 198 / 230 px with all of them), scrolling
+  inside itself. So the minimum is three: a short page still shows three
+  model rows, enough to see the selected row and its neighbours (test
   `test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar`,
   at all three sizes). **The button row (Refresh, Download
   Selected, Download All Missing, Cancel Downloads, Delete Selected) sits above

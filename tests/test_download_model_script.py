@@ -314,11 +314,11 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     assert "istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main" in unpinned
 
 
-def test_the_model_list_reads_the_english_only_set(capsys, monkeypatch):
-    """The list called every ONNX model multilingual and recognised an
-    English-only one by the substring "distil" -- so the Granite CTC graph,
-    which is English-only *and* ONNX, was advertised as multilingual."""
-    from stt_app.config import LOCAL_ENGLISH_ONLY_MODELS
+def test_the_model_list_names_each_model_s_runtime_and_mode(capsys, monkeypatch):
+    """Every offered model is listed with how it runs. The language column
+    left with the last English-only model (`distil-large-v3.5`, retired
+    2026-12-08): every offered model covers more than one language."""
+    from stt_app.config import VALID_MODEL_SIZES
 
     module = _load_download_model()
     monkeypatch.setattr(sys, "argv", ["download_model.py", "--list"])
@@ -330,8 +330,8 @@ def test_the_model_list_reads_the_english_only_set(capsys, monkeypatch):
         for line in capsys.readouterr().out.splitlines()
         if "->" in line
     }
-    assert set(LOCAL_ENGLISH_ONLY_MODELS) <= set(lines), lines
-    for name, line in lines.items():
-        english_only = "(English only" in line or ", English only" in line
-        assert english_only is (name in LOCAL_ENGLISH_ONLY_MODELS), line
+    assert set(lines) == set(VALID_MODEL_SIZES), lines
+    assert "(CTranslate2, batch only)" in lines["large-v3-turbo"]
     assert "int8 ONNX, batch only" in lines["granite-5.0-470m-turboctc-multi"]
+    assert "batch and true streaming" in lines["nemotron-3.5-asr-streaming-0.6b-int4"]
+    assert not any("English only" in line for line in lines.values()), lines

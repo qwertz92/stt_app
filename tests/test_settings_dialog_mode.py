@@ -557,68 +557,6 @@ def test_assemblyai_streaming_names_a_language_it_replaces_with_auto():
     _ = app
 
 
-def test_local_distil_model_limits_language_to_auto_and_english():
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    store = _FakeSettingsStore(
-        AppSettings(
-            engine="local",
-            mode="batch",
-            model_size="distil-large-v3.5",
-            language_mode="de",
-        )
-    )
-    dialog = SettingsDialog(
-        settings_store=store,
-        secret_store=_FakeSecretStore(),
-        app_logger=_FakeLogger(),
-    )
-
-    assert _combo_data(dialog.language_combo) == ["auto", "en"]
-    assert dialog.language_combo.currentData() == "auto"
-    assert dialog.language_combo.isEnabled() is True
-    assert _combo_item_enabled(dialog.language_combo, "auto") is True
-    assert _combo_offers(dialog.language_combo, "de") is False
-    assert _combo_item_enabled(dialog.language_combo, "en") is True
-    # The faster-whisper sizes are listed under their own id, so the name from
-    # the picker is the same string this sentence always carried.
-    assert (
-        dialog.language_note_label.text()
-        == "distil-large-v3.5 is an English-only model "
-        "(only Auto and English are available)."
-    )
-    _ = app
-
-
-def test_the_english_only_note_names_the_selected_model():
-    """The note names the model that is selected, not a hard-coded one: it
-    was written when two local models were English-only and answered the
-    second with a sentence about the first."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    store = _FakeSettingsStore(
-        AppSettings(
-            engine="local",
-            mode="batch",
-            model_size="distil-large-v3.5",
-            language_mode="de",
-        )
-    )
-    dialog = SettingsDialog(
-        settings_store=store,
-        secret_store=_FakeSecretStore(),
-        app_logger=_FakeLogger(),
-    )
-
-    note = dialog.language_note_label.text()
-    assert _combo_data(dialog.language_combo) == ["auto", "en"]
-    assert "English-only model" in note
-    assert "distil-large-v3.5" in note
-    assert "Granite" not in note
-    # Not the whole combo entry with its size and runtime parenthetical.
-    assert "1,516" not in note
-    assert "1.52 GB" not in note
-    _ = app
-
-
 def test_local_webgpu_model_is_batch_only_and_points_at_the_device_row():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     store = _FakeSettingsStore(
@@ -2214,10 +2152,12 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
     _ = app
 
 
-def _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted=None):
+def _models_tab_with_a_retired_model_on_disk(
+    monkeypatch, deleted=None, retired="granite-speech-4.1-2b"
+):
     monkeypatch.setattr(
         "stt_app.settings_dialog._scan_cached_models",
-        lambda _model_dir="": ["large-v3", "granite-speech-4.1-2b"],
+        lambda _model_dir="": ["large-v3", retired],
     )
     monkeypatch.setattr(
         "stt_app.settings_dialog.delete_cached_model",
@@ -2237,13 +2177,24 @@ def _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted=None):
         app_logger=_FakeLogger(),
     )
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    _wait_for_local_models(dialog, "large-v3", "granite-speech-4.1-2b", cached=True)
+    _wait_for_local_models(dialog, "large-v3", retired, cached=True)
     return dialog
 
 
-def test_a_retired_model_on_disk_is_a_row_marked_no_longer_offered(monkeypatch):
+# Granite 4.1 (an ONNX folder) and distil-large-v3.5 (a Whisper size in the
+# Hugging Face cache, retired 2026-12-08), each by the name its row shows.
+_RETIRED_ROWS = [
+    ("granite-speech-4.1-2b", "IBM Granite Speech 4.1 2B"),
+    ("distil-large-v3.5", "distil-large-v3.5"),
+]
+
+
+@pytest.mark.parametrize(("retired", "name"), _RETIRED_ROWS)
+def test_a_retired_model_on_disk_is_a_row_marked_no_longer_offered(
+    monkeypatch, retired, name
+):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    dialog = _models_tab_with_a_retired_model_on_disk(monkeypatch)
+    dialog = _models_tab_with_a_retired_model_on_disk(monkeypatch, retired=retired)
 
     rows = {
         str(dialog.local_models_list.item(i).data(QtCore.Qt.UserRole)): (
@@ -2251,36 +2202,39 @@ def test_a_retired_model_on_disk_is_a_row_marked_no_longer_offered(monkeypatch):
         )
         for i in range(dialog.local_models_list.count())
     }
-    assert "No longer offered" in rows["granite-speech-4.1-2b"]
-    assert "IBM Granite Speech 4.1 2B" in rows["granite-speech-4.1-2b"]
-    assert "removed" not in rows["granite-speech-4.1-2b"]
+    assert "No longer offered" in rows[retired]
+    assert name in rows[retired]
+    assert "removed" not in rows[retired]
     # Listed after the offered models, which keep their own state.
-    assert list(rows)[-1] == "granite-speech-4.1-2b"
+    assert list(rows)[-1] == retired
     assert "Downloaded" in rows["large-v3"]
     # It is not counted as one of the offered models, and no picker offers it.
     assert "Downloaded (1 of" in dialog.local_models_label.text()
-    assert dialog.model_combo.findData("granite-speech-4.1-2b") == -1
+    assert dialog.model_combo.findData(retired) == -1
     dialog.deleteLater()
     _ = app
 
 
-def test_a_retired_model_row_can_only_be_deleted(monkeypatch):
+@pytest.mark.parametrize(("retired", "_name"), _RETIRED_ROWS)
+def test_a_retired_model_row_can_only_be_deleted(monkeypatch, retired, _name):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     deleted: list[str] = []
-    dialog = _models_tab_with_a_retired_model_on_disk(monkeypatch, deleted)
+    dialog = _models_tab_with_a_retired_model_on_disk(
+        monkeypatch, deleted, retired=retired
+    )
 
-    _select_local_model_names(dialog, "granite-speech-4.1-2b")
+    _select_local_model_names(dialog, retired)
     dialog._update_local_model_actions()
 
     assert dialog.delete_selected_model_button.isEnabled()
     assert not dialog.download_selected_models_button.isEnabled()
     # Never downloaded, whatever is asked for.
-    assert dialog._missing_downloadable_models(["granite-speech-4.1-2b"]) == []
-    assert "granite-speech-4.1-2b" not in dialog._missing_downloadable_models()
+    assert dialog._missing_downloadable_models([retired]) == []
+    assert retired not in dialog._missing_downloadable_models()
 
     dialog._delete_selected_cached_model()
 
-    assert deleted == ["granite-speech-4.1-2b"]
+    assert deleted == [retired]
     dialog.deleteLater()
     _ = app
 
@@ -2587,16 +2541,16 @@ def test_local_tab_queues_another_download_while_one_is_active(monkeypatch):
     assert first_started.wait(timeout=1.0)
     app.processEvents()
 
-    _select_local_model_names(dialog, "distil-large-v3.5")
+    _select_local_model_names(dialog, "large-v3")
     assert dialog.download_selected_models_button.isEnabled() is True
     assert dialog.model_dir_edit.isEnabled() is False
 
     dialog._download_selected_local_models()
-    dialog._start_local_model_download(["distil-large-v3.5"])
+    dialog._start_local_model_download(["large-v3"])
 
     active, queued, running = dialog._local_model_download_snapshot()
     assert active is not None and active[0] == "large-v3-turbo"
-    assert [name for name, _model_dir in queued] == ["distil-large-v3.5"]
+    assert [name for name, _model_dir in queued] == ["large-v3"]
     assert running is True
 
     release_first.set()
@@ -2604,9 +2558,9 @@ def test_local_tab_queues_another_download_while_one_is_active(monkeypatch):
     QtTest.QTest.qWait(50)
 
     assert worker.is_alive() is False
-    assert calls == ["large-v3-turbo", "distil-large-v3.5"]
+    assert calls == ["large-v3-turbo", "large-v3"]
     assert (
-        "Downloaded: large-v3-turbo, distil-large-v3.5"
+        "Downloaded: large-v3-turbo, large-v3"
         in dialog.local_models_action_label.text()
     )
     _ = app
@@ -2632,7 +2586,7 @@ def test_local_tab_can_cancel_active_and_queued_downloads(monkeypatch):
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
     )
-    dialog._start_local_model_download(["large-v3-turbo", "distil-large-v3.5"])
+    dialog._start_local_model_download(["large-v3-turbo", "large-v3"])
     worker = dialog._active_local_model_download_thread
     assert worker is not None
     assert started.wait(timeout=1.0)
@@ -2665,7 +2619,7 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
 
     with dialog._local_model_download_lock:
         dialog._local_model_download_active = ("large-v3", "")
-        dialog._local_model_download_queue = [("distil-large-v3.5", "")]
+        dialog._local_model_download_queue = [("large-v3-turbo", "")]
         dialog._local_model_download_worker_running = True
     dialog._local_model_download_speed_tracker.reset(
         "large-v3",
@@ -2695,7 +2649,7 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
     assert "400.0 Mbit/s" in shown
     # The queue has a line of its own now, naming what starts next by the
     # name the list shows rather than by a bare count.
-    assert dialog.local_model_download_queue_label.text() == "Next: distil-large-v3.5"
+    assert dialog.local_model_download_queue_label.text() == "Next: large-v3-turbo"
     assert dialog.local_model_download_queue_label.isHidden() is False
     _ = app
 
@@ -2725,7 +2679,7 @@ def test_download_selected_is_disabled_when_selection_is_cached(monkeypatch):
     assert dialog.download_selected_models_button.isEnabled() is False
     assert dialog.delete_selected_model_button.isEnabled() is True
 
-    _select_local_model_names(dialog, "large-v3-turbo", "distil-large-v3.5")
+    _select_local_model_names(dialog, "large-v3-turbo", "large-v3")
 
     assert dialog.download_selected_models_button.isEnabled() is True
     assert dialog.delete_selected_model_button.isEnabled() is True
@@ -4432,11 +4386,13 @@ def test_import_language_options_follow_import_model_constraints():
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
     )
-    english_only_model_index = dialog.import_model_combo.findData("distil-large-v3.5")
+    auto_only_model_index = dialog.import_model_combo.findData(
+        "granite-5.0-470m-turboctc-multi"
+    )
 
-    dialog.import_model_combo.setCurrentIndex(english_only_model_index)
+    dialog.import_model_combo.setCurrentIndex(auto_only_model_index)
 
-    assert _combo_data(dialog.import_language_combo) == ["auto", "en"]
+    assert _combo_data(dialog.import_language_combo) == ["auto"]
     assert dialog.import_language_combo.currentData() == "auto"
     assert dialog.language_combo.currentData() == "de"
     _ = app
@@ -4475,12 +4431,13 @@ def test_use_last_recording_preselects_the_language_it_was_made_in():
 
 
 def test_use_last_recording_keeps_the_choice_when_the_model_lacks_its_language():
-    """An English-only import model offers Auto and English: the recorded
-    German is not selectable there, so the tab's choice stands and says why."""
+    """The TurboCTC import model offers Auto only (it detects the language):
+    the recorded German is not selectable there, so the tab's choice stands
+    and says why."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = _import_dialog_with_a_failed_last_recording("de")
     dialog.import_model_combo.setCurrentIndex(
-        dialog.import_model_combo.findData("distil-large-v3.5")
+        dialog.import_model_combo.findData("granite-5.0-470m-turboctc-multi")
     )
     assert dialog.import_language_combo.currentData() == "auto"
 
@@ -4709,7 +4666,7 @@ def test_local_models_box_is_no_taller_than_its_content(monkeypatch):
 
 
 def test_local_models_list_follows_the_row_count(monkeypatch):
-    """The list's bounds follow the roster, few models and many: at least six
+    """The list's bounds follow the roster, few models and many: at least three
     rows (fewer if the roster is shorter) up to all of them."""
     monkeypatch.setattr(
         "stt_app.settings_dialog_local.VALID_MODEL_SIZES", ["tiny", "base", "large-v3"]
@@ -4728,11 +4685,40 @@ def test_local_models_list_follows_the_row_count(monkeypatch):
         _settle(app)
 
         assert listing.count() == 40
-        assert listing.minimumHeight() == rows(listing, 4)
+        assert listing.minimumHeight() == rows(listing, 3)
         assert listing.maximumHeight() == rows(listing, 40)
     finally:
         dialog.close()
         settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
+        app.processEvents()
+
+
+def test_a_list_minimum_below_qt_s_own_floor_is_still_its_preferred_height():
+    """A layout prefers `max(sizeHint, minimumSizeHint)`, and a list's own
+    `minimumSizeHint` is 76 px here: with a three-row minimum of 66 px the
+    group's height cap counted 10 px the list never took, a label above the
+    buttons got them, and the buttons moved when a download started."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from stt_app.settings_dialog_helpers import MinimumHeightHintListWidget
+
+    container = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(container)
+    listing = MinimumHeightHintListWidget()
+    listing.setMinimumHeight(20)
+    listing.setMaximumHeight(300)
+    layout.addWidget(listing)
+    # A hidden widget is an empty layout item with no size at all.
+    container.show()
+    try:
+        item = layout.itemAt(0)
+        assert (
+            listing.minimumHeight() < QtWidgets.QListWidget().minimumSizeHint().height()
+        )
+
+        assert item.sizeHint().height() == 20
+        assert item.minimumSize().height() == 20
+    finally:
+        container.close()
         app.processEvents()
 
 
@@ -4764,9 +4750,10 @@ def test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar
     sized to fit the idle group with every row and nothing to spare, which a
     fixed-height list could not survive; the list gives rows up instead.
 
-    The real roster, at the three text sizes: with nine models a five-row
+    The real roster, at the three text sizes: with eight models a four-row
     floor left four rows to give up, too few for the download area, and the
-    page scrolled at every size (measured 2026-12-08); four rows fit."""
+    page scrolled at every size (measured 2026-12-08); a three-row floor
+    fits."""
     from test_settings_dialog_general_ux import _AppFont
 
     from stt_app.settings_dialog_local import _LOCAL_LIST_MIN_ROWS
@@ -5746,14 +5733,14 @@ def test_waiting_downloads_show_their_place_in_the_queue():
         dialog._local_model_download_active = ("large-v3-turbo", "")
         dialog._local_model_download_worker_running = True
         dialog._local_model_download_queue.extend(
-            [("parakeet-tdt-0.6b-v3", ""), ("distil-large-v3.5", ""), ("large-v3", "")]
+            [("parakeet-tdt-0.6b-v3", ""), ("fluid-speech-pro", ""), ("large-v3", "")]
         )
 
     dialog._refresh_local_models_list([])
 
     assert "Downloading" in _local_model_row_text(dialog, "large-v3-turbo")
     assert "Queued, 1 of 3" in _local_model_row_text(dialog, "parakeet-tdt-0.6b-v3")
-    assert "Queued, 2 of 3" in _local_model_row_text(dialog, "distil-large-v3.5")
+    assert "Queued, 2 of 3" in _local_model_row_text(dialog, "fluid-speech-pro")
     assert "Queued, 3 of 3" in _local_model_row_text(dialog, "large-v3")
 
     dialog.deleteLater()

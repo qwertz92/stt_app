@@ -96,7 +96,7 @@ Right-click the **system tray icon** → **Quit**.
   `granite-speech-5.0-2b` or `cohere-transcribe-03-2026` (ONNX/WebGPU). On a
   machine with a working GPU these are usually *both* faster and more accurate
   than the Whisper models. See [Models & Offline Setup](models.md).
-- **Better Whisper quality (CPU)?** Try `large-v3-turbo` (multilingual, ~1.62 GB) or `distil-large-v3.5` (English-only, ~1.52 GB).
+- **Better Whisper quality (CPU)?** Try `large-v3-turbo` (multilingual, ~1.62 GB).
 - **Find the best model for your hardware?** Run the [benchmark](advanced-setup.md#benchmarking) to compare speed (real-time factor) across models and devices.
 - **Cloud transcription?** Switch Engine to `AssemblyAI`, `OpenAI`, `Groq`, `Deepgram`, `ElevenLabs`, `Azure LLM Speech`, `Fun-ASR`, `Speechmatics`, `Mistral (Voxtral)`, `Meta (Muse Voice)`, `OpenRouter`, `Soniox` or `Custom endpoint` in Settings and enter your API key on the **Providers** tab. Azure also needs the per-resource **endpoint** (entered next to the keys); Fun-ASR (Alibaba) needs a Singapore-region DashScope key. AssemblyAI, Deepgram, Speechmatics and Soniox let you pick the region that processes your audio beside their key fields; see [Advanced Setup](advanced-setup.md#speechmatics-and-mistral-voxtral).
 - **Corporate/offline setup?** See [Models & Offline Setup](models.md) or [Advanced Setup](advanced-setup.md).

@@ -46,9 +46,7 @@ LANGUAGE
 faster-whisper then detects it, Parakeet ignores it, and Cohere falls back to
 German because it has no auto mode at all. Name the clip's real language when
 you know it; the numbers are then comparable with the benchmark history. The
-models checked here all accept `auto`; the one English-only model
-(distil-large-v3.5) is a CTranslate2 model like `large-v3-turbo`, so it is not
-checked.
+models checked here all accept `auto`.
 
 COMMAND LINE
     .venv\\Scripts\\python.exe scripts\\release_check_frozen_bundle.py \\

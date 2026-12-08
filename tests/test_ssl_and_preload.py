@@ -433,7 +433,7 @@ class TestFindCachedModels:
             return_value=str(tmp_path),
         ):
             result = find_cached_models()
-        assert "distil-large-v3.5" not in result
+        assert result == []
 
     def test_returns_empty_when_no_models(self, tmp_path):
         # Both halves: `find_cached_models` hands the ONNX scan `model_dir`

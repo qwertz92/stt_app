@@ -78,10 +78,19 @@ class MinimumHeightHintListWidget(QtWidgets.QListWidget):
     height). A list that prefers all its rows would therefore push the page
     into a scroll bar before it gives up any of them; one that prefers its
     minimum and expands up to its maximum gives up rows first.
+
+    The minimum size hint says the same: a layout prefers the larger of the
+    two hints, and a list's own is 76 px in the settings dialog. A three-row
+    minimum (66 px) then made the layout prefer 76, `ContentCappedGroupBox`
+    counted 10 px the list never took, a label above the buttons got them,
+    and the buttons moved when a download started (2026-12-08).
     """
 
     def sizeHint(self) -> QtCore.QSize:
         return QtCore.QSize(super().sizeHint().width(), self.minimumHeight())
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        return QtCore.QSize(super().minimumSizeHint().width(), self.minimumHeight())
 
 
 class ContentCappedGroupBox(QtWidgets.QGroupBox):
@@ -584,7 +593,7 @@ def approximate_model_size_text(model_name: str) -> str:
 
     Never hand-written next to the name. `MODEL_ESTIMATED_SIZE_MB` is
     corrected whenever a real download disagrees with it, and a second copy in
-    the picker label does not follow: `distil-large-v3.5` read "~756 MB"
+    the picker label does not follow: `distil-large-v3.5` (retired since) read "~756 MB"
     against a measured 1516, and `large-v3-turbo` "~809 MB" against 1622, so
     the two models the label was meant to help choose between both understated
     themselves by half.
@@ -619,7 +628,6 @@ def approximate_model_size_text(model_name: str) -> str:
 _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
     "large-v3": ("large-v3", "multilingual"),
     "large-v3-turbo": ("large-v3-turbo", "multilingual, fast"),
-    "distil-large-v3.5": ("distil-large-v3.5", "English only, improved"),
     "cohere-transcribe-03-2026": ("Cohere Transcribe 03-2026", "ONNX/WebGPU"),
     "granite-speech-5.0-2b": (
         "IBM Granite Speech 5.0 2B",
@@ -644,8 +652,8 @@ _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
 
 # Retired models (Granite 4.1 Plus/NAR on 2026-08-26, see
 # docs/granite-speech-4.1-onnx-variants.md; the English-only TurboCTC and
-# Canary on 2026-11-26; Whisper `small` on 2026-12-07; the others on
-# 2026-11-25). They are
+# Canary on 2026-11-26; Whisper `small` on 2026-12-07; `distil-large-v3.5` on
+# 2026-12-08; the others on 2026-11-25). They are
 # not in VALID_MODEL_SIZES, so they appear in no picker; these entries exist
 # only so a history row recorded with one, and the notice that its saved
 # selection moved on, read as a model name instead of a raw identifier.
@@ -663,6 +671,7 @@ _RETIRED_MODEL_LABELS: dict[str, str] = {
     "base": "base (removed)",
     "small": "small (removed)",
     "medium": "medium (removed)",
+    "distil-large-v3.5": "distil-large-v3.5 (removed)",
 }
 
 

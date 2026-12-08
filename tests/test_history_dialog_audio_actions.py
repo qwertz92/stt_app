@@ -1100,7 +1100,7 @@ def test_retranscribe_dialog_switches_model_with_the_engine(tmp_path):
 def test_retranscribe_dialog_offers_only_languages_the_model_supports(tmp_path):
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = RetranscribeDialog(
-        entry=_entry(engine="local", model="distil-large-v3.5"),
+        entry=_entry(engine="local", model="granite-5.0-470m-turboctc-multi"),
         audio_path=tmp_path / "recording.wav",
         base_settings=AppSettings(engine="local", language_mode="de"),
         transcribe=lambda *args, **kwargs: (True, ""),
@@ -1111,8 +1111,8 @@ def test_retranscribe_dialog_offers_only_languages_the_model_supports(tmp_path):
         for index in range(dialog._language_combo.count())
     }
 
-    # distil-large-v3.5 is English-only; German must not be selectable.
-    assert offered == {"auto", "en"}
+    # The TurboCTC graph detects the language itself; German is not a choice.
+    assert offered == {"auto"}
     assert dialog.selected_language_mode() in offered
 
 

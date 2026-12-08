@@ -340,11 +340,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   every `local_onnx_device` choice. For Nemotron it renames targets to the
   resolved provider (`nemotron_provider_order`) and dedupes (`webgpu`,
   `gpu`, `dml` are one configuration without a WebGPU provider).
-- **Language guards run before the model.** The runner makes an English-only
-  model asked for anything but Auto/English an error case (2026-09-19;
-  otherwise English was stored as `de`). Elsewhere `detected_language` is
+- **The language is read once, before the model.** `detected_language` is
   the requested mode. `run_benchmark_cases` strips the language and turns
-  blank into `None` (`--language " "` defeated both guards).
+  blank into `None` (`--language " "` once defeated the guards). The
+  English-only guard (an English-only model asked for another language was
+  an error case, 2026-09-19) left with the last English-only model,
+  `distil-large-v3.5`, on 2026-12-08.
 - **Transcripts are first-class results**: every run stores and exports its
   transcript; History compares each run with run 1; keep all runs (GPU
   numerics can change text).

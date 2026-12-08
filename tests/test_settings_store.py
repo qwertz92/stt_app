@@ -146,7 +146,7 @@ def test_load_fills_missing_values_with_defaults(tmp_path):
     settings_path = tmp_path / "settings.json"
     legacy = {
         "hotkey": "Ctrl+Shift+D",
-        "model_size": "distil-large-v3.5",
+        "model_size": "large-v3",
         "language_mode": "de",
         "vad_enabled": False,
     }
@@ -157,7 +157,7 @@ def test_load_fills_missing_values_with_defaults(tmp_path):
 
     assert settings.schema_version == CURRENT_SCHEMA_VERSION
     assert settings.hotkey == "Ctrl+Shift+D"
-    assert settings.model_size == "distil-large-v3.5"
+    assert settings.model_size == "large-v3"
     assert settings.language_mode == "de"
     assert settings.vad_enabled is False
     assert settings.mode == DEFAULT_MODE
@@ -2577,6 +2577,51 @@ def test_a_retired_cloud_model_and_a_whisper_streaming_choice_share_one_notice_l
 
     store.clear_model_notice(moves)
     assert SettingsStore(store.path).load().pending_model_moves == []
+
+
+@pytest.mark.parametrize("language", ["auto", "de", "en"])
+def test_a_saved_distil_large_v3_5_moves_once_to_large_v3_turbo(tmp_path, language):
+    """distil-large-v3.5 was retired on 2026-12-08 (English only, and neither
+    more accurate nor faster than large-v3-turbo, which also covers German).
+    Its saved choice moves like any other, whatever language was set: the
+    English-only restriction left with it, so German stays German."""
+    store = _local_retirement_store(
+        tmp_path, model_size="distil-large-v3.5", language_mode=language
+    )
+
+    settings = store.load()
+
+    assert settings.model_size == "large-v3-turbo"
+    assert settings.language_mode == language
+    assert settings.mode == "batch"
+    notice = _notice(store)
+    assert notice.startswith(
+        "Local (on this PC): distil-large-v3.5 is no longer offered, "
+        "your choice is now large-v3-turbo."
+    )
+    assert "Downloading it now (~1.62 GB)" in notice
+    store.clear_model_notice(settings.pending_model_moves)
+    assert SettingsStore(store.path).load().pending_model_moves == []
+
+
+def test_a_retired_distil_streaming_choice_gets_both_lines(tmp_path):
+    """distil-large-v3.5 + Streaming: the model line, then the Batch line,
+    each in a balloon within the tray's limit."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
+    store = _whisper_streaming_store(tmp_path, model_size="distil-large-v3.5")
+
+    settings = store.load()
+
+    assert (settings.model_size, settings.mode) == ("large-v3-turbo", "batch")
+    balloons = [text for text, _moves in _notices(store)]
+    assert len(balloons) == 2, balloons
+    assert balloons[0].startswith(
+        "Local (on this PC): distil-large-v3.5 is no longer offered"
+    )
+    assert "Batch" in balloons[1]
+    for text in balloons:
+        assert len(text) <= TRAY_MESSAGE_MAX_CHARS, (len(text), text)
 
 
 def test_a_retirement_lands_a_streaming_choice_on_a_model_that_streams_or_on_batch(

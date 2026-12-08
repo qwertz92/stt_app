@@ -14,7 +14,6 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import local_runtime_support
 from .config import (
     DOC_MODELS_PATH,
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_ONNX_MODEL_RUNTIME_LABELS,
     LOCAL_WEBGPU_DEVICE_POLICIES,
     MODEL_ESTIMATED_SIZE_MB,
@@ -210,11 +209,11 @@ class _CleanupOutcome(NamedTuple):
     left_files: int = 0
 
 
-# Rows of the model list that stay visible when the page is short. Four, not
-# five, since the roster shrank to nine (2026-12-07): the list must be able to
-# give up more rows than a download's area with a four-line error takes
+# Rows of the model list that stay visible when the page is short. Three since
+# the roster shrank to eight (2026-12-08): the list must be able to give up
+# more rows than a download's area with a four-line error takes
 # (docs/agents/settings-dialog.md).
-_LOCAL_LIST_MIN_ROWS = 4
+_LOCAL_LIST_MIN_ROWS = 3
 
 
 class _LocalModelsMixin:
@@ -743,8 +742,6 @@ class _LocalModelsMixin:
                 unavailable = local_runtime_support.unavailable_reason(model_name)
                 if unavailable:
                     status = f"{status}, cannot run on this PC"
-                if model_name in LOCAL_ENGLISH_ONLY_MODELS:
-                    status = f"{status}, English only"
                 # One rule for every ONNX runtime, read from the two shared
                 # tables. A branch per runtime family left the onnx-asr rows
                 # without "batch only", so they read like models that stream.

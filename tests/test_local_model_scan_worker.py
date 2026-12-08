@@ -29,7 +29,7 @@ def test_worker_main_writes_json_to_stdout(monkeypatch, capsys):
 
 def test_worker_main_writes_json_to_output_file(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        worker, "scan_cached_models", lambda _model_dir="": ["distil-large-v3.5"]
+        worker, "scan_cached_models", lambda _model_dir="": ["large-v3-turbo"]
     )
     output_path = tmp_path / "scan.json"
 
@@ -38,5 +38,5 @@ def test_worker_main_writes_json_to_output_file(monkeypatch, tmp_path):
     )
 
     assert json.loads(output_path.read_text(encoding="utf-8")) == {
-        "cached_models": ["distil-large-v3.5"]
+        "cached_models": ["large-v3-turbo"]
     }

@@ -935,7 +935,7 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     active and claimed entries and the running flag, and left the list, so
     the next drain's first Cancel reported the crashed drain's removed models
     as its own: drain 2 queued only `parakeet-tdt-0.6b-v3` and `large-v3`, and its summary
-    named `distil-large-v3.5` and `fluid-speech-pro` before them."""
+    named `cohere-transcribe-03-2026` and `fluid-speech-pro` before them."""
     from stt_app import settings_dialog_local as local_module
     from stt_app.model_download_coordinator import ModelDownloadCoordinator
     from stt_app.settings_dialog_local import _LocalModelsMixin
@@ -961,7 +961,7 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     )
 
     _LocalModelsMixin._start_local_model_download(
-        dialog, ["large-v3-turbo", "distil-large-v3.5", "fluid-speech-pro"]
+        dialog, ["large-v3-turbo", "cohere-transcribe-03-2026", "fluid-speech-pro"]
     )
     with pytest.raises(ZeroDivisionError):
         _LocalModelsMixin._run_local_model_download_queue(dialog, 1)
@@ -980,7 +980,7 @@ def test_a_crashed_drain_drops_the_names_its_cancel_removed(monkeypatch):
     summary = finished[-1][4]
     assert "parakeet-tdt-0.6b-v3" in summary
     assert "large-v3" in summary
-    assert "distil-large-v3.5" not in summary, summary
+    assert "cohere-transcribe-03-2026" not in summary, summary
     assert "fluid-speech-pro" not in summary, summary
 
 
@@ -1226,7 +1226,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
     dialog._local_model_download_queue = [
         ("large-v3-turbo", ""),
         ("parakeet-tdt-0.6b-v3", ""),
-        ("distil-large-v3.5", ""),
+        ("fluid-speech-pro", ""),
     ]
 
     def _download(self, name, model_dir):
@@ -1235,7 +1235,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
             return ("error", "disk full", _CleanupOutcome())
         if name == "parakeet-tdt-0.6b-v3":
             return _through_the_slot(name, model_dir, "success")
-        if name == "distil-large-v3.5":
+        if name == "fluid-speech-pro":
             _LocalModelsMixin._cancel_local_model_downloads(self)
             _LocalModelsMixin._start_local_model_download(self, ["large-v3"])
             _through_the_slot(name, model_dir, "canceled")
@@ -1259,7 +1259,7 @@ def test_work_before_and_after_a_cancel_is_listed_on_its_side_of_it(monkeypatch)
         "Download canceled. Removed 1 incomplete file (0.2 MB). "
         "Failed: large-v3-turbo: disk full. "
         "Then downloaded: parakeet-tdt-0.6b-v3. "
-        "Then canceled: distil-large-v3.5. "
+        "Then canceled: fluid-speech-pro. "
         "Then failed: large-v3: network error."
     )
 
@@ -1627,19 +1627,19 @@ def test_a_file_the_cleanup_could_not_remove_is_reported_as_still_there():
     )
 
     summary = _LocalModelsMixin._canceled_drain_summary(
-        [("canceled", "large-v3-turbo"), ("canceled", "distil-large-v3.5")],
+        [("canceled", "large-v3-turbo"), ("canceled", "fluid-speech-pro")],
         1,
         1000,
         cleanups=[
             ("large-v3-turbo", _CleanupOutcome(_CLEANUP_RAN, 1, 1000, 2)),
-            ("distil-large-v3.5", _CleanupOutcome(_CLEANUP_SKIPPED)),
+            ("fluid-speech-pro", _CleanupOutcome(_CLEANUP_SKIPPED)),
         ],
     )
     assert summary == (
         "Download canceled. Removed 1 incomplete file (0.0 MB). Incomplete files "
-        "of distil-large-v3.5 were left in place: its download had not started yet. 2 "
+        "of fluid-speech-pro were left in place: its download had not started yet. 2 "
         "incomplete files of large-v3-turbo could not be removed: still in use. "
-        "Canceled: large-v3-turbo, distil-large-v3.5."
+        "Canceled: large-v3-turbo, fluid-speech-pro."
     )
 
 

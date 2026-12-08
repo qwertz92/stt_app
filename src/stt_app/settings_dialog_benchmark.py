@@ -25,7 +25,6 @@ from .benchmark_history import (
     export_benchmark_entry,
 )
 from .config import (
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
 )
 from .dialog_style import make_label_selectable
@@ -883,7 +882,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         results_header = self._results_table.horizontalHeader()
         # Model takes the room; every other column is as wide as its header.
         # They were 100 px each with Status stretching, which left "OK" a
-        # 190 px cell and cut "granite-speech-5.0-470m-turboctc" (183 px of
+        # 190 px cell and cut `granite-speech-5.0-470m-turboctc` (183 px of
         # text) to 100 px. The headers, sort arrow included, are wider than
         # any value those columns hold ("Device" over "webgpu", "Load" over
         # "99.99s"), so a case arriving mid-run cannot widen one. "Device",
@@ -2079,12 +2078,7 @@ class _BenchmarkMixin:
         try:
             self.benchmark_models_list.clear()
             for model_name in cached:
-                suffix = (
-                    " (English only)" if model_name in LOCAL_ENGLISH_ONLY_MODELS else ""
-                )
-                item = QtWidgets.QListWidgetItem(
-                    f"{self._model_label(model_name)}{suffix}"
-                )
+                item = QtWidgets.QListWidgetItem(self._model_label(model_name))
                 item.setData(QtCore.Qt.UserRole, model_name)
                 item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
                 item.setCheckState(
@@ -2422,27 +2416,6 @@ class _BenchmarkMixin:
             return
 
         language_value = str(self.benchmark_language_combo.currentData() or "auto")
-        english_only = [
-            model_name
-            for model_name in model_names
-            if model_name in LOCAL_ENGLISH_ONLY_MODELS
-        ]
-        if language_value == "de" and english_only:
-            # Named from the selection: a fixed name would send the user after a
-            # model they had not selected.
-            # And by the name the list above shows, not by the settings id,
-            # which appears nowhere on screen.
-            blocking = ", ".join(
-                local_model_short_label(model_name) for model_name in english_only
-            )
-            plural = "s" if len(english_only) > 1 else ""
-            self._set_benchmark_status(
-                f"German cannot be benchmarked with the selected English-only "
-                f"model{plural}. Use Auto or English, or deselect {blocking}.",
-                "#b71c1c",
-            )
-            return
-
         if not self._may_replace_shown_benchmark_result(
             "Start the benchmark and discard the shown run?"
         ):

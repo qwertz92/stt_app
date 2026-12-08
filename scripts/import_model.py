@@ -462,8 +462,7 @@ def main() -> None:
     if args.list:
         print("Available models:")
         for name, repo_id in IMPORTABLE_MODEL_REPO_MAP.items():
-            lang = "English only" if "distil" in name else "multilingual"
-            print(f"  {name:20s} -> {repo_id} ({lang})")
+            print(f"  {name:20s} -> {repo_id}")
         print("\nONNX/WebGPU models are downloaded with scripts/download_model.py.")
         return
 

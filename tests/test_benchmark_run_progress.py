@@ -149,34 +149,6 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path, monke
     _ = app
 
 
-def test_the_german_refusal_names_only_the_english_only_models_that_were_selected(
-    tmp_path,
-):
-    """The sentence names the English-only model that was selected the way the
-    model list above it does, not a fixed one and not the settings id (which
-    appears nowhere on screen). The multilingual TurboCTC in the same
-    selection is not the problem."""
-    dialog, app = _dialog(
-        tmp_path,
-        ["large-v3-turbo", "distil-large-v3.5", "granite-5.0-470m-turboctc-multi"],
-    )
-    audio_path = tmp_path / "sample.wav"
-    audio_path.write_bytes(b"RIFF")
-    dialog._set_benchmark_audio_path(str(audio_path))
-    dialog.benchmark_language_combo.setCurrentIndex(
-        dialog.benchmark_language_combo.findData("de")
-    )
-
-    dialog._run_local_benchmark()
-
-    status = dialog.benchmark_status_label.text()
-    assert dialog._active_benchmark_thread is None
-    assert "deselect distil-large-v3.5." in status
-    assert "Granite" not in status
-    assert "large-v3-turbo" not in status
-    _ = app
-
-
 def test_a_selection_of_one_model_is_announced_in_the_singular(tmp_path):
     dialog, app = _dialog(tmp_path, ["large-v3"])
 
@@ -286,7 +258,7 @@ def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
     dialog._active_benchmark_thread = threading.Thread(target=lambda: None)
 
     dialog._refresh_benchmark_model_list(
-        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "parakeet-tdt-0.6b-v3"]
     )
     app.processEvents()
 
@@ -297,7 +269,7 @@ def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
     # changed, and the newly available model is not in it until selected.
     dialog._active_benchmark_thread = None
     dialog._refresh_benchmark_model_list(
-        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "parakeet-tdt-0.6b-v3"]
     )
     app.processEvents()
 
@@ -310,7 +282,7 @@ def test_a_model_list_refresh_during_a_run_does_not_redraw_the_plan(tmp_path):
     assert [row[1] for row in _plan(dialog)] == [
         "large-v3",
         "large-v3-turbo",
-        "distil-large-v3.5",
+        "NVIDIA Parakeet TDT 0.6B v3",
     ]
     _ = app
 
@@ -523,7 +495,7 @@ def test_reopening_the_run_window_keeps_a_finished_runs_case_states(tmp_path):
     assert _statuses(dialog) == ["Done (RTF 0.043)", "Skipped"]
 
     dialog._refresh_benchmark_model_list(
-        cached=["large-v3", "large-v3-turbo", "distil-large-v3.5"]
+        cached=["large-v3", "large-v3-turbo", "parakeet-tdt-0.6b-v3"]
     )
     app.processEvents()
 
@@ -605,7 +577,7 @@ def test_a_dropped_case_event_does_not_shift_the_done_marks(tmp_path):
     deliveries, so the next result landed on the dropped case's row: Done
     with another model's numbers, while the model that was measured read
     Skipped at the end."""
-    models = ["large-v3-turbo", "distil-large-v3.5", "large-v3"]
+    models = ["large-v3-turbo", "parakeet-tdt-0.6b-v3", "large-v3"]
     dialog, app = _dialog(tmp_path, models)
     dialog._current_benchmark_options = _options(models)
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())

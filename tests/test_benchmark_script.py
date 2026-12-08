@@ -520,7 +520,7 @@ def test_run_benchmark_cases_can_cancel_between_cases(monkeypatch, tmp_path):
     with pytest.raises(local_benchmark.BenchmarkCancelled):
         local_benchmark.run_benchmark_cases(
             audio_path=audio_path,
-            model_names=["large-v3-turbo", "distil-large-v3.5"],
+            model_names=["large-v3-turbo", "large-v3"],
             case_callback=completed.append,
             cancel_check=lambda: bool(completed),
         )
@@ -727,56 +727,6 @@ def test_every_local_model_is_dispatchable_by_the_benchmark(monkeypatch, tmp_pat
             )
 
 
-def _runners_that_record_their_calls(monkeypatch) -> list[str]:
-    called: list[str] = []
-
-    def fake_case(**kwargs) -> local_benchmark.BenchmarkCase:
-        called.append(str(kwargs.get("model_name")))
-        return local_benchmark.BenchmarkCase(
-            model=str(kwargs.get("model_name")),
-            device="cpu",
-            compute_type="stub",
-            download_seconds=0.0,
-            load_seconds=0.0,
-            runs=[],
-        )
-
-    for runner in ("_run_case", "_run_onnx_case", "_run_webgpu_case"):
-        monkeypatch.setattr(local_benchmark, runner, fake_case)
-    return called
-
-
-def test_an_english_only_model_is_not_run_in_another_language(tmp_path, monkeypatch):
-    """The Granite CTC graph takes no language input: asked for German it
-    fell back to Auto with a log line, decoded English, and the stored run
-    said `de` -- a German measurement that never happened (2026-09-19,
-    through the real model). distil decodes nonsense under a German token.
-    The Run Benchmark window refuses the combination before the run; the CLI
-    and every other caller of the runner did not."""
-    from stt_app.config import LOCAL_ENGLISH_ONLY_MODELS
-
-    called = _runners_that_record_their_calls(monkeypatch)
-    audio = tmp_path / "clip.wav"
-    audio.write_bytes(b"RIFF")
-
-    cases = local_benchmark.run_benchmark_cases(
-        audio_path=audio,
-        model_names=[*LOCAL_ENGLISH_ONLY_MODELS, "large-v3"],
-        runs=1,
-        device="cpu",
-        language="de",
-    )
-
-    assert called == ["large-v3"]
-    refused = cases[: len(LOCAL_ENGLISH_ONLY_MODELS)]
-    assert [case.model for case in refused] == list(LOCAL_ENGLISH_ONLY_MODELS)
-    for case in refused:
-        assert case.runs == []
-        assert "English only" in str(case.error)
-        assert "'de'" in str(case.error)
-    assert cases[-1].error is None
-
-
 @pytest.mark.parametrize(
     ("given", "received"),
     [
@@ -790,7 +740,8 @@ def test_an_english_only_model_is_not_run_in_another_language(tmp_path, monkeypa
 )
 def test_a_blank_language_is_no_language(tmp_path, monkeypatch, given, received):
     """`--language " "` is a truthy string, so `language or default` kept it:
-    the English-only guard refused the model for "the language '  '". The
+    the English-only guard (removed with its model on 2026-12-08) refused the
+    model for "the language '  '". The
     runner reads the language once, and blank is none."""
     seen: list[object] = []
 
@@ -818,28 +769,6 @@ def test_a_blank_language_is_no_language(tmp_path, monkeypatch, given, received)
     )
 
     assert seen == [received]
-
-
-@pytest.mark.parametrize("language", [None, "auto", "en", "EN", "  ", " en "])
-def test_an_english_only_model_runs_with_auto_and_english(
-    tmp_path, monkeypatch, language
-):
-    from stt_app.config import LOCAL_ENGLISH_ONLY_MODELS
-
-    called = _runners_that_record_their_calls(monkeypatch)
-    audio = tmp_path / "clip.wav"
-    audio.write_bytes(b"RIFF")
-
-    cases = local_benchmark.run_benchmark_cases(
-        audio_path=audio,
-        model_names=list(LOCAL_ENGLISH_ONLY_MODELS),
-        runs=1,
-        device="cpu",
-        language=language,
-    )
-
-    assert called == list(LOCAL_ENGLISH_ONLY_MODELS)
-    assert [case.error for case in cases] == [None]
 
 
 def test_a_case_runs_off_the_main_thread_so_ctrl_c_can_reach_the_model():

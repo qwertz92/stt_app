@@ -22,7 +22,6 @@ from .config import (
     ELEVENLABS_STREAMING_MODEL_LABEL,
     FLUID_SPEECH_PRO_MODEL_SIZE,
     LANGUAGE_MODE_LABELS,
-    LOCAL_ENGLISH_ONLY_MODELS,
     LOCAL_EXPLICIT_LANGUAGE_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_NEMOTRON_MODEL_SIZES,
@@ -938,14 +937,6 @@ class _GeneralTabMixin:
                     "streams in Auto. The saved choice is kept."
                 )
             return ""
-
-        if engine == "local" and model in LOCAL_ENGLISH_ONLY_MODELS:
-            # Named from the selection, not hard-coded, so a roster that gains
-            # another English-only model needs no change here.
-            return (
-                f"{local_model_short_label(model)} is an English-only model "
-                "(only Auto and English are available)."
-            )
 
         if engine == "local" and model == "cohere-transcribe-03-2026":
             return (

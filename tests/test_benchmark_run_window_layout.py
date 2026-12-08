@@ -17,12 +17,12 @@ from test_settings_dialog_general_ux import _AppFont
 
 _MANY_MODELS = [
     "large-v3-turbo",
-    "distil-large-v3.5",
+    "fluid-speech-pro",
     "small",
     "large-v3",
     "large-v3",
     "large-v3-turbo",
-    "distil-large-v3.5",
+    "granite-speech-5.0-2b",
     "parakeet-tdt-0.6b-v3",
     "cohere-transcribe-03-2026",
     "granite-5.0-470m-turboctc-multi",

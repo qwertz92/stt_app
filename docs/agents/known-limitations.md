@@ -85,7 +85,7 @@ History layout and native runtime cleanup in its
   (docs/agents/remote-providers.md).
 - **Windows on ARM64 runs the app, but not the faster-whisper models.**
   CTranslate2 has no `win_arm64` wheel in any release (and no sdist for 4.8.2),
-  so the three Whisper models (`large-v3` to `distil-large-v3.5`) cannot run in a
+  so the two Whisper models (`large-v3` and `large-v3-turbo`) cannot run in a
   native ARM64 Python; the picker marks them `[unavailable]`, the Models tab
   skips them in every download, and a transcription refuses with the reason
   before fetching anything (`local_runtime_support.py`). Everything else has an
