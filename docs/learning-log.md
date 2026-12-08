@@ -61,6 +61,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
   uses. The first version's changing note also moved the checkbox above it in
   the Models tab's bottom-anchored group (the "device row never moves the
   fields below" test caught it).
+- A picker's minimum width follows its longest entry, so the "(default)" mark
+  on that entry raised the Transcription tab's content minimum from 909 to
+  982 px at 13.5 pt and left 6 px before a sideways scroll bar appears next to
+  a vertical one. `keep_minimum_width_without_mark` pins it back (912 px). A
+  caption that already said "current default" read "nova-3 (current default)
+  (default)"; the mark is the only statement now.
 - The silence threshold's readers were found by searching for its settings
   key, not by trusting the old sentence in the docs: the gate and the
   part-splitter for long cloud recordings read it, so it stays editable.

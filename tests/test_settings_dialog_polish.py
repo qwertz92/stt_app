@@ -489,7 +489,16 @@ def test_the_default_mark_never_widens_a_pickers_minimum_width(make_dialog) -> N
     dialog.show()
     QtWidgets.QApplication.processEvents()
     checked = 0
-    for combo in dialog.findChildren(QtWidgets.QComboBox):
+    # The Providers tab's region pickers spell "(default)" in their own labels
+    # (round 41 did not touch them); every other tab's marks come from
+    # `mark_default_choice`.
+    combos = [
+        combo
+        for index in range(dialog.tabs.count())
+        if dialog.tabs.tabText(index) != "Providers"
+        for combo in dialog.tabs.widget(index).findChildren(QtWidgets.QComboBox)
+    ]
+    for combo in combos:
         texts = [combo.itemText(i) for i in range(combo.count())]
         if not any(text.endswith(_DEFAULT_MARK) for text in texts):
             continue

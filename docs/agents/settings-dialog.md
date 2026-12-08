@@ -86,14 +86,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     retranscriptions; not while streaming).
     The Hotkeys & Display tab points to the overlay's header button and
     opacity slider, where always-on-top and opacity are changed.
-  - **Measured** (9 / 11.25 / 13.5 pt, before and after): the dialog's minimum
-    width stays 842 / 923 / 1026 px, no tab scrolls sideways, and no tab that
-    fitted at 9 pt scrolls now. At 13.5 pt the Transcription tab scrolled 13 px
-    with the two-line corrections hint and does not with the one-line hint. The
-    Audio tab already scrolled at 11.25 and 13.5 pt (54 and 164 px) and now
-    scrolls 92 and 256 px there: its hints grew by the reasons and defaults
-    above. That is a known cost, not fixed here; the Audio tab's reorganisation
-    is its own task.
+  - **Measured** (9 / 11.25 / 13.5 pt, main 3a99e43 against round 41, same
+    harness): the dialog's minimum width stays 842 / 923 / 1026 px and no tab
+    scrolls sideways. Content minimum widths of the tabs that changed, main to
+    now: Transcription 639 / 772 / 909 to 641 / 775 / 912 px (before the
+    picker fix 689 / 836 / 982: the "(default)" mark on the longest entry of a
+    picker), Hotkeys & Display +2 / +2 / +3 and Audio +2 / +3 / +3 (the shared
+    label column is 2-3 px wider in Title Case); Models, Providers, History,
+    Import Audio, Benchmark are unchanged. Content minimum height of the Models
+    tab at 13.5 pt: 615 to 663 px (720 with the three-line keep-loaded note);
+    no tab that fitted before scrolls vertically now. The Audio tab already
+    scrolled at 11.25 and 13.5 pt (54 and 164 px) and now scrolls 92 and 256
+    px there: its hints grew by the reasons and defaults above. That is a
+    known cost, not fixed here; the Audio tab's reorganisation is its own task.
 
 - **Async reports update the inputs that started them** (2026-12-02).
   Provider test results match the provider configuration and the model
