@@ -393,16 +393,16 @@ class RetranscribeDialog(QtWidgets.QDialog):
         engine = self.selected_engine()
         blocker = QtCore.QSignalBlocker(self._model_combo)
         self._model_combo.clear()
-        listed = (
+        kept = (
             self._entry_model if self._entry_engine == engine else "",
             str(
                 getattr(self._base_settings, _REMOTE_MODEL_FIELDS.get(engine, ""), "")
                 or ""
             ),
-            # The service's list from the last Refresh, as Settings offers it.
-            *listed_models(self._base_settings, engine),
         )
-        for value, label in model_choices_for_engine(engine, listed):
+        # The service's list from the last Refresh, as Settings offers it.
+        listed = listed_models(self._base_settings, engine)
+        for value, label in model_choices_for_engine(engine, kept, listed):
             self._model_combo.addItem(label, value)
         del blocker
         fallback = (

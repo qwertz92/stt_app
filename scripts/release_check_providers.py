@@ -127,6 +127,7 @@ from stt_app.config import (  # noqa: E402
     REMOTE_MODEL_ROSTERS,
     STREAMING_ENGINES,
     VALID_ENGINES,
+    offered_listed_model,
 )
 from stt_app.secret_store import KeyringSecretStore  # noqa: E402
 from stt_app.settings_store import LISTED_MODEL_ENGINES, AppSettings  # noqa: E402
@@ -384,8 +385,10 @@ def listing_case(
     case["seconds_taken"] = round(time.perf_counter() - started, 2)
     case["models"] = list(models)
     roster = REMOTE_MODEL_ROSTERS.get(engine, ())
-    new = [model for model in models if model not in roster] if roster else []
-    case["not_in_this_version"] = new
+    # What the app's Refresh would offer: no current or retired id, no
+    # snapshot or alias of one, no older family (`offered_listed_model`).
+    offered = [model for model in models if offered_listed_model(engine, model)]
+    case["offered_untested"] = offered
     default = DEFAULT_REMOTE_MODELS.get(engine, "")
     case["ok"] = bool(models) and (not roster or default in models)
     detail = f"{case['seconds_taken']}s listed={len(models)}"
@@ -393,8 +396,8 @@ def listing_case(
         detail += f" error={common.ascii_safe(str(case['error']))[:200]}"
     elif roster and default not in models:
         detail += f" default model {default} is not in the list"
-    if new:
-        detail += f" new={common.ascii_safe(', '.join(new))[:200]}"
+    if offered:
+        detail += f" offered_untested={common.ascii_safe(', '.join(offered))[:200]}"
     checks.verdict(name, bool(case["ok"]), detail)
     return case
 

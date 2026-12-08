@@ -203,7 +203,7 @@ def test_a_model_list_passes_when_it_holds_the_default_model(
     assert case["ok"] is ok
     assert checks.items[0]["ok"] is ok
     if "whisper-large-v4" in listed:
-        assert "new=whisper-large-v4" in checks.items[0]["detail"]
+        assert "offered_untested=whisper-large-v4" in checks.items[0]["detail"]
     assert _LIST_KEY not in repr(case) + repr(checks.items)
 
 

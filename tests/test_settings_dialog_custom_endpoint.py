@@ -39,6 +39,13 @@ def _dialog(settings: AppSettings = _STORED, secrets: dict[str, str] | None = No
     return dialog, store
 
 
+def _fetch_and_deliver(dialog: SettingsDialog) -> None:
+    dialog._fetch_models()
+    # The worker reports through a `GuiThreadReporter`, queued to the GUI
+    # thread even when it ran inline.
+    QtWidgets.QApplication.processEvents()
+
+
 def test_the_fields_are_populated_and_the_model_row_is_editable():
     dialog, _store = _dialog()
     try:
@@ -120,7 +127,7 @@ def test_fetch_models_fills_the_combo_from_the_typed_fields(monkeypatch):
         dialog.custom_endpoint_edit.setText("http://localhost:8000/v1")
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
 
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
 
         assert seen == [
             {
@@ -206,7 +213,7 @@ def test_a_refresh_that_changed_the_list_is_an_unsaved_change(monkeypatch):
     )
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert dialog._custom_fetched_models == ("new-model",)
         assert dialog.has_unsaved_changes()
 
@@ -257,7 +264,7 @@ def test_picking_the_current_list_entry_after_typing_replaces_the_typed_text(
     )
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         combo = dialog.remote_model_combo
         assert [combo.itemData(i) for i in range(combo.count())] == ["B", "A"]
         dialog.show()
@@ -304,7 +311,7 @@ def test_a_failed_fetch_is_reported_in_the_note(monkeypatch):
     dialog, _store = _dialog()
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert "Could not fetch models: HTTP 401 refused" in (
             dialog.remote_model_note_label.text()
         )
@@ -325,7 +332,7 @@ def test_a_fetch_that_cannot_start_gives_the_button_back(monkeypatch, error):
     dialog, _store = _dialog()
     try:
         monkeypatch.setattr(threading, "Thread", _RefusingThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert dialog._active_models_fetch_thread is None
         assert dialog._background_work_active() is False
         assert dialog.fetch_models_button.isEnabled()
@@ -519,7 +526,7 @@ def test_a_refresh_of_openrouter_lists_the_models_without_the_custom_fields(
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
 
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
 
         # Public list: built to list only, with whatever key is entered (none).
         assert seen == [{"api_key": "", "listing_only": True}]
@@ -612,7 +619,7 @@ def test_the_two_listed_engines_keep_their_own_lists_and_notes(monkeypatch):
     )
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert dialog._openrouter_fetched_models == ("b/model", "a/model")
         assert dialog._custom_fetched_models == ("custom-only",)
 
@@ -664,7 +671,7 @@ def test_a_failed_refresh_of_openrouter_says_why(monkeypatch):
     dialog, _store = _openrouter_dialog()
     try:
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert "Could not fetch models: network down" in (
             dialog.remote_model_note_label.text()
         )

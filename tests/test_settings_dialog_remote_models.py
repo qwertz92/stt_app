@@ -20,9 +20,14 @@ from stt_app.config import (
     DEFAULT_REMOTE_MODELS,
     REMOTE_MODEL_LIST_ENGINES,
     REMOTE_MODEL_ROSTERS,
+    RETIRED_REMOTE_MODELS,
 )
 from stt_app.settings_dialog import SettingsDialog
-from stt_app.settings_dialog_helpers import UNTESTED_MODEL_SUFFIX
+from stt_app.settings_dialog_helpers import (
+    LISTED_MODEL_SUFFIX,
+    UNTESTED_MODEL_SUFFIX,
+    model_choices_for_engine,
+)
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import model_listing
 from stt_app.transcriber.base import TranscriptionError
@@ -59,6 +64,13 @@ def _note(dialog: SettingsDialog) -> str:
 
 def _note_is_red(dialog: SettingsDialog) -> bool:
     return "#b71c1c" in dialog.remote_model_note_label.styleSheet()
+
+
+def _fetch_and_deliver(dialog: SettingsDialog) -> None:
+    dialog._fetch_models()
+    # The worker reports through a `GuiThreadReporter`, queued to the GUI
+    # thread even when it ran inline.
+    QtWidgets.QApplication.processEvents()
 
 
 @pytest.fixture
@@ -134,15 +146,16 @@ def test_refresh_offers_new_ids_as_untested_and_selects_nothing(monkeypatch):
     dialog, store, secrets = _dialog(AppSettings(engine="groq"))
     try:
         assert not dialog.fetch_models_button.isHidden()
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
 
         assert calls == [("groq", "groq-key", "")]
         assert dialog.remote_model_combo.currentData() == DEFAULT_GROQ_MODEL
         assert (
             "whisper-large-v4",
-            f"whisper-large-v4 ({UNTESTED_MODEL_SUFFIX})",
+            f"whisper-large-v4 ({LISTED_MODEL_SUFFIX})",
         ) in _items(dialog)
-        assert "Groq lists 2 speech models; 1 new" in _note(dialog)
+        assert "Groq lists 2 speech models; 1 this app version" in _note(dialog)
+        assert "new" not in _note(dialog)
         assert "Your choice is unchanged" in _note(dialog)
         assert not _note_is_red(dialog)
         assert dialog.fetch_models_button.isEnabled()
@@ -170,7 +183,7 @@ def test_a_failed_refresh_is_shown_there_and_keeps_the_stored_list(monkeypatch):
         AppSettings(engine="groq", discovered_models={"groq": ("whisper-x",)})
     )
     try:
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
 
         assert "Could not list Groq's models" in _note(dialog)
         assert "refused (HTTP 401)" in _note(dialog)
@@ -191,7 +204,7 @@ def test_an_empty_refresh_keeps_the_stored_list(monkeypatch):
         AppSettings(engine="mistral", discovered_models={"mistral": ("voxtral-x",)})
     )
     try:
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
 
         assert "listed no speech-to-text models" in _note(dialog)
         assert "The 1 listed before are kept" in _note(dialog)
@@ -213,9 +226,9 @@ def test_soniox_lists_from_the_region_shown(monkeypatch):
     monkeypatch.setattr(threading, "Thread", _ImmediateThread)
     dialog, _store, _secrets = _dialog(AppSettings(engine="soniox", soniox_region="eu"))
     try:
-        dialog._fetch_models()
+        _fetch_and_deliver(dialog)
         assert calls == [("soniox", "eu")]
-        assert "all known to this app version" in _note(dialog)
+        assert "none beyond this app version's models" in _note(dialog)
     finally:
         dialog.deleteLater()
 
@@ -282,20 +295,184 @@ def test_the_typed_id_note_fits_its_two_lines_at_the_minimum_width(no_listing):
         for engine in REMOTE_MODEL_ROSTERS:
             dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData(engine))
             app.processEvents()
-            _type(dialog, f"{DEFAULT_REMOTE_MODELS[engine]}-next")
-            app.processEvents()
-            label = dialog.remote_model_note_label
-            assert "not tested" in label.text(), engine
-            required = (
-                label.fontMetrics()
-                .boundingRect(
-                    QtCore.QRect(0, 0, label.width(), 1000),
-                    QtCore.Qt.TextWordWrap,
-                    label.text(),
+            typed = [(f"{DEFAULT_REMOTE_MODELS[engine]}-next", "not tested")]
+            retired = sorted(RETIRED_REMOTE_MODELS.get(engine, {}), key=len)
+            if retired:
+                typed.append((retired[-1], "was retired"))
+            for text, expected in typed:
+                _type(dialog, text)
+                app.processEvents()
+                label = dialog.remote_model_note_label
+                assert expected in label.text(), engine
+                required = (
+                    label.fontMetrics()
+                    .boundingRect(
+                        QtCore.QRect(0, 0, label.width(), 1000),
+                        QtCore.Qt.TextWordWrap,
+                        label.text(),
+                    )
+                    .height()
                 )
-                .height()
-            )
-            assert required <= label.height(), (engine, label.text())
+                assert required <= label.height(), (engine, label.text())
     finally:
         dialog.close()
+        dialog.deleteLater()
+
+
+# --- Review of 2026-12-08 ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("engine", "typed", "successor", "field"),
+    [
+        ("openai", "whisper-1", "gpt-transcribe", "openai_model"),
+        ("assemblyai", "best", "assemblyai-stt-3-7", "assemblyai_model"),
+        ("assemblyai", "nano", "assemblyai-stt-3-7", "assemblyai_model"),
+        ("elevenlabs", "scribe_v1", "scribe_v3", "elevenlabs_model"),
+    ],
+)
+def test_a_typed_retired_id_names_the_model_save_will_use(
+    no_listing, engine, typed, successor, field
+):
+    dialog, store, _secrets = _dialog(AppSettings(engine=engine, mode="batch"))
+    try:
+        _type(dialog, typed)
+
+        assert f"'{typed}' was retired;" in _note(dialog)
+        assert "will be used instead" in _note(dialog)
+        dialog._save()
+        assert store.saved is not None
+        assert getattr(store.saved, field) == successor
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("engine", "listed", "offered"),
+    [
+        (
+            "openai",
+            (
+                "gpt-transcribe",
+                "GPT-Transcribe",
+                "gpt-4o-transcribe-diarize",
+                "gpt-4o-mini-transcribe-2025-03-20",
+                "gpt-transcribe-2025-12-01",
+                "whisper-1",
+                "gpt-transcribe-2",
+            ),
+            ("gpt-transcribe-2",),
+        ),
+        (
+            "deepgram",
+            ("nova-2-general", "enhanced-general", "base", "whisper-large", "nova-4"),
+            ("nova-4",),
+        ),
+        (
+            "mistral",
+            (
+                "voxtral-mini-latest",
+                "voxtral-mini-2507",
+                "voxtral-small-2507",
+                "voxtral-mini-transcribe-2507",
+                "voxtral-mini-transcribe-3-0-2602",
+                "voxtral-mini-transcribe-4",
+            ),
+            ("voxtral-mini-transcribe-4",),
+        ),
+        (
+            "groq",
+            ("distil-whisper-large-v3-en", "whisper-large-v4"),
+            ("whisper-large-v4",),
+        ),
+        ("soniox", ("stt-async-preview", "stt-async-v7"), ("stt-async-v7",)),
+    ],
+)
+def test_refresh_offers_no_known_snapshot_alias_or_older_family(
+    engine, listed, offered
+):
+    roster = [value for value, _label in model_choices_for_engine(engine)]
+
+    choices = model_choices_for_engine(engine, (), listed)
+
+    extra = choices[len(roster) :]
+    assert [value for value, _label in extra] == list(offered)
+    for value, label in extra:
+        assert label == f"{value} ({LISTED_MODEL_SUFFIX})"
+        assert "new" not in label
+
+
+def test_an_id_differing_from_a_known_one_only_in_case_is_not_offered_twice():
+    roster = model_choices_for_engine("openai")
+
+    assert model_choices_for_engine(
+        "openai", ("GPT-Transcribe", " gpt-transcribe ")
+    ) == (roster)
+    choices = model_choices_for_engine(
+        "openai", ("Gpt-Transcribe-2",), ("gpt-transcribe-2",)
+    )
+    assert choices[len(roster) :] == (
+        ("Gpt-Transcribe-2", f"Gpt-Transcribe-2 ({UNTESTED_MODEL_SUFFIX})"),
+    )
+
+
+def test_a_save_keeps_a_list_another_instance_saved_for_another_engine(
+    monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    from stt_app.settings_store import SettingsStore
+
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(AppSettings(engine="groq"))
+    monkeypatch.setattr(
+        model_listing,
+        "list_engine_models",
+        lambda engine, api_key, *, region="": ("whisper-large-v4",),
+    )
+    monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = SettingsDialog(
+        settings_store=SettingsStore(path),
+        secret_store=_FakeSecretStore(_KEYS),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        _fetch_and_deliver(dialog)
+        # Another instance refreshes Deepgram and saves meanwhile.
+        other = SettingsStore(path)
+        other.save(replace(other.load(), discovered_models={"deepgram": ("nova-4",)}))
+
+        dialog._save()
+
+        assert SettingsStore(path).load().discovered_models == {
+            "deepgram": ("nova-4",),
+            "groq": ("whisper-large-v4",),
+        }
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("engine", [*REMOTE_MODEL_LIST_ENGINES, "custom", "openrouter"])
+def test_the_refresh_worker_is_handed_no_widget(monkeypatch, engine, no_listing):
+    started: list[tuple] = []
+
+    class _RecordingThread:
+        def __init__(self, *, target, args=(), **_kwargs):
+            started.append((target, args))
+
+        def start(self):
+            pass
+
+    dialog, _store, _secrets = _dialog(
+        AppSettings(engine=engine, custom_endpoint="https://gateway.example/v1")
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", _RecordingThread)
+        dialog._fetch_models()
+
+        [(target, args)] = started
+        assert getattr(target, "__self__", None) is None
+        assert not any(isinstance(arg, QtCore.QObject) for arg in args)
+    finally:
         dialog.deleteLater()

@@ -27,7 +27,8 @@ from .config import (
     REMOTE_MODEL_ROSTERS,
     TRAY_MESSAGE_MAX_CHARS,
     VALID_MODEL_SIZES,
-    remote_model_choice,
+    is_typed_remote_model,
+    offered_listed_model,
     streaming_is_experimental,
 )
 from .local_benchmark import _format_seconds
@@ -754,43 +755,56 @@ def model_move_notices(
     return notices
 
 
-# How a model id outside a cloud engine's roster is labelled in a picker: one
-# typed by hand or found by "Refresh list" (docs/agents/remote-providers.md,
-# "A typed model id").
-UNTESTED_MODEL_SUFFIX = "new, not tested with this app version"
+# How a model id outside a cloud engine's roster is labelled in a picker
+# (docs/agents/remote-providers.md, "A typed model id"). Neither says "new":
+# the app cannot know whether a vendor's id is newer than its roster.
+UNTESTED_MODEL_SUFFIX = "not tested with this app version"
+LISTED_MODEL_SUFFIX = "from the vendor's list, not tested with this app version"
 
 
 def model_choices_for_engine(
-    engine: str, custom_models: tuple[str, ...] = ()
+    engine: str,
+    kept_models: tuple[str, ...] = (),
+    listed_models: tuple[str, ...] = (),
 ) -> tuple[tuple[str, str], ...]:
     """``(value, label)`` pairs of the models ``engine`` can transcribe with.
 
     The custom endpoint and OpenRouter have no roster: the service decides what
-    it offers, so their choices are ``custom_models`` -- the stored model and
-    whatever the last Refresh fetched -- in order, blanks and repeats dropped.
-    A cloud engine with a roster offers it first, then each of
-    ``custom_models`` (a typed id, a listed one) the roster lacks, marked as
-    not tested with this app version.
+    it offers, so their choices are ``kept_models`` (the stored model) and
+    ``listed_models`` (what the last Refresh fetched), in order, blanks and
+    repeats dropped. A cloud engine with a roster offers it first, then each
+    kept id (the stored choice, a typed one, a history entry's) that is
+    neither current nor retired, then each listed id `offered_listed_model`
+    lets through; both are marked as not tested with this app version.
     """
     normalized = str(engine or "").strip().lower()
     if normalized == DEFAULT_ENGINE:
         return tuple((value, local_model_label(value)) for value in VALID_MODEL_SIZES)
-    values = dict.fromkeys(str(model or "").strip() for model in custom_models)
     if normalized in LISTED_MODEL_ENGINES:
+        values = dict.fromkeys(
+            str(model or "").strip() for model in (*kept_models, *listed_models)
+        )
         return tuple((value, value) for value in values if value)
     roster = _REMOTE_MODEL_CHOICES.get(normalized, ())
     if not roster:
         return ()
-    known = {value for value, _label in roster}
-    # A retired or vendor-removed id (a history entry's, a vendor's list) is
-    # not new: `remote_model_choice` would send something else for it.
-    return roster + tuple(
-        (value, f"{value} ({UNTESTED_MODEL_SUFFIX})")
-        for value in values
-        if value
-        and value not in known
-        and remote_model_choice(normalized, value) == value
-    )
+    choices = list(roster)
+    seen = {value.casefold() for value, _label in roster}
+    candidates = [
+        (str(model or "").strip(), UNTESTED_MODEL_SUFFIX)
+        for model in kept_models
+        if is_typed_remote_model(normalized, str(model or ""))
+    ] + [
+        (str(model or "").strip(), LISTED_MODEL_SUFFIX)
+        for model in listed_models
+        if offered_listed_model(normalized, str(model or ""))
+    ]
+    for value, suffix in candidates:
+        if value.casefold() in seen:
+            continue
+        seen.add(value.casefold())
+        choices.append((value, f"{value} ({suffix})"))
+    return tuple(choices)
 
 
 # Said where the engine is chosen (the Transcription tab's model note) and in

@@ -422,7 +422,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   lines passes with it (its figure in px was not re-measured).
 - **One model-list fetch serves the custom endpoint and OpenRouter**
   (2026-11-26). The Transcription tab's Refresh button (`fetch_models_button`,
-  `_run_models_fetch`) asks the selected engine's list endpoint; the result is
+  worker `_list_models_in_background`, which gets plain data and a
+  `GuiThreadReporter`, never the dialog) asks the selected engine's list
+  endpoint; the result is
   kept per engine (`custom_models` / `openrouter_models`, `listed_models`) and
   the status note per engine (`_model_list_notes`). OpenRouter's list is
   public, so its Refresh needs no key (`listing_only`). **OpenRouter's model
@@ -458,10 +460,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     shortened (Fun-ASR no longer names its East-Asian focus, Azure no longer
     says MAI-Transcribe 2 has the most languages) and the typed-id sentence
     drops the key pointer (`test_the_typed_id_note_fits_its_two_lines_at_the_minimum_width`).
-  - **A Refresh never selects**: new ids are added as "(new, not tested
-    with this app version)" and the choice stays; a failure or an empty
-    answer is red under the row and leaves the saved list and the
-    unsaved-changes state untouched.
+  - **A Refresh never selects**: the ids `config.offered_listed_model` lets
+    through are added as "(from the vendor's list, not tested with this app
+    version)" -- never "new", which the app cannot know -- and the choice
+    stays; a failure or an empty answer is red under the row and leaves the
+    saved list and the unsaved-changes state untouched.
+  - **A typed retired id is named at once**: "'whisper-1' was retired; GPT
+    Transcribe will be used instead." replaces the description, because Save
+    writes the successor (review of 2026-12-08: it saved silently). It fits
+    the two reserved lines at the minimum width (same test as the typed-id
+    sentence).
 - **A remote engine that cannot dictate says so on the Transcription tab**
   (2026-10-03, UX review item 6d). `_remote_engine_setup_issue` (remote
   mixin) names the first gap: the custom endpoint's base URL, then the key
@@ -525,7 +533,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   deleted 201 transcripts). A key replacement leaves `AppSettings` (and
   `has_*_key`) unchanged, writes nothing, but emits `provider_keys_changed`.
   **The baseline answers "what did the user change", the file "what is true
-  now"; never put one question to the other.**
+  now"; never put one question to the other.** A field that holds one value
+  per engine and is changed one engine at a time (`discovered_models`) is
+  merged per engine the same way (`_merged_lists`): only the engines whose
+  list differs from the baseline replace the stored ones, so a list another
+  instance saved for another engine survives (review of 2026-12-08: the
+  whole dict went back and overwrote it).
 - **That baseline is `_populated_settings`, not `_loaded_settings`** (which
   absorbed merged values, so the next save wrote stale widget values).
   Written only by `_populate`, the History tab's programmatic spin-box move,

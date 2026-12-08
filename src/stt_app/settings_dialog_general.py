@@ -42,12 +42,15 @@ from .config import (
     VALID_PASTE_MODES,
     is_typed_remote_model,
     language_modes_for_selection,
+    offered_listed_model,
     onnx_auto_device_order,
     remote_model_choice,
+    retired_remote_successor,
     streaming_engines_phrase,
     supports_custom_vocabulary,
     supports_streaming,
 )
+from .gui_thread import GuiThreadReporter
 from .personal_corrections import parse_corrections
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_UI_CHOICES,
@@ -60,7 +63,6 @@ from .settings_dialog_helpers import (
     BENCHMARK_GPU_CPU_COMPARISON_LABEL,
     LOCAL_MODEL_LABELS,
     OPENROUTER_AUDIO_NOTE,
-    _emit_background_signal,
     _WheelPassthroughComboBox,
     exception_reason,
     fill_engine_combo,
@@ -153,6 +155,40 @@ _ROSTER_REFRESH_TOOLTIP = (
     "added to the list as not tested; your choice stays as it is. Save keeps "
     "the list for the next start."
 )
+
+
+def _list_models_in_background(
+    reporter: GuiThreadReporter,
+    fetch_id: int,
+    engine: str,
+    snapshot: dict[str, str],
+) -> None:
+    """The Refresh worker: list `engine`'s models from plain data read on
+    the GUI thread, and report through `reporter` -- it holds no widget."""
+    try:
+        result: object
+        if engine in REMOTE_MODEL_LIST_ENGINES:
+            from .transcriber.model_listing import list_engine_models
+
+            result = list_engine_models(
+                engine, snapshot["api_key"], region=snapshot["region"]
+            )
+        elif engine == "openrouter":
+            from .transcriber.openrouter_provider import OpenRouterTranscriber
+
+            transcriber = OpenRouterTranscriber(listing_only=True, **snapshot)
+            result = tuple(model.id for model in transcriber.list_models())
+        else:
+            from .transcriber.custom_endpoint_provider import CustomEndpointTranscriber
+
+            transcriber = CustomEndpointTranscriber(**snapshot)
+            result = tuple(model.id for model in transcriber.list_models())
+        ok = True
+    except Exception as exc:
+        ok, result = False, str(exc)
+    reporter.post("_on_models_fetched", fetch_id, ok, result)
+
+
 # The one line a cloud engine without a vendor model list gets instead of a
 # Refresh button that could not work.
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
@@ -525,7 +561,8 @@ class _GeneralTabMixin:
         if normalized not in REMOTE_MODEL_ROSTERS:
             return fallback
         # A roster engine takes a typed id too: kept as typed, never
-        # corrected; only a blank, a retired or a vendor-removed id is not.
+        # corrected; only a blank, a known id in another case or a retired id
+        # is not (the note under the field names a retired id's successor).
         return remote_model_choice(normalized, value)
 
     def _fetched_models_for(self, engine: str) -> tuple[str, ...]:
@@ -536,13 +573,13 @@ class _GeneralTabMixin:
             return self._openrouter_fetched_models
         return self._discovered_models.get(engine, ())
 
-    def _listed_model_candidates(self, engine: str, *extra: str) -> tuple[str, ...]:
-        """A listed engine's known models: the given ones, the chosen one and
-        whatever the last fetch returned."""
-        return (
-            *extra,
-            self._remote_model_value_for_provider(engine),
-            *self._fetched_models_for(engine),
+    def _model_choices(self, engine: str, *extra: str) -> tuple[tuple[str, str], ...]:
+        """A cloud engine's picker entries: its roster, the given ids and the
+        chosen one, then whatever the last Refresh returned."""
+        return model_choices_for_engine(
+            engine,
+            (*extra, self._remote_model_value_for_provider(engine)),
+            self._fetched_models_for(engine),
         )
 
     def _edit_personal_corrections(self) -> None:
@@ -571,11 +608,8 @@ class _GeneralTabMixin:
         self,
         engine: str,
     ) -> tuple[tuple[str, str], ...]:
-        return model_choices_for_engine(
-            engine,
-            self._listed_model_candidates(
-                engine, str(self._import_model_values.get(engine, "") or "")
-            ),
+        return self._model_choices(
+            engine, str(self._import_model_values.get(engine, "") or "")
         )
 
     def _import_model_value_for_engine(self, engine: str) -> str:
@@ -699,9 +733,7 @@ class _GeneralTabMixin:
         # Every cloud engine takes a typed model id, except while the one
         # model it streams with is shown in place of the batch choice.
         editable = is_listed or (has_roster and not fixed_streaming_model)
-        choices = model_choices_for_engine(
-            provider, self._listed_model_candidates(provider)
-        )
+        choices = self._model_choices(provider)
 
         self.remote_model_combo.blockSignals(True)
         self.remote_model_combo.clear()
@@ -815,6 +847,14 @@ class _GeneralTabMixin:
             list_note = self._model_list_notes.get(provider, ("", False))[0]
             if list_note:
                 return list_note
+            typed = str(self._remote_model_values.get(provider, "") or "").strip()
+            successor = retired_remote_successor(provider, typed)
+            if successor:
+                # Typed by hand: Save writes the successor, so say it now.
+                successor_label = dict(_REMOTE_MODEL_CHOICES[provider]).get(
+                    successor, successor
+                )
+                return f"'{typed}' was retired; {successor_label} will be used instead."
             model = self._remote_model_value_for_provider(provider)
             if is_typed_remote_model(provider, model):
                 default = DEFAULT_REMOTE_MODELS[provider]
@@ -1649,9 +1689,11 @@ class _GeneralTabMixin:
             if engine == "custom"
             else f"Fetching {self._provider_label(engine)}'s models...",
         )
+        # The worker gets plain data and a reporter, never the dialog: a
+        # worker thread must not hold a widget (`gui_thread`).
         worker = threading.Thread(
-            target=self._run_models_fetch,
-            args=(fetch_id, engine, snapshot),
+            target=_list_models_in_background,
+            args=(GuiThreadReporter(self), fetch_id, engine, snapshot),
             name="stt_app_settings_models_fetch",
             daemon=True,
         )
@@ -1667,35 +1709,6 @@ class _GeneralTabMixin:
                 f"Could not start the model fetch: {exception_reason(exc)}",
             )
 
-    def _run_models_fetch(
-        self, fetch_id: int, engine: str, snapshot: dict[str, str]
-    ) -> None:
-        try:
-            result: object
-            if engine in REMOTE_MODEL_LIST_ENGINES:
-                from .transcriber.model_listing import list_engine_models
-
-                result = list_engine_models(
-                    engine, snapshot["api_key"], region=snapshot["region"]
-                )
-            elif engine == "openrouter":
-                from .transcriber.openrouter_provider import OpenRouterTranscriber
-
-                transcriber = OpenRouterTranscriber(listing_only=True, **snapshot)
-                result = tuple(model.id for model in transcriber.list_models())
-            else:
-                from .transcriber.custom_endpoint_provider import (
-                    CustomEndpointTranscriber,
-                )
-
-                transcriber = CustomEndpointTranscriber(**snapshot)
-                result = tuple(model.id for model in transcriber.list_models())
-            ok = True
-        except Exception as exc:
-            ok, result = False, str(exc)
-        _emit_background_signal(self, "models_fetch_finished", fetch_id, ok, result)
-
-    @QtCore.Slot(int, bool, object)
     def _on_models_fetched(self, fetch_id: int, ok: bool, result: object) -> None:
         if fetch_id != self._models_fetch_id:
             return
@@ -1768,25 +1781,24 @@ class _GeneralTabMixin:
             self._set_model_list_note(engine, text, error=True)
             return
         self._discovered_models[engine] = models
-        roster = {value for value, _label in _REMOTE_MODEL_CHOICES[engine]}
-        # Counted as `model_choices_for_engine` offers them: a retired id the
-        # vendor still lists is not new.
-        new = sum(
-            1
-            for model in models
-            if model not in roster and remote_model_choice(engine, model) == model
-        )
+        # Counted as `model_choices_for_engine` offers them: never a current
+        # or retired id, a snapshot or alias of one, or an older family. The
+        # app cannot know whether one is new, so the note does not say so.
+        offered = len({m.casefold() for m in models if offered_listed_model(engine, m)})
         listed = (
             f"{name} lists {len(models)} speech model{'s' if len(models) != 1 else ''}"
         )
-        if new:
+        if offered:
             text = (
-                f"{listed}; {new} new to this app version "
-                f"{'is' if new == 1 else 'are'} offered as not tested. "
+                f"{listed}; {offered} this app version was not tested with "
+                f"{'is' if offered == 1 else 'are'} added to the list. "
                 "Your choice is unchanged."
             )
         else:
-            text = f"{listed}, all known to this app version. Your choice is unchanged."
+            text = (
+                f"{listed}, none beyond this app version's models. "
+                "Your choice is unchanged."
+            )
         self._set_model_list_note(engine, text)
         self._update_remote_model_selector()
         self._update_import_model_selector()

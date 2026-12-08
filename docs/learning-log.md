@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: review of typed cloud model ids
+
+- "Keep any unknown id" turns every forgotten old roster id into the user's
+  own: `universal` and `voxtral-small-transcribe-3-0` were preselected and
+  sent on retranscribing old History. The fix is a test that lists every id
+  the git history of `config.py` ever offered and requires each to be
+  current or retired with a successor.
+- Attaching a "your model was refused" hint by status class or by finding
+  the id in the text blamed the model for an audio-too-short 400, a poll
+  404, an upload refusal and a timeout. The hint is now attached where the
+  one request that carries the id is sent, and only for 400/404/422 whose
+  vendor detail is about a model.
+- A vendor's model list is mostly old families, dated snapshots and
+  aliases; calling everything outside the roster "new" was wrong in most
+  cases. One prefix tuple per vendor next to the roster filters the old
+  families; the label says where the id came from instead.
+- A dict saved as one value under the dialog's diff-onto-fresh-load rule
+  still lets two instances overwrite each other: a per-engine field needs
+  a per-engine merge.
+
 ## 2026-12-07: typed cloud model ids and vendor model lists
 
 - A roster that rejects unknown ids makes every new vendor model wait for a
