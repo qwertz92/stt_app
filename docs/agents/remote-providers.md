@@ -946,17 +946,31 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `_single_error_object`; a 200 list showed "it holds: list"). HTTP
     400 whose detail names the API key -> "the API key was refused"; 401 ->
     the fixed authentication sentence; 402 -> prepaid credit used up; 403 ->
-    the key may not use the model or the project is restricted; 429 -> "rate
+    the key may not use the model (the Test: may not list the models) or the
+    project is restricted; any status whose body is an HTML page -> "a proxy
+    or firewall answered instead of Google" with the status and the page's
+    title, before any of these, because the owner works behind a company
+    proxy and a block page is not Google's verdict on the key
+    (`_http_utils.html_error_page`, review of 2026-12-08); 429 -> "rate
     limit or quota exceeded" plus Google's detail (live: "limit: 3 requests
     per minute on Free Tier. Please retry in 33s", and after 25 requests that
     day "limit: 25 requests per day on Free Tier. Please retry in 2h30m32s");
-    everything else -> the
-    status and Google's message capped at 300 characters; an HTML page by its
-    title. A 404 for a typed id (live: "Model 'gemini-9-transcribe' not found.
-    Did you mean 'gemini-3.5-transcribe'?") gets the typed-model sentence.
+    everything else -> "transcription failed" (the Test: "the model list
+    request failed"), the status and Google's message capped at 300
+    characters. A 404 for a typed id (live: "Model 'gemini-9-transcribe' not
+    found. Did you mean 'gemini-3.5-transcribe'?") gets the typed-model
+    sentence. The text of an `incomplete` answer, quoted in its error, goes
+    through the key redaction like every other server text.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.
+    The Transcription tab says why in the user's words: Google's model list
+    does not say which models transcribe (it lists them, so "publishes no
+    model list", the other engines' sentence, would be false here).
+  - **Vocabulary note**: "is given every term as a word to listen for".
+    Google takes up to 1,000 terms, but the app's own field stops at
+    `CUSTOM_VOCABULARY_MAX_TERMS` (100), so a sentence naming 1,000 would
+    promise more than the field lets the user type.
   - **The data-use hint** (Providers row tooltip, `GEMINI_DATA_USE_NOTE`, and
     the Transcription tab's model note, `GEMINI_FREE_TIER_NOTE`) says only what
     `docs/terms.md` says: unpaid use feeds Google's products and may be read by

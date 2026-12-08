@@ -200,6 +200,9 @@ def test_every_engine_that_uses_the_vocabulary_has_a_sentence() -> None:
     for engine, sentence in _VOCABULARY_SUPPORTED_NOTES.items():
         assert "{name}" in sentence, engine
         assert sentence.format(name="X").strip()
+        # A sentence that only repeats the field's own name tells the user
+        # nothing (review of 2026-12-08, Gemini's first note).
+        assert "custom vocabulary as its custom vocabulary" not in sentence, engine
 
 
 def test_the_vocabulary_note_moves_nothing_below_it(dialog: SettingsDialog) -> None:

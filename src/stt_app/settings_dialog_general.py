@@ -128,7 +128,7 @@ _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
         "{name} uses the custom vocabulary as the request prompt, which only "
         "some of the models behind it honour (batch only)."
     ),
-    "gemini": "{name} uses the custom vocabulary as its custom vocabulary (batch only).",
+    "gemini": "{name} is given every term as a word to listen for (batch only).",
 }
 
 # What the editable model field and its Refresh button say for each engine of
@@ -195,6 +195,12 @@ def _list_models_in_background(
 # The one line a cloud engine without a vendor model list gets instead of a
 # Refresh button that could not work.
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
+# Google does list its models, but no field says which of them transcribe, so
+# a Refresh would offer chat models (docs/agents/remote-providers.md).
+_GEMINI_MODEL_LIST_NOTE = (
+    "Google's model list does not say which models transcribe; a new model id "
+    "can be typed."
+)
 
 # Where the two things the Model row does not do are done. The tabs are named
 # Models and Providers, so both sentences name a tab the user can see; they are
@@ -893,7 +899,7 @@ class _GeneralTabMixin:
         elif provider == "gemini":
             # What happens to the audio is said where the engine is chosen,
             # and not only in the Providers row's tooltip.
-            note = f"{GEMINI_FREE_TIER_NOTE} {no_list}"
+            note = f"{GEMINI_FREE_TIER_NOTE} {_GEMINI_MODEL_LIST_NOTE}"
         # Every remote engine needs a key, and the tab that holds it is no
         # longer called Remote. Inside the two reserved lines: measured, the
         # longest of these notes plus this sentence needs 30 px of the 42.

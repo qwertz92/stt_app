@@ -44,6 +44,19 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: Gemini texts that were not true, after the engine's review
+
+- A proxy's block page with a 403 read "the key may not use this model or
+  the project is restricted"; the owner works behind a company proxy, so
+  that sentence would have sent him to Google's key settings for a network
+  block. An HTML body now leads with "a proxy or firewall answered instead
+  of Google", its status and its title, at any status.
+- The Test (a model list) said "transcription failed" and "this model";
+  the Transcription tab said Google "publishes no model list" (it lists
+  them; none is marked as transcribing); the vocabulary note repeated its
+  own name. Each now says what is true. The text of an `incomplete` answer
+  is redacted like other server text.
+
 ## 2026-12-08: two places where a server could put the key into a message
 
 - Found by the review of the Gemini engine with a local fake server, fixed in

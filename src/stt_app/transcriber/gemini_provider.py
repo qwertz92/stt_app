@@ -41,6 +41,7 @@ from ._audio_decode import pcm16_wav_of
 from ._audio_parts import transcribe_in_parts, wav_seconds
 from ._http_utils import (
     format_ssl_error_message,
+    html_error_page,
     http_error_suffix,
     json_from_reply,
     key_redactor,
@@ -138,7 +139,7 @@ def _transcript_of(parsed: object, *, redact) -> str:
         raise TranscriptionError(
             f"{prefix}: Google ended the transcription with status '{shown}', so "
             "the text may be incomplete."
-            f"{recovered_text_suffix([transcript], '')}"
+            f"{recovered_text_suffix([redact(transcript)], '')}"
         )
     return transcript
 
@@ -289,10 +290,25 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
         )
         return _transcript_of(parsed, redact=self._scrub)
 
-    def _http_failure(self, exc: urllib.error.HTTPError) -> TranscriptionError:
+    def _http_failure(
+        self, exc: urllib.error.HTTPError, *, listing: bool = False
+    ) -> TranscriptionError:
         """A sentence per documented status (https://aistudio.google.com/docs/
         api-errors.md); the vendor's own message follows where it says what to
-        change (Google's 429 names the tier's limit and the wait)."""
+        change (Google's 429 names the tier's limit and the wait).
+
+        A web page instead of Google's JSON is a proxy's or a firewall's
+        answer, whatever its status, and is named as such before any sentence
+        that would blame the key. `listing` is the Test's model list, which
+        neither transcribes nor names a model.
+        """
+        page = html_error_page(exc, self._scrub)
+        if page:
+            return TranscriptionError(
+                f"{_PROVIDER_NAME}: a proxy or firewall answered instead of Google "
+                f"(HTTP {exc.code}, {page}). Ask whoever runs the network to let "
+                "this app reach generativelanguage.googleapis.com."
+            )
         detail = http_error_suffix(exc, self._scrub)
         if exc.code == 400 and "API key" in detail:
             # Google answers an unknown key with 400 `INVALID_ARGUMENT` "API
@@ -310,17 +326,19 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
                 f"{_PROVIDER_NAME}: the prepaid credit is used up (HTTP 402){detail}"
             )
         if exc.code == 403:
+            refused = "list the models" if listing else "use this model"
             return TranscriptionError(
-                f"{_PROVIDER_NAME}: the key may not use this model or the project "
+                f"{_PROVIDER_NAME}: the key may not {refused} or the project "
                 f"is restricted (HTTP 403){detail}"
             )
         if exc.code == 429:
             return TranscriptionError(
                 f"{_PROVIDER_NAME}: rate limit or quota exceeded (HTTP 429){detail}"
             )
-        return TranscriptionError(
-            f"{_PROVIDER_NAME} transcription failed (HTTP {exc.code}){detail}"
+        failed = (
+            ": the model list request failed" if listing else " transcription failed"
         )
+        return TranscriptionError(f"{_PROVIDER_NAME}{failed} (HTTP {exc.code}){detail}")
 
     def test_connection(self) -> tuple[bool, str]:
         """The model list: a documented, key-protected request that spends no
@@ -340,7 +358,7 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
                     body, prefix=_PROVIDER_NAME, field="models", redact=self._scrub
                 )
         except urllib.error.HTTPError as exc:
-            return False, str(self._http_failure(exc))
+            return False, str(self._http_failure(exc, listing=True))
         except TranscriptionError as exc:
             return False, str(exc)
         except Exception as exc:

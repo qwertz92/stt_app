@@ -440,6 +440,28 @@ def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
+@pytest.mark.parametrize("status", [403, 407, 502])
+def test_a_proxy_page_leads_with_the_proxy_and_never_blames_the_key(recorder, status):
+    """Behind a company proxy the block page is what the user diagnoses with:
+    a web page instead of Google's JSON is named as such, with its status and
+    title, and the key/model explanation of Google's own 403 is not offered."""
+    page = "<html><head><title>Blocked</title></head><body>x</body></html>"
+    recorder.answer = http_error(_URL, status, page)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    message = str(caught.value)
+    assert message.startswith(
+        f"Google Gemini: a proxy or firewall answered instead of Google (HTTP {status}"
+    )
+    assert '"Blocked"' in message
+    assert "key" not in message and "model" not in message
+
+    recorder.answer = http_error(_MODELS_URL, status, page)
+    ok, message = GeminiTranscriber("k").test_connection()
+    assert not ok
+    assert message.startswith("Google Gemini: a proxy or firewall answered instead")
+
+
 def test_an_error_list_in_a_200_reply_is_quoted(recorder):
     recorder.answer = json_response(
         [{"error": {"message": "quota exceeded for project"}}]
@@ -448,6 +470,16 @@ def test_an_error_list_in_a_200_reply_is_quoted(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
     assert "quota exceeded for project" in str(caught.value)
     assert "it holds: list" not in str(caught.value)
+
+
+def test_the_text_of_an_unfinished_answer_is_shown_without_the_key(recorder):
+    recorder.answer = json_response(
+        _interaction(f"partial {_KEY}", status="incomplete")
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(1.0))
+    assert _KEY not in str(caught.value)
+    assert '"partial [hidden]"' in str(caught.value)
 
 
 def test_a_connection_failure_is_a_transcription_error(recorder):
@@ -605,6 +637,28 @@ def test_the_connection_test_fails_for_anything_but_a_model_list(
     ok, message = GeminiTranscriber("k").test_connection()
     assert not ok
     assert says in message
+
+
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        (500, "Google Gemini: the model list request failed (HTTP 500): Internal error."),
+        (403, "Google Gemini: the key may not list the models or the project is restricted (HTTP 403): Internal error."),
+        (404, "Google Gemini: the model list request failed (HTTP 404): Internal error."),
+    ],
+    ids=["500", "403", "404"],
+)  # fmt: skip
+def test_the_connection_test_names_the_model_list_not_a_transcription(
+    recorder, status, says
+):
+    """The Test sends no audio and names no model (`GET /models`)."""
+    recorder.answer = http_error(
+        _MODELS_URL, status, '{"error": {"message": "Internal error."}}'
+    )
+    ok, message = GeminiTranscriber("k").test_connection()
+    assert not ok
+    assert message == says
+    assert "transcription" not in message and "this model" not in message
 
 
 # --- the wire, against a local server -----------------------------------------

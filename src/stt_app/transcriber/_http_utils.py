@@ -243,15 +243,19 @@ def is_page_instead_of_text(payload: bytes) -> bool:
     return is_html_page(payload) and b"</" in payload
 
 
-def markup_page_description(payload: bytes, redact: Redactor = _unredacted) -> str:
+def markup_page_description(
+    payload: bytes, redact: Redactor = _unredacted, *, hint: bool = True
+) -> str:
     """What to say about an HTML page that came where JSON was expected.
 
     The page's own `<title>` ("Zscaler - Access Denied", "413 Request Entity
     Too Large") as text only -- tags dropped, entities decoded, one line, 80
     characters -- or a fixed sentence when there is none. The page itself is
     never shown: it is a proxy's, not the provider's, and as markup it
-    filled the message (review of 2026-10-03).
+    filled the message (review of 2026-10-03). Without `hint` the guess at
+    whose page it is stays off, for a caller whose sentence already says so.
     """
+    suffix = f" {_MARKUP_ERROR_HINT}" if hint else ""
     match = _PAGE_TITLE.search(payload[:_PAGE_HEAD_BYTES])
     if match:
         title = _PAGE_TAG.sub(
@@ -259,8 +263,8 @@ def markup_page_description(payload: bytes, redact: Redactor = _unredacted) -> s
         )
         title = body_excerpt(title, redact)
         if title:
-            return f'an HTML page titled "{title}" {_MARKUP_ERROR_HINT}'
-    return f"an HTML page {_MARKUP_ERROR_HINT}"
+            return f'an HTML page titled "{title}"{suffix}'
+    return f"an HTML page{suffix}"
 
 
 def json_from_reply(payload: bytes, *, prefix: str, redact: Redactor) -> object:
@@ -456,6 +460,18 @@ def read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str
     return detail
 
 
+def html_error_page(exc: urllib.error.HTTPError, redact: Redactor) -> str:
+    """`an HTML page titled "..."` when the error's body was a web page, else "".
+
+    For an engine whose own sentence for a status would blame the key or the
+    model: a page instead of the vendor's JSON is a proxy's or a firewall's
+    answer, and the sentence should say that (review of 2026-12-08).
+    """
+    read_http_error_detail(exc, redact)
+    page = getattr(exc, "stt_html_page", "")
+    return page if isinstance(page, str) else ""
+
+
 def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     """Return what the provider actually said, or "" when it said nothing.
 
@@ -474,6 +490,12 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
     if is_html_page(payload):
         # A proxy's block page (403 Zscaler, 407, nginx 413), not the
         # provider's answer: reported by its title instead of pasted.
+        try:
+            exc.stt_html_page = markup_page_description(  # type: ignore[attr-defined]
+                payload, redact, hint=False
+            )
+        except AttributeError:
+            pass
         return f"the reply was {markup_page_description(payload, redact)}"
     # Credentials come out of the body before it is parsed and out of every
     # extracted text before it is cut to 300 characters (a JSON-escaped form of
