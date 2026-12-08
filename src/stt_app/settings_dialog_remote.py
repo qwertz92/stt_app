@@ -985,7 +985,7 @@ class _RemoteProvidersMixin:
             return None
         return (
             f"{self._provider_label(engine)} takes WAV files only; convert this "
-            "file or pick another engine."
+            "file or pick another service."
         )
 
     def _import_start_allowed(self) -> bool:

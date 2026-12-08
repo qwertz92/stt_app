@@ -13,10 +13,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import local_runtime_support
 from .config import (
+    DEFAULT_LOCAL_ONNX_DEVICE,
+    DEFAULT_MODEL_SIZE,
     DOC_MODELS_PATH,
     LOCAL_ONNX_MODEL_RUNTIME_LABELS,
     LOCAL_WEBGPU_DEVICE_POLICIES,
     MODEL_ESTIMATED_SIZE_MB,
+    NEVER_DOWNLOAD_LABEL,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     supports_streaming,
@@ -51,8 +54,10 @@ from .settings_dialog_helpers import (
     _WheelPassthroughComboBox,
     hint_font,
     local_model_short_label,
+    mark_default_choice,
     unlabelled_row_label,
 )
+from .transcriber.local_webgpu_asr import default_hf_cache_dir
 from .ui_feedback import restore_vertical_scrollbar
 
 _logger = logging.getLogger(__name__)
@@ -239,11 +244,11 @@ class _LocalModelsMixin:
         form.setVerticalSpacing(6)
 
         self.model_dir_edit = QtWidgets.QLineEdit()
-        self.model_dir_edit.setPlaceholderText(
-            "Leave empty for default HuggingFace cache"
-        )
+        # The folder Hugging Face downloads into while this is empty, resolved
+        # the way every download and the inventory resolve it.
+        self.model_dir_edit.setPlaceholderText(f"Default: {default_hf_cache_dir()}")
         self.model_dir_edit.setToolTip(
-            "Custom directory for model storage (download_root).\n"
+            "Custom folder for model storage (download_root).\n"
             "When set, all models are cached here instead of the default \n"
             "HuggingFace cache (~/.cache/huggingface/hub/).\n"
             "Use the download script: python scripts/download_model.py"
@@ -262,10 +267,22 @@ class _LocalModelsMixin:
         )
         model_dir_layout.addWidget(self.model_dir_edit, 1)
         model_dir_layout.addWidget(self.model_dir_browse)
-        form.addRow("Model Dir", model_dir_layout)
+        self.model_dir_hint_label = QtWidgets.QLabel(
+            "Leave empty to use the default folder. A different folder takes "
+            "new downloads instead, for example to keep several GB of models "
+            "on another drive."
+        )
+        self.model_dir_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.model_dir_hint_label)
+        model_dir_row = QtWidgets.QWidget()
+        model_dir_row.setLayout(model_dir_layout)
+        form.addRow(
+            "Model Folder",
+            self._field_with_hint(model_dir_row, self.model_dir_hint_label),
+        )
 
         self.offline_mode_checkbox = QtWidgets.QCheckBox(
-            "Offline mode (use cached models only, no internet)"
+            f"{NEVER_DOWNLOAD_LABEL} (use only those on disk)"
         )
         self.offline_mode_checkbox.setToolTip(
             "When enabled, no local engine downloads anything: faster-whisper, "
@@ -273,7 +290,22 @@ class _LocalModelsMixin:
             "the cache only. The selected model must already be present (see "
             "README for offline setup instructions)."
         )
-        form.addRow(unlabelled_row_label(), self.offline_mode_checkbox)
+        # What it leaves alone is the surprise: the name suggests a machine
+        # that is offline, and it is not (`main.py` runs the update check
+        # either way; a cloud engine uploads the recording as usual).
+        self.offline_mode_hint_label = QtWidgets.QLabel(
+            "Only stops model downloads. With a cloud engine selected, "
+            "recordings are still sent to that provider, and the update check "
+            "still goes online."
+        )
+        self.offline_mode_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.offline_mode_hint_label)
+        form.addRow(
+            unlabelled_row_label(),
+            self._field_with_hint(
+                self.offline_mode_checkbox, self.offline_mode_hint_label
+            ),
+        )
 
         layout.addLayout(form)
 
@@ -291,6 +323,7 @@ class _LocalModelsMixin:
         for label, value in _LOCAL_ONNX_DEVICE_CHOICES:
             if value in LOCAL_WEBGPU_DEVICE_POLICIES:
                 self.local_onnx_device_combo.addItem(label, value)
+        mark_default_choice(self.local_onnx_device_combo, DEFAULT_LOCAL_ONNX_DEVICE)
         self.local_onnx_device_combo.currentIndexChanged.connect(
             self._on_local_onnx_device_changed
         )
@@ -320,21 +353,23 @@ class _LocalModelsMixin:
             "dictation skips the model load. Turn it off if RAM or GPU memory "
             "pressure matters more than the delay before each transcription."
         )
-        keep_onnx_note = QtWidgets.QLabel(
-            "On by default. Without it every dictation reloads the model; "
-            "Cohere and Granite can use several GB of RAM/VRAM while loaded. "
-            "Nemotron and the Whisper sizes stay loaded either way. "
-            "Benchmarks always close each case after measuring it."
-        )
-        keep_onnx_note.setWordWrap(True)
-        self._style_field_hint_label(keep_onnx_note)
+        # Which models it applies to, and why it is greyed out for the one
+        # selected, is `_update_keep_onnx_model_loaded_row`'s text.
+        self.keep_onnx_model_loaded_note = QtWidgets.QLabel("")
+        self.keep_onnx_model_loaded_note.setWordWrap(True)
+        self._style_field_hint_label(self.keep_onnx_model_loaded_note)
+        # Three lines whichever sentence it shows: this group sits at the
+        # bottom of the tab, so a note that changed height would move the
+        # checkbox above it when the model changes on another tab.
+        self._reserve_dynamic_hint_height(self.keep_onnx_model_loaded_note, 3)
         runtime_form.addRow(
             unlabelled_row_label(),
             self._field_with_hint(
                 self.keep_onnx_model_loaded_checkbox,
-                keep_onnx_note,
+                self.keep_onnx_model_loaded_note,
             ),
         )
+        self._update_keep_onnx_model_loaded_row()
         layout.addWidget(self.local_runtime_box)
         # One label column for both forms, as on the three form tabs: the
         # offline and keep-loaded checkboxes then line up, 30 px apart before.
@@ -662,6 +697,7 @@ class _LocalModelsMixin:
         for value in not_downloaded:
             label = self._model_label(value)
             self.model_combo.addItem(f"   {label}", value)
+        mark_default_choice(self.model_combo, DEFAULT_MODEL_SIZE)
 
         if current_data:
             idx = self.model_combo.findData(current_data)

@@ -2003,7 +2003,7 @@ def test_the_three_form_tabs_share_label_column_width():
         for label in tab.findChildren(QtWidgets.QLabel)
     }
     labels = [
-        labels_by_text["Hotkey"],
+        labels_by_text["Recording Hotkey"],
         labels_by_text["Engine"],
         labels_by_text["Paste Mode"],
         labels_by_text["VAD Threshold"],
@@ -5221,7 +5221,7 @@ def test_general_tab_local_engine_names_the_one_local_model_that_streams():
         app_logger=_FakeLogger(),
     )
 
-    assert dialog.engine_combo.currentText() == "Local (on this PC)"
+    assert dialog.engine_combo.currentText() == "Local (on this PC) (default)"
     note = dialog.remote_model_note_label.text()
     assert f"only {LOCAL_STREAMING_MODEL_NAME} streams" in note
     _ = app
@@ -6639,7 +6639,10 @@ def test_the_streaming_label_says_experimental_only_where_it_is_true(
 
     index = dialog.mode_combo.findData("streaming")
     assert dialog.mode_combo.itemText(index) == expected
-    assert dialog.mode_combo.itemText(dialog.mode_combo.findData("batch")) == "Batch"
+    assert (
+        dialog.mode_combo.itemText(dialog.mode_combo.findData("batch"))
+        == "Batch (default)"
+    )
     _ = app
 
 

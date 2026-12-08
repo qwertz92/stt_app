@@ -26,7 +26,7 @@ from .transcript_history import (
 )
 
 # One name for the stored-entries limit on both History surfaces.
-HISTORY_LIMIT_LABEL = "History limit"
+HISTORY_LIMIT_LABEL = "History Limit"
 
 # Shown over the empty transcript list on both History surfaces.
 HISTORY_EMPTY_TEXT = "No transcripts yet. They appear here after your first dictation."

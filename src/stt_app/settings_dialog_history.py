@@ -44,6 +44,7 @@ from .settings_dialog_helpers import (
     ElidingLabel,
     _WheelPassthroughComboBox,
     _WheelPassthroughSpinBox,
+    mark_default_choice,
 )
 from .transcript_edit_dialog import TranscriptEditDialog
 from .transcript_history import (
@@ -61,7 +62,7 @@ from .ui_feedback import (
 )
 
 # Space between the two labelled controls of the History tab's top row, so
-# "History limit" and "Time Zone" read as two settings rather than one.
+# "History Limit" and "Time Zone" read as two settings rather than one.
 _HISTORY_CONTROL_GROUP_GAP_PX = 12
 
 
@@ -107,6 +108,7 @@ class _HistoryTabMixin:
             "Transcript history is stored in UTC. This only changes how times "
             "are shown in Settings and the History window."
         )
+        mark_default_choice(self.history_timezone_combo, DEFAULT_DISPLAY_TIMEZONE)
         # Connected after the items exist: the first addItem moves the index
         # from -1 to 0, and the list this refreshes is built further down.
         self.history_timezone_combo.currentIndexChanged.connect(
@@ -124,6 +126,16 @@ class _HistoryTabMixin:
         # right-aligned; beside an addStretch its Ignored width gets nothing.
         history_controls.addWidget(self.history_count_label, 1)
         layout.addLayout(history_controls)
+        # The default is said where the limit is changed. A limit below the
+        # stored count asks before Save deletes entries.
+        history_limit_hint = QtWidgets.QLabel(
+            "Entries beyond the limit are removed, oldest first; 0 keeps "
+            f"everything. Default: {DEFAULT_HISTORY_MAX_ITEMS}."
+        )
+        history_limit_hint.setWordWrap(True)
+        self.history_limit_hint_label = history_limit_hint
+        self._style_note_label(history_limit_hint)
+        layout.addWidget(history_limit_hint)
 
         history_box = QtWidgets.QGroupBox("Transcript History")
         history_box.setSizePolicy(

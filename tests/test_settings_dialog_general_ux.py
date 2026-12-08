@@ -978,6 +978,9 @@ def test_recordings_retention_offers_unlimited_at_zero(
     spin.setValue(RECORDINGS_MAX_COUNT_UNLIMITED)
 
     assert spin.text() == "Unlimited (0)"
+    # With the archive off the hint gives the reason the field is greyed out
+    # instead (`test_the_recordings_limit_is_greyed_out_while_nothing_is_archived`).
+    dialog.save_all_recordings_checkbox.setChecked(True)
     hint = dialog.recordings_max_hint_label.text()
     assert "0 = keep every recording" in hint
     assert "0 keeps every one" in spin.toolTip()
@@ -989,7 +992,7 @@ def test_recordings_retention_offers_unlimited_at_zero(
     assert "never deleted" in hint
     tip = spin.toolTip()
     assert "kept_" in tip and "unfinished recordings folder" in tip
-    assert "Independent of History Size" in tip
+    assert "Independent of the History Limit" in tip
     assert "can no longer be retranscribed" in tip
 
 
@@ -2001,7 +2004,7 @@ def test_the_concurrency_choice_is_called_while_busy_everywhere(
     general_tab = dialog.tabs.widget(0)
     labels = {label.text() for label in general_tab.findChildren(QtWidgets.QLabel)}
 
-    assert "While busy" in labels
+    assert "While Busy" in labels
     assert "New Recording" not in labels
     assert "While transcribing" not in labels
     assert dialog.concurrent_mode_combo.toolTip().startswith("While busy:")
@@ -2099,7 +2102,7 @@ def test_the_engine_picker_groups_local_and_cloud(dialog: SettingsDialog) -> Non
 
     combo = dialog.engine_combo
     texts = [combo.itemText(index) for index in range(combo.count())]
-    assert texts[0] == "Local (on this PC)"
+    assert texts[0] == "Local (on this PC) (default)"
     header_index = texts.index("Cloud")
     header = combo.model().item(header_index)
     assert not header.isEnabled()
@@ -2112,7 +2115,9 @@ def test_the_engine_picker_groups_local_and_cloud(dialog: SettingsDialog) -> Non
         dialog.import_engine_combo.itemText(index)
         for index in range(dialog.import_engine_combo.count())
     ]
-    assert import_texts == texts
+    # The import service has no default of its own: it starts from the
+    # Transcription tab, so only that picker marks one.
+    assert import_texts == ["Local (on this PC)", *texts[1:]]
 
 
 def test_hotkey_fields_are_as_wide_as_a_hotkey(dialog: SettingsDialog) -> None:
@@ -2184,7 +2189,7 @@ def test_the_screens_say_why_a_value_is_greyed_or_what_a_button_stores(
     vad_hint = dialog.vad_threshold_spin.parentWidget().findChildren(QtWidgets.QLabel)[
         0
     ]
-    assert vad_hint.text() == "Used only while auto-stop is on."
+    assert vad_hint.text() == "Used only while auto-stop is on. Default: 0.020."
     dialog.vad_checkbox.setChecked(True)
     assert vad_hint.text().startswith("Lower values")
 
@@ -2265,7 +2270,7 @@ def test_meta_import_of_a_file_that_is_not_wav_is_refused_before_start(
     assert not dialog.import_start_button.isEnabled()
     assert dialog.import_engine_note.text() == (
         "Meta (Muse Voice) takes WAV files only; convert this file or pick "
-        "another engine."
+        "another service."
     )
 
     dialog._set_selected_import_file(str(wav))

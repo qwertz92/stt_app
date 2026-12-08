@@ -116,7 +116,8 @@ class _ImportTabMixin:
         )
         self.import_open_recordings_button.setToolTip(
             "Open the folder that stores archived recordings.\n"
-            "It only fills up while 'Save all recordings' is enabled."
+            f"It only fills up while '{self.save_all_recordings_checkbox.text()}' "
+            "is enabled."
         )
         self.import_open_recordings_button.clicked.connect(self._open_recordings_dir)
         import_buttons.addWidget(self.import_file_button)
@@ -374,7 +375,7 @@ class _ImportTabMixin:
                 for part in (
                     "Last recording loaded.",
                     language_note,
-                    "Choose a provider and start transcription.",
+                    "Choose a service and start transcription.",
                 )
                 if part
             )
@@ -461,7 +462,7 @@ class _ImportTabMixin:
             if self._last_recording_store.is_managed_audio_path(path):
                 detail = (
                     f"{detail} The last recording stays available. "
-                    "Fix the provider settings and try again."
+                    "Fix its settings on the Providers tab and try again."
                 )
             self.import_result_label.setText(detail)
             self.import_result_label.setStyleSheet("color: #b71c1c;")

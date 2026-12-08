@@ -16,8 +16,10 @@ from PySide6 import QtCore, QtWidgets
 from . import audio_devices
 from .app_paths import debug_audio_path, recordings_dir
 from .config import (
+    DEFAULT_COMPLETION_BEEP_TONE,
     DEFAULT_RECORDINGS_MAX_COUNT,
     DEFAULT_SILENCE_GATE_THRESHOLD,
+    DEFAULT_START_BEEP_TONE,
     DEFAULT_VAD_ENERGY_THRESHOLD,
     RECORDINGS_MAX_COUNT_CEILING,
     RECORDINGS_MAX_COUNT_UNLIMITED,
@@ -28,18 +30,24 @@ from .config import (
     VAD_MAX_SILENCE_MS,
     VALID_START_BEEP_TONES,
 )
+from .history_ui_actions import HISTORY_LIMIT_LABEL
 from .settings_dialog_helpers import (
     _INLINE_FIELD_BUTTON_SPACING_PX,
     _START_BEEP_TONE_LABELS,
     _WheelPassthroughComboBox,
     _WheelPassthroughDoubleSpinBox,
     _WheelPassthroughSpinBox,
+    mark_default_choice,
     unlabelled_row_label,
 )
 
+# The defaults come from `config`, formatted as the spin box shows them.
+_VAD_THRESHOLD_DEFAULT = f"Default: {DEFAULT_VAD_ENERGY_THRESHOLD:.3f}."
 _VAD_THRESHOLD_HINT = (
-    "Lower values detect quieter speech; higher values require louder audio."
+    "Lower values detect quieter speech; higher values require louder audio. "
+    + _VAD_THRESHOLD_DEFAULT
 )
+_VAD_THRESHOLD_REASON = "Used only while auto-stop is on. " + _VAD_THRESHOLD_DEFAULT
 
 
 class _AudioTabMixin:
@@ -121,9 +129,14 @@ class _AudioTabMixin:
         self.vad_checkbox = QtWidgets.QCheckBox("Enable energy-based auto-stop")
         # The pause is a constant, not a setting: "the configured silence
         # period" sent the user looking for a field that does not exist.
+        # The same option also decides whether faster-whisper's `vad_filter`
+        # and Nemotron's `use_vad` run (`transcriber/factory.py`): said in the
+        # user's words, because the option is one setting, not two.
         self.vad_hint_label = QtWidgets.QLabel(
             "After speech starts, recording stops automatically after "
-            f"{VAD_MAX_SILENCE_MS / 1000:g} s of silence."
+            f"{VAD_MAX_SILENCE_MS / 1000:g} s of silence. With a Whisper model "
+            "or Nemotron it also switches on that model's own speech "
+            "detection, which skips silent stretches inside the audio."
         )
         self.vad_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.vad_hint_label)
@@ -143,12 +156,14 @@ class _AudioTabMixin:
         self.vad_threshold_spin.setToolTip(
             "Lower value = more sensitive for quiet speech/whispering."
         )
-        vad_threshold_hint = QtWidgets.QLabel(_VAD_THRESHOLD_HINT)
-        vad_threshold_hint.setWordWrap(True)
-        self._style_field_hint_label(vad_threshold_hint)
+        self.vad_threshold_hint_label = QtWidgets.QLabel(_VAD_THRESHOLD_HINT)
+        self.vad_threshold_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.vad_threshold_hint_label)
         audio_form.addRow(
             "VAD Threshold",
-            self._field_with_hint(self.vad_threshold_spin, vad_threshold_hint),
+            self._field_with_hint(
+                self.vad_threshold_spin, self.vad_threshold_hint_label
+            ),
         )
 
         self.silence_gate_checkbox = QtWidgets.QCheckBox(
@@ -160,17 +175,21 @@ class _AudioTabMixin:
             "the threshold is not transcribed at all; it is kept as the last "
             "recording for a manual retry."
         )
-        silence_gate_hint = QtWidgets.QLabel(
-            "On by default; Cohere and Granite have no built-in no-speech "
-            "detection at all. Keep the threshold low so whispering still "
-            "passes. The measured peak level of every recording is written to "
-            "the log (recording_peak_level) to make tuning easy."
+        # Batch only: `controller._silence_gate_blocks` runs when a batch
+        # recording stops, level check first, then the Silero speech check.
+        self.silence_gate_hint_label = QtWidgets.QLabel(
+            "Batch mode only. A recording is dropped, and kept for a manual "
+            "retry, when it is quieter than the level below or when a speech "
+            "check (Silero) hears no speech in it. On by default: Cohere and "
+            "Granite have no built-in no-speech detection at all."
         )
-        silence_gate_hint.setWordWrap(True)
-        self._style_field_hint_label(silence_gate_hint)
+        self.silence_gate_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.silence_gate_hint_label)
         audio_form.addRow(
             unlabelled_row_label(),
-            self._field_with_hint(self.silence_gate_checkbox, silence_gate_hint),
+            self._field_with_hint(
+                self.silence_gate_checkbox, self.silence_gate_hint_label
+            ),
         )
 
         self.silence_gate_threshold_spin = _WheelPassthroughDoubleSpinBox()
@@ -182,19 +201,29 @@ class _AudioTabMixin:
         )
         self.silence_gate_threshold_spin.setValue(DEFAULT_SILENCE_GATE_THRESHOLD)
         self.silence_gate_threshold_spin.setToolTip(
-            "Loudest-window RMS level below which a recording counts as "
-            "silent. Lower value = more sensitive (whispers pass more easily)."
+            "Volume below which a recording counts as silent. Lower value = "
+            "more sensitive (whispers pass more easily). The measured level of "
+            "every recording is written to the log (recording_peak_level)."
         )
-        silence_threshold_hint = QtWidgets.QLabel(
-            "Recordings below this loudest-window RMS level are treated as silent."
+        # Two readers (`docs/agents/settings-dialog.md`, "Round 41"): the gate
+        # above, and -- gate on or off -- the judgement of an empty part of a
+        # long recording sent to a cloud service (`transcribe_in_parts`).
+        # Import and Retranscribe pick their own engine, so the second reader
+        # is always one click away and the field is never greyed out.
+        self.silence_threshold_hint_label = QtWidgets.QLabel(
+            "Silent means the loudest tenth of a second stays below this level "
+            "(1.0 is full volume; speech usually reads 0.0075 or more). Also "
+            "used with the gate off: an empty part of a long cloud recording "
+            "counts as silence below it, otherwise as missing speech. "
+            f"Default: {DEFAULT_SILENCE_GATE_THRESHOLD:.4f}."
         )
-        silence_threshold_hint.setWordWrap(True)
-        self._style_field_hint_label(silence_threshold_hint)
+        self.silence_threshold_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.silence_threshold_hint_label)
         audio_form.addRow(
             "Silence Gate",
             self._field_with_hint(
                 self.silence_gate_threshold_spin,
-                silence_threshold_hint,
+                self.silence_threshold_hint_label,
             ),
         )
 
@@ -203,11 +232,14 @@ class _AudioTabMixin:
         # text, and the two rows each saved a label row and a hint (measured:
         # the tab's scroll range went from 41 px to none at 860x960).
         def _checkbox_with_tone_picker(
-            checkbox: QtWidgets.QCheckBox, combo: _WheelPassthroughComboBox
+            checkbox: QtWidgets.QCheckBox,
+            combo: _WheelPassthroughComboBox,
+            default_tone: str,
         ) -> QtWidgets.QWidget:
             for value in VALID_START_BEEP_TONES:
                 combo.addItem(_START_BEEP_TONE_LABELS.get(value, value), value)
             combo.setToolTip("Tone to play")
+            mark_default_choice(combo, default_tone)
             row = QtWidgets.QWidget()
             row_layout = QtWidgets.QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
@@ -222,7 +254,9 @@ class _AudioTabMixin:
         audio_form.addRow(
             unlabelled_row_label(),
             _checkbox_with_tone_picker(
-                self.start_beep_checkbox, self.start_beep_tone_combo
+                self.start_beep_checkbox,
+                self.start_beep_tone_combo,
+                DEFAULT_START_BEEP_TONE,
             ),
         )
 
@@ -245,7 +279,9 @@ class _AudioTabMixin:
             unlabelled_row_label(),
             self._field_with_hint(
                 _checkbox_with_tone_picker(
-                    self.completion_beep_checkbox, self.completion_beep_tone_combo
+                    self.completion_beep_checkbox,
+                    self.completion_beep_tone_combo,
+                    DEFAULT_COMPLETION_BEEP_TONE,
                 ),
                 completion_beep_hint,
             ),
@@ -256,8 +292,8 @@ class _AudioTabMixin:
         # threshold is deliberately not linked: a remote recording split into
         # parts judges an empty part against it even with the gate switched
         # off (`factory._part_silence_threshold`).
-        # The VAD hint turns into the reason; a tone picker is beside its
-        # checkbox, which says it.
+        # The VAD and recordings hints turn into the reason; a tone picker is
+        # beside its checkbox, which says it.
         def _link(checkbox, dependent, show_reason=None) -> None:
             def _apply(checked: bool) -> None:
                 dependent.setEnabled(checked)
@@ -268,8 +304,8 @@ class _AudioTabMixin:
             _apply(checkbox.isChecked())
 
         def _vad_reason(disabled: bool) -> None:
-            vad_threshold_hint.setText(
-                "Used only while auto-stop is on." if disabled else _VAD_THRESHOLD_HINT
+            self.vad_threshold_hint_label.setText(
+                _VAD_THRESHOLD_REASON if disabled else _VAD_THRESHOLD_HINT
             )
 
         _link(self.vad_checkbox, self.vad_threshold_spin, _vad_reason)
@@ -350,7 +386,7 @@ class _AudioTabMixin:
             "keeps every one. Never deleted automatically: copies kept because "
             "part of a recording returned no text (kept_*.wav, same folder) and "
             "recordings not yet transcribed (unfinished recordings folder, "
-            "offered at startup). Independent of History Size: History entries "
+            f"offered at startup). Independent of the {HISTORY_LIMIT_LABEL}: History entries "
             "whose archived audio was removed stay, but can no longer be "
             "retranscribed."
         )
@@ -359,10 +395,7 @@ class _AudioTabMixin:
         # the count covers the archive only (kept copies left it again). The
         # hint stays two lines so the Audio tab fits 860x960 without a
         # scrollbar; the folders and the History rule are in the tooltip.
-        self.recordings_max_hint_label = QtWidgets.QLabel(
-            "Oldest archived recordings go first; 0 = keep every recording. "
-            "Kept copies and untranscribed audio are never deleted."
-        )
+        self.recordings_max_hint_label = QtWidgets.QLabel(self._recordings_max_hint())
         self.recordings_max_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.recordings_max_hint_label)
         recordings_form.addRow(
@@ -372,6 +405,17 @@ class _AudioTabMixin:
                 self.recordings_max_hint_label,
             ),
         )
+
+        # The limit prunes only the archive (`controller._prune_recordings`,
+        # run after an archived recording); the managed last recording kept
+        # for Retry is a separate file it never counts. With the archive off
+        # nothing is counted, so the field is greyed out and the hint says why.
+        def _recordings_limit_applies(archiving: bool) -> None:
+            self.recordings_max_spin.setEnabled(archiving)
+            self.recordings_max_hint_label.setText(self._recordings_max_hint())
+
+        self.save_all_recordings_checkbox.toggled.connect(_recordings_limit_applies)
+        _recordings_limit_applies(self.save_all_recordings_checkbox.isChecked())
         layout.addWidget(recordings_box)
 
         layout.addStretch(1)
@@ -389,6 +433,21 @@ class _AudioTabMixin:
                 audio_form,
                 recordings_form,
             )
+        )
+
+    def _recordings_max_hint(self) -> str:
+        """The hint under "Keep Recordings": what the number does while the
+        archive is on, the reason it is greyed out while it is off."""
+        if not self.save_all_recordings_checkbox.isChecked():
+            return (
+                f'Used only while "{self.save_all_recordings_checkbox.text()}" is '
+                "on: without the archive there are no recordings to count. "
+                f"Default: {DEFAULT_RECORDINGS_MAX_COUNT}."
+            )
+        return (
+            "Oldest archived recordings go first; 0 = keep every recording. "
+            "Kept copies and untranscribed audio are never deleted. "
+            f"Default: {DEFAULT_RECORDINGS_MAX_COUNT}."
         )
 
     def _populate_microphone_combo(self, selected_name: str) -> None:
