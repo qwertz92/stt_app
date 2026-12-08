@@ -3,6 +3,24 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark review follow-up
+
+- A cell that grows with what it explains breaks a table whose columns size
+  to their headers: "auto -> webgpu" and "int8 -> int8_float32" widened
+  Device and Compute mid-run and cut model names. One value per cell; the
+  exception (an explicit request the runtime did not honour) is said in
+  words where there is room, the tooltip and the Status text.
+- A new export column goes at the end, and an existing column keeps its
+  meaning: inserting the power columns moved `row_type` from index 27 to 32.
+- A per-interval peak of an all-processor counter is not a peak: it fell
+  below the average on a 1.47 s case and read one busy core's 5.34 GHz as
+  lower. Only the time-weighted average is kept, and only for finished cases
+  of at least one sampling interval.
+- `PowerGetEffectiveOverlayScheme` answers the all-zero GUID ("Balanced") on
+  any plan; Windows offers the power mode only on plans of type Balanced
+  (`SUB_NONE PERSONALITY` 2), which the plan's own setting tells without
+  switching plans.
+
 ## 2026-12-07: benchmark records the resolved device, CPU clock and power settings
 
 - Windows' `CallNtPowerInformation(ProcessorInformation).CurrentMhz` is
@@ -22,7 +40,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - The power settings come from read-only `powrprof` calls (active scheme,
   overlay, processor boost mode, maximum processor state); this PC reported
   AC power without a battery, Balanced, power mode Balanced, boost
-  Aggressive, 100 %, matching `powercfg /qh`, in 2.6 ms.
+  Aggressive, 100 %, matching `powercfg /qh`, in 2.6 ms. (The peak and the
+  power-mode rule were corrected on 2026-12-08, entry above.)
 
 ## 2026-12-02: release follow-up verification
 

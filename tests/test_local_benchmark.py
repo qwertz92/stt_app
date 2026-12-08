@@ -330,25 +330,57 @@ def test_fluid_speech_pro_is_benchmarked_once_on_the_cpu_like_parakeet(
     assert [case.error for case in cases] == [None]
 
 
-def test_a_case_shows_the_requested_value_only_where_it_differs():
-    from stt_app.local_benchmark import benchmark_requested_label
+def test_a_compute_type_shows_one_name():
+    """CTranslate2 names int8 more exactly (int8_float32 on a CPU,
+    int8_float16 on a GPU): the request's name is shown. A type that really
+    differs shows what ran."""
+    from stt_app.local_benchmark import benchmark_compute_type_label
 
-    assert benchmark_requested_label("auto", "cpu") == "auto -> cpu"
-    assert benchmark_requested_label("float16", "float32") == "float16 -> float32"
-    assert benchmark_requested_label("webgpu", "webgpu") == "webgpu"
+    assert benchmark_compute_type_label("int8", "int8_float32") == "int8"
+    assert benchmark_compute_type_label("int8", "int8_float16") == "int8"
+    assert benchmark_compute_type_label("float16", "float32") == "float32"
+    assert benchmark_compute_type_label("onnx-q4", "onnx-q4") == "onnx-q4"
     # A run stored before the request was recorded shows what it stored.
-    assert benchmark_requested_label("", "auto") == "auto"
-    assert benchmark_requested_label("auto", "") == "auto"
+    assert benchmark_compute_type_label("", "int8") == "int8"
+    assert benchmark_compute_type_label("int8", "") == "int8"
+
+
+@pytest.mark.parametrize(
+    ("requested", "device", "requested_compute", "compute", "note"),
+    [
+        ("auto", "cpu", "int8", "int8_float32", ""),
+        ("gpu", "webgpu", "onnx-q4", "onnx-q4", ""),
+        ("webgpu", "mixed", "onnx-q4", "onnx-q4", ""),
+        ("", "auto", "", "int8", ""),
+        ("webgpu", "cpu", "onnx-q4", "onnx-q4", "asked for webgpu, ran on cpu"),
+        ("gpu", "cpu", "onnx-q4", "onnx-q4", "asked for gpu, ran on cpu"),
+        ("auto", "cpu", "float16", "float32", "asked for float16, ran as float32"),
+    ],
+)
+def test_only_an_explicit_request_that_was_not_honoured_gets_a_note(
+    requested, device, requested_compute, compute, note
+):
+    from stt_app.local_benchmark import benchmark_request_note
+
+    case = _case(_COHERE, device, 0.1)
+    case.requested_device = requested
+    case.requested_compute_type = requested_compute
+    case.compute_type = compute
+
+    assert benchmark_request_note(case) == note
 
 
 def test_every_case_records_what_was_asked_for_and_the_cpu_clock(monkeypatch, tmp_path):
-    """The runner stamps each case with the request it carried out and the
-    clock the CPU ran at while it did, whichever runtime measured it --
-    including a case that failed before it measured anything."""
+    """The runner stamps each case with the request it carried out, whichever
+    runtime measured it, including a case that failed before it measured
+    anything; the clock only on a finished case, so a failure's few seconds
+    cannot move the run's figure."""
     from stt_app import local_benchmark
     from stt_app.benchmark_environment import CpuClockReading
 
-    readings = iter([CpuClockReading(5200.0, 5300.0, 4701.0, 3.0), CpuClockReading()])
+    readings = iter(
+        [CpuClockReading(5200.0, 4701.0, 3.0), CpuClockReading(5400.0, 4701.0, 1.2)]
+    )
 
     class _FakeMonitor:
         def __init__(self) -> None:
@@ -397,7 +429,7 @@ def test_every_case_records_what_was_asked_for_and_the_cpu_clock(monkeypatch, tm
         "float16",
         "float32",
     )
-    assert whisper.cpu_clock == CpuClockReading(5200.0, 5300.0, 4701.0, 3.0)
+    assert whisper.cpu_clock == CpuClockReading(5200.0, 4701.0, 3.0)
     assert cohere.error == "WebGPU session failed"
     assert (cohere.requested_device, cohere.device) == ("webgpu", "webgpu")
     assert cohere.cpu_clock == CpuClockReading()
@@ -414,7 +446,7 @@ def test_a_case_round_trips_its_request_and_clock_and_old_cases_still_load():
     case = _case(_COHERE, "cpu", 0.1)
     case.requested_device = "auto"
     case.requested_compute_type = "onnx-q4"
-    case.cpu_clock = CpuClockReading(5200.0, 5300.0, 4701.0, 3.0)
+    case.cpu_clock = CpuClockReading(5200.0, 4701.0, 3.0)
 
     assert _case_from_dict(asdict(case)) == case
 

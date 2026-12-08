@@ -24,15 +24,16 @@ class CpuClockReading:
     """The effective CPU clock over one measured span, in MHz; 0 is unknown.
 
     `average_mhz` is the time-weighted mean, over the span, of the effective
-    frequency of all logical processors together; `peak_mhz` the highest
-    mean over one sampling interval (about a second); `nominal_mhz` the base
-    clock Windows reports for the processor; `seconds` the span's length.
-    The source is `\\Processor Information(_Total)\\% Processor Performance`
-    times `Processor Frequency` (`_PdhProcessorClock`).
+    frequency of all logical processors together (one busy core at 5.3 GHz
+    among idle ones reads lower); `nominal_mhz` the base clock Windows
+    reports for the processor; `seconds` the span's length. The source is
+    `\\Processor Information(_Total)\\% Processor Performance` times
+    `Processor Frequency` (`_PdhProcessorClock`). No peak: the highest
+    one-second mean over all processors is no core's real peak, and a short
+    case's one or two intervals made it fall below the average.
     """
 
     average_mhz: float = 0.0
-    peak_mhz: float = 0.0
     nominal_mhz: float = 0.0
     seconds: float = 0.0
 
@@ -46,7 +47,6 @@ class CpuClockReading:
             return cls()
         reading = cls(
             average_mhz=_positive_float(raw.get("average_mhz")),
-            peak_mhz=_positive_float(raw.get("peak_mhz")),
             nominal_mhz=_positive_float(raw.get("nominal_mhz")),
             seconds=_positive_float(raw.get("seconds")),
         )
@@ -55,7 +55,6 @@ class CpuClockReading:
     def to_dict(self) -> dict[str, float]:
         return {
             "average_mhz": self.average_mhz,
-            "peak_mhz": self.peak_mhz,
             "nominal_mhz": self.nominal_mhz,
             "seconds": self.seconds,
         }
@@ -63,22 +62,22 @@ class CpuClockReading:
 
 def combine_cpu_clock_readings(readings: Iterable[CpuClockReading]) -> CpuClockReading:
     """One reading for a whole run: the cases' averages weighted by their
-    length, the highest peak. Unmeasured cases (older runs, no counter) are
-    left out rather than counted as 0 MHz."""
+    length. Unmeasured cases (failed ones, ones shorter than a sampling
+    interval, older runs, no counter) are left out rather than counted as
+    0 MHz."""
     measured = [reading for reading in readings if reading.measured]
     if not measured:
         return CpuClockReading()
     seconds = sum(reading.seconds for reading in measured)
     return CpuClockReading(
         average_mhz=sum(r.average_mhz * r.seconds for r in measured) / seconds,
-        peak_mhz=max(reading.peak_mhz for reading in measured),
         nominal_mhz=max(reading.nominal_mhz for reading in measured),
         seconds=seconds,
     )
 
 
 def cpu_clock_during_run_label(reading: CpuClockReading) -> str:
-    """ "5.24 GHz average, 5.29 GHz peak (nominal 4.70 GHz)", or "".
+    """ "5.24 GHz average over all cores (nominal 4.70 GHz)", or "".
 
     Facts only: whether a clock above nominal means turbo, or one at nominal
     means turbo was off, is the reader's conclusion -- the counter cannot
@@ -86,35 +85,27 @@ def cpu_clock_during_run_label(reading: CpuClockReading) -> str:
     """
     if not reading.measured:
         return ""
-    label = (
-        f"{reading.average_mhz / 1000:.2f} GHz average, "
-        f"{reading.peak_mhz / 1000:.2f} GHz peak"
-    )
+    label = f"{reading.average_mhz / 1000:.2f} GHz average over all cores"
     if reading.nominal_mhz > 0:
         label += f" (nominal {reading.nominal_mhz / 1000:.2f} GHz)"
     return label
 
 
-CPU_CLOCK_EXPORT_HEADERS = (
-    "cpu_clock_average_mhz",
-    "cpu_clock_peak_mhz",
-    "cpu_nominal_mhz",
-)
+CPU_CLOCK_EXPORT_HEADERS = ("cpu_clock_average_mhz", "cpu_nominal_mhz")
 
 
 def cpu_clock_export_values(reading: CpuClockReading) -> tuple[float | None, ...]:
     """One case's clock for the export columns `CPU_CLOCK_EXPORT_HEADERS`,
     rounded to whole MHz; empty cells (None), never 0, when unmeasured."""
     if not reading.measured:
-        return (None, None, None)
+        return (None, None)
     return (
         round(reading.average_mhz),
-        round(reading.peak_mhz),
         round(reading.nominal_mhz) if reading.nominal_mhz > 0 else None,
     )
 
 
-# The environment's power fields in export column order, after the CPU cache.
+# The environment's power fields in export column order.
 POWER_EXPORT_FIELDS = (
     "power_source",
     "power_plan",
@@ -566,6 +557,14 @@ _BOOST_MODES = {
     5: "Aggressive At Guaranteed",
     6: "Efficient Aggressive At Guaranteed",
 }
+# The plan's type (`powercfg /qh SCHEME_CURRENT SUB_NONE PERSONALITY`): 0 Power
+# saver, 1 High performance, 2 Balanced. Windows offers the power mode only on
+# Balanced "or any plan that is derived from Balanced" (Microsoft's "Customize
+# the Windows performance power slider", read 2026-12-08); on High performance
+# and Power saver the overlay call still answers, with the all-zero GUID.
+_SUB_NONE = "fea3413e-7e05-4911-9a71-700331f1c294"
+_PERSONALITY = "245d8541-3943-4422-b025-13a784f679b7"
+_PERSONALITY_BALANCED = 2
 # The power mode of Settings > System > Power is an overlay on the plan. No
 # overlay is "Balanced" (read on this machine); the others are Microsoft's
 # overlay GUIDs (`PowerGetUserConfiguredACPowerMode` documentation), with
@@ -620,30 +619,30 @@ def _windows_power_facts() -> _PowerFacts:
         if not kernel32.GetSystemPowerStatus(ctypes.byref(status)):
             status = _SystemPowerStatus(_UNKNOWN_BYTE, _UNKNOWN_BYTE, _UNKNOWN_BYTE)
         on_ac = status.ACLineStatus != 0
+        plan_name = ""
+        personality = boost = maximum = None
         active = ctypes.POINTER(_Guid)()
-        if powrprof.PowerGetActiveScheme(None, ctypes.byref(active)) != 0:
-            return _power_facts_from_values(
-                ac_line_status=status.ACLineStatus,
-                battery_flag=status.BatteryFlag,
-                battery_percent=status.BatteryLifePercent,
-                saver_on=bool(status.SystemStatusFlag & 1),
-                plan_name="",
-                overlay_guid=_power_overlay_guid(powrprof),
-                boost_mode=None,
-                maximum_state=None,
-            )
-        try:
-            plan_name = _power_plan_name(powrprof, active)
-            boost = _power_setting_index(powrprof, active, _PERFBOOSTMODE, on_ac)
-            maximum = _power_setting_index(powrprof, active, _PROCTHROTTLEMAX, on_ac)
-        finally:
-            kernel32.LocalFree(active)
+        if powrprof.PowerGetActiveScheme(None, ctypes.byref(active)) == 0:
+            try:
+                plan_name = _power_plan_name(powrprof, active)
+                personality = _power_setting_index(
+                    powrprof, active, _SUB_NONE, _PERSONALITY, on_ac
+                )
+                boost = _power_setting_index(
+                    powrprof, active, _SUB_PROCESSOR, _PERFBOOSTMODE, on_ac
+                )
+                maximum = _power_setting_index(
+                    powrprof, active, _SUB_PROCESSOR, _PROCTHROTTLEMAX, on_ac
+                )
+            finally:
+                kernel32.LocalFree(active)
         return _power_facts_from_values(
             ac_line_status=status.ACLineStatus,
             battery_flag=status.BatteryFlag,
             battery_percent=status.BatteryLifePercent,
             saver_on=bool(status.SystemStatusFlag & 1),
             plan_name=plan_name,
+            plan_personality=personality,
             overlay_guid=_power_overlay_guid(powrprof),
             boost_mode=boost,
             maximum_state=maximum,
@@ -667,12 +666,12 @@ def _power_plan_name(powrprof: Any, scheme: Any) -> str:
 
 
 def _power_setting_index(
-    powrprof: Any, scheme: Any, setting: str, on_ac: bool
+    powrprof: Any, scheme: Any, subgroup_text: str, setting: str, on_ac: bool
 ) -> int | None:
     """The plan's value for the current power source (AC or battery)."""
     read = powrprof.PowerReadACValueIndex if on_ac else powrprof.PowerReadDCValueIndex
     value = ctypes.c_ulong()
-    subgroup = _Guid.from_text(_SUB_PROCESSOR)
+    subgroup = _Guid.from_text(subgroup_text)
     setting_guid = _Guid.from_text(setting)
     if read(
         None,
@@ -702,6 +701,7 @@ def _power_facts_from_values(
     battery_percent: int,
     saver_on: bool,
     plan_name: str,
+    plan_personality: int | None,
     overlay_guid: str,
     boost_mode: int | None,
     maximum_state: int | None,
@@ -722,7 +722,10 @@ def _power_facts_from_values(
         source = ""
     if source and saver_on:
         source += ", battery saver on"
-    if overlay_guid:
+    # Only a Balanced-type plan has a power mode; on any other (or a plan whose
+    # type cannot be read) the overlay's all-zero answer would read as a
+    # "Balanced" mode that Windows does not offer there.
+    if overlay_guid and plan_personality == _PERSONALITY_BALANCED:
         mode = _POWER_MODE_OVERLAYS.get(overlay_guid, f"unknown ({overlay_guid})")
     else:
         mode = ""
@@ -747,13 +750,13 @@ def _power_facts_from_values(
 
 # How often the background sampler asks the counter while a case runs. The
 # counter answers for the whole interval since its previous collection, so
-# the interval decides only the resolution of the peak ("the highest
-# one-second average"), never the average, which always spans the case.
+# the average always spans the case; the interval only bounds what a stall
+# of the sampler can lose.
 _CPU_CLOCK_INTERVAL_S = 1.0
-# An interval shorter than this share of the sampling interval (the last one
-# of a case, usually) counts for the average but cannot set the peak: a
-# 10 ms burst is not a clock the CPU held.
-_CPU_CLOCK_PEAK_MIN_SHARE = 0.5
+# A case shorter than one whole sampling interval records no clock: its one
+# or two collections are a noisy figure for a span that short, and the run's
+# clock row is left out when no finished case reached it.
+_CPU_CLOCK_MIN_SECONDS = _CPU_CLOCK_INTERVAL_S
 # Opening the counter took 0.47 s on the development machine (the first query
 # loads the performance providers). One that hangs costs the clock figures,
 # never the benchmark.
@@ -955,7 +958,7 @@ class CpuClockMonitor:
             with self._lock:
                 samples = list(self._samples)
                 self._samples = []
-            return _reading_from_samples(samples, self._interval_s)
+            return _reading_from_samples(samples)
         except Exception:
             return CpuClockReading()
 
@@ -969,20 +972,15 @@ class CpuClockMonitor:
                 pass
 
 
-def _reading_from_samples(
-    samples: list[tuple[float, float, float]], interval_s: float
-) -> CpuClockReading:
+def _reading_from_samples(samples: list[tuple[float, float, float]]) -> CpuClockReading:
     seconds = sum(span for span, _percent, _nominal in samples)
-    if seconds <= 0:
+    if seconds < _CPU_CLOCK_MIN_SECONDS:
         return CpuClockReading()
-    mhz = [(span, percent * nominal / 100.0) for span, percent, nominal in samples]
-    whole = [
-        value for span, value in mhz if span >= interval_s * _CPU_CLOCK_PEAK_MIN_SHARE
-    ]
-    average = sum(span * value for span, value in mhz) / seconds
     return CpuClockReading(
-        average_mhz=average,
-        peak_mhz=max(whole) if whole else average,
+        average_mhz=sum(
+            span * percent * nominal / 100.0 for span, percent, nominal in samples
+        )
+        / seconds,
         nominal_mhz=max(nominal for _span, _percent, nominal in samples),
         seconds=seconds,
     )
@@ -997,26 +995,39 @@ def open_cpu_clock_monitor(
 
     The counter is opened on a helper thread and waited for at most
     `timeout_s`, before the first case starts, so its cost lands in no
-    measured span and a hang costs only the clock figures.
+    measured span and a hang costs only the clock figures. A counter that
+    opens after the wait gave up is closed by the helper itself, since no
+    monitor will ever own it.
     """
     if source_factory is None:
         if platform.system().lower() != "windows":
             return CpuClockMonitor(None)
         source_factory = _PdhProcessorClock
+    lock = threading.Lock()
     opened: list[_ClockSource] = []
+    abandoned = threading.Event()
 
     def _open() -> None:
         try:
-            opened.append(source_factory())
+            source = source_factory()
         except Exception:
             return
+        with lock:
+            if not abandoned.is_set():
+                opened.append(source)
+                return
+        try:
+            source.close()
+        except Exception:
+            pass
 
     opener = threading.Thread(target=_open, name="stt_app_cpu_clock_open", daemon=True)
     opener.start()
     opener.join(timeout=timeout_s)
-    if opener.is_alive() or not opened:
-        return CpuClockMonitor(None)
-    return CpuClockMonitor(opened[0])
+    with lock:
+        abandoned.set()
+        source = opened[0] if opened else None
+    return CpuClockMonitor(source)
 
 
 def _positive_float(value: Any) -> float:

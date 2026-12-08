@@ -172,17 +172,10 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "environment_gpus",
         "environment_frameworks",
         "environment_node",
-        "environment_power_source",
-        "environment_power_plan",
-        "environment_power_mode",
-        "environment_processor_boost_mode",
-        "environment_maximum_processor_state",
         "row_type",
         "model",
         "device",
         "compute_type",
-        "requested_device",
-        "requested_compute_type",
         "run_index",
         "seconds",
         "audio_duration_seconds",
@@ -198,12 +191,20 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "avg_seconds",
         "stdev_seconds",
         "avg_rtf",
-        "cpu_clock_average_mhz",
-        "cpu_clock_peak_mhz",
-        "cpu_nominal_mhz",
         "case_status",
         "runtime_details",
         "error",
+        # Added 2026-12-07 after every earlier column, so a reader's column
+        # positions and `device` (the request) keep their meaning.
+        "device_used",
+        "compute_type_used",
+        "cpu_clock_average_mhz",
+        "cpu_nominal_mhz",
+        "environment_power_source",
+        "environment_power_plan",
+        "environment_power_mode",
+        "environment_processor_boost_mode",
+        "environment_maximum_processor_state",
     ]
     assert rows[1][1:4] == ["completed", "C:/sample.wav", "sample.wav"]
     assert rows[1][15:27] == [
@@ -220,11 +221,10 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "faster-whisper 1.2.1, CTranslate2 4.6.0",
         "v22.0.0",
     ]
-    # The five power columns: this entry's environment predates them.
-    assert rows[1][27:32] == ["", "", "", "", ""]
-    # Requested device and compute type: empty in a case stored before them.
-    assert rows[1][32:39] == ["run", "small", "auto", "int8", "", "", "1"]
-    assert rows[1][44] == "hello world"
+    assert rows[1][27:32] == ["run", "small", "auto", "int8", "1"]
+    assert rows[1][37] == "hello world"
+    # This entry predates the appended columns: all empty, none of them 0.
+    assert rows[1][-9:] == [""] * 9
 
     with zipfile.ZipFile(xlsx_path) as archive:
         names = set(archive.namelist())
@@ -233,9 +233,11 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         sheet = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
         assert "created_at" in sheet
         assert "small" in sheet
+        assert sheet.index(">error<") < sheet.index(">device_used<")
 
     markdown = markdown_path.read_text(encoding="utf-8")
     assert markdown.startswith("# Benchmark Results")
+    assert markdown.index("| error |") < markdown.index("| device_used |")
     assert "## Benchmark Context" in markdown
     assert "| CPU | AMD Ryzen |" in markdown
     assert "## Result Rows" in markdown

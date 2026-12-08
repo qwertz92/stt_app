@@ -51,11 +51,10 @@ def _monitor(values, clock) -> CpuClockMonitor:
     return CpuClockMonitor(_ScriptedSource(values), interval_s=3600.0, clock=clock)
 
 
-def test_the_reading_is_time_weighted_and_its_peak_is_a_whole_interval():
+def test_the_reading_is_time_weighted_and_has_no_peak():
     """The counter answers for the interval since its previous collection, so
-    each value weighs by its interval; a short last interval counts for the
-    average but cannot set the peak, because one burst of a few milliseconds is
-    not a clock the CPU held."""
+    each value weighs by its interval. No peak: on a 1.47 s case the highest
+    "whole" interval read 4.96 GHz under a 4.97 GHz average."""
     clock = _FakeClock()
     # The first value is the collection at `begin`: it describes the time
     # before the case and is discarded.
@@ -79,22 +78,25 @@ def test_the_reading_is_time_weighted_and_its_peak_is_a_whole_interval():
 
     expected_percent = (100.0 * 1.0 + 110.0 * 3.0 + 120.0 * 0.1) / 4.1
     assert reading.average_mhz == pytest.approx(_NOMINAL * expected_percent / 100)
-    assert reading.peak_mhz == pytest.approx(_NOMINAL * 1.10)
+    assert not hasattr(reading, "peak_mhz")
     assert reading.nominal_mhz == _NOMINAL
     assert reading.seconds == pytest.approx(4.1)
 
 
-def test_a_case_shorter_than_one_interval_still_gets_a_reading():
+def test_a_case_shorter_than_one_sampling_interval_records_no_clock():
+    """One or two collections over a fraction of a second are a noisy figure;
+    the limit is one whole sampling interval (`_CPU_CLOCK_MIN_SECONDS`)."""
     clock = _FakeClock()
-    monitor = _monitor([(90.0, _NOMINAL), (111.4, _NOMINAL)], clock)
+    short = _monitor([(90.0, _NOMINAL), (111.4, _NOMINAL)], clock)
+    short.begin()
+    clock.now += benchmark_environment._CPU_CLOCK_MIN_SECONDS * 0.9
+    assert short.end() == CpuClockReading()
 
-    monitor.begin()
-    clock.now += 0.2
-    reading = monitor.end()
-
+    long_enough = _monitor([(90.0, _NOMINAL), (111.4, _NOMINAL)], clock)
+    long_enough.begin()
+    clock.now += benchmark_environment._CPU_CLOCK_MIN_SECONDS
+    reading = long_enough.end()
     assert reading.average_mhz == pytest.approx(_NOMINAL * 1.114)
-    assert reading.peak_mhz == reading.average_mhz
-    assert reading.seconds == pytest.approx(0.2)
 
 
 def test_each_case_is_measured_on_its_own():
@@ -189,6 +191,24 @@ def test_opening_a_monitor_is_bounded_and_falls_back_to_an_inert_one():
         monitor.close()
 
 
+def test_a_counter_that_opens_after_the_wait_gave_up_is_closed():
+    """No monitor owns a counter that opened too late, so the opener closes it
+    rather than leaving the PDH query open for the life of the process."""
+    late = _ScriptedSource([])
+
+    def _slow():
+        time.sleep(0.3)
+        return late
+
+    monitor = open_cpu_clock_monitor(source_factory=_slow, timeout_s=0.05)
+    deadline = time.monotonic() + 3.0
+    while not late.closed and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert late.closed
+    assert monitor.end() == CpuClockReading()
+
+
 @pytest.mark.skipif(
     platform.system() != "Windows", reason="the clock counter is a Windows source"
 )
@@ -198,7 +218,8 @@ def test_the_windows_counter_reports_a_clock_and_the_nominal_frequency():
     monitor = open_cpu_clock_monitor()
     try:
         monitor.begin()
-        deadline = time.perf_counter() + 0.6
+        # Longer than the one-interval minimum below which no clock is kept.
+        deadline = time.perf_counter() + 1.3
         while time.perf_counter() < deadline:
             pass
         reading = monitor.end()
@@ -213,30 +234,29 @@ def test_the_windows_counter_reports_a_clock_and_the_nominal_frequency():
 def test_readings_combine_into_one_figure_for_the_run():
     combined = combine_cpu_clock_readings(
         [
-            CpuClockReading(5200.0, 5300.0, _NOMINAL, 3.0),
+            CpuClockReading(5200.0, _NOMINAL, 3.0),
             CpuClockReading(),  # an older case, or one with no counter
-            CpuClockReading(4600.0, 4700.0, _NOMINAL, 1.0),
+            CpuClockReading(4600.0, _NOMINAL, 1.0),
         ]
     )
 
     assert combined.average_mhz == pytest.approx((5200.0 * 3 + 4600.0) / 4)
-    assert combined.peak_mhz == 5300.0
     assert combined.nominal_mhz == _NOMINAL
     assert combined.seconds == 4.0
     assert combine_cpu_clock_readings([]) == CpuClockReading()
 
 
 def test_the_run_clock_reads_in_plain_words():
-    reading = CpuClockReading(5237.0, 5288.0, _NOMINAL, 60.0)
+    reading = CpuClockReading(5237.0, _NOMINAL, 60.0)
 
     assert (
         cpu_clock_during_run_label(reading)
-        == "5.24 GHz average, 5.29 GHz peak (nominal 4.70 GHz)"
+        == "5.24 GHz average over all cores (nominal 4.70 GHz)"
     )
     assert cpu_clock_during_run_label(CpuClockReading()) == ""
     assert (
-        cpu_clock_during_run_label(CpuClockReading(4600.0, 4650.0, 0.0, 5.0))
-        == "4.60 GHz average, 4.65 GHz peak"
+        cpu_clock_during_run_label(CpuClockReading(4600.0, 0.0, 5.0))
+        == "4.60 GHz average over all cores"
     )
 
 
@@ -246,18 +266,21 @@ def test_the_run_clock_reads_in_plain_words():
         None,
         "5 GHz",
         [],
-        {"average_mhz": "fast", "peak_mhz": None, "nominal_mhz": True, "seconds": -1},
-        {"average_mhz": math.nan, "peak_mhz": math.inf, "nominal_mhz": 1e400},
+        {"average_mhz": "fast", "nominal_mhz": True, "seconds": -1},
+        {"average_mhz": math.nan, "nominal_mhz": 1e400},
     ],
 )
 def test_a_stored_reading_of_any_shape_loads_as_unmeasured(raw):
     assert CpuClockReading.from_dict(raw) == CpuClockReading()
 
 
-def test_a_stored_reading_round_trips():
-    reading = CpuClockReading(5237.0, 5288.0, _NOMINAL, 60.0)
+def test_a_stored_reading_round_trips_and_a_stored_peak_is_ignored():
+    reading = CpuClockReading(5237.0, _NOMINAL, 60.0)
 
     assert CpuClockReading.from_dict(reading.to_dict()) == reading
+    # Stored by the build of 2026-12-07, which also kept a peak.
+    stored = {**reading.to_dict(), "peak_mhz": 5288.0}
+    assert CpuClockReading.from_dict(stored) == reading
 
 
 def test_the_details_list_the_run_clock_after_the_nominal_clock_and_the_power_rows():
@@ -271,14 +294,12 @@ def test_the_details_list_the_run_clock_after_the_nominal_clock_and_the_power_ro
         maximum_processor_state="100 %",
     )
 
-    details = environment.summary_details(
-        CpuClockReading(5237.0, 5288.0, _NOMINAL, 60.0)
-    )
+    details = environment.summary_details(CpuClockReading(5237.0, _NOMINAL, 60.0))
 
     keys = list(details)
     assert keys[keys.index("CPU clock") + 1] == "CPU clock during the run"
     assert details["CPU clock during the run"] == (
-        "5.24 GHz average, 5.29 GHz peak (nominal 4.70 GHz)"
+        "5.24 GHz average over all cores (nominal 4.70 GHz)"
     )
     assert keys[keys.index("CPU cache") + 1 : keys.index("CPU cache") + 6] == [
         "Power source",
@@ -302,6 +323,7 @@ def test_the_power_settings_read_in_plain_words():
         battery_percent=255,
         saver_on=False,
         plan_name="Balanced",
+        plan_personality=2,
         overlay_guid="00000000-0000-0000-0000-000000000000",
         boost_mode=2,
         maximum_state=100,
@@ -318,6 +340,7 @@ def test_the_power_settings_read_in_plain_words():
         battery_percent=54,
         saver_on=True,
         plan_name="Quiet night",
+        plan_personality=2,
         overlay_guid="961cc777-2547-4f9d-8174-7d86181b8a7a",
         boost_mode=0,
         maximum_state=99,
@@ -333,6 +356,7 @@ def test_the_power_settings_read_in_plain_words():
         battery_percent=255,
         saver_on=False,
         plan_name="",
+        plan_personality=2,
         overlay_guid="12345678-0000-0000-0000-000000000000",
         boost_mode=None,
         maximum_state=None,
@@ -341,6 +365,31 @@ def test_the_power_settings_read_in_plain_words():
     assert unknown.power_mode == "unknown (12345678-0000-0000-0000-000000000000)"
     assert unknown.processor_boost_mode == ""
     assert unknown.maximum_processor_state == ""
+
+
+@pytest.mark.parametrize(
+    ("plan", "personality"),
+    [("High performance", 1), ("Power saver", 0), ("A plan of unknown type", None)],
+)
+def test_a_plan_windows_offers_no_power_mode_for_shows_none(plan, personality):
+    """Windows offers the power mode only on Balanced and plans derived from
+    it (plan type 2); elsewhere the overlay call still answers the all-zero
+    GUID, which read as a "Balanced" mode the user cannot see or change."""
+    facts = benchmark_environment._power_facts_from_values(
+        ac_line_status=1,
+        battery_flag=128,
+        battery_percent=255,
+        saver_on=False,
+        plan_name=plan,
+        plan_personality=personality,
+        overlay_guid="00000000-0000-0000-0000-000000000000",
+        boost_mode=2,
+        maximum_state=100,
+    )
+
+    assert facts.power_mode == ""
+    assert facts.power_plan == plan
+    assert facts.processor_boost_mode == "Aggressive"
 
 
 def test_a_failed_power_query_leaves_the_power_fields_empty(monkeypatch):

@@ -276,16 +276,97 @@ def _case_from_dict(data: dict[str, Any]) -> BenchmarkCase:
     )
 
 
-def benchmark_requested_label(requested: str, used: str) -> str:
-    """What a case used, and what it was asked for only where that differs:
-    "auto -> cpu", "int8 -> int8_float32", "webgpu".
-
-    The results table and the Run Benchmark window's case list (with the
-    device expected before the run) both show a device this way.
-    """
-    if requested and used and requested != used:
-        return f"{requested} -> {used}"
+def benchmark_compute_type_label(requested: str, used: str) -> str:
+    """The one compute type a case shows: what really ran, under the
+    requested name where the runtime only named the same thing more exactly
+    (CTranslate2 loads `int8` as `int8_float32` on a CPU, `int8_float16` on
+    a GPU). Never both: an arrow widened the results table mid-run."""
+    if requested and used.startswith(f"{requested}_"):
+        return requested
     return used or requested
+
+
+# A device answer that names no single device: no note can compare it.
+_UNNAMED_DEVICES = frozenset({"", "auto", "mixed"})
+# A request that leaves the choice to the runtime.
+_OPEN_DEVICE_REQUESTS = frozenset({"", "auto"})
+_OPEN_COMPUTE_REQUESTS = frozenset({"", "auto", "default"})
+
+
+def benchmark_request_note(case: BenchmarkCase) -> str:
+    """Words for an explicit request the runtime did not honour, or "".
+
+    "asked for webgpu, ran on cpu"; "asked for float16, ran as float32".
+    `auto` is no promise, so resolving it is never a note, and neither is a
+    `gpu` request that ran on any GPU. The case's Status (tooltip and the
+    Run Benchmark window's case list), the Transcripts line and the text
+    summary say it; the Device and Compute cells show one value.
+    """
+    notes: list[str] = []
+    requested, used = case.requested_device, case.device
+    if (
+        requested not in _OPEN_DEVICE_REQUESTS
+        and used not in _UNNAMED_DEVICES
+        and used != requested
+        and not (requested == "gpu" and used != "cpu")
+    ):
+        notes.append(f"asked for {requested}, ran on {used}")
+    requested_compute = case.requested_compute_type
+    if (
+        requested_compute not in _OPEN_COMPUTE_REQUESTS
+        and case.compute_type
+        and benchmark_compute_type_label(requested_compute, case.compute_type)
+        != requested_compute
+    ):
+        notes.append(f"asked for {requested_compute}, ran as {case.compute_type}")
+    return "; ".join(notes)
+
+
+# Export columns added after every column earlier exports had, so a reader's
+# column positions stay and `device` / `compute_type` keep meaning the request.
+BENCHMARK_APPENDED_EXPORT_HEADERS = (
+    "device_used",
+    "compute_type_used",
+    *CPU_CLOCK_EXPORT_HEADERS,
+    *(f"environment_{name}" for name in POWER_EXPORT_FIELDS),
+)
+
+
+def benchmark_export_request(case: BenchmarkCase) -> tuple[str, str]:
+    """The `device` and `compute_type` export cells: what was asked for. A
+    case stored before requests were recorded keeps what it stored."""
+    return (
+        case.requested_device or case.device,
+        case.requested_compute_type or case.compute_type,
+    )
+
+
+def benchmark_appended_export_values(
+    case: BenchmarkCase, environment: BenchmarkEnvironment | None
+) -> list[Any]:
+    """One row's cells for `BENCHMARK_APPENDED_EXPORT_HEADERS`. What ran is
+    empty where nothing is known: a failed case, or one stored before the
+    request was recorded (its one device may be either)."""
+    known = case.error is None and bool(
+        case.requested_device or case.requested_compute_type
+    )
+    return [
+        case.device if known else "",
+        case.compute_type if known else "",
+        *cpu_clock_export_values(case.cpu_clock),
+        *(
+            getattr(environment, name) if environment is not None else ""
+            for name in POWER_EXPORT_FIELDS
+        ),
+    ]
+
+
+def benchmark_run_cpu_clock(cases: list[BenchmarkCase]) -> CpuClockReading:
+    """The run's clock: finished cases only (a failed one stores none),
+    weighted by how long each executed."""
+    return combine_cpu_clock_readings(
+        case.cpu_clock for case in cases if case.error is None
+    )
 
 
 def _run_case(
@@ -933,8 +1014,10 @@ def run_benchmark_cases(
                     error=str(exc),
                 )
             # Stamped here, so every runtime and every error case carries
-            # the request it answered and the clock during it.
-            case.cpu_clock = clock_monitor.end()
+            # the request it answered. The clock only for a finished case: a
+            # failure's few seconds of loading say nothing about the run.
+            clock = clock_monitor.end()
+            case.cpu_clock = clock if case.error is None else CpuClockReading()
             case.requested_device = device_target
             case.requested_compute_type = display_compute_type
             cases.append(case)
@@ -981,7 +1064,7 @@ def format_benchmark_summary(
             )
         return "\n".join(lines)
 
-    run_clock = combine_cpu_clock_readings(case.cpu_clock for case in cases)
+    run_clock = benchmark_run_cpu_clock(cases)
     lines = ["Benchmark summary:", ""]
     if details:
         lines.extend(["Benchmark details:"])
@@ -1000,14 +1083,16 @@ def format_benchmark_summary(
 
     for case in cases:
         status = "ok" if case.error is None else f"error: {case.error}"
+        note = benchmark_request_note(case)
+        if note:
+            status = f"{status}; {note}"
         if case.runtime_details:
             status = f"{status}; runtime: {case.runtime_details}"
-        device = benchmark_requested_label(case.requested_device, case.device)
-        compute_type = benchmark_requested_label(
+        compute_type = benchmark_compute_type_label(
             case.requested_compute_type, case.compute_type
         )
         lines.append(
-            f"- {case.model} ({device}/{compute_type}): "
+            f"- {case.model} ({case.device}/{compute_type}): "
             f"load={_format_seconds(case.load_seconds)}, "
             f"avg={_format_seconds(case.avg_seconds)}, "
             f"rtf={_format_number(case.avg_rtf)} [{status}]"
@@ -1095,13 +1180,10 @@ def _write_csv(
             "environment_gpus",
             "environment_frameworks",
             "environment_node",
-            *(f"environment_{name}" for name in POWER_EXPORT_FIELDS),
             "row_type",
             "model",
             "device",
             "compute_type",
-            "requested_device",
-            "requested_compute_type",
             "run_index",
             "seconds",
             "audio_duration_seconds",
@@ -1116,10 +1198,10 @@ def _write_csv(
             "avg_seconds",
             "stdev_seconds",
             "avg_rtf",
-            *CPU_CLOCK_EXPORT_HEADERS,
             "status",
             "runtime_details",
             "error",
+            *BENCHMARK_APPENDED_EXPORT_HEADERS,
         ],
     )
     writer.writeheader()
@@ -1127,13 +1209,14 @@ def _write_csv(
     environment_row = _environment_csv_values(environment)
     for case in cases:
         status = "ok" if case.error is None else "error"
+        device, compute_type = benchmark_export_request(case)
         case_values = {
-            "requested_device": case.requested_device,
-            "requested_compute_type": case.requested_compute_type,
+            "device": device,
+            "compute_type": compute_type,
             **dict(
                 zip(
-                    CPU_CLOCK_EXPORT_HEADERS,
-                    cpu_clock_export_values(case.cpu_clock),
+                    BENCHMARK_APPENDED_EXPORT_HEADERS,
+                    benchmark_appended_export_values(case, environment),
                     strict=True,
                 )
             ),
@@ -1146,8 +1229,6 @@ def _write_csv(
                         **case_values,
                         "row_type": "run",
                         "model": case.model,
-                        "device": case.device,
-                        "compute_type": case.compute_type,
                         "run_index": run.run_index,
                         "seconds": run.seconds,
                         "audio_duration_seconds": run.audio_duration_seconds,
@@ -1176,8 +1257,6 @@ def _write_csv(
                     **case_values,
                     "row_type": "summary",
                     "model": case.model,
-                    "device": case.device,
-                    "compute_type": case.compute_type,
                     "run_index": "",
                     "seconds": "",
                     "audio_duration_seconds": "",
@@ -1218,7 +1297,6 @@ def _environment_csv_values(
             "environment_physical_cores": "",
             "environment_cpu_clock": "",
             "environment_cpu_cache": "",
-            **{f"environment_{name}": "" for name in POWER_EXPORT_FIELDS},
             "environment_memory": "",
             "environment_memory_modules": "",
             "environment_gpus": "",
@@ -1239,10 +1317,6 @@ def _environment_csv_values(
         "environment_physical_cores": environment.physical_cores or "",
         "environment_cpu_clock": environment.cpu_clock,
         "environment_cpu_cache": environment.cpu_cache,
-        **{
-            f"environment_{name}": getattr(environment, name)
-            for name in POWER_EXPORT_FIELDS
-        },
         "environment_memory": environment.memory,
         "environment_memory_modules": environment.memory_modules,
         "environment_gpus": ", ".join(environment.gpus),
@@ -1252,6 +1326,7 @@ def _environment_csv_values(
 
 
 __all__ = [
+    "BENCHMARK_APPENDED_EXPORT_HEADERS",
     "BenchmarkCancelled",
     "BenchmarkCase",
     "BenchmarkRun",
@@ -1263,7 +1338,11 @@ __all__ = [
     "_safe_float",
     "_successful_cases",
     "_write_csv",
-    "benchmark_requested_label",
+    "benchmark_appended_export_values",
+    "benchmark_compute_type_label",
+    "benchmark_export_request",
+    "benchmark_request_note",
+    "benchmark_run_cpu_clock",
     "format_benchmark_summary",
     "normalize_webgpu_benchmark_devices",
     "planned_benchmark_cases",
