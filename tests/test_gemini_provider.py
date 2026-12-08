@@ -359,6 +359,48 @@ def test_a_failed_interaction_without_steps_names_its_status(recorder):
 
 
 @pytest.mark.parametrize(
+    ("error", "says"),
+    [
+        ({"code": 500}, "HTTP 200 with an error: error code 500"),
+        ({"code": 500, "details": [{"x": 1}]}, "error code 500"),
+        ({"message": ["a"]}, "an error object without a message"),
+        ({"details": [{"reason": "X"}]}, "an error object without a message"),
+        ({"code": True}, "an error object without a message"),
+        (["a"], "an error object without a message"),
+        (5, "an error object without a message"),
+        ("Quota gone", "HTTP 200 with an error: Quota gone"),
+    ],
+    ids=[
+        "code",
+        "code-and-details",
+        "message-not-text",
+        "details-only",
+        "code-is-a-bool",
+        "list",
+        "number",
+        "string",
+    ],
+)
+def test_a_non_empty_error_in_a_completed_reply_is_an_error_without_a_message_too(
+    recorder, error, says
+):
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": error}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert says in str(caught.value)
+
+
+@pytest.mark.parametrize("error", [None, {}, "", "  ", []], ids=repr)
+def test_an_empty_error_member_is_no_error(recorder, error):
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": error}
+    )
+    assert GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0)) == ""
+
+
+@pytest.mark.parametrize(
     ("answer", "says"),
     [
         (

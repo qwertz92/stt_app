@@ -1023,13 +1023,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     characters. A 404 for a typed id (live: "Model 'gemini-9-transcribe' not
     found. Did you mean 'gemini-3.5-transcribe'?") gets the typed-model
     sentence. The text of an `incomplete` answer, quoted in its error, goes
-    through the key redaction like every other server text. An `error`
-    object in a 200 reply is never silence and never dropped: a `completed`
-    answer holding one (with or without text) fails with "the server
-    answered HTTP 200 with an error: <message>", and a `failed` or other
-    unfinished status adds "Google said: <message>" to the status sentence
-    (`reply_error_text`, redacted; final review of 2026-12-08). Only a
-    completed answer with no error object and no text is silence.
+    through the key redaction like every other server text. A non-empty `error`
+    member of a 200 reply is never silence and never dropped (`_error_of`;
+    final review of 2026-12-08): a `completed` answer holding one (with or
+    without text) fails with "the server answered HTTP 200 with an error:
+    <what it says>", and a `failed` or other unfinished status adds "Google
+    said: <what it says>" to the status sentence. What it says is its message
+    (`reply_error_text`, redacted, which also reads a non-empty string), else
+    its integer `code` ("error code 500"), else "an error object without a
+    message" (a message that is not text, `details` only, a list, a number).
+    `null`, `{}`, `[]`, `""`, a blank string and `0` are no error. Only a
+    completed answer with no error and no text is silence.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.

@@ -101,6 +101,26 @@ def _is_app_recording(audio: bytes) -> bool:
         return False
 
 
+def _error_of(parsed: object, redact) -> str:
+    """What an `error` member of a 200 reply says, or "" when there is none.
+
+    A member that is empty (`null`, `{}`, `[]`, `""`, `0`) or blank is no error. Any
+    other is one, whether or not it holds a message: its message (as
+    `reply_error_text` reads it for every engine), else its numeric `code`,
+    else a fixed sentence. Only the first is server text, and it is redacted.
+    """
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not error or (isinstance(error, str) and not error.strip()):
+        return ""
+    text = reply_error_text(parsed, redact)
+    if text:
+        return text
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        return f"error code {code}"
+    return "an error object without a message"
+
+
 def _transcript_of(parsed: object, *, redact) -> str:
     """The transcript in an Interaction, or an error naming what came instead.
 
@@ -136,7 +156,7 @@ def _transcript_of(parsed: object, *, redact) -> str:
                 )
             texts.append(text)
     transcript = " ".join(text.strip() for text in texts if text.strip())
-    error_text = reply_error_text(parsed, redact)
+    error_text = _error_of(parsed, redact)
     if status != _COMPLETED or error_text:
         recovered = recovered_text_suffix([redact(transcript)], "")
         if status == _COMPLETED:
