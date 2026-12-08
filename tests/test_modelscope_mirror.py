@@ -622,6 +622,21 @@ def test_list_repo_files_exposes_checksum(monkeypatch):
     assert files["config.json"] is None
 
 
+@pytest.mark.parametrize("size", ["absent", None, True, 1.5, "6"])
+def test_a_listing_without_a_whole_size_is_unusable(monkeypatch, size):
+    """A missing or null size used to read as 0, and a file of size 0 now
+    installs as an empty file without a request: a model nothing hash-checks
+    would get an empty file in place of one the listing forgot to size."""
+    entry = {"Type": "blob", "Path": "model.bin", "Sha256": None}
+    if size != "absent":
+        entry["Size"] = size
+    payload = {"Success": True, "Data": {"Files": [entry]}}
+    monkeypatch.setattr(ms, "_open", lambda *_a, **_k: _FakeJsonResponse(payload))
+
+    with pytest.raises(ms.ModelScopeError, match=r"invalid size for 'model\.bin'"):
+        ms.list_repo_files("org/model")
+
+
 class _FakeJsonResponse:
     def __init__(self, payload):
         import json

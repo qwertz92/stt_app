@@ -421,6 +421,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
       is glued); a finished file whose SHA-256 differs (if it was resumed,
       it is fetched once more from byte 0 in the same attempt, log
       `modelscope_partial_rejected`).
+    - No request at all: a file of size 0 is created empty at its
+      `.ms-part` name and verified like any other (2026-12-08, external
+      review of round 41). It used to count as "already complete" and the
+      verification then found no partial: a `FileNotFoundError`, no
+      `ModelScopeError`, so the search for a copy ended instead of moving
+      on. For the same reason a listing whose `Size` is missing, null or not
+      a JSON integer is unusable (it used to read as 0; real listings send
+      integers, checked on modelscope.cn 2026-12-08), and an `OSError` from
+      the disk after the transfer (size check, hash, publication) is a
+      `ModelScopeError` naming the file.
     The same rules apply to the unchecked models on modelscope.cn, which
     keep the resume they had before this branch; they use one repository
     name, so no partial crosses names.

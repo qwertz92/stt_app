@@ -756,6 +756,63 @@ def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path, digest):
     assert calls[1] == {"Range": "bytes=40-"}
 
 
+@pytest.mark.parametrize("publish", [True, False], ids=["published", "staged"])
+def test_a_file_of_size_0_installs_as_an_empty_file(monkeypatch, tmp_path, publish):
+    """Nothing is left to fetch for an empty file, and nothing was written
+    either: the verification found no partial and raised
+    `FileNotFoundError`, which is no `ModelScopeError`."""
+    requests: list[str] = []
+    monkeypatch.setattr(
+        ms, "_open", lambda url, *_a, **_k: requests.append(url) or _Response(b"")
+    )
+    dest = tmp_path / "empty.txt"
+
+    staged = ms._download_file(
+        "o/r", "master", "empty.txt", dest, 0, sha256=_sha256(b""), publish=publish
+    )
+
+    written = tmp_path / ("empty.txt.ms-part" if staged else "empty.txt")
+    assert staged is not publish
+    assert written.read_bytes() == b""
+
+
+def test_a_pinned_model_with_an_empty_file_installs(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    files = {**_FILES, "NOTICE": b""}
+    monkeypatch.setitem(
+        config.PINNED_MODEL_FILES, FLUID_SPEECH_PRO_MODEL_SIZE, _pinned(files)
+    )
+    hosts.host(AI, FLUID_AI_REPO, files)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == files
+
+
+def test_a_file_that_cannot_be_read_back_is_a_modelscope_error(monkeypatch, tmp_path):
+    """The bytes arrived, and reading them back for the hash fails (a scanner
+    holds the file): a `ModelScopeError`, so the search goes on to the next
+    copy instead of ending with a bare `OSError`."""
+    data = b"0123456789" * 10
+    monkeypatch.setattr(ms, "_open", lambda *_a, **_k: _Response(data))
+
+    def unreadable(_path):
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(ms, "_file_sha256", unreadable)
+
+    with pytest.raises(ms.ModelScopeError, match=r"'f\.bin'"):
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data),
+        )
+
+
 class _CuttingServer:
     """A real local HTTP server (plain TCP, no TLS) that announces a file's
     full length and closes the connection after `keep` bytes on its first

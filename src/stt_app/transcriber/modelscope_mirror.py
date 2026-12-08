@@ -626,12 +626,12 @@ def list_repo_files(
                 f"ModelScope repo '{repo_id}' returned an invalid file path."
             )
         path = _validated_repo_path(raw_path).as_posix()
-        try:
-            size = int(entry.get("Size", 0) or 0)
-        except (TypeError, ValueError) as exc:
-            raise ModelScopeError(
-                f"ModelScope returned an invalid size for '{path}'."
-            ) from exc
+        size = entry.get("Size")
+        # A JSON integer, as ModelScope sends it (checked 2026-12-08). A
+        # missing or null size is not 0: an empty file is installed without a
+        # request, so reading it as 0 would put an empty file in its place.
+        if not isinstance(size, int) or isinstance(size, bool):
+            raise ModelScopeError(f"ModelScope returned an invalid size for '{path}'.")
         if size < 0:
             raise ModelScopeError(f"ModelScope returned a negative size for '{path}'.")
         files.append((path, size, _normalized_sha256(entry.get("Sha256"))))
@@ -791,6 +791,14 @@ def _download_file(
             reason = "resume_refused" if isinstance(exc, _ResumeRefused) else "rejected"
             logger.warning("modelscope_partial_%s path=%s", reason, path)
             start = 0
+        except OSError as exc:
+            # The transfer's own errors are `TransferInterrupted` already;
+            # this is the disk (the size check, the hash, the publication):
+            # a `ModelScopeError`, so a caller moves on to the next copy.
+            raise ModelScopeError(
+                f"ModelScope download could not finish '{path}' on disk: "
+                f"{_error_text(exc)}"
+            ) from exc
 
 
 def _fetch_and_finish(
@@ -822,6 +830,8 @@ def _fetch_and_finish(
     `_ResumeRefused`: this host cannot resume the file.
     """
     if have == expected_size:
+        if not expected_size:
+            incomplete.touch()  # an empty file: nothing to fetch, nothing written
         return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
     resuming = have > 0
     headers = {"Range": f"bytes={have}-"} if resuming else {}

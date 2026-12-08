@@ -29,6 +29,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
   silently drops a tab, CR or LF, so a check of its parts passed an endpoint
   that `http.client` then refused with an error quoting the path. Validate
   the string that will be sent, not the parsed view of it.
+- A file of size 0 was "already complete" before anything was written, and
+  the verification then raised `FileNotFoundError`, which no caller treats
+  as a failed copy. It is now created empty and verified. Making 0 a valid
+  size meant a missing size could no longer default to 0: an edge-case fix
+  can turn a harmless default into a wrong install, so check every place
+  that produces the value the fix now trusts.
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for
   another range, one without a readable range, a 416) left a download stuck
