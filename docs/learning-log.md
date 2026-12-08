@@ -3,6 +3,21 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: `AGENTS.md` was longer than Codex reads
+
+- Codex loads at most 32,768 bytes of a project's `AGENTS.md` and says so only in
+  a start-up event ("Loaded only 32768 of 37272 bytes ... under the 32768-byte
+  project instruction budget"), seen on 2026-12-09 in a `codex exec` run. The file
+  was 37,272 bytes, so every Codex session had worked without its last 4.5 KB: the
+  end of "Engines", all of "Tests" and "Known limitations".
+- Moved out, the rule and a pointer kept in `AGENTS.md`: the upstream bugs and the
+  awaited Cohere Transcribe 2 support with their measurements
+  (`docs/agents/upstream-watch.md`, new), the per-engine facts
+  (`docs/agents/remote-providers.md`, "Engine quick reference") and the history of
+  the doubled `-q` (`docs/agents/testing.md`). 30,795 bytes now.
+- `tests/test_agents_md_budget.py` fails when the file, counted with CRLF line
+  endings, passes the limit again.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a

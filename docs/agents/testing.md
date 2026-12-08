@@ -179,3 +179,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     kernels per CPU (`OPENBLAS_CORETYPE` moves Granite CTC features 1.19e-7)
     on a mixed fleet; the blockwise test uses 1e-6 (a real bug moves >1.4).
     Bit equality is for copies.
+
+## Why a run is never started with `-q`
+
+Moved here from `AGENTS.md` on 2026-12-09 (it keeps the rule):
+
+- Preferred on Windows: `.venv\Scripts\pytest.exe` -- **without `-q`**.
+  `pyproject.toml` already sets `addopts = "-q"`, so passing it again is
+  `-qq`, and `-qq` suppresses the final `N passed in Xs` line entirely. That
+  is what every run in this repository did until 2026-08-28: a green run
+  printed dots and `[100%]` and no count, so a run that collected three tests
+  was indistinguishable from one that collected the whole suite, and "the
+  suite is green" rested on an exit code alone. Measured on one module: 59
+  dots and nothing with the extra `-q`, `59 passed in 0.26s` without it. The
+  full suite on 2026-08-28 was `1831 passed, 1 skipped in 102.08s`.

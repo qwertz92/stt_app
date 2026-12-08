@@ -10,63 +10,24 @@ changing that area. Detailed history is in `docs/learning-log.md`; ideas kept
 for later are in `docs/ROADMAP.md`; accepted defects are in
 `docs/agents/known-limitations.md`.
 
-## Open upstream bugs -- check them at the start of a session
+## Open upstream bugs and awaited support -- check them at the start of a session
 
-onnxruntime-node stays pinned at 1.29.0 (`package.json`) because of two regressions on WebGPU,
-reported by Thomas on 2026-11-04. When "Last checked" below is more than 7 days old, check both
-issues and the two pull requests before other work (`gh issue view 33855 --repo microsoft/onnxruntime --comments`,
-the same for 33856, `gh pr view 34074 --repo microsoft/onnxruntime`, the same for 33913), update
-the date and tell Thomas in one or two sentences what changed. When a fix is released: re-measure (method and figures: docs/05_provider_notes.md in the sibling repository meeting-notes-recorder),
-upgrade if it is at least as fast as 1.29.0, and delete that entry. Delete the whole section once
-no entry is left, in this repository and in meeting-notes-recorder (same pin).
+[`docs/agents/upstream-watch.md`](docs/agents/upstream-watch.md) lists what the project waits
+for upstream, the command that checks each item and the figures measured so far:
 
-Last checked: 2026-12-07 (all of it read that day; `microsoft/onnxruntime` answers again, the 404
-of 2026-11-24 to 2026-11-26 is gone). `npm view onnxruntime-node dist-tags` still says latest 1.31.1
-and dev 1.33.0-dev.20261112-74f861c52, last published 2026-11-12: no build newer than the one
-measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONNX Runtime 1.32.0
-(GitHub release 2026-11-13) is still not on npm; no later release exists.
+- two WebGPU regressions that keep onnxruntime-node pinned at 1.29.0 (`package.json`;
+  microsoft/onnxruntime#33855 and #33856, same pin in the sibling repository
+  meeting-notes-recorder);
+- a Transformers.js release that loads Cohere Transcribe 2 and 2 Nano
+  (huggingface/transformers.js#1995; the `onnx-community` exports exist since 2026-12-08).
 
-- microsoft/onnxruntime#33855: LLM decoding on WebGPU 14-17 % slower from 1.30.0-dev.20260819,
-  most likely PR #32063 (merged 2026-08-18: reused GPU buffers are zero-filled). No workaround in
-  any released build: 1.31.1 refuses `enableZeroBuffer` as an unrecognized WebGPU option
-  (2026-11-05, Arc A750: LFM3 q8 12 % and LFM2 q4 15 % fewer tokens/s than 1.29.0). 2026-12-07:
-  still open, labelled `stale` (the bot's only comment, 30 days without activity), no maintainer
-  comment, no linked pull request. 1.32.0 lists "Retained Node.js WebGPU output resources across
-  session execution" (#33741), which may or may not touch this; re-measure once 1.32.0 is on npm.
-  Measured 2026-11-15 on 1.33.0-dev.20261112-74f861c52 (newest npm build, contains #33741): still
-  present, LFM3 q8 9 % and LFM2 q4 18 % fewer tokens/s than 1.29.0; prompt processing is 2 to 3
-  times faster (docs/05_provider_notes.md).
-- microsoft/onnxruntime#33856: the Cohere speech encoder 2.1x slower from 1.30.0-dev.20260909
-  (PR #32304). Workaround `preferredLayout: "NCHW"` recovers most of it, not all (1.31.1 on
-  2026-11-05: 2.66 s per audio minute with it, 3.75 without, 2.31 on 1.29.0). 2026-12-07: still
-  open, labelled `stale`, five comments, the last one the bot's. Intel is fixing it: PR #34074
-  ("[WebGPU] Add a subgroup-size-16 MatMul/Gemm kernel", open since 2026-11-10, "Fixes #33856",
-  mergeable, one commit, last activity 2026-11-11, review still required, no check results
-  reported) adds a subgroup-size-16 kernel tuned on an Arc A770: the issue's pointwise convolution
-  goes from 7,043 to 343 microseconds, faster than the old kernel's 543. The cause they found: the
-  kernel was compiled for subgroup size 32 on Alchemist cards and ran out of registers. PR #33913
-  (disable the kernel on Alchemist, draft, approved 2026-11-06, last activity 2026-11-10, not
-  merged) is the fallback its author now calls unnecessary. Neither is in 1.32.0 or in any npm
-  build. Measured 2026-11-15 on 1.33.0-dev.20261112: unchanged, 3.61 s per audio minute, 2.61 with
-  NCHW, 2.45 on 1.29.0.
-- PR microsoft/onnxruntime#32148 (made `enableZeroBuffer` an environment option, not reachable from
-  Node.js as written) was closed without merging on 2026-11-17: its author wants to rework the
-  environment-option design for several GPUs first and "will revisit this pr" later. So nothing
-  offers a way to switch the zero fill off any more, released or pending; #33855 can only be fixed
-  upstream in the allocator itself.
+When a date below is more than 7 days old, run that file's checks before other work, update
+the date here and the findings there, and tell Thomas in one or two sentences what changed.
+When a fix or the support is released, do what that file says for the item (re-measure,
+upgrade or add the models) and delete its entry; delete this section and that file once no
+entry is left.
 
-## Upstream support we wait for -- check it together with the bugs above
-
-- **Cohere Transcribe 2 and 2 Nano** (`CohereLabs/cohere-transcribe-2.0`, `-2.0-nano`; released
-  2026-12-07, Apache-2.0), the successors of `cohere-transcribe-03-2026`. Not offered yet:
-  Transformers.js has no class for their model type `cohere_asr_v2` (4.3.2 and 4.4.0-next.1) and
-  `onnx-community` has no export; third-party exports are not used. huggingface/transformers.js#1995
-  (open since 2026-12-08, 30 files) adds the class. Check: `gh pr view 1995 --repo
-  huggingface/transformers.js`, `npm view @huggingface/transformers dist-tags`,
-  https://huggingface.co/onnx-community?search=cohere. Once a released Transformers.js loads them
-  and an `onnx-community` export exists: add both, measure them against 03-2026 on the owner's
-  GPU and CPU, then retire 03-2026 by the roster pattern ("Local roster changes" below). Detail:
-  `docs/ROADMAP.md`. Last checked: 2026-12-08.
+Last checked: 2026-12-07 (onnxruntime regressions), 2026-12-09 (Cohere Transcribe 2).
 
 ## Quality principle
 
@@ -313,38 +274,8 @@ Short forms of rules that recur across areas; the area files hold the detail.
   azure, funasr, speechmatics, mistral, meta, openrouter, soniox, gemini, custom
 - **STREAMING_ENGINES**: local (Nemotron only), assemblyai, deepgram, elevenlabs, soniox
   (others are batch-only); sentences naming them use `config.streaming_engines_phrase()`
-- **OpenAI** offers `gpt-transcribe` only; `whisper-1`, `gpt-4o-transcribe` and
-  `gpt-4o-mini-transcribe` (removed by OpenAI 2027-02-26) are retired and moved.
-- **Azure LLM Speech** needs two settings: `azure_endpoint` (per-resource, e.g.
-  `https://<resource>.cognitiveservices.azure.com`) and the `azure` key in the
-  secret store. The only model is `mai-transcribe-2`
-  (1.5 and the deprecated 1 are retired and moved). "Azure LLM
-  Speech" is the service and MAI-Transcribe the model behind it: one engine,
-  not two.
-- **Fun-ASR (Alibaba)** is key-only (`funasr` key, Singapore-region DashScope),
-  driven over the realtime WebSocket in batch mode. It covers 30 languages,
-  German included (vendor docs read 2026-11-24; unverified live).
-- **Speechmatics** (`speechmatics`): `speechmatics_model` `melia-1`
-  (default; the only one with Auto), `enhanced` (`standard` is retired and
-  moves to Melia 1); `speechmatics_region` `eu1` (default), `us1`, `au1`.
-- **Mistral** (`mistral`): `voxtral-mini-transcribe-3-0` (default) or
-  `voxtral-small-transcribe-3`, no region choice.
-- **Meta** (`meta`): `muse-voice-transcribe-1.0` only, key-only, no region;
-  WAV audio only, parts of at most 590 s (`docs/agents/remote-providers.md`).
-- **OpenRouter** (`openrouter`): fixed base URL `https://openrouter.ai/api/v1`,
-  transcription style only, own key, model free text (default `openai/gpt-transcribe`)
-  with a Refresh list (`openrouter_models`, `listed_models`); parts of at most 300 s
-  (`docs/agents/remote-providers.md`). The custom endpoint stays free for another service.
-- **Soniox** (`soniox`): key-only; `stt-async-v6` for batch (`soniox_model`, the
-  only one), `stt-rt-v6` fixed for streaming. A batch job is upload, create,
-  poll, fetch, then both objects are deleted (kept when the wait gave up);
-  `soniox_region` `us` (default), `eu`, `jp`, `in`, picked inside the Soniox row
-  (`docs/agents/remote-providers.md`; unverified live).
-- **Google Gemini** (`gemini`): `gemini-3.5-transcribe` only, key-only, no region,
-  no Refresh (Google's model list marks no transcription model); sent with
-  `store: false` and `verbatim` mode; parts of at most 1,800 s
-  (`docs/agents/remote-providers.md`). The free tier's audio feeds Google's
-  products outside the EEA, Switzerland and the UK; the dialog says so.
+- Per-engine facts (models, keys, endpoints, part limits) are in
+  `docs/agents/remote-providers.md`, "Engine quick reference".
 - **Regions**: `assemblyai_region` (`auto` default, `us`, `eu`),
   `deepgram_region` (`global` default, `eu`), `speechmatics_region` and
   `soniox_region` are picked on the Providers tab; a label claims only what the vendor
@@ -362,22 +293,14 @@ Short forms of rules that recur across areas; the area files hold the detail.
   moved; Refresh lists the vendor's models where one is documented
   (`config.REMOTE_MODEL_LIST_ENGINES`, saved as `discovered_models`) and
   never selects one (`docs/agents/remote-providers.md`).
-- **Custom endpoint** (`custom`): base URL, free-text model, API style
-  (`transcriptions` or `chat`) and an optional key command that prints a
-  short-lived Bearer token; the `custom` key is the static fallback.
 - All engine/model constants defined in `config.py`
 
 ## Tests
 
 - Preferred on Windows: `.venv\Scripts\pytest.exe` -- **without `-q`**.
-  `pyproject.toml` already sets `addopts = "-q"`, so passing it again is
-  `-qq`, and `-qq` suppresses the final `N passed in Xs` line entirely. That
-  is what every run in this repository did until 2026-08-28: a green run
-  printed dots and `[100%]` and no count, so a run that collected three tests
-  was indistinguishable from one that collected the whole suite, and "the
-  suite is green" rested on an exit code alone. Measured on one module: 59
-  dots and nothing with the extra `-q`, `59 passed in 0.26s` without it. The
-  full suite on 2026-08-28 was `1831 passed, 1 skipped in 102.08s`.
+  `pyproject.toml` already sets `addopts = "-q"`; a second `-q` suppresses the final
+  `N passed in Xs` line, and a green run then says nothing about how many tests ran
+  (history: `docs/agents/testing.md`, "Why a run is never started with `-q`").
 - Alternate when the environment supports it: `uv run python -m pytest` or `python -m pytest`
 - Note: the project uses a uv-managed Windows `.venv`; `pytest.exe` may be available even when `python -m pytest` or `python -m pip` is not.
 - Always bound a run with a hard wall-clock limit (`timeout <secs> ...`), and

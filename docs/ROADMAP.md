@@ -20,11 +20,14 @@ taking it out of this list; deleting one needs no ceremony.
   a smaller download and, if the figures hold on the owner's German dictation, fewer
   errors; Nano may also be fast enough on a CPU-only laptop. Why it waits: the app
   runs Cohere through Transformers.js, which has no class for the model type
-  `cohere_asr_v2` in 4.3.2 or 4.4.0-next.1, and `onnx-community` publishes no export.
-  huggingface/transformers.js#1995 (opened 2026-12-08) adds the class; the
-  third-party ONNX exports that appeared within hours use their own file layouts and
-  come from accounts nobody here can vouch for, so they are not used. The checks and
-  what to do when support lands are in `AGENTS.md`, "Upstream support we wait for".
+  `cohere_asr_v2` in 4.3.2 or 4.4.0-next.1. huggingface/transformers.js#1995 (opened
+  2026-12-08) adds the class, and its author published the exports the same day
+  (`onnx-community/cohere-transcribe-2.0-ONNX` and `-2.0-nano-ONNX`, read
+  2026-12-09), so no conversion of our own is needed: the one missing piece is a
+  Transformers.js release. The third-party ONNX exports that appeared within hours
+  use their own file layouts and come from accounts nobody here can vouch for, so
+  they are not used. The checks and what to do when support lands are in
+  `docs/agents/upstream-watch.md`, "Upstream support we wait for".
 
 - **A read receipt that works inside Chrome and Edge** (2026-11-25). The receipt
   that tells a paste nobody fetched from one that arrived

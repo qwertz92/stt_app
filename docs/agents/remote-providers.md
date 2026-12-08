@@ -1852,3 +1852,43 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     before sending, with the transcription style named as the way out. The
     transcription style sends the file as it is.
 
+## Engine quick reference
+
+One entry per engine: its models, what it needs and its limits. Moved here from `AGENTS.md`
+on 2026-12-09; the sections above hold the decisions and their reasons.
+
+- **OpenAI** offers `gpt-transcribe` only; `whisper-1`, `gpt-4o-transcribe` and
+  `gpt-4o-mini-transcribe` (removed by OpenAI 2027-02-26) are retired and moved.
+- **Azure LLM Speech** needs two settings: `azure_endpoint` (per-resource, e.g.
+  `https://<resource>.cognitiveservices.azure.com`) and the `azure` key in the
+  secret store. The only model is `mai-transcribe-2`
+  (1.5 and the deprecated 1 are retired and moved). "Azure LLM
+  Speech" is the service and MAI-Transcribe the model behind it: one engine,
+  not two.
+- **Fun-ASR (Alibaba)** is key-only (`funasr` key, Singapore-region DashScope),
+  driven over the realtime WebSocket in batch mode. It covers 30 languages,
+  German included (vendor docs read 2026-11-24; unverified live).
+- **Speechmatics** (`speechmatics`): `speechmatics_model` `melia-1`
+  (default; the only one with Auto), `enhanced` (`standard` is retired and
+  moves to Melia 1); `speechmatics_region` `eu1` (default), `us1`, `au1`.
+- **Mistral** (`mistral`): `voxtral-mini-transcribe-3-0` (default) or
+  `voxtral-small-transcribe-3`, no region choice.
+- **Meta** (`meta`): `muse-voice-transcribe-1.0` only, key-only, no region;
+  WAV audio only, parts of at most 590 s (`docs/agents/remote-providers.md`).
+- **OpenRouter** (`openrouter`): fixed base URL `https://openrouter.ai/api/v1`,
+  transcription style only, own key, model free text (default `openai/gpt-transcribe`)
+  with a Refresh list (`openrouter_models`, `listed_models`); parts of at most 300 s
+  (`docs/agents/remote-providers.md`). The custom endpoint stays free for another service.
+- **Soniox** (`soniox`): key-only; `stt-async-v6` for batch (`soniox_model`, the
+  only one), `stt-rt-v6` fixed for streaming. A batch job is upload, create,
+  poll, fetch, then both objects are deleted (kept when the wait gave up);
+  `soniox_region` `us` (default), `eu`, `jp`, `in`, picked inside the Soniox row
+  (`docs/agents/remote-providers.md`; unverified live).
+- **Google Gemini** (`gemini`): `gemini-3.5-transcribe` only, key-only, no region,
+  no Refresh (Google's model list marks no transcription model); sent with
+  `store: false` and `verbatim` mode; parts of at most 1,800 s
+  (`docs/agents/remote-providers.md`). The free tier's audio feeds Google's
+  products outside the EEA, Switzerland and the UK; the dialog says so.
+- **Custom endpoint** (`custom`): base URL, free-text model, API style
+  (`transcriptions` or `chat`) and an optional key command that prints a
+  short-lived Bearer token; the `custom` key is the static fallback.
