@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
 import platform
 import threading
@@ -405,6 +406,52 @@ def test_a_failed_power_query_leaves_the_power_fields_empty(monkeypatch):
     facts = benchmark_environment._windows_power_facts()
 
     assert facts == benchmark_environment._PowerFacts()
+
+
+class _FriendlyNames:
+    """`PowerReadFriendlyName` answering `size` bytes of `text`, as UTF-16, and
+    recording the capacity of every buffer it was given."""
+
+    def __init__(self, size: int, text: str = "") -> None:
+        self.size = size
+        self.text = text
+        self.capacities: list[int] = []
+
+    def PowerReadFriendlyName(self, _root, _scheme, _sub, _setting, buffer, size):
+        size._obj.value = self.size
+        if buffer is not None:
+            self.capacities.append(ctypes.sizeof(buffer))
+            raw = self.text.encode("utf-16-le")
+            ctypes.memmove(buffer, raw, min(len(raw), ctypes.sizeof(buffer)))
+        return 0
+
+
+@pytest.mark.parametrize("size", [0, 1])
+def test_a_power_plan_name_shorter_than_one_character_reads_nothing(size):
+    """A reported size below 2 bytes is no wide string: reading one from the
+    1-byte buffer `create_string_buffer(0)` makes ran past it."""
+    powrprof = _FriendlyNames(size)
+
+    assert benchmark_environment._power_plan_name(powrprof, None) == ""
+    assert powrprof.capacities == []
+
+
+@pytest.mark.parametrize(
+    ("size", "text", "name"),
+    [
+        (8, "Hi!\0", "Hi!"),
+        (6, "Hi\0", "Hi"),
+        (4, "Hi", "Hi"),  # no terminator inside the reported length
+        (5, "Hi\0", "Hi"),  # an odd size: the half character is not read
+        (22, " Balanced \0", "Balanced"),
+    ],
+)
+def test_a_power_plan_name_is_read_for_exactly_its_reported_length(size, text, name):
+    powrprof = _FriendlyNames(size, text)
+
+    assert benchmark_environment._power_plan_name(powrprof, None) == name
+    # Room for the terminator the vendor may not have written.
+    assert powrprof.capacities == [size + 2]
 
 
 @pytest.mark.skipif(

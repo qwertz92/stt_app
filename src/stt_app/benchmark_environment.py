@@ -657,12 +657,22 @@ def _power_plan_name(powrprof: Any, scheme: Any) -> str:
         None, scheme, None, None, None, ctypes.byref(size)
     ):
         return ""
-    buffer = ctypes.create_string_buffer(size.value)
+    if size.value < 2:
+        # Not even one UTF-16 character: no name to read.
+        return ""
+    # Two bytes more than reported: a terminator the vendor may not have
+    # written, so no read can run past the buffer. The name is read for the
+    # length the call reports back, not up to a terminator.
+    buffer = ctypes.create_string_buffer(size.value + 2)
     if powrprof.PowerReadFriendlyName(
         None, scheme, None, None, buffer, ctypes.byref(size)
     ):
         return ""
-    return ctypes.wstring_at(buffer).strip()
+    return (
+        ctypes.wstring_at(buffer, min(size.value // 2, len(buffer) // 2))
+        .rstrip("\x00")
+        .strip()
+    )
 
 
 def _power_setting_index(

@@ -3,6 +3,29 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: final review (another model family): six small findings, all reproduced
+
+- Six hypotheses of an external read-only review, each written as a test that failed first.
+  Gemini returned "" for a completed reply that carried an `error` object and dropped the
+  object's message from a `failed` one. `key_redactor` knew only the key as stored, not the
+  form a proxy echoes after trimming header whitespace. Gemini and the model list chained
+  their redacted error `from` the raw `HTTPError`, so `logger.exception` printed the
+  server's status phrase with the key; a refused redirect showed a percent-encoded key.
+  Refresh blamed the key for a proxy's 401/403 page. `is_html_page` missed a page that
+  opens with a comment. A CPU clock sampler stuck in `PdhCollectQueryData` was raced by
+  `end` and `close`. `_power_plan_name` read a wide string from a 1-byte buffer.
+- The review said to bring the chaining in line with the other providers; they do not
+  differ: every REST engine chains `from exc` and only `errors_scrubbed` (SDK and
+  WebSocket engines) uses `from None`. Only Gemini and the model list were changed; the
+  rest are recorded in `docs/agents/remote-providers.md` as the same open exposure.
+- The finding that a failed collection advanced the clock timestamp was true only for a
+  collection that took no sample; an unusable value still moves the counter's interval. The
+  fix needed the source to tell the two apart (a raise against `None`), not a flag in the
+  monitor. Read a reviewer's one-line "should not advance" against what the library does.
+- A test of a race needs the stuck party to be real: the stuck-sampler test blocks the
+  fake counter on an event and counts calls, which failed on the old code with a measured
+  reading instead of an unmeasured one.
+
 ## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for

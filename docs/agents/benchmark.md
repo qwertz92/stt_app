@@ -551,7 +551,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `processor_boost_mode` and
   `maximum_processor_state` for the current power source, read-only through
   `powrprof.dll` (2.6 ms; checked against `powercfg /qh`). Never a `powercfg`
-  write. They are the plan's stored values: firmware, Ryzen Master or the
+  write. The plan's name (`_power_plan_name`) is read for the length
+  `PowerReadFriendlyName` reports, into a buffer two bytes larger (a
+  terminator the call may not write), and a reported size below 2 bytes
+  is no name: `create_string_buffer(0)` made a 1-byte buffer that
+  `wstring_at` read two-byte characters from (final review of 2026-12-08). They are the plan's stored values: firmware, Ryzen Master or the
   power mode can still cap the clock, which only the clock row shows. Their
   five export columns (`POWER_EXPORT_FIELDS` with an `environment_` prefix)
   are the last ones.
