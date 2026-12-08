@@ -19,6 +19,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   Its starting figure counts verified completed files. It tracks incoming
   bytes separately from the transfer rate. A source change can pause the
   displayed percentage while the new transfer catches up.
+- The Hub can seed a staged download with a corrupt legacy cache file.
+  Staged downloads use a private Hub cache to avoid repeating that failure.
+  An error publishing verified mirror files retains the preceding attempts.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

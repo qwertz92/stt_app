@@ -440,8 +440,10 @@ def install_verified_copy(
                 on_copy(copy)
             try:
                 _download_verified_files(copy, dest, expected, on_bytes=on_bytes)
-            except PublishBlocked:
-                raise  # not this copy's fault: the next would end the same way
+            except PublishBlocked as exc:
+                # Another copy cannot resolve a local publication failure.
+                attempts.append(CopyAttempt(host, repo_id, "failed", str(exc)))
+                raise PublishBlocked(describe_attempts(attempts)) from exc
             except ModelScopeError as exc:
                 outcome = (
                     "interrupted" if isinstance(exc, TransferInterrupted) else "failed"

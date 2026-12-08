@@ -37,6 +37,17 @@ History layout and native runtime cleanup in its
   after about 12 s without an error. Fix sketch: a deadline per file of its table size divided by a
   minimum rate (say 50 kB/s) plus a constant, checked between reads, raising
   `TransferInterrupted` so the next run resumes; about an hour with a test.
+- **A killed publication can leave verified files with optional files missing**
+  (2026-12-09, P3). If publication finishes replacing existing files, then
+  stops while adding files that had no old version, the next repair treats
+  the replacements as committed and discards their set-aside copies. The
+  remaining new files can still be installed on retry. If Cancel removed
+  the staged files, that retry needs a reachable source. Reproduced with
+  Cohere's file layout by keeping the new config and generation config
+  while the tokenizer config was still absent. The runtime-required files
+  remained present in the probe. A journal of the files in the publication
+  and whether each had an old version would let recovery finish or undo
+  the whole operation, about half a day including crash tests.
 - **The Compare transcripts window compares on the Qt thread, so long
   transcripts freeze the Settings dialog while it computes** (recorded
   2026-12-08; the lead kept the work on the Qt thread for round 41). Measured

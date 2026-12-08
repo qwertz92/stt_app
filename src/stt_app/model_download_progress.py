@@ -306,7 +306,11 @@ class ModelDownloadSpeedTracker:
             lost_the_downloader = self._from_downloader and not from_downloader
             self._from_downloader = bool(from_downloader)
             self._rate_in_network_bytes = in_network_bytes
-            if lost_the_downloader and reading < self._peak_bytes:
+            if (
+                lost_the_downloader
+                and reading < self._peak_bytes
+                and model_name not in PINNED_MODEL_FILES
+            ):
                 self._peak_bytes = reading
                 self._rate = None
                 self._saw_growth = False

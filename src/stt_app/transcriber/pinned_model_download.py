@@ -122,6 +122,9 @@ def download_pinned_snapshot(
                 revision=pinned.revision,
                 allow_patterns=tuple(pending),
                 local_dir=str(hub_dir),
+                # The Hub can copy a legacy cached snapshot into local_dir
+                # without hashing it. Keep retries independent of that cache.
+                cache_dir=str(hub_dir / ".cache" / "hub"),
                 max_workers=2,
                 token=False,
                 user_agent="stt_app research script",

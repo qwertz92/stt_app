@@ -1484,6 +1484,56 @@ def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypa
     assert hosts.requests == []
 
 
+def test_hub_download_is_independent_of_a_damaged_legacy_hub_cache(
+    hosts, fluid, monkeypatch, tmp_path
+):
+    legacy_cache = tmp_path / "hub-cache"
+    legacy_cache.mkdir()
+    damaged = legacy_cache / "weights"
+    damaged.write_bytes(_altered(_FILES[_WEIGHTS]))
+
+    def snapshot(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        copies_legacy = Path(kwargs.get("cache_dir", legacy_cache)) == legacy_cache
+        for name in kwargs["allow_patterns"]:
+            data = (
+                damaged.read_bytes()
+                if copies_legacy and name == _WEIGHTS
+                else _FILES[name]
+            )
+            (stage / name).write_bytes(data)
+        return str(stage)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert damaged.read_bytes() != _FILES[_WEIGHTS]
+    assert hosts.requests == []
+
+
+def test_locked_publication_error_names_the_mirrors_already_attempted(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+
+    def cannot_publish(*_args):
+        raise ms.PublishBlocked("A file is in use.")
+
+    monkeypatch.setattr(ms, "_publish_all", cannot_publish)
+    with pytest.raises(RuntimeError) as excinfo:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    message = str(excinfo.value)
+    assert "Hugging Face" in message
+    assert f"modelscope.cn ({FLUID_HUB_REPO})" in message
+    assert f"modelscope.cn ({FLUID_AI_REPO})" in message
+    assert f"modelscope.ai ({FLUID_HUB_REPO})" in message
+    assert f"modelscope.ai ({FLUID_AI_REPO})" in message
+    assert "A file is in use" in message
+
+
 # --------------------------------------------------------------------------
 # Undoing a publication survives a failure of its own: a rename that fails,
 # a file held open, or the process killed inside the roll-back or inside the

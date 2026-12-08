@@ -300,6 +300,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   specified commit and exact file names in `config.PINNED_MODEL_FILES`. Hugging
   Face writes into a private directory. After each file's size and SHA-256
   match, the file moves to a `.ms-part` name shared with the mirror route.
+  The Hub's own fallback cache is private to the staging directory too.
+  This prevents the Hub from silently copying the same corrupt legacy
+  snapshot into staging on every attempt.
   A file that fails verification is removed. No fetched file gets a runtime
   filename until every required table entry matches. Hugging Face may return a
   non-empty folder when offline, so its return value alone proves nothing.
@@ -390,9 +393,6 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
       integers, checked on modelscope.cn 2026-12-08), and an `OSError` from
       the disk after the transfer (size check, hash, publication) is a
       `ModelScopeError` naming the file.
-    The same rules apply to the unchecked models on modelscope.cn, which
-    keep the resume they had before this branch; they use one repository
-    name, so no partial crosses names.
   - **The work is bounded** (`MAX_FETCHES_PER_COPY` = 2, the bound of
     `_download_file`'s loop): per copy, one request that resumes and one
     from byte 0, over a finite list of copies walked once (two hosts times
@@ -405,9 +405,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     renamed, and finding that out first keeps the folder from mixing two
     downloads. Then the verified files move in and the set-aside ones are
     deleted. If a rename fails, what moved is put back (the undo below), and
-    `PublishBlocked` ends the attempt (the next copy would end the same way)
-    and says which file and to close what uses the model; the verified files
-    stay staged, so the next run publishes without fetching. It says the
+    `PublishBlocked` ends the attempt because the next copy would encounter
+    the same local failure. The error includes the mirror attempts, the file
+    in use and what to close. The verified files stay staged, so the next run
+    publishes without fetching. It says the
     installed files were not changed only when the undo put every file back;
     otherwise it says the model is incomplete until the next download, which
     repairs the folder first. Measured on Windows: a file
@@ -453,9 +454,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     already guarded by `_clear_earlier_set_asides`). A set-aside copy beside
     its file (a finished publication whose deletion failed) blocks nothing.
     The text shares its sentences with the publication's block
-    (`_set_aside_in_use`). `download_webgpu_model_snapshot` is the only
-    caller: every pinned model is an ONNX model, and faster-whisper models
-    have no pinned table and no repair. Tests:
+    (`_set_aside_in_use`). All model families call this repair through
+    `download_pinned_snapshot`. Tests:
     `test_an_unfinished_undo_stops_the_download_before_any_source_is_asked`,
     `test_once_the_old_file_can_return_the_next_download_repairs_and_installs`,
     `test_a_stale_set_aside_copy_beside_its_file_does_not_stop_the_download`.

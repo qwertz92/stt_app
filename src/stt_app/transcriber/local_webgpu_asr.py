@@ -302,10 +302,9 @@ def default_hf_cache_dir() -> str:
     """Return the hub cache directory `huggingface_hub` itself downloads into.
 
     This is the single answer to "where would a model with no Model Dir set
-    be": the inventory, the download destination that progress is measured
-    from, and the download slot's lock identity all ask it. It has to be the
-    library's own resolution, because `snapshot_download` is called without
-    `cache_dir` in that case and the library alone decides where the files go.
+    be": the inventory, the download destination and the slot's lock identity
+    all ask it. The library's resolution also locates the legacy snapshots
+    that this app and the Hugging Face CLI used to download directly.
 
     `huggingface_hub` 1.8.0 (`constants.py`) resolves `HF_HUB_CACHE` first,
     then `HUGGINGFACE_HUB_CACHE`, then `HF_HOME` (which itself defaults to

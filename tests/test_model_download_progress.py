@@ -859,6 +859,19 @@ def test_pinned_download_uses_a_fixed_total_even_as_each_hub_file_starts(
     assert [reading.percent for reading in series] == [2, 25, 25, 42, 42, 100]
 
 
+def test_pinned_progress_holds_while_the_completed_worker_is_released():
+    model = "granite-speech-5.0-2b"
+    total = PINNED_MODEL_FILES[model].total_bytes
+    tracker = ModelDownloadSpeedTracker()
+    before = tracker.measure(model, total - 1, from_downloader=True, rate_bytes=total)
+
+    # The process is cleared before the Models tab clears the active row.
+    while_releasing = tracker.measure(model, 0)
+
+    assert before.percent == while_releasing.percent == 99
+    assert not while_releasing.restarted
+
+
 def test_a_slow_transfer_rate_reads_in_kilobytes_not_as_zero_megabytes():
     # A download's slow tail (or a throttled proxy) used to read
     # "0.0 MB/s (0.3 Mbit/s)" -- a stalled download to the eye while it moves.
