@@ -32,7 +32,7 @@ WHAT IT TOUCHES
 * The GUI pass puts a tray icon on screen for 40 seconds and then kills it.
   It registers global hotkeys, which the running copy of the app already
   holds -- those errors are expected and are reported as such.
-* The GUI child skips the automatic startup update check. Offline mode
+* The GUI child skips the automatic startup update check. "Never download models"
   refuses model downloads.
 
 HOW LONG IT TAKES
@@ -54,7 +54,7 @@ COMMAND LINE
         --language de --report out.json
     ... --no-gui          leave the GUI pass out
     ... --node-models     add the Node.js models on webgpu and cpu
-    ... --model-dir PATH  scan and load from this Model Dir instead of the
+    ... --model-dir PATH  scan and load from this Model Folder instead of the
                           Hugging Face cache
 """
 
@@ -407,7 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=common.existing_directory,
         metavar="PATH",
         help=(
-            "A Model Dir to scan and load from, as the app's setting of that "
+            "A Model Folder to scan and load from, as the app's setting of that "
             "name. Default: the Hugging Face cache. It is only read."
         ),
     )

@@ -29,6 +29,7 @@ from ..config import (
     LOCAL_WEBGPU_AUTO_DEVICE_ORDER,
     LOCAL_WEBGPU_DEVICE_POLICIES,
     LOCAL_WEBGPU_MODEL_SIZES,
+    MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
     NEVER_DOWNLOAD_LABEL,
@@ -692,7 +693,7 @@ def _verify_downloaded_layout(
         f"'{label}' downloaded incompletely: {len(unusable)} required file(s) "
         f"are missing, unreadable, empty or Git LFS pointers ({shown}). "
         f"Download the complete model for '{repo_id}' on an unrestricted "
-        f"machine and point 'Model Dir' at it. See {DOC_MODELS_PATH}."
+        f"machine and point '{MODEL_FOLDER_LABEL}' at it. See {DOC_MODELS_PATH}."
     )
 
 

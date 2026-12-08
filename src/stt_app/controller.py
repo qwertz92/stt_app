@@ -293,7 +293,7 @@ def _preload_failure_text(
     library's text about it ("outgoing traffic has been disabled ...
     local_files_only=False", `HF_HUB_OFFLINE=0`) means nothing to a user of this
     app. Two cases, both naming the model as the pickers do and its size: the
-    preload's download failed (no network), or offline mode is on, so none was
+    preload's download failed (no network), or "Never download models" is on, so none was
     tried. The raw detail is in the log. A first dictation in this state is
     refused with this text and records nothing; audio recorded while the
     download was still running goes to the Retry slot like any failed job.
@@ -6806,7 +6806,7 @@ class DictationController(QtCore.QObject):
     ) -> str:
         """What the overlay shows for a transcriber's refusal.
 
-        A local model that is missing while Offline mode is on has a readable
+        A local model that is missing while "Never download models" is on has a readable
         text (`_model_missing_offline_text`); the transcriber's own wording, with
         its raw id and a docs path, goes to the log. Any other error is shown as
         it was raised.

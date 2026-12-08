@@ -21,6 +21,7 @@ from ..config import (
     DOC_SSL_PROXY_PATH,
     FASTER_WHISPER_MODEL_SIZES,
     LOCAL_ONNX_MODEL_SIZES,
+    MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
     NEVER_DOWNLOAD_LABEL,
@@ -539,8 +540,8 @@ def format_model_download_error(model_name: str, exc: Exception) -> str:
             f"'{model_name}' could not be downloaded: Hugging Face is not "
             "reachable from this machine and this model has no ModelScope "
             "mirror, so there is no second source to fall back to. Download it "
-            "on an unrestricted machine and point 'Model Dir' at it, pick a "
-            "mirrored model, or ask IT to allow huggingface.co. See "
+            f"on an unrestricted machine and point '{MODEL_FOLDER_LABEL}' at "
+            "it, pick a mirrored model, or ask IT to allow huggingface.co. See "
             f"{DOC_MODELS_PATH}.{ssl_hint}"
         )
     if _is_ssl_error(exc):

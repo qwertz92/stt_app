@@ -43,7 +43,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   tested by `tests/test_release_check_provider_plan.py`), `release_check_frozen_bundle.py` (scan
   worker, one model per runtime, GUI 40 s; a `SKIP ... is not on this PC` check
   per preferred model the scan did not list, so a missing default model is
-  visible; `--model-dir PATH` scans and loads a Model Dir, read-only, instead
+  visible; `--model-dir PATH` scans and loads a Model Folder, read-only, instead
   of only the Hugging Face cache; with it the faster-whisper sizes are looked
   for in that folder alone, so on a PC that has the default model only in a
   folder a release runs the check twice, with and without the option, and
@@ -125,7 +125,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
 - **Hugging Face isolation lives in `pytest_configure`, not a fixture**:
   `huggingface_hub` freezes `HF_HUB_CACHE` and `HF_HUB_OFFLINE` at import
   (during collection), and `download_model_snapshot` passes no `cache_dir` for
-  an empty Model Dir. One session directory (`tmp_path_factory` rescans per
+  an empty Model Folder. One session directory (`tmp_path_factory` rescans per
   call). The `_coordinated_download_if_missing` stub is per test;
   `real_model_prefetch` restores it where the pre-fetch is asserted.
 - **Gate a push on the printed `N passed` line**, never a pipeline's exit

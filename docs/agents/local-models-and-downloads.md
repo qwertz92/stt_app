@@ -267,7 +267,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     reach another Windows user (`appdata_root() / "locks"`; Known
     limitations).
   - Keyed on the cache directory, not the model (shared blob/ref trees); an
-    empty Model Dir is one identity. Taken after the in-process slot and
+    empty Model Folder is one identity. Taken after the in-process slot and
     outside the condition (waits can take minutes); every exit hands the slot
     back; a filesystem that cannot lock warns and degrades to process-local.
   - The gap between holding the OS lock and storing it in `self._cache_lock`
@@ -351,7 +351,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   The local line names both models as the pickers do and says what the app
   does next (`settings_dialog_helpers.model_move_notice`, decided when the
   balloon is built): successor not on this PC and downloads allowed, "Downloading
-  it now (size); dictation works when it is done"; offline mode, where to
+  it now (size); dictation works when it is done"; "Never download models", where to
   download it; successor already on disk, nothing more. A notice never names
   a docs path: an installer user cannot open it.
   - "Downloading it now" is true even with Keep ONNX model loaded off:
@@ -359,7 +359,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     only, no load) through the one slot. It is queued on the single preload
     worker and belongs to the choice, not to a preload generation: while the
     current settings select the same local engine, model and model directory
-    with offline mode off, only the quit ends it
+    with "Never download models" off, only the quit ends it
     (`_retirement_download_wanted`). A Settings save that changes none of
     those, whatever it does to "Keep ONNX model loaded", leaves the running
     download untouched instead of restarting it from zero:
@@ -367,7 +367,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     cancelling it, `_terminate_preload_download_process` spares this download
     (`force=True` is for the user's cancel and for a download ending itself),
     and the preload the save starts queues behind it, finds the model on disk
-    and loads it. A save that changes one of the four ends it. A dictation without a preload in offline mode gets the same
+    and loads it. A save that changes one of the four ends it. A dictation without a preload with "Never download models" on gets the same
     readable "not on this PC" text as the preload path: the transcribers raise
     `ModelNotCachedError`, the controller maps it
     (`_transcription_error_text`) and logs the raw wording.
@@ -829,7 +829,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     (`_start_local_model_preload`, Keep ONNX loaded on, as it is by default)
     downloads exactly that model through the one slot
     (`_download_model_for_preload`) and then loads it, with the overlay's
-    "Loading selected model..." line; offline mode downloads nothing and a
+    "Loading selected model..." line; "Never download models" downloads nothing and a
     dictation is refused with the "not on this PC" text, naming the model and
     its size. No other model is substituted
     (`test_a_fresh_install_downloads_the_default_model_and_never_substitutes`).
@@ -923,7 +923,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
 - **Picker labels never hand-write sizes**: `LOCAL_MODEL_LABELS` derives them
   from `MODEL_ESTIMATED_SIZE_MB`; a test rejects labels more than 5% off.
 - **The delete confirmation names every folder it removes** (a row can mean
-  the Model Dir or the shared default cache).
+  the Model Folder or the shared default cache).
 - **An extensible WAV is decoded by its SubFormat, not its format tag** (F08):
   `decodeWavFile` in `webgpu_asr_runner.mjs` read 0xFFFE
   (`WAVE_FORMAT_EXTENSIBLE`) as PCM, so float files decoded as int32.

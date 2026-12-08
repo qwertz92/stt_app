@@ -801,8 +801,8 @@ def model_move_notices(
     A model is named by what the pickers call it, never by its settings id. The
     local line also says what the app does next, because the successor is
     usually not on this PC: it is being downloaded (and dictation works when
-    that has finished), or, in offline mode where nothing downloads by itself,
-    where the user fetches it. A successor already on disk needs neither.
+    that has finished), or, with "Never download models" on, where the user
+    fetches it. A successor already on disk needs neither.
     """
     lines: list[tuple[str, dict[str, str]]] = []
     for move in moves:
