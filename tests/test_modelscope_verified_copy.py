@@ -13,10 +13,12 @@ from __future__ import annotations
 import hashlib
 import http.client
 import io
+import itertools
 import json
 import logging
 import os
 import re
+import shutil
 import socket
 import urllib.error
 import urllib.parse
@@ -33,6 +35,7 @@ from stt_app.config import (
     PinnedFile,
     PinnedModelFiles,
 )
+from stt_app.model_download_progress import DOWNLOAD_PROGRESS_UNKNOWN
 from stt_app.transcriber import local_faster_whisper, local_webgpu_asr
 from stt_app.transcriber import modelscope_mirror as ms
 
@@ -133,7 +136,9 @@ class _FakeModelScope:
     def misrange(self, endpoint: str, name: str, how: str) -> None:
         """Every resume of `name` from `endpoint` is answered wrongly: "from 0"
         (a 206 with the whole file), "total *" (the same with an unknown
-        total), "unreadable" (a 206 without Content-Range) or "416"."""
+        total), "unreadable" (a 206 without Content-Range), "short" (a 206
+        from the byte asked for that stops one byte before the end) or
+        "416"."""
         self._misranges[(endpoint, name)] = how
 
     def heal(self) -> None:
@@ -215,6 +220,13 @@ class _FakeModelScope:
                     raise urllib.error.HTTPError(
                         url, 416, "Range Not Satisfiable", {}, None
                     )
+                if how == "short":
+                    end = len(body) - 2
+                    return _Response(
+                        body[start:-1],
+                        status=206,
+                        headers={"Content-Range": f"bytes {start}-{end}/{len(body)}"},
+                    )
                 ranges = {
                     "from 0": f"bytes 0-{len(body) - 1}/{len(body)}",
                     "total *": f"bytes 0-{len(body) - 1}/*",
@@ -249,12 +261,48 @@ def hosts(monkeypatch) -> _FakeModelScope:
     return fake
 
 
-@pytest.fixture
-def blocked_hub(monkeypatch) -> None:
-    def blocked(*_args, **_kwargs):
+def _hub_folder_as_it_is(repo_id: str, kwargs: dict) -> str | None:
+    """What huggingface_hub 2.6.0 returns when it cannot reach the Hub and no
+    cached file listing says the folder is incomplete: a non-empty
+    `local_dir` as it is, or the snapshot `refs/<revision>` names in the hub
+    cache (`_snapshot_download.py`, the `tree_entries is None` branch).
+    1.33.0 took that branch for a pinned commit only offline."""
+    local_dir = kwargs.get("local_dir")
+    if local_dir is not None:
+        folder = Path(local_dir)
+        return str(folder) if folder.is_dir() and any(folder.iterdir()) else None
+    if kwargs.get("cache_dir") is None:
+        return None  # the user's real cache: never read by a test
+    root = Path(str(kwargs["cache_dir"])) / f"models--{repo_id.replace('/', '--')}"
+    ref = root / "refs" / str(kwargs.get("revision") or "main")
+    if not ref.is_file():
+        return None
+    snapshot = root / "snapshots" / ref.read_text(encoding="utf-8").strip()
+    return str(snapshot) if snapshot.is_dir() else None
+
+
+@pytest.fixture(params=["raises", "returns the folder"])
+def blocked_hub(request, monkeypatch) -> str:
+    """Hugging Face cannot be reached, in both forms the app meets: the hub
+    raises, or (2.6.0, from a folder that already holds something) it
+    returns that folder as it is. A test that passes against only the first
+    form hid the second for a whole release."""
+
+    def blocked(repo_id, **kwargs):
+        if request.param == "returns the folder":
+            found = _hub_folder_as_it_is(repo_id, kwargs)
+            if found is not None:
+                return found
         raise OSError("huggingface.co blocked by the proxy")
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
+    return request.param
+
+
+# For a test whose folder starts as a complete install the mirror must
+# replace: a hub that returns the folder keeps such an install as it is
+# (`test_an_old_complete_install_stays_usable_after_the_pinned_table_changed`).
+_HUB_RAISES = pytest.mark.parametrize("blocked_hub", ["raises"], indirect=True)
 
 
 @pytest.fixture
@@ -452,13 +500,13 @@ _CN_FAILURES = {
 }
 
 
-def _download_unpinned(model_name: str, tmp_path: Path, monkeypatch) -> None:
+def _download_unpinned(model_name: str, tmp_path: Path, monkeypatch, **hooks) -> None:
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
         lambda *_a, **_k: tmp_path / "nemotron",
     )
-    local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
+    local_faster_whisper.download_model_snapshot(model_name, str(tmp_path), **hooks)
 
 
 @pytest.mark.parametrize("failure", sorted(_CN_FAILURES))
@@ -754,6 +802,115 @@ def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path, digest):
     assert calls[1] == {"Range": "bytes=40-"}
 
 
+@pytest.mark.parametrize("publish", [True, False], ids=["published", "staged"])
+def test_a_file_of_size_0_installs_as_an_empty_file(monkeypatch, tmp_path, publish):
+    """Nothing is left to fetch for an empty file, and nothing was written
+    either: the verification found no partial and raised
+    `FileNotFoundError`, which is no `ModelScopeError`."""
+    requests: list[str] = []
+    monkeypatch.setattr(
+        ms, "_open", lambda url, *_a, **_k: requests.append(url) or _Response(b"")
+    )
+    dest = tmp_path / "empty.txt"
+
+    staged = ms._download_file(
+        "o/r", "master", "empty.txt", dest, 0, sha256=_sha256(b""), publish=publish
+    )
+
+    written = tmp_path / ("empty.txt.ms-part" if staged else "empty.txt")
+    assert staged is not publish
+    assert written.read_bytes() == b""
+
+
+def test_a_pinned_model_with_an_empty_file_installs(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    files = {**_FILES, "NOTICE": b""}
+    monkeypatch.setitem(
+        config.PINNED_MODEL_FILES, FLUID_SPEECH_PRO_MODEL_SIZE, _pinned(files)
+    )
+    hosts.host(AI, FLUID_AI_REPO, files)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == files
+
+
+def test_a_file_that_cannot_be_read_back_is_a_modelscope_error(monkeypatch, tmp_path):
+    """The bytes arrived, and reading them back for the hash fails (a scanner
+    holds the file): a `ModelScopeError`, so the search goes on to the next
+    copy instead of ending with a bare `OSError`."""
+    data = b"0123456789" * 10
+    monkeypatch.setattr(ms, "_open", lambda *_a, **_k: _Response(data))
+
+    def unreadable(_path):
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(ms, "_file_sha256", unreadable)
+
+    with pytest.raises(ms.ModelScopeError, match=r"'f\.bin'"):
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data),
+        )
+
+
+class _ResetMidBody(_Response):
+    """A 200 that sends `keep` bytes and then fails with a connection reset;
+    `length` says whether it announced a Content-Length (chunked if not)."""
+
+    def __init__(self, body: bytes, keep: int, *, length: bool) -> None:
+        super().__init__(body, keep=keep)
+        if not length:
+            del self.headers["Content-Length"]
+
+    def read(self, amt=-1):
+        chunk = super().read(amt)
+        if not chunk:
+            raise ConnectionResetError(10054, "connection reset by peer")
+        return chunk
+
+
+@pytest.mark.parametrize(
+    ("length", "digest", "kept"),
+    [
+        (False, False, False),  # nothing can vouch for the bytes: deleted
+        (False, True, True),  # the final SHA-256 decides
+        (True, False, True),  # a cut of an announced length is resumable
+    ],
+    ids=["lengthless-unhashed", "lengthless-hashed", "announced-unhashed"],
+)
+def test_a_reset_mid_file_keeps_the_partial_only_where_something_checks_it(
+    monkeypatch, tmp_path, length, digest, kept
+):
+    """A 200 cut by a network error keeps its partial for a resume, except
+    when the answer announced no length and the file has no checksum: then
+    nothing can tell whether those bytes were the file's, and the next run
+    would append to them."""
+    data = b"0123456789" * 10
+    monkeypatch.setattr(
+        ms, "_open", lambda *_a, **_k: _ResetMidBody(data, 40, length=length)
+    )
+
+    with pytest.raises(ms.TransferInterrupted) as excinfo:
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data) if digest else None,
+        )
+
+    assert (tmp_path / "f.bin.ms-part").exists() is kept
+    message = _readable(str(excinfo.value))
+    assert ("partial was deleted" in message) is not kept, message
+
+
 class _CuttingServer:
     """A real local HTTP server (plain TCP, no TLS) that announces a file's
     full length and closes the connection after `keep` bytes on its first
@@ -977,12 +1134,16 @@ def test_the_fetch_loop_is_bounded_by_max_fetches_per_copy(monkeypatch, tmp_path
     assert calls == [{"Range": "bytes=40-"}]
 
 
-@pytest.mark.parametrize("how", ["from 0", "total *", "unreadable", "416"])
+@pytest.mark.parametrize("how", ["from 0", "total *", "unreadable", "short", "416"])
 def test_a_resume_no_copy_can_serve_is_fetched_again_from_byte_0(
     hosts, blocked_hub, fluid, how
 ):
     """A good partial of the weights waits, and both hosts answer its resume
-    with a 206 for another range, one without a readable range, or a 416.
+    with a 206 for another range, one without a readable range, one that
+    stops short of the end although the whole rest was asked for, or a 416.
+    Every resume is answered so and the fetch from byte 0 asks no range, so
+    the file is fetched exactly twice (`MAX_FETCHES_PER_COPY`), never in a
+    loop.
     Neither copy can resume this file, so the first sends it once from byte
     0 and the download finishes in this run; keeping the partial would end
     every later run the same way."""
@@ -1025,6 +1186,21 @@ _SECRET_OVERRIDES = {
     "http userinfo": "http://user:s3cret-token@mirror.example",
     "port": "https://mirror.example:s3cret",
     "unsplittable": "https://[s3cret",
+    # `urlsplit` accepts these, and `http.client` then raises `InvalidURL`
+    # (or `UnicodeEncodeError`) quoting the path, which reached the error
+    # text and the log; an empty query or fragment built a wrong URL.
+    "space": "https://mirror.example/s3cret token",
+    "tab": "https://mirror.example/s3cret\ttoken",
+    "crlf": "https://mirror.example/s3cret\r\nX-Header: 1",
+    "non-ascii": "https://mirror.example/s3crét",
+    "empty query": "https://mirror.example/s3cret?",
+    "empty fragment": "https://mirror.example/s3cret#",
+    # What `urlsplit` takes for the host of a refused value is part of that
+    # value too: a user name before a port that is not a number, a space, a
+    # line separator.
+    "user as host": "https://s3cret:SEC/RET@mirror.example",
+    "space in host": "https://s3cret host.example",
+    "line separator in host": "https://s3cret\u2028.example",
 }
 
 
@@ -1037,7 +1213,8 @@ def test_an_override_with_credentials_never_shows_them(
 ):
     """An override with credentials, a port that is not a number, or one that
     cannot be split at all is refused before any request, on every model's
-    path, and nothing of its value but the host name reaches a text or log."""
+    path, and nothing of its value reaches a text or log, not even what
+    `urlsplit` reads as its host."""
     endpoint = _SECRET_OVERRIDES[override]
     monkeypatch.setenv("STT_APP_MODELSCOPE_ENDPOINT", endpoint)
     monkeypatch.setattr(
@@ -1054,8 +1231,11 @@ def test_an_override_with_credentials_never_shows_them(
     assert "s3cret" not in message, message
     assert "s3cret" not in caplog.text
     assert "not asked" in message, message
-    if "mirror.example" in endpoint:
-        assert "mirror.example" in message, message
+    # The sentence names the variable and the rule, nothing of the value.
+    assert ms.ENDPOINT_OVERRIDE_ENV in message, message
+    assert "mirror.example" not in message, message
+    assert "mirror.example" not in caplog.text
+    assert "\u2028" not in message and "\u2028" not in caplog.text
 
 
 def test_a_refused_override_for_an_unpinned_model_is_not_reported_as_asked(
@@ -1108,6 +1288,7 @@ def _old_install(destination: Path) -> dict[str, bytes]:
     return old
 
 
+@_HUB_RAISES
 def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     hosts, blocked_hub, fluid, monkeypatch
 ):
@@ -1146,6 +1327,7 @@ def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     assert hosts.fetches == []
 
 
+@_HUB_RAISES
 def test_a_failed_move_puts_back_the_files_already_moved_in(
     hosts, blocked_hub, fluid, monkeypatch
 ):
@@ -1215,7 +1397,7 @@ def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monke
     hosts.host(CN, FLUID_HUB_REPO, _FILES)
     hosts.host(AI, FLUID_AI_REPO, _FILES)
 
-    def blocked(_staged):
+    def blocked(_staged, _every_target=()):
         raise ms.PublishBlocked("'vocab.txt' could not be replaced; close it.")
 
     monkeypatch.setattr(ms, "_publish_all", blocked)
@@ -1227,6 +1409,7 @@ def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monke
     assert hosts.asked_hosts() == {"www.modelscope.cn"}
 
 
+@_HUB_RAISES
 def test_a_publication_killed_midway_is_undone_before_any_request(
     hosts, blocked_hub, fluid
 ):
@@ -1252,6 +1435,7 @@ def test_a_publication_killed_midway_is_undone_before_any_request(
     assert not [name for name in installed if name.endswith(ms._SET_ASIDE_SUFFIX)]
 
 
+@_HUB_RAISES
 def test_a_publication_killed_while_deleting_old_copies_keeps_the_new_install(
     hosts, blocked_hub, fluid
 ):
@@ -1288,3 +1472,420 @@ def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypa
 
     assert _installed(fluid) == _FILES
     assert hosts.requests == []
+
+
+# --------------------------------------------------------------------------
+# Undoing a publication survives a failure of its own: a rename that fails,
+# a file held open, or the process killed inside the roll-back or inside the
+# repair. Whatever happened, after the next repair the final names never hold
+# old and new files of one publication side by side.
+
+# Three files an older install holds and one it lacks (`d.txt`, the smallest,
+# so `_publish_all` moves it last). The repair walks `expected` in this order,
+# the largest file first: `_publish_all` moves it in last of the replaced
+# ones, so a repair that put files back one after the other restored it
+# before it reached the new files beside it (the external review's trigger A).
+_PUB_NEW = {
+    "c.onnx.data": b"new weights " * 16,
+    "a.json": b'{"new": 1}',
+    "b.onnx": b"new graph bytes",
+    "d.txt": b"n",
+}
+_PUB_OLD = {name: b"old " + data for name, data in _PUB_NEW.items() if name != "d.txt"}
+_PUB_EXPECTED = _pinned(_PUB_NEW).files
+
+
+class _Killed(BaseException):
+    """The process died at a rename: no `except OSError` sees it."""
+
+
+class _Renames:
+    """`os.replace` that counts the renames and breaks the ones in `faults`:
+    "kill" (`_Killed`, and every later rename raises it too: the roll-back in
+    `_publish_all`'s `except BaseException` would otherwise run, which a
+    killed process never does), "fail" (one `OSError`) or "held" (the file
+    being moved is held open from then on: this rename and every later one
+    that touches it fail, as on Windows while a scanner or a runtime holds
+    it)."""
+
+    def __init__(self, faults: dict[int, str]) -> None:
+        self.faults, self.count, self.held = faults, 0, set()
+        self.dead = False
+        self.real = os.replace
+
+    def __call__(self, src, dst) -> None:
+        self.count += 1
+        how = self.faults.get(self.count)
+        if self.dead or how == "kill":
+            self.dead = True
+            raise _Killed
+        if how == "held":
+            self.held.add(Path(src))
+        if how == "fail" or {Path(src), Path(dst)} & self.held:
+            raise PermissionError(13, "The file is in use", str(src))
+        self.real(src, dst)
+
+
+def _broken(monkeypatch, action, faults: dict[int, str]):
+    """Run `action` with `faults`; returns the renames and what it raised."""
+    renames = _Renames(faults)
+    raised: BaseException | None = None
+    with monkeypatch.context() as patch:
+        patch.setattr(ms.os, "replace", renames)
+        try:
+            action()
+        except (_Killed, ms.PublishBlocked) as exc:
+            raised = exc
+    return renames, raised
+
+
+def _seed_publication(folder: Path) -> list[tuple[str, Path, Path, int]]:
+    """The old install and the verified new files at their `.ms-part` names;
+    returns `_publish_all`'s list, smallest first like
+    `_download_verified_files`."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    for name, data in _PUB_OLD.items():
+        (folder / name).write_bytes(data)
+    staged = []
+    for name, data in sorted(_PUB_NEW.items(), key=lambda item: len(item[1])):
+        part = folder / f"{name}{ms._PARTIAL_SUFFIX}"
+        part.write_bytes(data)
+        staged.append((name, part, folder / name, len(data)))
+    return staged
+
+
+def _repair(folder: Path) -> None:
+    ms.restore_interrupted_publication(folder, _PUB_EXPECTED)
+
+
+def _assert_one_install(folder: Path, where: str) -> dict[str, bytes]:
+    """The final names hold the old install exactly, or new files only; no
+    set-aside file is left; every new file waits at its final or `.ms-part`
+    name, so nothing verified is lost."""
+    files = _installed(folder)
+    finals = {name: files[name] for name in _PUB_NEW if name in files}
+    new_only = all(data == _PUB_NEW[name] for name, data in finals.items())
+    assert finals == _PUB_OLD or new_only, (where, files)
+    set_aside = [name for name in files if name.endswith(ms._SET_ASIDE_SUFFIX)]
+    assert not set_aside, (where, files)
+    for name, data in _PUB_NEW.items():
+        staged = files.get(f"{name}{ms._PARTIAL_SUFFIX}")
+        assert data in (finals.get(name), staged), (where, name, files)
+    return files
+
+
+@pytest.mark.parametrize("how", ["kill", "fail", "held"])
+def test_a_repair_cut_short_is_finished_by_the_next_without_mixing(
+    monkeypatch, tmp_path, how
+):
+    """A publication killed at each of its renames, then a repair broken at
+    each of its renames, then one more repair: old and new files never stand
+    side by side, and a further repair changes nothing (idempotent). A repair
+    that put the files back one after the other left an old file beside a new
+    one whose set-aside copy the next repair then deleted for good."""
+    folder = tmp_path / "model"
+    checked = 0
+    for crash in itertools.count(1):
+        renames, _ = _broken(
+            monkeypatch,
+            lambda: ms._publish_all(_seed_publication(folder)),
+            {crash: "kill"},
+        )
+        if renames.count < crash:
+            break  # the publication has no rename left to kill
+        for fault in itertools.count(1):
+            if fault > 1:
+                _broken(
+                    monkeypatch,
+                    lambda: ms._publish_all(_seed_publication(folder)),
+                    {crash: "kill"},
+                )
+            renames, _ = _broken(monkeypatch, lambda: _repair(folder), {fault: how})
+            if renames.count < fault:
+                break  # the repair has no rename left to break
+            _repair(folder)
+            where = f"publication killed at rename {crash}, repair {how} at {fault}"
+            files = _assert_one_install(folder, where)
+            _repair(folder)
+            assert _installed(folder) == files, where
+            checked += 1
+    assert checked > 10
+
+
+@pytest.mark.parametrize("how", ["kill", "fail", "held"])
+def test_a_roll_back_cut_short_is_finished_by_the_next_repair(
+    monkeypatch, tmp_path, how
+):
+    """A publication fails at each of its renames because the file is held
+    open, and its roll-back breaks at each of its own renames. After the next
+    repair the folder is one install, and `PublishBlocked` says that the
+    installed files were not changed only when the folder is the old install
+    again. The old roll-back went on putting set-aside files back after a new
+    file refused to leave, so a held file kept its new copy and its set-aside
+    one, and the next repair deleted the set-aside copy beside old files."""
+    folder = tmp_path / "model"
+    untouched = {
+        **_PUB_OLD,
+        **{f"{name}{ms._PARTIAL_SUFFIX}": data for name, data in _PUB_NEW.items()},
+    }
+    checked = 0
+    for failed in itertools.count(1):
+        renames, _ = _broken(
+            monkeypatch,
+            lambda: ms._publish_all(_seed_publication(folder)),
+            {failed: "held"},
+        )
+        if renames.count < failed:
+            break  # the publication has no rename left to fail
+        for fault in itertools.count(failed + 1):
+            renames, raised = _broken(
+                monkeypatch,
+                lambda: ms._publish_all(_seed_publication(folder)),
+                {failed: "held", fault: how},
+            )
+            if renames.count < fault:
+                break  # the roll-back has no rename left to break
+            where = f"publication held at rename {failed}, roll-back {how} at {fault}"
+            if how != "kill":
+                assert isinstance(raised, ms.PublishBlocked), where
+                unchanged = _installed(folder) == untouched
+                text = str(raised)
+                assert ("were not changed" in text) == unchanged, (where, text)
+                assert unchanged or "incomplete" in text, (where, text)
+            _repair(folder)
+            _assert_one_install(folder, where)
+            checked += 1
+    assert checked > 10
+
+
+# --------------------------------------------------------------------------
+# A hub that returns the folder as it is.
+#
+# huggingface_hub 2.6.0 does not raise when it cannot reach the Hub and the
+# folder already holds something: it hands the folder back, and the download
+# went on to "downloaded incompletely" without asking any ModelScope host.
+# An incomplete folder after the hub returned is treated like a raised error.
+
+_WEIGHTS = "encoder-model.int8.onnx.data"
+
+
+def _progress_reports() -> tuple[list[tuple[int, int, int]], object]:
+    reports: list[tuple[int, int, int]] = []
+    return reports, lambda *report: reports.append(report)
+
+
+def test_kept_partials_alone_are_resumed_from_the_mirror(hosts, blocked_hub, fluid):
+    """What a cut ModelScope download leaves: every file a `.ms-part`, the
+    small ones whole, the weights a third."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    fluid.mkdir(parents=True)
+    kept = len(_FILES[_WEIGHTS]) // 3
+    for name, data in _FILES.items():
+        partial = fluid / f"{name}{ms._PARTIAL_SUFFIX}"
+        partial.write_bytes(data[:kept] if name == _WEIGHTS else data)
+    reports, hook = _progress_reports()
+
+    local_webgpu_asr.download_webgpu_model_snapshot(
+        FLUID_SPEECH_PRO_MODEL_SIZE, progress_hook=hook
+    )
+
+    assert _installed(fluid) == _FILES
+    assert [r for _h, n, r in hosts.fetches if n == _WEIGHTS] == [f"bytes={kept}-"]
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+def test_a_second_attempt_after_both_sources_failed_installs(hosts, blocked_hub, fluid):
+    """What the first attempt leaves behind decides whether the hub returns
+    the folder the second time; huggingface_hub 2.6.0 itself leaves nothing
+    in an empty folder when it raises (measured against the real hub)."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    hosts.cut(CN, _WEIGHTS, 5)
+
+    with pytest.raises(RuntimeError):
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+    hosts.heal()
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+
+
+@pytest.mark.parametrize("sizes", ["same", "other"])
+def test_an_old_complete_install_stays_usable_after_the_pinned_table_changed(
+    hosts, blocked_hub, fluid, sizes
+):
+    """An install from before the pinned table changed, every required file
+    there. The Models tab lists it as downloaded and never queues it, so only
+    `scripts/download_model.py` gets here. Returned as it is, it stays the
+    old model; replaced, only by the verified pinned copy. Never a mix."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    fluid.mkdir(parents=True)
+    old = {
+        name: b"OLD-" + (data[4:] if sizes == "same" else data)
+        for name, data in _FILES.items()
+    }
+    for name, data in old.items():
+        (fluid / name).write_bytes(data)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    expected = old if blocked_hub == "returns the folder" else _FILES
+    assert _installed(fluid) == expected
+    assert bool(hosts.requests) == (blocked_hub == "raises")
+
+
+def test_a_partial_unpinned_model_is_completed_from_modelscope_cn(
+    hosts, blocked_hub, tmp_path, monkeypatch
+):
+    destination = tmp_path / "nemotron"
+    destination.mkdir()
+    first = next(iter(_NEMOTRON_FILES))
+    (destination / first).write_bytes(_NEMOTRON_FILES[first])
+    hosts.host(CN, config.MODEL_REPO_MAP[NEMOTRON_MODEL_SIZE], _NEMOTRON_FILES)
+    reports, hook = _progress_reports()
+
+    _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch, progress_hook=hook)
+
+    assert _installed(destination) == _NEMOTRON_FILES
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+def test_a_partial_whisper_snapshot_is_completed_from_modelscope_cn(
+    hosts, blocked_hub, tmp_path, monkeypatch
+):
+    """The hub cache layout: a snapshot `refs/main` names, holding only the
+    file a cut Hugging Face download finished first."""
+    repo_id = config.MODEL_REPO_MAP["large-v3-turbo"]
+    root = tmp_path / f"models--{repo_id.replace('/', '--')}"
+    snapshot = root / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_bytes(_WHISPER_FILES["config.json"])
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+    hosts.host(CN, repo_id, _WHISPER_FILES)
+    reports, hook = _progress_reports()
+
+    _download_unpinned("large-v3-turbo", tmp_path, monkeypatch, progress_hook=hook)
+
+    found = local_faster_whisper.resolve_cached_whisper_snapshot(
+        "large-v3-turbo", str(tmp_path)
+    )
+    assert found is not None
+    assert hosts.downloads()
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+@pytest.mark.parametrize("model_name", [FLUID_SPEECH_PRO_MODEL_SIZE, "large-v3-turbo"])
+def test_with_the_mirrors_off_a_returned_folder_is_not_called_downloaded(
+    hosts, blocked_hub, fluid, tmp_path, monkeypatch, model_name
+):
+    """Hugging Face was never reached, so the text must not say a download
+    ran and came out incomplete."""
+    monkeypatch.setenv("STT_APP_DISABLE_MODELSCOPE", "1")
+    if model_name == FLUID_SPEECH_PRO_MODEL_SIZE:
+        fluid.mkdir(parents=True)
+        (fluid / f"{_WEIGHTS}{ms._PARTIAL_SUFFIX}").write_bytes(b"cut")
+    else:
+        repo_id = config.MODEL_REPO_MAP[model_name]
+        root = tmp_path / f"models--{repo_id.replace('/', '--')}"
+        (root / "snapshots" / ("a" * 40)).mkdir(parents=True)
+        (root / "snapshots" / ("a" * 40) / "config.json").write_bytes(b"{}")
+        (root / "refs").mkdir()
+        (root / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
+
+    message = _readable(str(excinfo.value))
+    assert "downloaded incompletely" not in message, message
+    assert ms.SWITCHED_OFF_TEXT in message, message
+    # Every model's text ends with where to read what to do.
+    assert message.endswith(f"See {config.DOC_MODELS_PATH}."), message
+    if blocked_hub == "returns the folder":
+        assert f"cannot reach huggingface.co. {ms.SWITCHED_OFF_TEXT}" in message
+    assert hosts.requests == []
+
+
+# --------------------------------------------------------------------------
+# A set-aside copy of an earlier publication is never taken for part of a
+# later one (final review of round 41, the reviewer's `orphan_probe.py`).
+
+_ORPHAN_V1 = {"a": b"A-v1" * 10, "b": b"B-v1" * 20}
+_ORPHAN_DAMAGED_A = b"A-damaged".ljust(40, b"x")
+
+
+def _orphan_folder(folder: Path) -> None:
+    """What two failed deletions leave: publication 1 installed `a` and `b`
+    but could not delete `b.ms-old`, nor could the repair at the start of
+    the next download. Then `a` was damaged, so the next one replaces it."""
+    folder.mkdir(parents=True)
+    (folder / "a").write_bytes(_ORPHAN_DAMAGED_A)
+    (folder / "b").write_bytes(_ORPHAN_V1["b"])
+    (folder / f"b{ms._SET_ASIDE_SUFFIX}").write_bytes(b"B-v0" * 20)
+
+
+def _publish_orphan_folder(hosts, folder: Path) -> None:
+    hosts.host(CN, "org/m", _ORPHAN_V1)
+    ms._download_verified_files(
+        ms.MirrorCopy(CN, "org/m"), folder, _pinned(_ORPHAN_V1).files
+    )
+
+
+def test_a_set_aside_copy_of_an_earlier_publication_is_never_put_back(
+    hosts, monkeypatch, tmp_path
+):
+    """Publication 2 is killed right after it set `a` aside. The repair
+    undoes publication 2, and `b`, which publication 2 never touched, keeps
+    its current bytes: the stale `b.ms-old` went before anything moved."""
+    folder = tmp_path / "m"
+    _orphan_folder(folder)
+
+    real_replace = os.replace
+    dead: list[bool] = []
+
+    def killed_after_setting_a_aside(src, dst):
+        if dead:
+            raise _Killed  # a dead process runs no roll-back
+        real_replace(src, dst)
+        if Path(dst).name == f"a{ms._SET_ASIDE_SUFFIX}":
+            dead.append(True)
+            raise _Killed
+
+    monkeypatch.setattr(ms.os, "replace", killed_after_setting_a_aside)
+    with pytest.raises(_Killed):
+        _publish_orphan_folder(hosts, folder)
+    monkeypatch.setattr(ms.os, "replace", real_replace)
+    assert _installed(folder).get(f"a{ms._SET_ASIDE_SUFFIX}") == _ORPHAN_DAMAGED_A
+    ms.restore_interrupted_publication(folder, _pinned(_ORPHAN_V1).files)
+
+    files = _installed(folder)
+    assert files["b"] == _ORPHAN_V1["b"], files
+    assert files["a"] == _ORPHAN_DAMAGED_A, files
+    assert not [name for name in files if name.endswith(ms._SET_ASIDE_SUFFIX)], files
+
+
+def test_a_set_aside_copy_that_cannot_be_deleted_blocks_the_publication(
+    hosts, monkeypatch, tmp_path
+):
+    """Then nothing is set aside or moved, and the verified file waits."""
+    folder = tmp_path / "m"
+    _orphan_folder(folder)
+    real_unlink = Path.unlink
+
+    def held(path, missing_ok=False):
+        if path.name == f"b{ms._SET_ASIDE_SUFFIX}":
+            raise PermissionError(13, "The file is in use", str(path))
+        return real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", held)
+    before = _installed(folder)
+
+    with pytest.raises(ms.PublishBlocked) as excinfo:
+        _publish_orphan_folder(hosts, folder)
+
+    message = _readable(str(excinfo.value))
+    assert f"b{ms._SET_ASIDE_SUFFIX}" in message, message
+    assert "were not changed" in message, message
+    files = _installed(folder)
+    assert {name: files.get(name) for name in before} == before
+    assert files[f"a{ms._PARTIAL_SUFFIX}"] == _ORPHAN_V1["a"]

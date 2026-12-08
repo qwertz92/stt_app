@@ -354,6 +354,34 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   complete, loadable snapshot (`resolve_cached_webgpu_model_root`,
   `_has_valid_model_snapshot`), so a legacy copy the loader uses (Cohere here)
   is not shown at 0%.
+- **A folder the hub returns incomplete is a failed Hugging Face download**
+  (2026-12-08). huggingface_hub 2.6.0 does not raise when it cannot reach the
+  Hub and the folder already holds something: `_snapshot_download.py` enters
+  its "return what is on disk" branch with `if tree_entries is None or
+  local_files_only`, so a non-empty `local_dir` (a ModelScope `.ms-part`, an
+  old install) or the hub-cache snapshot `refs/main` names comes back as it
+  is unless a cached file listing proves it incomplete. 1.33.0 entered that
+  branch with `if commit_hash is None or local_files_only`, so for a pinned
+  model it went on, failed and raised; for a branch revision (unpinned) it
+  already returned the folder. After the hub returns, both download paths
+  check the folder with the inventory's own test (`_files_not_installed`:
+  the layout's required files, not empty, no Git LFS pointer; Whisper:
+  `_snapshot_missing`) and raise `HubFolderIncomplete` inside the same `try`,
+  so the mirrors are asked, kept partials resumed and the progress figure
+  retired exactly as after a raised error. Its text says the hub returned the
+  folder without N required files "as it does when it cannot reach
+  huggingface.co", never that a download ran and came out incomplete.
+  Measured with `hubgate.py` against the real 2.6.0 behind a refused
+  `huggingface.co`: kept partials only and a Whisper snapshot holding only
+  `config.json` installed nothing and asked no ModelScope host before, and
+  installed from the mirror after; the hub leaves nothing in an empty folder
+  when it raises. An old complete install of a pinned model whose table
+  changed is returned as it is and stays the old, usable model: the Models
+  tab lists it as downloaded and never queues it, and with Hugging Face
+  reachable the hub fetches the pinned commit itself. The test fixture
+  `blocked_hub` runs every fallback test against both forms, because a stub
+  that only raised kept the suite green while the app never reached the
+  mirror.
 - **ModelScope mirror downloads are transactional and path-contained**:
   listing paths are untrusted; only normalized POSIX-relative paths inside the
   destination (no absolute, drive, traversal or backslash paths); HTTPS
@@ -385,7 +413,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     test, keeping the app off one site). An endpoint that is not plain HTTPS
     is refused before any request and the error says so instead of "was
     asked". `STT_APP_DISABLE_MODELSCOPE` turns the fallback off, and the error
-    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host.
+    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host; that
+    shared sentence ends with the pointer to `docs/models.md` for every
+    model, Whisper included.
   - The host that served the files is in the log line, the error text, the
     status line and the "Downloaded: X (from host)" line.
 - **A host failure is told apart from a missing copy** (2026-12-08). A 404 or
@@ -453,27 +483,51 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     - Kept for a resume (the copy is "interrupted", the next copy or the
       next run resumes it): fewer bytes than announced (a 200 or a 206 cut
       off), any HTTP error status but 404 and, on a resume, 416, a network
-      error, `http.client.HTTPException`. Also kept: a 404 for the file (the
-      copy "failed"; the prefix is still the commit's bytes).
+      error, `http.client.HTTPException` (except the one case under
+      "Deleted, still interrupted" below). Also kept: a 404 for the file
+      (the copy "failed"; the prefix is still the commit's bytes).
+    - Deleted, still "interrupted": a 200 without a Content-Length that a
+      network error (or a broken HTTP answer) cuts off, for a file without
+      a checksum (`sha256` None: an unpinned model whose listing gives
+      none). Nothing can vouch for those bytes: no length tells a cut from
+      the whole, and no hash would catch a wrong prefix once a resume
+      appended to it, so the glued file would be installed unchecked
+      (2026-12-08, external review of round 41). With a checksum the
+      partial is kept, because the final SHA-256 decides.
     - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
       a resume answered with a 416, or with a 206 whose Content-Range cannot
       be read, does not start at the byte asked for, has the total `*` or
-      another total than the file's size, or ends past the file's last byte
-      (`_ResumeRefused`; nothing of
+      another total than the file's size, or ends anywhere but the file's
+      last byte (`_ResumeRefused`; nothing of
       that answer is written, log `modelscope_partial_resume_refused`).
       Until the third review of round 41 this kept the partial and failed
       the copy, so a host that always answers resumes that way left the
       download stuck for good: every run asked both copies and kept the
-      partial (reviewer's `probe3 badseed`).
+      partial (reviewer's `probe3 badseed`). A 206 that starts at the right
+      byte and ends short of the last one was a wrong file until the final
+      review (2026-12-08): its partial was deleted and the copy failed, so a
+      good partial on a host that answers every resume that way cost the copy
+      instead of one fetch. The fetch from byte 0 asks no range, so it cannot
+      be answered that way again, and `MAX_FETCHES_PER_COPY` (2) bounds the
+      file at two fetches per copy either way.
     - Deleted (a wrong file, "failed"): a 200 announcing another length than
       the file's, also when it answers a resume request (a proxy's page); all
-      announced bytes received but the final size is wrong, also a 206 that
-      starts at the right byte and sends a shorter span than asked; more
+      announced bytes received but the final size is wrong; more
       bytes than the file has; an answer with no length that ends short (it
       cannot be told from a cut one, and this is the side on which nothing
       is glued); a finished file whose SHA-256 differs (if it was resumed,
       it is fetched once more from byte 0 in the same attempt, log
       `modelscope_partial_rejected`).
+    - No request at all: a file of size 0 is created empty at its
+      `.ms-part` name and verified like any other (2026-12-08, external
+      review of round 41). It used to count as "already complete" and the
+      verification then found no partial: a `FileNotFoundError`, no
+      `ModelScopeError`, so the search for a copy ended instead of moving
+      on. For the same reason a listing whose `Size` is missing, null or not
+      a JSON integer is unusable (it used to read as 0; real listings send
+      integers, checked on modelscope.cn 2026-12-08), and an `OSError` from
+      the disk after the transfer (size check, hash, publication) is a
+      `ModelScopeError` naming the file.
     The same rules apply to the unchecked models on modelscope.cn, which
     keep the resume they had before this branch; they use one repository
     name, so no partial crosses names.
@@ -488,10 +542,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     any new file moves; on Windows a file a loaded model holds open cannot be
     renamed, and finding that out first keeps the folder from mixing two
     downloads. Then the verified files move in and the set-aside ones are
-    deleted. If a rename fails, what moved is put back, and `PublishBlocked`
-    ends the attempt (the next copy would end the same way) and says which
-    file and to close what uses the model; the verified files stay staged,
-    so the next run publishes without fetching. Measured on Windows: a file
+    deleted. If a rename fails, what moved is put back (the undo below), and
+    `PublishBlocked` ends the attempt (the next copy would end the same way)
+    and says which file and to close what uses the model; the verified files
+    stay staged, so the next run publishes without fetching. It says the
+    installed files were not changed only when the undo put every file back;
+    otherwise it says the model is incomplete until the next download, which
+    repairs the folder first. Measured on Windows: a file
     held open by `open()` blocks the publication and leaves the folder
     unchanged (test and the reviewer's `lockprobe`); a file mapped the way
     a runtime maps weights, with its handle closed, did not block it, and
@@ -499,9 +556,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     by ONNX Runtime was not tried.
   - **A publication killed midway is repaired at the start of the next
     download** (`restore_interrupted_publication`). If any set-aside file's
-    name is empty, the new files had not all moved in: every set-aside file
-    goes back and a new file already at its name returns to its `.ms-part`
-    name, so the folder is the old install again. If every name holds its
+    name is empty, the new files had not all moved in: every new file beside
+    a set-aside copy returns to its `.ms-part` name, then every set-aside
+    file goes back (in that order, next bullet), so the folder is the old
+    install again. If every name holds its
     new file, the crash came while the old copies were deleted, and they are
     deleted now. The first version only deleted the set-aside copy of a
     replaced file; once the repair ran before any request, a run in which no
@@ -521,6 +579,47 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     Hugging Face download leaves no `.ms-old`. It runs only there, under the
     download slot; never from the inventory scan or any path outside the
     slot, because another process may be publishing at that moment.
+  - **Undoing a publication survives a failure of its own**
+    (`_undo_publication`, the one undo for the roll-back in `_publish_all`
+    and for the repair; 2026-12-08, external review of round 41). Two
+    phases, in this order: every new file at a final name returns to its
+    `.ms-part` name, and only when none is left does any set-aside file
+    return. A new file that cannot be moved (a failed rename, a file held
+    open) stops the undo before any old file returns; a set-aside file that
+    cannot return is skipped and the others still return. Why: while a
+    set-aside file exists, its final name holds the new file or nothing, and
+    the repair recognises a new file only by the set-aside copy beside it.
+    The first repair put the files back one after the other, so a crash or
+    a failed rename between two files left old files restored beside a new
+    one that still had its set-aside copy; the next repair saw every
+    set-aside name filled, took the publication for finished and deleted
+    the old copy, leaving old and new files side by side for good. The
+    roll-back went on putting set-aside files back after a new file refused
+    to leave, which a file held open turned into the same state. Now an undo
+    cut short leaves a set-aside file whose name is empty, so the next repair
+    continues it (idempotent), and no set-aside copy is deleted while an old
+    file stands at a final name. The roll-back moves the files that moved
+    in last out first, so a new file at a name the folder lacked that
+    cannot leave stops the undo with every replaced file still new: the next
+    repair settles that as a finished publication instead of restoring old
+    files beside it. Tested by killing, failing once and holding open every
+    rename of the publication, the roll-back and the repair
+    (`test_a_repair_cut_short_is_finished_by_the_next_without_mixing`,
+    `test_a_roll_back_cut_short_is_finished_by_the_next_repair`) and probed
+    with real processes against the fake mirror (learning log).
+  - **No publication sets anything aside while a set-aside copy of an
+    earlier one exists** (`_clear_earlier_set_asides`, 2026-12-08, final
+    review of round 41). Before the first rename, every `.ms-old` file at any
+    of the model's names (staged or kept) is deleted; when one cannot be
+    deleted, or its final name is empty (an undo that did not finish), the
+    publication raises `PublishBlocked` with nothing changed. Why: the repair
+    knows a publication's files only by the set-aside copies, so a stale one
+    (its publication's deletion and the next repair's both failed) was taken
+    for part of a later publication cut short: the repair moved that file's
+    current copy to `.ms-part` and put the stale one back (reviewer's
+    `orphan_probe.py`: two failed deletions and a crash).
+    `test_a_set_aside_copy_of_an_earlier_publication_is_never_put_back`,
+    `test_a_set_aside_copy_that_cannot_be_deleted_blocks_the_publication`.
   - **Texts name only the hosts really asked, by host name only**.
     `CopyAttempt.host` is `host_label(endpoint)`, never the endpoint as
     given, so an override's credentials, query or fragment never reach a
@@ -529,8 +628,28 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     TurboCTC text names the override it asked instead of modelscope.cn and
     modelscope.ai (`format_model_download_error(mirror_note=)`). An override
     that cannot be split (`https://[x`) or whose port is not a number is
-    refused like any other address that is not a URL, with nothing of its
-    value shown (`_validated_endpoint`).
+    refused like any other address that is not a URL (`_validated_endpoint`).
+    So is one holding a space, a control character (tab, CR, LF), a
+    character outside ASCII, `?` or `#`, even an empty query or fragment
+    (2026-12-08, external review of round 41): `urlsplit` accepts all of
+    them (it even drops a tab, CR or LF), and then `http.client` raised
+    `InvalidURL` quoting the path into the error text and the log (or
+    `UnicodeEncodeError` for a path outside ASCII), and `https://host?` built
+    the request paths after the `?`. A host name outside ASCII could be
+    carried (urllib encodes it as IDNA, and 79271b7 accepted it), but one
+    rule for the whole string is simpler: such a host is written in its
+    ASCII (punycode) form, `xn--bcher-kva.example` for `bücher.example`, and
+    the refusal says so. Measured with the reviewer's `probe_l` variants over
+    a real TLS connection: on 79271b7 the path leaked for Fluid Speech Pro
+    with a space, a tab and CR/LF, and `?`/`#` contacted the host; after the
+    change no variant is looked up or leaks.
+  - **A refused override shows nothing of its value** (2026-12-08, final
+    review of round 41). Not even its `host_label`: what `urlsplit` reads as
+    the host of a refused value can be a user name
+    (`https://alice:SEC/RET@mirror.corp` gives `alice`), hold a space or a
+    line separator. The text names the variable and the rule, and the log
+    line `modelscope_endpoint_refused` names only the variable
+    (`_refused_override`).
   - **No double full stop, and every sentence about a partial names its
     file.** An error's own text that ends in a full stop loses it where a
     sentence goes on (`without_full_stop`: `CopyAttempt.describe`, the

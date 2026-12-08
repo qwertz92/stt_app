@@ -171,8 +171,13 @@ def test_interrupted_download_retains_only_resumable_incomplete_file(
         "list_repo_files",
         lambda *_args, **_kwargs: [("weights.bin", 6)],
     )
+    # The cut answer announces its length: a lengthless one for a file
+    # without a checksum loses its partial (test_modelscope_verified_copy,
+    # `test_a_reset_mid_file_keeps_the_partial_only_where_something_checks_it`).
     responses = [
-        _FakeResponse([b"abc", OSError("connection lost")]),
+        _FakeResponse(
+            [b"abc", OSError("connection lost")], headers={"Content-Length": "6"}
+        ),
         _FakeResponse(
             [b"def"],
             status=206,
@@ -620,6 +625,21 @@ def test_list_repo_files_exposes_checksum(monkeypatch):
     assert files["model.bin"] == "a" * 64
     # A malformed digest is dropped rather than trusted.
     assert files["config.json"] is None
+
+
+@pytest.mark.parametrize("size", ["absent", None, True, 1.5, "6"])
+def test_a_listing_without_a_whole_size_is_unusable(monkeypatch, size):
+    """A missing or null size used to read as 0, and a file of size 0 now
+    installs as an empty file without a request: a model nothing hash-checks
+    would get an empty file in place of one the listing forgot to size."""
+    entry = {"Type": "blob", "Path": "model.bin", "Sha256": None}
+    if size != "absent":
+        entry["Size"] = size
+    payload = {"Success": True, "Data": {"Files": [entry]}}
+    monkeypatch.setattr(ms, "_open", lambda *_a, **_k: _FakeJsonResponse(payload))
+
+    with pytest.raises(ms.ModelScopeError, match=r"invalid size for 'model\.bin'"):
+        ms.list_repo_files("org/model")
 
 
 class _FakeJsonResponse:

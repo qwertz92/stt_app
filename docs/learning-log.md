@@ -3,6 +3,83 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
+
+- huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a
+  non-empty `local_dir`, or the hub-cache snapshot `refs/main` names, as it
+  is when it cannot reach the Hub and no cached listing says the folder is
+  incomplete; 1.33.0 did that only for a branch revision and raised for a
+  pinned commit. The app's ModelScope fallback ran only on a raised error,
+  so a folder holding kept `.ms-part` partials ended in "downloaded
+  incompletely" with no ModelScope host asked, and a Whisper snapshot with
+  only `config.json` was returned as a finished download. Found by a crash
+  probe whose blocked hub was the real one; reproduced with `hubgate.py`
+  (real 2.6.0, `huggingface.co` refused). Both paths now check the returned
+  folder with the inventory's own test and fall back as after an error.
+- Every fallback test used a hub stub that raised, so the suite stayed
+  green through the upgrade. A stub of a third-party function has to cover
+  each way the real one reports the failure, and a dependency upgrade is a
+  reason to re-read the branch the stub stands in for.
+
+## 2026-12-08: ModelScope final review: undoing a publication survives its own failure
+
+- The repair of a killed publication put the files back one after the
+  other: a new file to its `.ms-part` name, then its set-aside copy to its
+  name, file by file. A crash, or a rename that failed (logged and skipped),
+  between two files left restored old files beside a new one that still had
+  its set-aside copy; the next repair saw every set-aside name filled, took
+  the publication for finished and deleted the old copy, so old and new
+  files stood side by side for good (external review, trigger A). The
+  roll-back in `_publish_all` had the same flaw once a new file refused to
+  leave and its set-aside copy then could not return onto it either (a file
+  held open, trigger B). Both now use one undo in two phases: every new file
+  leaves first, and only when none is left does any old file return; a new
+  file that cannot leave stops the undo, and the next repair continues it.
+  `PublishBlocked` no longer says the installed files were not changed when
+  the undo could not put every file back.
+- Measured with real processes against the local fake mirror (an old
+  install of 7 files lacking `NOTICE`, 8 verified files staged; Hugging Face
+  blocked; the last run with no host answering). Publication killed at each
+  of its renames, then the repair killed or failed once at each of its
+  renames, then one more repair: 182 cases, old and new files side by side
+  in 23 on 79271b7 and in none after the change. Publication failing at
+  each rename on a held file, its roll-back killed, failed once or held at
+  each of its own renames, then a repair: 315 cases, 28 mixed (and 28 new
+  files lost, to be fetched again) on 79271b7, none of either after.
+- The final reviewer's fuzz of the publication and its repair found nothing,
+  and its five P4 items were settled: a refused override now shows nothing
+  of its value (`urlsplit`'s host of a refused value can be a user name or
+  hold a line separator); the rule says a non-ASCII host is written as
+  punycode; a set-aside copy left by an earlier publication is deleted
+  before a new one sets anything aside, or the new one is blocked; the
+  Whisper switched-off text points to `docs/models.md` like the ONNX one;
+  a roll-back that could not finish behind a model listed as installed is
+  recorded in `known-limitations.md`.
+- A 206 that starts at the byte asked for and ends short of the last one is
+  now a refused resume (one fetch from byte 0 on the same copy), not a wrong
+  file: it used to delete a good partial and fail the copy.
+- A crash probe seeded at the start of a step cannot show what a crash
+  inside the undo of that step leaves. Break every rename of the undo too,
+  with a kill, a single failure and a file held open (a failure that sticks
+  to its file is what Windows produces, and the old roll-back survived the
+  single failure but not the held file).
+- An override endpoint is checked character by character now, not only by
+  what `urlsplit` makes of it: `urlsplit` accepts a space and non-ASCII and
+  silently drops a tab, CR or LF, so a check of its parts passed an endpoint
+  that `http.client` then refused with an error quoting the path. Validate
+  the string that will be sent, not the parsed view of it.
+- A file of size 0 was "already complete" before anything was written, and
+  the verification then raised `FileNotFoundError`, which no caller treats
+  as a failed copy. It is now created empty and verified. Making 0 a valid
+  size meant a missing size could no longer default to 0: an edge-case fix
+  can turn a harmless default into a wrong install, so check every place
+  that produces the value the fix now trusts.
+- A lengthless answer cut by a network error kept its partial even for a
+  file nothing hash-checks, although a lengthless answer that ended cleanly
+  short was already deleted for exactly that reason. It is deleted in that
+  one case now. When a rule rests on "nothing can vouch for these bytes",
+  apply it to every way the same bytes can end, not only the first found.
+
 ## 2026-12-08: final review (another model family): seven small findings, all reproduced
 
 - Seven hypotheses of an external read-only review, each written as a test that failed first.

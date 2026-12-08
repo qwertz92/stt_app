@@ -47,6 +47,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
+from ..config import DOC_MODELS_PATH
+
 if TYPE_CHECKING:
     from ..config import PinnedFile
 
@@ -61,6 +63,12 @@ OWNER_COPIES_ENDPOINT = "https://www.modelscope.ai"
 # Set to one HTTPS endpoint, it is the only host asked, for every model: for a
 # company mirror, for testing, or to keep the app off ModelScope's own sites.
 ENDPOINT_OVERRIDE_ENV = "STT_APP_MODELSCOPE_ENDPOINT"
+# What the override must be (`_validated_endpoint`), in every text refusing it.
+_ENDPOINT_RULE = (
+    "an HTTPS URL without credentials, a query, a fragment, spaces, control "
+    "characters or characters outside ASCII (a host name in its ASCII form, "
+    "such as xn--bcher-kva.example), with a numeric port if any"
+)
 
 # ModelScope's default branch is "master" (not "main").
 DEFAULT_REVISION = "master"
@@ -116,8 +124,9 @@ class _ResumeRefused(ModelScopeError):
 
 class PublishBlocked(ModelScopeError):
     """Every file was verified, but one could not be put in place (on Windows,
-    a file a loaded model holds open). No installed file was changed and the
-    verified files stay staged, so the next run publishes without fetching."""
+    a file a loaded model holds open). The verified files stay, so the next
+    run publishes without fetching. No installed file was changed, unless
+    the undo could not put every file back; the text then says so."""
 
 
 # The most requests for one file one copy can cost within one attempt, and
@@ -166,9 +175,10 @@ _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 _CONTENT_RANGE_PATTERN = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 
 
+# Ends every model's switched-off error, so each points to what to do.
 SWITCHED_OFF_TEXT = (
     "The ModelScope fallback is switched off (STT_APP_DISABLE_MODELSCOPE), so "
-    "no mirror was asked."
+    f"no mirror was asked. See {DOC_MODELS_PATH}."
 )
 
 
@@ -228,6 +238,17 @@ class MirrorCopy:
         return host_label(self.endpoint)
 
 
+# What `urlsplit` lets through and a request cannot carry: a space or a
+# control character (`http.client` raises `InvalidURL` quoting the path, and
+# `urlsplit` silently drops a tab, CR or LF), a character that is not ASCII in
+# the path (`UnicodeEncodeError`), and `?` or `#`, which an empty query or
+# fragment leaves behind and the request paths would then be appended after.
+# A host name outside ASCII could be carried (urllib encodes it as IDNA), but
+# one rule for the whole string is simpler: such a host has to be written in
+# its ASCII (punycode) form, `xn--bcher-kva.example` for `bücher.example`.
+_ENDPOINT_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff?#]")
+
+
 def _validated_endpoint(endpoint: str) -> str:
     endpoint = str(endpoint or "").strip().rstrip("/")
     try:
@@ -242,13 +263,9 @@ def _validated_endpoint(endpoint: str) -> str:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
+        or _ENDPOINT_UNSAFE.search(endpoint)
     ):
-        raise ModelScopeError(
-            "ModelScope endpoint must be an HTTPS URL without credentials, "
-            "a query, or a fragment, with a numeric port if any."
-        )
+        raise ModelScopeError(f"ModelScope endpoint must be {_ENDPOINT_RULE}.")
     return endpoint
 
 
@@ -366,14 +383,14 @@ def find_repo(
     hosts that were asked.
     """
     for endpoint in modelscope_endpoints(hash_checked=False):
-        host = host_label(endpoint)
         try:
             _validated_endpoint(endpoint)
-        except ModelScopeError as exc:
-            logger.warning("modelscope_endpoint_refused host=%s", host)
+        except ModelScopeError:
+            refused = _refused_override(repo_id)
             if attempts is not None:
-                attempts.append(CopyAttempt(host, repo_id, "refused", str(exc)))
+                attempts.append(refused)
             continue
+        host = host_label(endpoint)
         if repo_available(repo_id, endpoint=endpoint):
             return MirrorCopy(endpoint, repo_id)
         logger.info("modelscope_repo_missing host=%s repo=%s", host, repo_id)
@@ -386,7 +403,9 @@ def find_repo(
 class CopyAttempt:
     """One host or copy asked for a model, and why it was not used."""
 
-    host: str  # `host_label`: never the endpoint as given
+    # `host_label`, never the endpoint as given; for a refused override the
+    # variable's name (`_refused_override`), nothing of its value
+    host: str
     repo_id: str
     # "refused", "unreachable", "missing", "absent" (no copy, or no answer:
     # the unchecked lookup cannot tell), "differs", "interrupted" or "failed"
@@ -398,9 +417,7 @@ class CopyAttempt:
         detail = without_full_stop(self.detail)  # the sentence ends after it
         if self.outcome == "refused":
             return (
-                f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not an HTTPS URL "
-                "without credentials, a query or a fragment, with a numeric port "
-                "if any, so it was not asked"
+                f"{ENDPOINT_OVERRIDE_ENV} is not {_ENDPOINT_RULE}, so it was not asked"
             )
         if self.outcome == "unreachable":
             return f"{self.host} could not be reached ({self.detail})"
@@ -413,6 +430,14 @@ class CopyAttempt:
         if self.outcome == "interrupted":
             return f"{where} was interrupted: {detail}"
         return f"{where} failed: {detail}"
+
+
+def _refused_override(repo_id: str) -> CopyAttempt:
+    """The override failed `_validated_endpoint` (the built-in hosts cannot).
+    Nothing of its value is shown or logged, not even what `urlsplit` reads
+    as its host: a user name, a space or a line separator can sit there."""
+    logger.warning("modelscope_endpoint_refused variable=%s", ENDPOINT_OVERRIDE_ENV)
+    return CopyAttempt(ENDPOINT_OVERRIDE_ENV, repo_id, "refused", "")
 
 
 def describe_attempts(attempts: Iterable[CopyAttempt]) -> str:
@@ -486,13 +511,12 @@ def install_verified_copy(
     dest = Path(dest_dir)
     attempts: list[CopyAttempt] = []
     for endpoint in modelscope_endpoints(hash_checked=True):
-        host = host_label(endpoint)
         try:
             _validated_endpoint(endpoint)
-        except ModelScopeError as exc:
-            logger.warning("modelscope_endpoint_refused host=%s", host)
-            attempts.append(CopyAttempt(host, "", "refused", str(exc)))
+        except ModelScopeError:
+            attempts.append(_refused_override(""))
             continue
+        host = host_label(endpoint)
         for repo_id in candidates:
             attempt = _check_listing(endpoint, repo_id, expected)
             if attempt is not None:
@@ -617,12 +641,12 @@ def list_repo_files(
                 f"ModelScope repo '{repo_id}' returned an invalid file path."
             )
         path = _validated_repo_path(raw_path).as_posix()
-        try:
-            size = int(entry.get("Size", 0) or 0)
-        except (TypeError, ValueError) as exc:
-            raise ModelScopeError(
-                f"ModelScope returned an invalid size for '{path}'."
-            ) from exc
+        size = entry.get("Size")
+        # A JSON integer, as ModelScope sends it (checked 2026-12-08). A
+        # missing or null size is not 0: an empty file is installed without a
+        # request, so reading it as 0 would put an empty file in its place.
+        if not isinstance(size, int) or isinstance(size, bool):
+            raise ModelScopeError(f"ModelScope returned an invalid size for '{path}'.")
         if size < 0:
             raise ModelScopeError(f"ModelScope returned a negative size for '{path}'.")
         files.append((path, size, _normalized_sha256(entry.get("Sha256"))))
@@ -782,6 +806,14 @@ def _download_file(
             reason = "resume_refused" if isinstance(exc, _ResumeRefused) else "rejected"
             logger.warning("modelscope_partial_%s path=%s", reason, path)
             start = 0
+        except OSError as exc:
+            # The transfer's own errors are `TransferInterrupted` already;
+            # this is the disk (the size check, the hash, the publication):
+            # a `ModelScopeError`, so a caller moves on to the next copy.
+            raise ModelScopeError(
+                f"ModelScope download could not finish '{path}' on disk: "
+                f"{_error_text(exc)}"
+            ) from exc
 
 
 def _fetch_and_finish(
@@ -807,18 +839,22 @@ def _fetch_and_finish(
     has the wrong size, is a wrong file (a proxy's error page, another
     object): its partial is deleted, so no later run appends to it. An answer
     without a length cannot be told from a cut one; one that ends short is
-    taken for a wrong file, the side on which nothing is glued together. A
+    taken for a wrong file, the side on which nothing is glued together, and
+    so is one cut by a network error when the file has no checksum either. A
     resume answered with a 416, or with a 206 whose Content-Range cannot be
     read or is not the range asked for, writes nothing and raises
     `_ResumeRefused`: this host cannot resume the file.
     """
     if have == expected_size:
+        if not expected_size:
+            incomplete.touch()  # an empty file: nothing to fetch, nothing written
         return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
     resuming = have > 0
     headers = {"Range": f"bytes={have}-"} if resuming else {}
     overflow = False
     announced: int | None = None
     received = 0
+    wrote_unvouched = False
     try:
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if resuming else "wb"
@@ -846,6 +882,7 @@ def _fetch_and_finish(
                     f"ModelScope download for '{path}' returned HTTP {status}."
                 )
 
+            wrote_unvouched = announced is None and not sha256
             with incomplete.open(mode) as handle:
                 written = have
                 while True:
@@ -876,6 +913,17 @@ def _fetch_and_finish(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
     except _NETWORK_ERRORS as exc:
+        if wrote_unvouched:
+            # No length to tell a cut from the whole, and no checksum to
+            # catch a wrong prefix: a resume would append to bytes nothing
+            # can vouch for, and the result would be installed unchecked.
+            incomplete.unlink(missing_ok=True)
+            raise TransferInterrupted(
+                f"ModelScope download failed for '{path}': "
+                f"{without_full_stop(_error_text(exc))}. The answer for '{path}' "
+                "announced no length and the file has "
+                "no checksum, so the partial was deleted."
+            ) from exc
         raise TransferInterrupted(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
@@ -945,8 +993,9 @@ def _validate_content_range(response, *, start: int, total: int) -> int:
     actual_total = match.group(3)
     if (
         actual_start != start
-        or actual_end < actual_start
-        or actual_end >= total
+        # The whole rest was asked for (`bytes=<start>-`): a span that ends
+        # before the last byte is as unusable as one that starts elsewhere.
+        or actual_end != total - 1
         or actual_total == "*"
         or int(actual_total) != total
     ):
@@ -1077,45 +1126,130 @@ def _set_aside_name(target: Path) -> Path:
     return target.with_name(f"{target.name}{_SET_ASIDE_SUFFIX}")
 
 
+def _undo_publication(
+    moved_in: Iterable[tuple[Path, Path]], set_aside: Iterable[tuple[Path, Path]]
+) -> bool:
+    """Make a publication's folder the old install again; True when it is.
+
+    The one undo, for the roll-back of a failed publication (`_publish_all`)
+    and for the repair after a crash (`restore_interrupted_publication`).
+    `moved_in` holds `(final name, staged name)` of the new files at final
+    names, in the order to move them back; `set_aside` holds `(set-aside
+    name, final name)` of the old files.
+
+    Two phases, in this order, because the repair tells a new file only by
+    the set-aside copy beside it: first every new file leaves its final name
+    (back to its `.ms-part` name), and only when none is left does any
+    set-aside file return. A new file that cannot be moved stops the undo
+    before any old file returns, so no old file ever stands beside a new one
+    that still has its set-aside copy: a later repair would take that for a
+    finished publication and delete the set-aside copy for good. Instead the
+    repair finds a set-aside file whose name is empty and finishes the undo.
+    A set-aside file that cannot return is skipped; the others still return.
+    """
+    for target, staged in moved_in:
+        try:
+            os.replace(target, staged)
+        except OSError:
+            logger.warning("modelscope_unpublish_failed path=%s", target.name)
+            return False
+    restored = True
+    for aside, target in set_aside:
+        try:
+            os.replace(aside, target)
+        except OSError:
+            logger.warning("modelscope_set_aside_not_restored path=%s", target.name)
+            restored = False
+    return restored
+
+
 def restore_interrupted_publication(
     dest_dir: str | Path, expected: Mapping[str, PinnedFile]
 ) -> None:
     """Finish or undo a publication (`_publish_all`) a crash cut short.
 
-    A set-aside file whose name is empty means the new files had not all
-    moved in: every set-aside file goes back, and a new file already at its
-    name returns to its `.ms-part` name first, so the folder is the old
-    install again (deleting only the set-aside copies of the replaced files
-    would leave old and new files side by side). When every set-aside file's
-    name holds its new file, the crash came while the old copies were being
-    deleted, and they are deleted now.
+    While a set-aside file exists, its final name holds the new file or
+    nothing: the old file left that name in one rename and returns in one
+    rename that also removes the set-aside name. So a set-aside file whose
+    name is empty means the new files had not all moved in, and the
+    publication is undone (`_undo_publication`): every new file beside a
+    set-aside copy returns to its `.ms-part` name, then every set-aside file
+    returns. When every set-aside file's name holds its new file, the crash
+    came while the old copies were being deleted, or before a file the
+    folder lacked moved in, and the old copies are deleted now.
+
+    Idempotent: an undo cut short by a crash or a failed rename leaves a
+    set-aside file whose name is empty, so the next call continues it.
 
     Called first in every download of a pinned model, whatever its source,
     before any request; only under the download slot, never from the
     inventory scan, because another process may be publishing right then.
     """
     dest = Path(dest_dir)
-    aside_files = []
+    set_aside = []
     for path in expected:
         target = _contained_destination(dest, path)
         aside = _set_aside_name(target)
         if aside.exists():
-            aside_files.append((path, target, aside))
-    finished = all(target.exists() for _path, target, _aside in aside_files)
-    for path, target, aside in aside_files:
+            set_aside.append((aside, target))
+    if all(target.exists() for _aside, target in set_aside):
+        for aside, _target in set_aside:
+            try:
+                aside.unlink()
+            except OSError:
+                logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
+        return
+    _undo_publication(
+        [
+            (target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
+            for _aside, target in set_aside
+            if target.exists()
+        ],
+        set_aside,
+    )
+
+
+def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
+    """Delete the set-aside copies an earlier publication left, before this
+    one sets anything aside; raise `PublishBlocked` with nothing changed when
+    one cannot go.
+
+    The repair tells a publication's files only by the set-aside copies
+    beside them, so one left over from an earlier, finished publication (two
+    failed deletions: its own, then the repair's) would be taken for part of
+    this one if it were cut short: the repair would move that file's current
+    copy away and put the stale one back. A copy whose final name is empty
+    belongs to an undo that did not finish; this publication must not start
+    over it either.
+    """
+    earlier = [(_set_aside_name(t), t) for t in targets]
+    earlier = [(aside, target) for aside, target in earlier if aside.exists()]
+    for aside, target in earlier:
+        error: OSError | None = None
         try:
-            if finished:
+            if target.exists():
                 aside.unlink()
                 continue
-            if target.exists():
-                os.replace(target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
-            os.replace(aside, target)
-        except OSError:
-            logger.warning("modelscope_set_aside_not_restored path=%s", path)
+            problem = "could not be put back"  # an undo that did not finish
+        except OSError as exc:
+            problem, error = f"could not be deleted ({_error_text(exc)})", exc
+        raise PublishBlocked(
+            "Every file was downloaded and its SHA-256 matched, but the copy "
+            f"'{aside.name}' an earlier download set aside {problem}. It is most "
+            "likely in use: close what has the model loaded (a transcription, the "
+            "benchmark) and download again. The verified files are kept, so "
+            "nothing is fetched again, and the installed files were not changed."
+        ) from error
 
 
-def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
+def _publish_all(
+    staged: list[tuple[str, Path, Path, int]], every_target: Iterable[Path] = ()
+) -> None:
     """Move every verified file into place, or change nothing.
+
+    `every_target`: the final names of all the model's files, staged or
+    kept; a set-aside copy an earlier publication left at any of them goes
+    first (`_clear_earlier_set_asides`).
 
     A file already at a final name (an older or damaged copy) is first set
     aside, all of them before any new file moves: on Windows a file a loaded
@@ -1129,7 +1263,19 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
     first, it stayed beside the restored old files; moved in last, a crash
     before it is undone to exactly the old folder, and a crash after it
     leaves only new files.
+
+    A failed rename undoes the publication (`_undo_publication`), the files
+    that moved in last leaving first. If one of them cannot leave, the undo
+    stops there: the replaced files keep their new copies and set-aside ones,
+    which the next repair settles as a finished publication, so a new file
+    at a name the folder lacked never stays beside restored old files.
     """
+    if staged:  # nothing to publish sets nothing aside
+        _clear_earlier_set_asides(
+            dict.fromkeys(
+                [*(target for *_rest, target, _size in staged), *every_target]
+            )
+        )
     set_aside: list[tuple[Path, Path]] = []
     published: list[tuple[Path, Path]] = []
     current = ""
@@ -1148,24 +1294,22 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
             _publish_verified(incomplete, target, size)
             published.append((target, incomplete))
     except BaseException as exc:  # put back what moved, then report or re-raise
-        for target, incomplete in reversed(published):
-            try:
-                os.replace(target, incomplete)
-            except OSError:
-                logger.warning("modelscope_unpublish_failed path=%s", target.name)
-        for aside, target in reversed(set_aside):
-            try:
-                os.replace(aside, target)
-            except OSError:
-                logger.warning("modelscope_set_aside_not_restored path=%s", target.name)
+        restored = _undo_publication(reversed(published), reversed(set_aside))
         if not isinstance(exc, OSError):
             raise
+        outcome = (
+            ", and the installed files were not changed."
+            if restored
+            else ". Not every installed file could be put back either, so the "
+            "model is incomplete until the next download, which repairs the "
+            "folder first."
+        )
         raise PublishBlocked(
             f"Every file was downloaded and its SHA-256 matched, but '{current}' "
             f"could not be replaced ({_error_text(exc)}). It is most likely in use: "
             "close what has the model loaded (a transcription, the benchmark) and "
             "download again. The verified files are kept, so nothing is fetched "
-            "again, and the installed files were not changed."
+            f"again{outcome}"
         ) from exc
     for aside, _target in set_aside:
         try:
@@ -1197,10 +1341,12 @@ def _download_verified_files(
     """
     dest = Path(dest_dir)
     staged: list[tuple[str, Path, Path, int]] = []
+    targets: list[Path] = []
     for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
         if progress is not None:
             progress(f"ModelScope {copy.repo_id}: {path}")
         target = _contained_destination(dest, path)
+        targets.append(target)
         if _download_file(
             copy.repo_id,
             DEFAULT_REVISION,
@@ -1220,7 +1366,7 @@ def _download_verified_files(
                     pinned.size,
                 )
             )
-    _publish_all(staged)
+    _publish_all(staged, targets)
     return str(dest)
 
 

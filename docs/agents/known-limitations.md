@@ -12,6 +12,20 @@ for Windows paste timing, device identity, existing export targets,
 History layout and native runtime cleanup in its
 [remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
 
+- **A roll-back that could not finish can leave a model listed as installed
+  with set-aside copies on disk** (2026-12-08, final review of round 41, P4,
+  recorded only). When a ModelScope publication fails and its undo cannot
+  put every file back, `PublishBlocked` says the model is incomplete until
+  the next download, which repairs the folder first. If the only file still
+  missing at its final name is not one of the layout's required files
+  (`NOTICE`, `LICENSE`), the Models tab lists the model as installed (the
+  inventory checks only the required files), so no download follows by
+  itself, the text's "until the next download" never arrives, and the
+  set-aside `.ms-old` copies (hundreds of MB for the weights) stay on disk
+  until that model is downloaded again or deleted. The model itself loads
+  and runs. Fix sketch: let the inventory, or the start of a load, run
+  `restore_interrupted_publication` when a `.ms-old` file sits in a pinned
+  model's folder, under the download slot.
 - **A ModelScope transfer has no overall deadline** (2026-12-08, review of
   round 41, P3, recorded only). A file from the mirror
   (`modelscope_mirror._fetch_and_finish`) is bounded only by the socket's
