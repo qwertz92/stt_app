@@ -116,7 +116,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
 - **Model lists per vendor (documentation read 2026-12-07; no list was
   called live).** Refresh beside the Model row asks the vendor on a worker
   thread, only when clicked (`transcriber/model_listing.py`, bounded to 15 s
-  and 2 MB, key redacted from every error, member names included). A listed
+  and 2 MB, key redacted from every error, member names included). An error
+  whose body is a web page is named before any status sentence, so a company
+  proxy's 401/403 block page is not reported as "the API key was refused"
+  (`html_error_page`, as the Gemini engine does; final review of 2026-12-08).
+  The sentence is one helper, `_http_utils.web_page_error`, for both: on a 4xx
+  "a proxy or firewall answered instead of <vendor> (HTTP 403, an HTML page
+  titled ...)" with the host to allow; on a 5xx "<vendor> or something in
+  front of it answered with a web page (HTTP 502, ...). The service may be
+  down: try again later. If it stays, ask whoever runs the network whether
+  this app may reach <host>" (an nginx or Cloudflare outage page is the
+  vendor's edge, not the network's verdict). `is_html_page` also sees a page
+  that opens with `<!-- ... -->`, which `is_markup_page` always skipped, and
+  still treats XML, an unterminated comment and a lone comment as no page. A listed
   id is offered only when `config.offered_listed_model` lets it through: not
   current or retired (in any case), not a dated snapshot of one
   (`gpt-transcribe-2025-12-01`), not an alias (`...-latest`), and not of an
@@ -358,9 +370,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   the URL the server redirects to, and its test case is a redirect that only
   adds a trailing slash. Hiding `Host` too hid the origin itself (a first
   version did). The status
-  phrase an error falls back to when its body is empty is the server's text
-  as well and goes through the engine's redaction (`http_error_suffix`; a
-  `400 Bad key <key>` status line showed the key). Third, it refuses a header value
+  phrase an error falls back to when its body is empty used to be the
+  server's text (a `400 Bad key <key>` status line showed the key); it is now
+  the standard phrase of the status, set in `open_request`, and still goes
+  through the engine's redaction (`http_error_suffix`). Third, it refuses a header value
   that cannot be sent (a key with a line break, a non-breaking space or a
   non-ASCII letter) before any request, with a sentence that does not print
   it; `http.client` would put the whole `Bearer <key>` into its `ValueError`.
@@ -417,9 +430,59 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   **required** `redact`, so an engine cannot forget it, and every engine builds
   it with `_http_utils.key_redactor(api_key)` (replaces the key and its
   JSON-escaped form by `[hidden]`, ignores values under 8 characters; Meta's
-  and the custom endpoint's copies were replaced by it). Tests:
+  and the custom endpoint's copies were replaced by it). It also registers the
+  key without a leading or trailing blank (final review of 2026-12-08): the
+  engines send the key as stored (only the custom endpoint and the model list
+  strip it, and the Settings dialog strips what is typed), a server trims
+  header values (RFC 9110) and echoes the trimmed key. The Gemini engine keeps
+  sending the key as stored, as the other engines do. Tests:
   `tests/test_rest_key_scrub.py`, every REST engine x a plain and an escaped
   key x a 200 error object, a 4xx body, and the key check, with the log.
+  **The reason phrase of an HTTP error never comes from the server** (final
+  review of 2026-12-08): `open_request` rebuilds the `HTTPError` it hands to
+  an engine with `http.client.responses[status]` (a status without one:
+  "HTTP error"), not the phrase of the status line. A status line may say
+  `400 Bad key <key>`; `raise TranscriptionError(redacted) from exc` then made
+  every traceback written by `logger.exception` print the raw `HTTPError`
+  with the key in its reason (reproduced for Gemini and the model list). Every
+  REST engine and the model list send through `open_request`, so the engines
+  keep chaining `from exc` and the log keeps the frames below the raise;
+  `from None` (as `errors_scrubbed` does for the SDK engines) would have lost
+  them. One place decides what a body-less error shows after its status:
+  `http_error_suffix`, which Azure and ElevenLabs use too (they printed
+  `exc.reason` themselves). It shows the standard phrase (": Bad Request"),
+  and nothing for a status without one, so "(HTTP 522)" is not followed by
+  the placeholder "HTTP error". Tests:
+  `test_the_reason_phrase_of_an_http_error_never_comes_from_the_server`,
+  and a Gemini and a model-list round trip against a loopback server whose
+  status line echoes the key, checking `format_exception`. **No text the
+  server chose reaches a chained transport error either** (`open_request`'s
+  last branch). `http.client.BadStatusLine(line)` and `UnknownProtocol(version)`
+  hold the bytes the server wrote (`HTTP/1.1 Bad key <key>` put the key into
+  the traceback, checked 2026-12-08 against a loopback socket); they are
+  re-raised as the same class with a fixed text, so every engine's handling
+  by class is unchanged. Both replacements (this and the HTTP error's) are
+  raised after the handler has ended, `from None`: raised inside it, the raw
+  error stays their `__context__` (and the deadline check that used to run
+  first made it the context of a `TimeoutError`), which a traceback or
+  `base._chain` still reaches. No exception leaving `open_request` has a raw
+  server-text error as cause or context (tested with the deadline over exactly when the answer is read). The user-facing message was
+  "Google Gemini transcription failed: HTTP/1.1 Bad key [hidden]" and is now
+  "Google Gemini transcription failed: the server answered with a malformed
+  HTTP status line (not valid HTTP; a proxy or an endpoint that is not this
+  service?)". Checked in `http/client.py` (Python 3.12): `RemoteDisconnected`
+  has its own fixed text; `LineTooLong` names the kind of line ("status line",
+  "header line", "chunk size", "trailer line") and a byte limit; the
+  header-count `HTTPException` names the limit; `IncompleteRead` prints
+  byte counts only (its `partial` attribute is not in the text);
+  `NotConnected`, `UnknownTransferEncoding` and `UnimplementedFileMode` carry
+  no server text; `InvalidURL` and the `ValueError` for a header value are
+  raised for the request, from the caller's own URL and header (a header value
+  that cannot be sent is refused before any request). Socket, timeout and
+  certificate errors hold OS text and the host name only. A redirect target
+  whose path writes the key with percent-encoded letters (`%41` for `A`) is
+  matched after decoding: `_display_url` shows the decoded path, with the key
+  hidden, only when that path holds a credential.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and
@@ -954,8 +1017,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     the fixed authentication sentence; 402 -> prepaid credit used up; 403 ->
     the key may not use the model (the Test: may not list the models) or the
     project is restricted; any status whose body is an HTML page -> "a proxy
-    or firewall answered instead of Google" with the status and the page's
-    title, before any of these, because the owner works behind a company
+    or firewall answered instead of Google" (4xx) or "Google or something in
+    front of it answered with a web page ... may be down: try again later"
+    (5xx), with the status and the page's title (`web_page_error`), before
+    any of these, because the owner works behind a company
     proxy and a block page is not Google's verdict on the key
     (`_http_utils.html_error_page`, review of 2026-12-08); 429 -> "rate
     limit or quota exceeded" plus Google's detail (live: "limit: 3 requests
@@ -966,7 +1031,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     characters. A 404 for a typed id (live: "Model 'gemini-9-transcribe' not
     found. Did you mean 'gemini-3.5-transcribe'?") gets the typed-model
     sentence. The text of an `incomplete` answer, quoted in its error, goes
-    through the key redaction like every other server text.
+    through the key redaction like every other server text. A non-empty `error`
+    member of a 200 reply is never silence and never dropped (`_error_of`;
+    final review of 2026-12-08): a `completed` answer holding one (with or
+    without text) fails with "the server answered HTTP 200 with an error:
+    <what it says>", and a `failed` or other unfinished status adds "Google
+    said: <what it says>" to the status sentence. What it says is its message
+    (`reply_error_text`, redacted, which also reads a non-empty string), else
+    its non-zero integer `code` ("error code 500", at most 12 digits shown),
+    else "an error object without a
+    message" (a message that is not text, `details` only, a list, a number).
+    `null`, `{}`, `[]`, `""`, a blank string, `0` and an object whose code is
+    0 and that has no message (google.rpc `OK`) are no error. Only a
+    completed answer with no error and no text is silence.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.

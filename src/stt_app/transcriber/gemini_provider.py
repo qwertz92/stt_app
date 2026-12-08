@@ -48,6 +48,8 @@ from ._http_utils import (
     missing_field_error,
     open_request,
     recovered_text_suffix,
+    reply_error_text,
+    web_page_error,
 )
 from .base import (
     AudioInput,
@@ -100,15 +102,49 @@ def _is_app_recording(audio: bytes) -> bool:
         return False
 
 
+# How many digits of an error code the message shows: a server may send any
+# integer, and the message reaches the overlay.
+_ERROR_CODE_MAX_DIGITS = 12
+
+
+def _error_of(parsed: object, redact) -> str:
+    """What an `error` member of a 200 reply says, or "" when there is none.
+
+    A member that is empty (`null`, `{}`, `[]`, `""`, `0`) or blank is no error. Any
+    other is one, whether or not it holds a message: its message (as
+    `reply_error_text` reads it for every engine), else its numeric `code`,
+    else a fixed sentence. An object whose `code` is 0 and that has no message
+    is a success status, not an error. Only the first is server text, and it is
+    redacted.
+    """
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    if not error or (isinstance(error, str) and not error.strip()):
+        return ""
+    text = reply_error_text(parsed, redact)
+    if text:
+        return text
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        if code == 0:
+            # google.rpc `OK`: a status object that reports success.
+            return ""
+        digits = str(code)
+        if len(digits) > _ERROR_CODE_MAX_DIGITS:
+            digits = f"{digits[:_ERROR_CODE_MAX_DIGITS]}..."
+        return f"error code {digits}"
+    return "an error object without a message"
+
+
 def _transcript_of(parsed: object, *, redact) -> str:
     """The transcript in an Interaction, or an error naming what came instead.
 
     The text is every `text` content block of the `model_output` steps,
     joined. A completed answer without one is silence (""); an answer
-    without a `steps` list, a text block whose `text` is not a string, or a
-    status other than `completed` is an error -- read as silence or as a
-    transcript, a part of a split recording would be dropped or a cut
-    transcript pasted as if whole.
+    without a `steps` list, a text block whose `text` is not a string, a
+    status other than `completed` or an `error` object is an error (the
+    object's message is quoted) -- read as silence or as a transcript, a part
+    of a split recording would be dropped or a cut transcript pasted as if
+    whole.
     """
     prefix = f"{_PROVIDER_NAME} transcription failed"
     status = parsed.get("status") if isinstance(parsed, dict) else None
@@ -134,12 +170,19 @@ def _transcript_of(parsed: object, *, redact) -> str:
                 )
             texts.append(text)
     transcript = " ".join(text.strip() for text in texts if text.strip())
-    if status != _COMPLETED:
+    error_text = _error_of(parsed, redact)
+    if status != _COMPLETED or error_text:
+        recovered = recovered_text_suffix([redact(transcript)], "")
+        if status == _COMPLETED:
+            raise TranscriptionError(
+                f"{prefix}: the server answered HTTP 200 with an error: "
+                f"{error_text}{recovered}"
+            )
         shown = redact(str(status))[:40]
+        said = f" Google said: {error_text}" if error_text else ""
         raise TranscriptionError(
             f"{prefix}: Google ended the transcription with status '{shown}', so "
-            "the text may be incomplete."
-            f"{recovered_text_suffix([redact(transcript)], '')}"
+            f"the text may be incomplete.{said}{recovered}"
         )
     return transcript
 
@@ -304,10 +347,12 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
         """
         page = html_error_page(exc, self._scrub)
         if page:
-            return TranscriptionError(
-                f"{_PROVIDER_NAME}: a proxy or firewall answered instead of Google "
-                f"(HTTP {exc.code}, {page}). Ask whoever runs the network to let "
-                "this app reach generativelanguage.googleapis.com."
+            return web_page_error(
+                _PROVIDER_NAME,
+                "Google",
+                exc.code,
+                page,
+                "generativelanguage.googleapis.com",
             )
         detail = http_error_suffix(exc, self._scrub)
         if exc.code == 400 and "API key" in detail:

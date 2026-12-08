@@ -140,6 +140,18 @@ class TestElevenLabsBatchTranscription:
             t.transcribe_batch(b"RIFF fake")
 
     @patch("stt_app.transcriber.elevenlabs_provider.open_request")
+    def test_a_status_without_a_phrase_ends_after_the_status(self, mock_urlopen):
+        """`open_request` hands out "HTTP error" for a status such as 522; the
+        shared suffix shows nothing for it, as for every other engine."""
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url="", code=522, msg="HTTP error", hdrs={}, fp=None
+        )
+        t = ElevenLabsTranscriber(api_key="key")
+        with pytest.raises(TranscriptionError) as caught:
+            t.transcribe_batch(b"RIFF fake")
+        assert str(caught.value) == "ElevenLabs transcription failed (HTTP 522)"
+
+    @patch("stt_app.transcriber.elevenlabs_provider.open_request")
     def test_ssl_error_message_contains_proxy_hint(self, mock_urlopen):
         mock_urlopen.side_effect = Exception("ssl: certificate_verify_failed")
         t = ElevenLabsTranscriber(api_key="key")

@@ -3,6 +3,41 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: final review (another model family): seven small findings, all reproduced
+
+- Seven hypotheses of an external read-only review, each written as a test that failed first.
+  Gemini returned "" for a completed reply that carried an `error` object and dropped the
+  object's message from a `failed` one. `key_redactor` knew only the key as stored, not the
+  form a proxy echoes after trimming header whitespace. Gemini and the model list chained
+  their redacted error `from` the raw `HTTPError`, so `logger.exception` printed the
+  server's status phrase with the key; a refused redirect showed a percent-encoded key.
+  Refresh blamed the key for a proxy's 401/403 page. `is_html_page` missed a page that
+  opens with a comment. A CPU clock sampler stuck in `PdhCollectQueryData` was raced by
+  `end` and `close`. `_power_plan_name` read a wide string from a 1-byte buffer.
+- The review said to bring the chaining in line with the other providers; they do not
+  differ: every REST engine chains `from exc`. A first fix put `from None` on two modules
+  and left a split convention. The cause was one place: `open_request` rebuilt the
+  `HTTPError` with the server's reason phrase. It now sets the standard phrase of the
+  status, which closes the exposure for every engine while the log keeps its frames.
+  Fix the source of the text, not each reader of it. A malformed status line reached
+  the log the same way through `http.client.BadStatusLine(line)` and `UnknownProtocol`;
+  `open_request` now hands out the same classes with fixed text.
+- The finding that a failed collection advanced the clock timestamp was true only for a
+  collection that took no sample; an unusable value still moves the counter's interval. The
+  fix needed the source to tell the two apart (a raise against `None`), not a flag in the
+  monitor. Read a reviewer's one-line "should not advance" against what the library does.
+- A test of a race needs the stuck party to be real: the stuck-sampler test blocks the
+  fake counter on an event and counts calls, which failed on the old code with a measured
+  reading instead of an unmeasured one.
+- A reviewer of the fixes found five more small things. Raising the replacement error
+  inside the `except` that caught the raw one leaves the raw error as `__context__`
+  (hidden from a printed traceback by `from None`, still reachable by code and by a
+  deadline check that raises first): build it in the handler, raise it after. An
+  abandoned sampler can still return later: check at the point of writing that the
+  source collected on is still the monitor's. An `error` member without text was still
+  silence. One web-page sentence blamed the network for a vendor's own 5xx outage page; it
+  is now one helper with a 4xx and a 5xx wording.
+
 ## 2026-12-08: the final review of the download progress code
 
 - Two findings of a reader from another model family, each reproduced with

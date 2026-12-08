@@ -374,6 +374,19 @@ class TestAzureBatchTranscription:
             t.transcribe_batch(b"RIFF fake")
 
     @patch("stt_app.transcriber.azure_provider.open_request")
+    def test_a_status_without_a_phrase_ends_after_the_status(self, mock_urlopen):
+        """`open_request` hands out "HTTP error" for a status such as 522; the
+        shared suffix shows nothing for it, as for every other engine."""
+        error = urllib.error.HTTPError(
+            url="", code=522, msg="HTTP error", hdrs={}, fp=io.BytesIO(b"")
+        )
+        mock_urlopen.side_effect = error
+        t = AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT)
+        with pytest.raises(TranscriptionError) as caught:
+            t.transcribe_batch(b"RIFF fake")
+        assert str(caught.value) == "Azure transcription failed (HTTP 522)"
+
+    @patch("stt_app.transcriber.azure_provider.open_request")
     def test_ssl_error_message_contains_proxy_hint(self, mock_urlopen):
         mock_urlopen.side_effect = Exception("ssl: certificate_verify_failed")
         t = AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT)

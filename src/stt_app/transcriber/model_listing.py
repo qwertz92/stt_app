@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,11 +34,13 @@ from ..config import (
 from ..ssl_utils import is_ssl_error
 from ._http_utils import (
     format_ssl_error_message,
+    html_error_page,
     http_error_suffix,
     json_from_reply,
     key_redactor,
     missing_field_error,
     open_request,
+    web_page_error,
 )
 from .base import TranscriptionError
 from .meta_provider import META_API_BASE
@@ -194,6 +197,18 @@ def list_engine_models(
         ) as response:
             payload = response.read()
     except urllib.error.HTTPError as exc:
+        page = html_error_page(exc, redact)
+        if page:
+            # A web page instead of the vendor's JSON is not the vendor's
+            # verdict on the key, whatever its status: named before any
+            # sentence that would blame it.
+            raise web_page_error(
+                prefix,
+                label,
+                exc.code,
+                page,
+                urllib.parse.urlsplit(request.full_url).hostname or "",
+            ) from exc
         if exc.code in (401, 403):
             raise TranscriptionError(
                 f"{prefix}: the API key was refused (HTTP {exc.code})."

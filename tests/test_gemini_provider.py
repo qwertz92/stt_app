@@ -13,13 +13,20 @@ import io
 import json
 import threading
 import time
+import traceback
 import urllib.error
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 import pytest
-from _rest_fakes import fake_response, http_error, json_response, wav_seconds
+from _rest_fakes import (
+    fake_response,
+    http_error,
+    json_response,
+    raw_answer_server,
+    wav_seconds,
+)
 
 from stt_app import config
 from stt_app.config import (
@@ -351,6 +358,112 @@ def test_a_failed_interaction_without_steps_names_its_status(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
+@pytest.mark.parametrize(
+    ("error", "says"),
+    [
+        ({"code": 500}, "HTTP 200 with an error: error code 500"),
+        ({"code": 0, "message": "Quota"}, "HTTP 200 with an error: Quota"),
+        ({"code": 500, "details": [{"x": 1}]}, "error code 500"),
+        ({"message": ["a"]}, "an error object without a message"),
+        ({"details": [{"reason": "X"}]}, "an error object without a message"),
+        ({"code": True}, "an error object without a message"),
+        (["a"], "an error object without a message"),
+        (5, "an error object without a message"),
+        ("Quota gone", "HTTP 200 with an error: Quota gone"),
+    ],
+    ids=[
+        "code",
+        "code-zero-with-a-message",
+        "code-and-details",
+        "message-not-text",
+        "details-only",
+        "code-is-a-bool",
+        "list",
+        "number",
+        "string",
+    ],
+)
+def test_a_non_empty_error_in_a_completed_reply_is_an_error_without_a_message_too(
+    recorder, error, says
+):
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": error}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert says in str(caught.value)
+
+
+def test_a_huge_error_code_is_shown_capped(recorder):
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": {"code": 10**4000}}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert str(caught.value).endswith("with an error: error code 100000000000...")
+    assert len(str(caught.value)) < 200
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, {}, "", "  ", [], {"code": 0}, {"code": 0, "message": ""}],
+    ids=repr,
+)
+def test_an_empty_error_member_is_no_error(recorder, error):
+    """`{"code": 0}` is an OK status object (google.rpc.Code 0), not a failure."""
+    recorder.answer = json_response(
+        {"status": "completed", "steps": [], "error": error}
+    )
+    assert GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0)) == ""
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        (
+            {
+                "status": "completed",
+                "steps": [],
+                "error": {"code": 500, "message": "Quota exceeded"},
+            },
+            "HTTP 200 with an error: Quota exceeded",
+        ),
+        (
+            {"status": "failed", "error": {"code": 500, "message": "Decode failed"}},
+            "status 'failed'",
+        ),
+        (
+            {
+                "status": "failed",
+                "steps": [],
+                "error": {"code": 500, "message": "Decode failed"},
+            },
+            "Decode failed",
+        ),
+    ],
+    ids=["completed-with-error", "failed-without-steps", "failed-with-steps"],
+)
+def test_an_error_object_in_a_200_reply_is_quoted_never_silence(recorder, answer, says):
+    """A `completed` reply holding an `error` object read as silence, and a
+    `failed` one dropped the object's message and named only its status."""
+    recorder.answer = json_response(answer)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert says in str(caught.value)
+    if "error" in answer:
+        assert answer["error"]["message"] in str(caught.value)
+
+
+def test_the_error_object_of_a_200_reply_is_quoted_without_the_key(recorder):
+    recorder.answer = json_response(
+        {"status": "failed", "error": {"message": f"bad token {_KEY}"}}
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(1.0))
+    assert _KEY not in str(caught.value)
+    assert "bad token [hidden]" in str(caught.value)
+
+
 def test_an_html_page_is_never_a_transcript(recorder):
     recorder.answer = fake_response(
         "<!DOCTYPE html><html><head><title>Sign in</title></head></html>"
@@ -430,6 +543,19 @@ def test_an_error_body_that_echoes_the_key_does_not_show_it(recorder):
     assert "bad token [hidden]" in str(caught.value)
 
 
+def test_a_key_stored_with_a_blank_is_hidden_as_the_server_echoes_it(recorder):
+    """The key goes out as stored; a server trims header values and echoes the
+    trimmed key, which must still be hidden."""
+    recorder.answer = http_error(
+        _URL, 400, json.dumps([{"error": {"message": f"bad token {_KEY}"}}])
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(f"{_KEY} ").transcribe_batch(wav_seconds(1.0))
+    assert _KEY not in str(caught.value)
+    assert "bad token [hidden]" in str(caught.value)
+    assert recorder.requests[0].get_header("X-goog-api-key") == f"{_KEY} "
+
+
 def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
     recorder.answer = http_error(
         _URL,
@@ -440,7 +566,7 @@ def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
-@pytest.mark.parametrize("status", [403, 407, 502])
+@pytest.mark.parametrize("status", [401, 403, 407, 418])
 def test_a_proxy_page_leads_with_the_proxy_and_never_blames_the_key(recorder, status):
     """Behind a company proxy the block page is what the user diagnoses with:
     a web page instead of Google's JSON is named as such, with its status and
@@ -460,6 +586,26 @@ def test_a_proxy_page_leads_with_the_proxy_and_never_blames_the_key(recorder, st
     ok, message = GeminiTranscriber("k").test_connection()
     assert not ok
     assert message.startswith("Google Gemini: a proxy or firewall answered instead")
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 522])
+def test_a_web_page_on_a_5xx_says_the_service_may_be_down(recorder, status):
+    """An outage page of Google's own edge (or of the proxy in front of it) is
+    not a verdict of the network: the service may be down, try later, and only
+    if it stays is the network the next thing to ask about."""
+    page = "<html><head><title>Bad Gateway</title></head><body>x</body></html>"
+    recorder.answer = http_error(_URL, status, page)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    message = str(caught.value)
+    assert message.startswith(
+        "Google Gemini: Google or something in front of it answered with a web "
+        f'page (HTTP {status}, an HTML page titled "Bad Gateway").'
+    )
+    assert "try again later" in message
+    assert "generativelanguage.googleapis.com" in message
+    assert "key" not in message and "model" not in message
+    assert "proxy or firewall" not in message
 
 
 def test_an_error_list_in_a_200_reply_is_quoted(recorder):
@@ -799,8 +945,9 @@ def _send_empty(handler, code: int, reason: str | None = None, headers=()):
 
 
 def test_a_status_line_that_echoes_the_key_does_not_show_it(raw_server):
-    """`HTTP/1.1 400 Bad key <key>` with an empty body: the status phrase is
-    the only detail, and it is the server's text like the body."""
+    """`HTTP/1.1 400 Bad key <key>` with an empty body: `open_request` hands
+    out the standard phrase of the status, never the server's, so the key is
+    in neither the message, the chained error nor a logged traceback."""
     raw_server(lambda handler: _send_empty(handler, 400, f"Bad key {_KEY}"))
 
     with pytest.raises(TranscriptionError) as caught:
@@ -808,10 +955,34 @@ def test_a_status_line_that_echoes_the_key_does_not_show_it(raw_server):
     ok, message = GeminiTranscriber(_KEY).test_connection()
 
     assert _KEY not in str(caught.value)
-    assert "Bad key [hidden]" in str(caught.value)
+    assert "Bad Request" in str(caught.value)
+    assert "Bad key" not in str(caught.value)
+    assert _KEY not in "".join(traceback.format_exception(caught.value))
+    assert isinstance(caught.value.__cause__, urllib.error.HTTPError)
     assert not ok
     assert _KEY not in message
-    assert "Bad key [hidden]" in message
+    assert "Bad Request" in message
+
+
+def test_a_malformed_status_line_that_echoes_the_key_shows_neither_it_nor_a_traceback_of_it(
+    monkeypatch,
+):
+    """`BadStatusLine` carries the line the server wrote. The message says what
+    happened without it, and the chain printed by `logger.exception` holds no
+    server text either."""
+    with raw_answer_server(f"HTTP/1.1 Bad key {_KEY}\r\n\r\n".encode()) as base:
+        monkeypatch.setattr(
+            provider_module, "_INTERACTIONS_URL", f"{base}/interactions"
+        )
+        with pytest.raises(TranscriptionError) as caught:
+            GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+
+    assert str(caught.value) == (
+        "Google Gemini transcription failed: the server answered with a malformed "
+        "HTTP status line (not valid HTTP; a proxy or an endpoint that is not this "
+        "service?)"
+    )
+    assert _KEY not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(

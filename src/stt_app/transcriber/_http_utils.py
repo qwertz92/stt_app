@@ -145,15 +145,19 @@ def key_redactor(*secrets: str) -> Redactor:
     A gateway may echo the credential it refused ("quota exceeded for <key>")
     in a 200 reply's `error` object or in a 4xx body; the text reaches the
     overlay and the log. A key holding `"` or a backslash appears escaped in JSON,
-    so both forms go. Every function below that quotes server-supplied text
-    requires one (`redact`), so an engine cannot forget its key.
+    so both forms go. A key stored with a leading or trailing blank is sent with
+    it, but a server or proxy trims header values (RFC 9110) and echoes the
+    trimmed key, so that form goes too. Every function below that quotes
+    server-supplied text requires one (`redact`), so an engine cannot forget its
+    key.
     """
     forms = sorted(
         {
             form
             for secret in secrets
-            if len(secret) >= _MIN_SECRET_CHARS
-            for form in (secret, json.dumps(secret)[1:-1])
+            for variant in (secret, secret.strip())
+            if len(variant) >= _MIN_SECRET_CHARS
+            for form in (variant, json.dumps(variant)[1:-1])
         },
         key=len,
         reverse=True,
@@ -226,10 +230,16 @@ def is_html_page(payload: bytes) -> bool:
     (`<Error><Code>AccessDenied</Code><Message>...`) is markup but carries
     the provider's message, which calling it an HTML page threw away. The
     start is `<!doctype html`, `<html`, `<head`, `<body` or `<title`, after
-    whitespace and a byte-order mark.
+    whitespace and a byte-order mark; leading ``<!-- ... -->`` comments are
+    skipped as `is_markup_page` skips them (a proxy's page may open with one).
     """
-    head = payload[:_PAGE_HEAD_BYTES].lstrip().removeprefix(_BYTE_ORDER_MARK)
-    return _HTML_START.match(head.lstrip()) is not None
+    head = payload[:_PAGE_HEAD_BYTES].lstrip().removeprefix(_BYTE_ORDER_MARK).lstrip()
+    while head.startswith(b"<!--"):
+        end = head.find(b"-->")
+        if end < 0:
+            return False
+        head = head[end + 3 :].lstrip()
+    return _HTML_START.match(head) is not None
 
 
 def is_page_instead_of_text(payload: bytes) -> bool:
@@ -472,6 +482,32 @@ def html_error_page(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     return page if isinstance(page, str) else ""
 
 
+def web_page_error(
+    prefix: str, vendor: str, status: int, page: str, host: str
+) -> TranscriptionError:
+    """The error for a web page that answered where the vendor's JSON belongs.
+
+    `page` is `html_error_page`'s description. On a 4xx (401, 403, 407...) the
+    page is a proxy's or a firewall's, and the network is what to ask about. On
+    a 5xx it is the vendor's own edge (an nginx or Cloudflare outage page) or
+    whatever sits in front of it: the service may simply be down, so the wait
+    comes first and the network only if it stays.
+    """
+    target = host or "it"
+    if 500 <= status <= 599:
+        return TranscriptionError(
+            f"{prefix}: {vendor} or something in front of it answered with a web "
+            f"page (HTTP {status}, {page}). The service may be down: try again "
+            "later. If it stays, ask whoever runs the network whether this app "
+            f"may reach {target}."
+        )
+    return TranscriptionError(
+        f"{prefix}: a proxy or firewall answered instead of {vendor} (HTTP "
+        f"{status}, {page}). Ask whoever runs the network to let this app reach "
+        f"{target}."
+    )
+
+
 def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     """Return what the provider actually said, or "" when it said nothing.
 
@@ -555,7 +591,12 @@ def http_error_suffix(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     message (review of 2026-12-08), so it is redacted and capped the same way.
     """
     detail = read_http_error_detail(exc, redact)
-    return f": {detail}" if detail else f": {redact(str(exc.reason))[:300]}"
+    if detail:
+        return f": {detail}"
+    phrase = redact(str(exc.reason))[:300]
+    # `open_request`'s placeholder for a status without a standard phrase adds
+    # nothing to "(HTTP 522)".
+    return "" if phrase == _UNKNOWN_STATUS_PHRASE else f": {phrase}"
 
 
 def format_ssl_error_message(provider_name: str) -> str:
@@ -571,6 +612,14 @@ def format_ssl_error_message(provider_name: str) -> str:
 # -- opening a request that carries a key -----------------------------------
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# The phrase of a status `http.client.responses` has none for.
+_UNKNOWN_STATUS_PHRASE = "HTTP error"
+# What replaces the server's own bytes in a malformed answer's exception.
+_MALFORMED_STATUS_LINE = (
+    "the server answered with a malformed HTTP status line (not valid HTTP; a proxy "
+    "or an endpoint that is not this service?)"
+)
+_UNKNOWN_HTTP_VERSION = "the server answered with an unsupported HTTP version"
 _DISPLAY_URL_MAX_CHARS = 200
 DEFAULT_REDIRECT_HINT = (
     "A network proxy or a changed service address can cause this; check the "
@@ -643,15 +692,22 @@ def _display_url(url: str, request: urllib.request.Request) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    shown = f"{parts.scheme}://{host}{port}{parts.path}"
-    for name, value in request.header_items():
-        if name.lower() in _PLAIN_HEADERS:
-            continue
-        for secret in {str(value), *str(value).split()}:
-            if len(secret) >= _MIN_SECRET_CHARS:
-                shown = re.sub(
-                    re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE
-                )
+    secrets = {
+        secret
+        for name, value in request.header_items()
+        if name.lower() not in _PLAIN_HEADERS
+        for secret in {str(value), *str(value).split()}
+        if len(secret) >= _MIN_SECRET_CHARS
+    }
+    # A path that writes the key with some letters percent-encoded (`%41` for
+    # `A`) matches only once decoded; the path is then shown decoded.
+    path = parts.path
+    decoded = urllib.parse.unquote(path)
+    if any(secret.lower() in decoded.lower() for secret in secrets):
+        path = decoded
+    shown = f"{parts.scheme}://{host}{port}{path}"
+    for secret in secrets:
+        shown = re.sub(re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE)
     return shown[:_DISPLAY_URL_MAX_CHARS]
 
 
@@ -795,19 +851,38 @@ def open_request(
                     deadline.remaining()
                 except (OSError, http.client.HTTPException):
                     payload = b""
-                raise urllib.error.HTTPError(
+                # The standard phrase of the status, never the server's: a
+                # status line may say `400 Bad key <key>`, and this error is
+                # what every engine chains its redacted one from, so a logged
+                # traceback must hold no text the server chose.
+                failure = urllib.error.HTTPError(
                     error.url,
                     error.code,
-                    error.reason,
+                    http.client.responses.get(error.code, _UNKNOWN_STATUS_PHRASE),
                     error.headers,
                     io.BytesIO(payload),
-                ) from None
+                )
         except (OSError, http.client.HTTPException) as error:
             # urllib wraps timeouts during connection setup as URLError. A
             # Windows wait can time out just before the monotonic deadline.
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
             if isinstance(reason, TimeoutError):
                 raise TimeoutError(timeout_message) from error
-            # An interrupted socket can signal EOF, not a TimeoutError.
-            deadline.remaining()
-            raise
+            # `BadStatusLine(line)` and `UnknownProtocol(version)` hold the
+            # bytes the server wrote, as a status line may echo the key: the
+            # same class with a fixed text. (A `RemoteDisconnected` has a
+            # fixed text of its own.) Nothing in the handler may raise first
+            # (the deadline check would make the raw error its context).
+            if isinstance(error, http.client.BadStatusLine) and not isinstance(
+                error, http.client.RemoteDisconnected
+            ):
+                failure = http.client.BadStatusLine(_MALFORMED_STATUS_LINE)
+            elif isinstance(error, http.client.UnknownProtocol):
+                failure = http.client.UnknownProtocol(_UNKNOWN_HTTP_VERSION)
+            else:
+                # An interrupted socket can signal EOF, not a TimeoutError.
+                deadline.remaining()
+                raise
+        # Raised outside the handlers: the raw error the server's bytes came
+        # in is neither the cause nor the context of what the caller gets.
+        raise failure from None

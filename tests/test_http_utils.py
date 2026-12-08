@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import http.client
 import io
 import json
+import traceback
 import urllib.error
+import urllib.parse
+import urllib.request
 from functools import partial
 
 import pytest
+from _rest_fakes import raw_answer_server
 
 from stt_app.transcriber import _http_utils
 from stt_app.transcriber._http_utils import (
@@ -209,6 +214,23 @@ def test_an_xml_error_body_is_not_called_an_html_page(body):
     detail = read_http_error_detail(_http_error(body))
     assert "HTML page" not in detail
     assert detail == body.decode().strip()[:300]
+
+
+def test_a_page_that_starts_with_an_html_comment_is_still_a_page():
+    """`is_markup_page` skips `<!-- ... -->` before the page; so does
+    `is_html_page`, or such a block page was quoted as raw markup."""
+    page = b"<!-- proxy --><html><head><title>Blocked</title></head></html>"
+    assert _http_utils.is_html_page(page)
+    assert _http_utils.is_html_page(b"\xef\xbb\xbf <!-- a -->\n<!-- b -->\r\n" + page)
+    assert read_http_error_detail(_http_error(page)) == (
+        'the reply was an HTML page titled "Blocked" (a proxy or firewall block page?)'
+    )
+    # What is not HTML stays what it was, a comment before it or not.
+    assert not _http_utils.is_html_page(b"<!-- c --><Error><Code>X</Code></Error>")
+    assert not _http_utils.is_html_page(b"<!-- never closed <html>")
+    assert not _http_utils.is_html_page(b"<!-- only a comment -->")
+    assert not _http_utils.is_html_page(b"<!-- c --> plain <html> text")
+    assert not _http_utils.is_html_page(b"<!-- " * 5000)
 
 
 def test_a_title_search_is_bounded_on_a_page_of_unclosed_titles():
@@ -471,6 +493,42 @@ def test_key_redactor_hides_the_key_also_as_json_writes_it_and_ignores_short_val
     assert redact("a short word") == "a short word"
 
 
+def test_key_redactor_also_hides_the_key_without_its_surrounding_blanks():
+    """A key stored with a blank is sent with it, but a server or proxy trims
+    header values (RFC 9110) and echoes the trimmed key."""
+    key = " AIzaSy-0123456789\t"
+    redact = key_redactor(key)
+    assert redact("bad key AIzaSy-0123456789.") == "bad key [hidden]."
+    assert redact(f"bad key{key}.") == "bad key[hidden]."
+    # What is left once the blanks are gone is still too short to register.
+    assert key_redactor("  short  ")("a short word") == "a short word"
+
+
+def test_a_redirect_target_shows_no_percent_encoded_form_of_the_key():
+    """`%41` is `A`: a `Location` may write the key with some of its letters
+    percent-encoded, which the raw path does not match."""
+    key = "AIzaSy-0123456789"
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models", headers={"x-goog-api-key": key}
+    )
+
+    for path in (
+        f"/{key}/models",
+        "/%41IzaSy-0123456789/models",
+        "/AIzaSy%2D0123456789/models",
+        "/AIzaSy-0123456789%2Fmodels",
+    ):
+        shown = _http_utils._display_url(f"https://evil.example{path}", request)
+        assert key not in urllib.parse.unquote(shown), path
+        assert shown.startswith("https://evil.example/"), path
+        assert "[hidden]" in shown, path
+    # A path without the key keeps its encoding.
+    assert (
+        _http_utils._display_url("https://evil.example/my%20models", request)
+        == "https://evil.example/my%20models"
+    )
+
+
 def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
     """Send one `open_request` GET to a server on 127.0.0.1; its User-Agent."""
     import threading
@@ -507,6 +565,182 @@ def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
         thread.join(timeout=10)
     assert len(seen) == 1
     return seen[0]
+
+
+@pytest.mark.parametrize(
+    ("status", "phrase"),
+    [(400, "Bad Request"), (403, "Forbidden"), (599, "HTTP error")],
+    ids=["400", "403", "no-standard-phrase"],
+)
+def test_the_reason_phrase_of_an_http_error_never_comes_from_the_server(status, phrase):
+    """A status line may say anything (`HTTP/1.1 400 Bad key <key>`). The
+    error `open_request` hands out carries the standard phrase of its status,
+    so no traceback or message built from it can print the server's text."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    key = "AIzaSy-0123456789-secret"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status, f"Bad key {key}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/v1/models", method="GET"
+        )
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+    assert caught.value.code == status
+    assert caught.value.reason == phrase
+    assert key not in str(caught.value)
+    # The fallback of a body-less error shows the standard phrase, and nothing
+    # for a status that has none (a placeholder says nothing the status does not).
+    assert _http_utils.http_error_suffix(caught.value, key_redactor(key)) == (
+        "" if status == 599 else f": {phrase}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        (b"HTTP/1.1 Bad key {key}\r\n\r\n", http.client.BadStatusLine),
+        (b"HTTP/1.1 99 {key}\r\n\r\n", http.client.BadStatusLine),
+        (b"{key}\r\n\r\n", http.client.BadStatusLine),
+        (b"HTTP/9-{key} 200 OK\r\n\r\n", http.client.UnknownProtocol),
+    ],
+    ids=["status-not-a-number", "status-out-of-range", "no-http-version", "version"],
+)
+def test_a_transport_error_holds_no_text_the_server_sent(answer, kind):
+    """`BadStatusLine(line)` and `UnknownProtocol(version)` carry the bytes the
+    server wrote, so a chained one printed a key the server echoed. The class
+    stays (every engine's handling is by class); the text is fixed and the raw
+    error is not chained."""
+    key = "AIzaSy-0123456789-secret"
+    with raw_answer_server(answer.replace(b"{key}", key.encode())) as base:
+        request = urllib.request.Request(
+            f"{base}/v1/models", headers={"x-goog-api-key": key}
+        )
+        with pytest.raises(kind) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+    assert key not in str(caught.value)
+    assert key not in "".join(traceback.format_exception(caught.value))
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize("malformed", [True, False], ids=["bad-status", "http-error"])
+def test_nothing_that_leaves_open_request_has_a_raw_server_error_behind_it(
+    monkeypatch, malformed
+):
+    """The deadline check that follows a malformed answer used to run inside
+    the handler: when it raised, the raw `BadStatusLine` was its context and a
+    traceback printed the server's line. Here the deadline is over exactly when
+    the answer was read, which a race could only hit now and then."""
+    key = "AIzaSy-0123456789-secret"
+    expired = []
+
+    original_begin = http.client.HTTPResponse.begin
+
+    def begin(self):
+        try:
+            return original_begin(self)
+        finally:
+            expired.append(True)
+
+    def remaining(self):
+        if expired:
+            raise TimeoutError("deadline over")
+        return 5.0
+
+    monkeypatch.setattr(http.client.HTTPResponse, "begin", begin)
+    monkeypatch.setattr(_http_utils.SocketDeadline, "remaining", remaining)
+    answer = (
+        f"HTTP/1.1 Bad key {key}\r\n\r\n"
+        if malformed
+        else f"HTTP/1.1 400 Bad key {key}\r\nContent-Length: 0\r\n\r\n"
+    )
+    with raw_answer_server(answer.encode()) as base:
+        request = urllib.request.Request(
+            f"{base}/v1/models", headers={"x-goog-api-key": key}
+        )
+        with pytest.raises(Exception) as caught:
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+    link = caught.value
+    while link is not None:
+        assert key not in str(link), type(link)
+        assert key not in repr(getattr(link, "reason", "")), type(link)
+        link = link.__cause__ or link.__context__
+    assert key not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_remote_disconnect_keeps_its_own_text_and_class():
+    with raw_answer_server(b"") as base:
+        request = urllib.request.Request(f"{base}/v1/models")
+        with pytest.raises(http.client.RemoteDisconnected, match="closed connection"):
+            _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+
+@pytest.mark.parametrize("status", [401, 403, 407, 429])
+def test_a_web_page_on_a_4xx_is_a_proxys_or_a_firewalls(status):
+    error = _http_utils.web_page_error(
+        "Acme model list",
+        "Acme",
+        status,
+        'an HTML page titled "Blocked"',
+        "api.acme.test",
+    )
+    assert str(error) == (
+        f"Acme model list: a proxy or firewall answered instead of Acme (HTTP {status}, "
+        'an HTML page titled "Blocked"). Ask whoever runs the network to let this app '
+        "reach api.acme.test."
+    )
+
+
+@pytest.mark.parametrize("status", [500, 502, 599])
+def test_a_web_page_on_a_5xx_is_the_services_or_the_one_in_front_of_it(status):
+    error = _http_utils.web_page_error(
+        "Acme model list",
+        "Acme",
+        status,
+        'an HTML page titled "Bad Gateway"',
+        "api.acme.test",
+    )
+    assert str(error) == (
+        "Acme model list: Acme or something in front of it answered with a web page "
+        f'(HTTP {status}, an HTML page titled "Bad Gateway"). The service may be down: '
+        "try again later. If it stays, ask whoever runs the network whether this app "
+        "may reach api.acme.test."
+    )
+
+
+def test_a_web_page_error_without_a_host_does_not_end_in_reach_dot():
+    four = _http_utils.web_page_error("Acme", "Acme", 403, "an HTML page", "")
+    five = _http_utils.web_page_error("Acme", "Acme", 502, "an HTML page", "")
+    assert str(four) == (
+        "Acme: a proxy or firewall answered instead of Acme (HTTP 403, an HTML page). "
+        "Ask whoever runs the network to let this app reach it."
+    )
+    assert str(five) == (
+        "Acme: Acme or something in front of it answered with a web page (HTTP 502, "
+        "an HTML page). The service may be down: try again later. If it stays, ask "
+        "whoever runs the network whether this app may reach it."
+    )
 
 
 def test_a_rest_request_names_the_app_not_python_urllib():

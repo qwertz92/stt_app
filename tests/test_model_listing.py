@@ -8,7 +8,12 @@ network.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import threading
+import traceback
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from _rest_fakes import fake_response, http_error, json_response
@@ -227,6 +232,49 @@ def test_a_proxy_page_is_not_a_model_list(monkeypatch):
         list_engine_models("openai", KEY)
 
 
+@pytest.mark.parametrize("status", [401, 403, 407, 429])
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><head><title>Blocked</title></head><body>x</body></html>",
+        "<!-- proxy --><html><head><title>Blocked</title></head></html>",
+    ],
+    ids=["plain", "comment-first"],
+)
+def test_a_proxy_page_is_named_before_the_key_is_blamed(monkeypatch, status, page):
+    """Behind a company proxy that blocks the vendor's host the 401/403 is the
+    proxy's, and "the API key was refused" would send the user to the key."""
+    _answering(monkeypatch, http_error(_URLS["groq"], status, page))
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("groq", KEY)
+
+    message = str(raised.value)
+    assert message.startswith(
+        f"Groq model list: a proxy or firewall answered instead of Groq (HTTP {status}"
+    )
+    assert '"Blocked"' in message
+    assert "refused" not in message
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 522])
+def test_a_web_page_on_a_5xx_says_the_service_may_be_down(monkeypatch, status):
+    page = "<html><head><title>Bad Gateway</title></head><body>x</body></html>"
+    _answering(monkeypatch, http_error(_URLS["groq"], status, page))
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("groq", KEY)
+
+    message = str(raised.value)
+    assert message.startswith(
+        "Groq model list: Groq or something in front of it answered with a web page "
+        f'(HTTP {status}, an HTML page titled "Bad Gateway").'
+    )
+    assert "try again later" in message
+    assert "api.groq.com" in message
+    assert "proxy or firewall" not in message
+
+
 def test_an_answer_without_the_list_names_what_it_holds(monkeypatch):
     _answering(monkeypatch, json_response({"tts": []}))
 
@@ -261,6 +309,47 @@ def test_a_connection_failure_is_a_sentence_without_the_key(monkeypatch):
 
     assert "could not reach Soniox" in str(raised.value)
     assert KEY not in str(raised.value)
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_a_logged_traceback_does_not_carry_the_key_of_the_chained_error(
+    monkeypatch, status
+):
+    """A real round trip through `open_request` to a loopback server whose
+    status line echoes the key: the HTTPError the message is chained from
+    carries the standard phrase of the status, so `logger.exception` prints
+    no text the server chose."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status, f"Bad key {KEY}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1/models"
+    listing = model_listing._LISTINGS["groq"]
+    monkeypatch.setitem(
+        model_listing._LISTINGS,
+        "groq",
+        dataclasses.replace(listing, url=lambda _r: url),
+    )
+    try:
+        with pytest.raises(TranscriptionError) as raised:
+            list_engine_models("groq", KEY)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+    assert isinstance(raised.value.__cause__, urllib.error.HTTPError)
+    assert KEY not in str(raised.value)
+    assert KEY not in "".join(traceback.format_exception(raised.value))
 
 
 def test_an_engine_without_a_list_is_a_programming_error():
