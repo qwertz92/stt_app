@@ -417,7 +417,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   **required** `redact`, so an engine cannot forget it, and every engine builds
   it with `_http_utils.key_redactor(api_key)` (replaces the key and its
   JSON-escaped form by `[hidden]`, ignores values under 8 characters; Meta's
-  and the custom endpoint's copies were replaced by it). Tests:
+  and the custom endpoint's copies were replaced by it). It also registers the
+  key without a leading or trailing blank (final review of 2026-12-08): the
+  engines send the key as stored (only the custom endpoint and the model list
+  strip it, and the Settings dialog strips what is typed), a server trims
+  header values (RFC 9110) and echoes the trimmed key. The Gemini engine keeps
+  sending the key as stored, as the other engines do. Tests:
   `tests/test_rest_key_scrub.py`, every REST engine x a plain and an escaped
   key x a 200 error object, a 4xx body, and the key check, with the log.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review

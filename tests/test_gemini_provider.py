@@ -477,6 +477,19 @@ def test_an_error_body_that_echoes_the_key_does_not_show_it(recorder):
     assert "bad token [hidden]" in str(caught.value)
 
 
+def test_a_key_stored_with_a_blank_is_hidden_as_the_server_echoes_it(recorder):
+    """The key goes out as stored; a server trims header values and echoes the
+    trimmed key, which must still be hidden."""
+    recorder.answer = http_error(
+        _URL, 400, json.dumps([{"error": {"message": f"bad token {_KEY}"}}])
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(f"{_KEY} ").transcribe_batch(wav_seconds(1.0))
+    assert _KEY not in str(caught.value)
+    assert "bad token [hidden]" in str(caught.value)
+    assert recorder.requests[0].get_header("X-goog-api-key") == f"{_KEY} "
+
+
 def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
     recorder.answer = http_error(
         _URL,

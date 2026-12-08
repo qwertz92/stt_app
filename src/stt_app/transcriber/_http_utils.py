@@ -145,15 +145,19 @@ def key_redactor(*secrets: str) -> Redactor:
     A gateway may echo the credential it refused ("quota exceeded for <key>")
     in a 200 reply's `error` object or in a 4xx body; the text reaches the
     overlay and the log. A key holding `"` or a backslash appears escaped in JSON,
-    so both forms go. Every function below that quotes server-supplied text
-    requires one (`redact`), so an engine cannot forget its key.
+    so both forms go. A key stored with a leading or trailing blank is sent with
+    it, but a server or proxy trims header values (RFC 9110) and echoes the
+    trimmed key, so that form goes too. Every function below that quotes
+    server-supplied text requires one (`redact`), so an engine cannot forget its
+    key.
     """
     forms = sorted(
         {
             form
             for secret in secrets
-            if len(secret) >= _MIN_SECRET_CHARS
-            for form in (secret, json.dumps(secret)[1:-1])
+            for variant in (secret, secret.strip())
+            if len(variant) >= _MIN_SECRET_CHARS
+            for form in (variant, json.dumps(variant)[1:-1])
         },
         key=len,
         reverse=True,

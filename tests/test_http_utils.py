@@ -471,6 +471,17 @@ def test_key_redactor_hides_the_key_also_as_json_writes_it_and_ignores_short_val
     assert redact("a short word") == "a short word"
 
 
+def test_key_redactor_also_hides_the_key_without_its_surrounding_blanks():
+    """A key stored with a blank is sent with it, but a server or proxy trims
+    header values (RFC 9110) and echoes the trimmed key."""
+    key = " AIzaSy-0123456789\t"
+    redact = key_redactor(key)
+    assert redact("bad key AIzaSy-0123456789.") == "bad key [hidden]."
+    assert redact(f"bad key{key}.") == "bad key[hidden]."
+    # What is left once the blanks are gone is still too short to register.
+    assert key_redactor("  short  ")("a short word") == "a short word"
+
+
 def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
     """Send one `open_request` GET to a server on 127.0.0.1; its User-Agent."""
     import threading
