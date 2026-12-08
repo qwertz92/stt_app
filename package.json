@@ -7,7 +7,7 @@
     "verify:webgpu-runtime": "node --input-type=module -e \"await import('@huggingface/transformers')\""
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.0"
+    "@huggingface/transformers": "^4.3.2"
   },
   "overrides": {
     "onnxruntime-node": "1.29.0"

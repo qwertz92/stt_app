@@ -70,8 +70,17 @@ def test_an_empty_installed_version_is_called_unknown(monkeypatch):
 
 
 def test_the_pinned_version_or_newer_is_accepted(monkeypatch):
-    for version in ("1.10.11", "1.10.12", "1.11.0", "2.0.0"):
+    # Derived from the constant, which the pin test above ties to pyproject.toml:
+    # a literal list here failed on the 2026-12-07 pin bump.
+    major, minor, patch = (int(part) for part in ASSEMBLYAI_MIN_SDK_VERSION.split("."))
+    accepted = (
+        ASSEMBLYAI_MIN_SDK_VERSION,
+        f"{major}.{minor}.{patch + 1}",
+        f"{major}.{minor + 1}.0",
+        f"{major + 1}.0.0",
+    )
+    for version in accepted:
         monkeypatch.setattr(_INSTALLED, lambda _name, version=version: version)
         assert sdk_version_problem() is None
-    monkeypatch.setattr(_INSTALLED, lambda _name: "1.10.10")
+    monkeypatch.setattr(_INSTALLED, lambda _name: f"{major}.{minor}.{patch - 1}")
     assert sdk_version_problem() is not None

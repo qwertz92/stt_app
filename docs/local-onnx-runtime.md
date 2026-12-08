@@ -44,13 +44,14 @@ helper needs no `onnxruntime-node` dependency of its own.
 
 ### Which ONNX Runtime Node runs, and why it is 1.29.0
 
-Transformers.js 4.3.1 (like 4.3.0) pins `onnxruntime-node` 1.30.0. `package.json` replaces
+Transformers.js 4.3.2 (like 4.3.1 and 4.3.0) pins `onnxruntime-node` 1.30.0. `package.json` replaces
 that copy with 1.29.0 through one npm `overrides` entry (2026-09-27), because
 1.29.0 was measured faster on WebGPU with identical transcripts. The version
-that actually runs is in
-`node_modules/@huggingface/transformers/node_modules/onnxruntime-node/package.json`
-(and under the same path in `package-lock.json`); the benchmark environment
-records that one.
+that actually runs is in `node_modules/onnxruntime-node/package.json` (and
+under the same path in `package-lock.json`) since the 4.3.2 lock of 2026-12-07;
+before it, npm nested the copy under
+`node_modules/@huggingface/transformers/node_modules/`. The benchmark
+environment records whichever exists, nested first.
 
 Measured on an Intel Arc A750 with a Ryzen 5 7600X and Node 24.21.0, through
 the app's own transcriber, against two installs of Transformers.js 4.3.0 that
