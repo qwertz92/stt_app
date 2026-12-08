@@ -230,6 +230,31 @@ def test_a_proxy_page_is_not_a_model_list(monkeypatch):
         list_engine_models("openai", KEY)
 
 
+@pytest.mark.parametrize("status", [401, 403, 407, 502])
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><head><title>Blocked</title></head><body>x</body></html>",
+        "<!-- proxy --><html><head><title>Blocked</title></head></html>",
+    ],
+    ids=["plain", "comment-first"],
+)
+def test_a_proxy_page_is_named_before_the_key_is_blamed(monkeypatch, status, page):
+    """Behind a company proxy that blocks the vendor's host the 401/403 is the
+    proxy's, and "the API key was refused" would send the user to the key."""
+    _answering(monkeypatch, http_error(_URLS["groq"], status, page))
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("groq", KEY)
+
+    message = str(raised.value)
+    assert message.startswith(
+        f"Groq model list: a proxy or firewall answered instead of Groq (HTTP {status}"
+    )
+    assert '"Blocked"' in message
+    assert "refused" not in message
+
+
 def test_an_answer_without_the_list_names_what_it_holds(monkeypatch):
     _answering(monkeypatch, json_response({"tts": []}))
 

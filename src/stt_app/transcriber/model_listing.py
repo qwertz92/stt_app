@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from ..config import (
 from ..ssl_utils import is_ssl_error
 from ._http_utils import (
     format_ssl_error_message,
+    html_error_page,
     http_error_suffix,
     json_from_reply,
     key_redactor,
@@ -197,6 +199,16 @@ def list_engine_models(
         # The errors below are not chained (`from None`): a traceback in the
         # log would print the raw exception, whose reason is the server's text,
         # key included. The certificate failure holds no such text.
+        page = html_error_page(exc, redact)
+        if page:
+            # A web page instead of the vendor's JSON is a proxy's or a
+            # firewall's answer, whatever its status: named before any
+            # sentence that would blame the key.
+            raise TranscriptionError(
+                f"{prefix}: a proxy or firewall answered instead of {label} "
+                f"(HTTP {exc.code}, {page}). Ask whoever runs the network to let "
+                f"this app reach {urllib.parse.urlsplit(request.full_url).hostname}."
+            ) from None
         if exc.code in (401, 403):
             raise TranscriptionError(
                 f"{prefix}: the API key was refused (HTTP {exc.code})."

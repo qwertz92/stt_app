@@ -230,10 +230,16 @@ def is_html_page(payload: bytes) -> bool:
     (`<Error><Code>AccessDenied</Code><Message>...`) is markup but carries
     the provider's message, which calling it an HTML page threw away. The
     start is `<!doctype html`, `<html`, `<head`, `<body` or `<title`, after
-    whitespace and a byte-order mark.
+    whitespace and a byte-order mark; leading ``<!-- ... -->`` comments are
+    skipped as `is_markup_page` skips them (a proxy's page may open with one).
     """
-    head = payload[:_PAGE_HEAD_BYTES].lstrip().removeprefix(_BYTE_ORDER_MARK)
-    return _HTML_START.match(head.lstrip()) is not None
+    head = payload[:_PAGE_HEAD_BYTES].lstrip().removeprefix(_BYTE_ORDER_MARK).lstrip()
+    while head.startswith(b"<!--"):
+        end = head.find(b"-->")
+        if end < 0:
+            return False
+        head = head[end + 3 :].lstrip()
+    return _HTML_START.match(head) is not None
 
 
 def is_page_instead_of_text(payload: bytes) -> bool:

@@ -116,7 +116,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
 - **Model lists per vendor (documentation read 2026-12-07; no list was
   called live).** Refresh beside the Model row asks the vendor on a worker
   thread, only when clicked (`transcriber/model_listing.py`, bounded to 15 s
-  and 2 MB, key redacted from every error, member names included). A listed
+  and 2 MB, key redacted from every error, member names included). An error
+  whose body is a web page is named before any status sentence ("a proxy or
+  firewall answered instead of <vendor> (HTTP 403, an HTML page titled ...)",
+  naming the host to allow), so a company proxy's 401/403 block page is not
+  reported as "the API key was refused" (`html_error_page`, as the Gemini
+  engine does; final review of 2026-12-08); `is_html_page` also sees a page
+  that opens with `<!-- ... -->`, which `is_markup_page` always skipped, and
+  still treats XML, an unterminated comment and a lone comment as no page. A listed
   id is offered only when `config.offered_listed_model` lets it through: not
   current or retired (in any case), not a dated snapshot of one
   (`gpt-transcribe-2025-12-01`), not an alias (`...-latest`), and not of an

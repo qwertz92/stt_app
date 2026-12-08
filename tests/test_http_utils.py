@@ -213,6 +213,23 @@ def test_an_xml_error_body_is_not_called_an_html_page(body):
     assert detail == body.decode().strip()[:300]
 
 
+def test_a_page_that_starts_with_an_html_comment_is_still_a_page():
+    """`is_markup_page` skips `<!-- ... -->` before the page; so does
+    `is_html_page`, or such a block page was quoted as raw markup."""
+    page = b"<!-- proxy --><html><head><title>Blocked</title></head></html>"
+    assert _http_utils.is_html_page(page)
+    assert _http_utils.is_html_page(b"\xef\xbb\xbf <!-- a -->\n<!-- b -->\r\n" + page)
+    assert read_http_error_detail(_http_error(page)) == (
+        'the reply was an HTML page titled "Blocked" (a proxy or firewall block page?)'
+    )
+    # What is not HTML stays what it was, a comment before it or not.
+    assert not _http_utils.is_html_page(b"<!-- c --><Error><Code>X</Code></Error>")
+    assert not _http_utils.is_html_page(b"<!-- never closed <html>")
+    assert not _http_utils.is_html_page(b"<!-- only a comment -->")
+    assert not _http_utils.is_html_page(b"<!-- c --> plain <html> text")
+    assert not _http_utils.is_html_page(b"<!-- " * 5000)
+
+
 def test_a_title_search_is_bounded_on_a_page_of_unclosed_titles():
     """64 KB of `<title>` without a close was quadratic: 3.95 s."""
     import time
