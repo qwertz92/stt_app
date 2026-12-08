@@ -363,12 +363,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   added: on a healthy stream the warm path loses only the short "Starting"
   phase (a 25 ms event drain, plus the start tone when it is on), and a
   pre-roll would record that tone, which plays right before the attach.
+- **Auto-stop (`vad_enabled`, default off)** uses `vad_energy_threshold`
+  to detect speech and ends a dictation after `VAD_MAX_SILENCE_MS` of quiet.
+  Whisper and Nemotron have a separate option for skipping silent stretches
+  during transcription. The silence gate has its own check and threshold.
 - **Silence gate (`silence_gate_enabled` + `silence_gate_threshold`, default
   on/0.004)**: a batch recording whose loudest 100 ms window
   (`measure_peak_windowed_rms`, ~-48 dBFS) stays below the threshold is not
-  transcribed. Default on: it is the only guard for every engine
-  (Cohere/Granite have no VAD; faster-whisper's `vad_filter` follows
-  auto-stop). Evidence: 26 silent/hallucinated recordings 0.0006-0.0034, 7
+  transcribed. The gate is on by default and guards batch transcription
+  with every engine.
+  Evidence: 26 silent/hallucinated recordings 0.0006-0.0034, 7
   utterances 0.0075-0.0290, so 0.0040 sits 1.2x above the loudest silent one
   and the quietest utterance is 1.9x above it; a -40 dBFS whisper measures
   0.0071 (passes), room tone at -54 dBFS is blocked. Logs

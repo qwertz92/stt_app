@@ -81,7 +81,8 @@ Common settings to adjust:
 | **Mode** | `Batch` (transcribe after stop) or `Streaming` (live; experimental except with local Nemotron) | `Batch` |
 | **Recording Hotkey** | Click the field, press your desired key combo | Ctrl+Alt+Space |
 | **Paste mode** | How text is inserted into the target app | Auto |
-| **VAD auto-stop** | Energy-based auto stop after speech + silence | Off |
+| **Enable energy-based auto-stop** | In the Audio tab, stop recording after speech followed by silence. Use **Auto-Stop Threshold** to adjust how quiet speech can be before auto-stop treats it as silence | Off |
+| **Skip silence inside the recording (Whisper, Nemotron)** | In the Audio tab, let Whisper and Nemotron skip silent stretches while transcribing. Other models ignore this setting | Off for new installs. Upgrades start with the previous auto-stop choice |
 | **Start tone** | Beep/chime before recording starts | Off |
 
 Tip: In **Settings → Import Audio**, you can select an audio file first (or choose the last recording) and then start transcription explicitly.

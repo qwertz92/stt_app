@@ -48,6 +48,7 @@ from .config import (
     DEFAULT_MODE,
     DEFAULT_MODEL_DIR,
     DEFAULT_MODEL_SIZE,
+    DEFAULT_MODEL_SPEECH_DETECTION_ENABLED,
     DEFAULT_OFFLINE_MODE,
     DEFAULT_OPENAI_MODEL,
     DEFAULT_OPENROUTER_MODEL,
@@ -147,6 +148,7 @@ DEFAULTS = {
     "custom_vocabulary": DEFAULT_CUSTOM_VOCABULARY,
     "personal_corrections": "",
     "vad_enabled": DEFAULT_VAD_ENABLED,
+    "model_speech_detection_enabled": DEFAULT_MODEL_SPEECH_DETECTION_ENABLED,
     "input_device_name": DEFAULT_INPUT_DEVICE_NAME,
     "keep_microphone_warm": DEFAULT_KEEP_MICROPHONE_WARM,
     "silence_gate_enabled": DEFAULT_SILENCE_GATE_ENABLED,
@@ -441,6 +443,7 @@ class AppSettings:
     custom_vocabulary: str = DEFAULT_CUSTOM_VOCABULARY
     personal_corrections: str = ""
     vad_enabled: bool = DEFAULT_VAD_ENABLED
+    model_speech_detection_enabled: bool = DEFAULT_MODEL_SPEECH_DETECTION_ENABLED
     input_device_name: str = DEFAULT_INPUT_DEVICE_NAME
     keep_microphone_warm: bool = DEFAULT_KEEP_MICROPHONE_WARM
     silence_gate_enabled: bool = DEFAULT_SILENCE_GATE_ENABLED
@@ -813,6 +816,17 @@ class AppSettings:
             min(VAD_ENERGY_THRESHOLD_MAX, vad_energy_threshold),
         )
 
+        vad_enabled = parse_json_bool(
+            merged["vad_enabled"], default=DEFAULT_VAD_ENABLED
+        )
+        model_speech_detection_enabled = parse_json_bool(
+            merged["model_speech_detection_enabled"],
+            default=DEFAULT_MODEL_SPEECH_DETECTION_ENABLED,
+        )
+        # Older files used auto-stop to control both behaviors.
+        if "vad_enabled" in raw and "model_speech_detection_enabled" not in raw:
+            model_speech_detection_enabled = vad_enabled
+
         return cls(
             # The *higher* of the two, never this build's number flat.
             # `to_dict` used to stamp `CURRENT_SCHEMA_VERSION` unconditionally,
@@ -836,9 +850,8 @@ class AppSettings:
             personal_corrections=(
                 personal_corrections if isinstance(personal_corrections, str) else ""
             ),
-            vad_enabled=parse_json_bool(
-                merged.get("vad_enabled"), default=DEFAULT_VAD_ENABLED
-            ),
+            vad_enabled=vad_enabled,
+            model_speech_detection_enabled=model_speech_detection_enabled,
             input_device_name=str(
                 merged.get("input_device_name", DEFAULT_INPUT_DEVICE_NAME) or ""
             ).strip(),

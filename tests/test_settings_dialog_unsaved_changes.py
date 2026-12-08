@@ -103,6 +103,30 @@ def test_taking_an_edit_back_is_no_change(dialog: SettingsDialog) -> None:
     assert dialog._save_status_label.text() == ""
 
 
+def test_model_speech_detection_is_saved_without_overwriting_auto_stop(
+    dialog: SettingsDialog,
+) -> None:
+    store = dialog._settings_store
+    checkbox = dialog.model_speech_detection_checkbox
+    assert not checkbox.isChecked()
+    checkbox.setChecked(True)
+    _settle(dialog)
+    assert dialog.has_unsaved_changes()
+    assert dialog._save_button.isEnabled()
+
+    store.save(replace(store.load(), vad_enabled=True))
+    dialog._save_button.click()
+    assert store.load().vad_enabled is True
+    assert store.load().model_speech_detection_enabled is True
+    assert not dialog.has_unsaved_changes()
+
+    checkbox.setChecked(False)
+    _settle(dialog)
+    dialog._save_button.click()
+    assert store.load().vad_enabled is True
+    assert store.load().model_speech_detection_enabled is False
+
+
 @pytest.mark.parametrize(
     "edit",
     [

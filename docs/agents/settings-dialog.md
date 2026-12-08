@@ -71,9 +71,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     a vertical one); `keep_minimum_width_without_mark` pins the minimum to what
     the entries need without the mark, called after every fill or relabel.
     Width given when there is room is unchanged.
-  - **Auto-stop, silence gate and personal corrections** each say what they
-    do in the hint: auto-stop also switches on Whisper's and Nemotron's own
-    speech detection; the gate applies to batch recordings only and skips
+  - **Auto-stop, model speech detection, silence gate and personal corrections**
+    each say what they do in the hint. Auto-stop ends recording after speech
+    and a quiet pause. The checkbox immediately below it, "Skip silence inside
+    the recording (Whisper, Nemotron)", enables those models' own speech
+    detection during transcription. It stays editable for other selections
+    because imports and history retranscriptions can pick their own model.
+    The silence gate applies to batch recordings only and skips
     those that are too quiet or in which the Silero check hears no speech,
     keeping them for a manual retry unless the microphone sent no signal at all
     (`controller._silence_gate_blocks`); "Keep Recordings" says nothing is
@@ -237,11 +241,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   and `ScrollPerPixel`; with defaults a separator left a blank strip of up to
   28 px. Not `setUniformItemSizes(True)` (separator becomes a full row).
 - **An Audio-tab value read only while its checkbox is on is disabled while
-  off** (VAD threshold, start and completion tone): `toggled` -> `setEnabled`,
+  off** (Auto-Stop Threshold, start and completion tone): `toggled` -> `setEnabled`,
   synced once at build (`setChecked(False)` emits nothing). **The
   silence-gate threshold is not linked** (rewritten 2026-12-08; the reader
   the old sentence named, Whisper streaming, is gone): see "Round 41" above
-  for its two readers. The reason is on screen (2026-11-24): the VAD hint turns
+  for its two readers. The reason is on screen (2026-11-24): the Auto-Stop Threshold hint turns
   into "Used only while auto-stop is on."; each tone picker sits beside its
   checkbox, so a greyed picker explains itself and the tab needs no scrollbar at
   860x960 or 801 wide (scroll range 41 and 71 px with the hints on their own

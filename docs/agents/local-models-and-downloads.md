@@ -855,9 +855,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   GenAI package ships; DirectML is tried first when present (its GenAI package
   needed an unpublished `onnxruntime-directml>=1.26.0` as of 2026-06-08). RTF
   0.21, 1.78 s cold load (CPU, 2026-08-25); never quote figures from the
-  synthetic `samples/benchmark_sample.wav`. Stays preloaded; its VAD follows
-  the app's; the language UI shows only transcription-ready and
-  broad-coverage official prompt IDs.
+  synthetic `samples/benchmark_sample.wav`. Stays preloaded. The language UI
+  shows only transcription-ready and broad-coverage official prompt IDs.
+- **Model speech detection** (`model_speech_detection_enabled`) feeds
+  faster-whisper's `vad_filter` and Nemotron's `use_runtime_vad` through the
+  factory. The setting is part of the cached runtime's identity for those
+  two runtimes only. The benchmark supplies its own "VAD filter" value.
 - **`onnxruntime-node` is not a direct dependency; do not add it back.** A
   second declaration puts two native ORTs in one Node process. The pipeline
   uses Transformers.js's pinned copy, replaced by an `overrides` entry;

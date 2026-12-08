@@ -185,6 +185,7 @@ VALID_INSERT_TARGETS = (
 )
 DEFAULT_INSERT_TARGET = INSERT_TARGET_RECORDING_WINDOW
 DEFAULT_VAD_ENABLED = False
+DEFAULT_MODEL_SPEECH_DETECTION_ENABLED = False
 # Keep one PortAudio input stream open so a recording starts instantly even on
 # machines where opening the microphone takes seconds (EDR/GPO-hooked audio
 # stacks). Opt-in because the microphone then stays open all the time and

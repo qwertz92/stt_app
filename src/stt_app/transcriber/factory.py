@@ -71,7 +71,7 @@ def _create_local_transcriber(settings: AppSettings) -> ITranscriber:
             language_mode=settings.language_mode,
             offline_mode=settings.offline_mode,
             model_dir=settings.model_dir,
-            use_runtime_vad=settings.vad_enabled,
+            use_runtime_vad=settings.model_speech_detection_enabled,
             # The ONNX Device setting has to reach this engine too; the picker
             # offers it for Nemotron, and without this the choice was inert.
             provider_order=nemotron_provider_order(
@@ -95,7 +95,7 @@ def _create_local_transcriber(settings: AppSettings) -> ITranscriber:
     return LocalFasterWhisperTranscriber(
         model_size=settings.model_size,
         language_mode=settings.language_mode,
-        vad_filter=settings.vad_enabled,
+        vad_filter=settings.model_speech_detection_enabled,
         offline_mode=settings.offline_mode,
         model_dir=settings.model_dir,
         custom_vocabulary=getattr(settings, "custom_vocabulary", ""),

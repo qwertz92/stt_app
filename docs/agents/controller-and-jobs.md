@@ -704,9 +704,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     `silence_gate_threshold` is an argument only of a remote engine that
     splits a recording into parts, and of no local runtime since Whisper
     stopped streaming (2026-12-07); `keep_onnx_model_loaded` only the Node
-    runtime's)
-    (`_LOCAL_RUNTIME_FIELDS` in `tests/test_controller.py`; parametrized
-    reload/no-reload test with non-default values). Remote:
+    runtime's, `model_speech_detection_enabled` only Whisper's and Nemotron's).
+    Auto-stop (`vad_enabled`) only builds the recording's energy detector,
+    so changing it keeps the cached runtime.
+    `_LOCAL_RUNTIME_FIELDS` in `tests/test_controller.py` covers reload and
+    reuse with non-default values. Remote:
     `_ENGINE_MODEL_FIELDS[engine]`, `_ENGINE_KEY_FLAGS[engine]` indexed
     strictly, both covered for every engine by a test.
   - Keys are not in `AppSettings` (`has_*_key` flips only on add/remove;

@@ -2416,7 +2416,7 @@ def test_a_save_that_does_not_change_the_runtime_keeps_the_loaded_model(change):
         {"model_size": "large-v3"},
         {"engine": "groq"},
         {"custom_vocabulary": "Kubernetes, Nemotron"},
-        {"vad_enabled": True},
+        {"model_speech_detection_enabled": True},
         {"model_dir": "D:/models"},
         {"offline_mode": True},
     ],
@@ -2446,7 +2446,8 @@ def test_a_save_that_changes_the_runtime_drops_the_loaded_model(change):
 _LOCAL_RUNTIME_FIELDS = [
     # (model_size, change, must_reload)
     ("large-v3-turbo", {"custom_vocabulary": "Kubernetes"}, True),
-    ("large-v3-turbo", {"vad_enabled": True}, True),
+    ("large-v3-turbo", {"vad_enabled": True}, False),
+    ("large-v3-turbo", {"model_speech_detection_enabled": True}, True),
     ("large-v3-turbo", {"silence_gate_threshold": 0.02}, False),
     ("large-v3-turbo", {"silence_gate_enabled": False}, False),
     ("large-v3-turbo", {"local_onnx_device": "cpu"}, False),
@@ -2454,11 +2455,16 @@ _LOCAL_RUNTIME_FIELDS = [
     ("parakeet-tdt-0.6b-v3", {"offline_mode": True}, True),
     ("parakeet-tdt-0.6b-v3", {"model_dir": "D:/models"}, True),
     ("parakeet-tdt-0.6b-v3", {"custom_vocabulary": "Kubernetes"}, False),
-    ("parakeet-tdt-0.6b-v3", {"vad_enabled": True}, False),
+    ("parakeet-tdt-0.6b-v3", {"model_speech_detection_enabled": True}, False),
     ("parakeet-tdt-0.6b-v3", {"silence_gate_threshold": 0.02}, False),
     ("parakeet-tdt-0.6b-v3", {"local_onnx_device": "cpu"}, False),
     ("parakeet-tdt-0.6b-v3", {"keep_onnx_model_loaded": False}, False),
-    ("nemotron-3.5-asr-streaming-0.6b-int4", {"vad_enabled": True}, True),
+    ("nemotron-3.5-asr-streaming-0.6b-int4", {"vad_enabled": True}, False),
+    (
+        "nemotron-3.5-asr-streaming-0.6b-int4",
+        {"model_speech_detection_enabled": True},
+        True,
+    ),
     ("nemotron-3.5-asr-streaming-0.6b-int4", {"local_onnx_device": "cpu"}, True),
     ("nemotron-3.5-asr-streaming-0.6b-int4", {"offline_mode": True}, True),
     ("nemotron-3.5-asr-streaming-0.6b-int4", {"model_dir": "D:/models"}, True),
@@ -2475,7 +2481,7 @@ _LOCAL_RUNTIME_FIELDS = [
     ("cohere-transcribe-03-2026", {"offline_mode": True}, True),
     ("cohere-transcribe-03-2026", {"model_dir": "D:/models"}, True),
     ("cohere-transcribe-03-2026", {"custom_vocabulary": "Kubernetes"}, False),
-    ("cohere-transcribe-03-2026", {"vad_enabled": True}, False),
+    ("cohere-transcribe-03-2026", {"model_speech_detection_enabled": True}, False),
     ("cohere-transcribe-03-2026", {"silence_gate_threshold": 0.02}, False),
     ("cohere-transcribe-03-2026", {"silence_gate_enabled": False}, False),
     ("parakeet-tdt-0.6b-v3", {"silence_gate_enabled": False}, False),
@@ -2484,7 +2490,11 @@ _LOCAL_RUNTIME_FIELDS = [
     ("granite-5.0-470m-turboctc-multi", {"offline_mode": True}, True),
     ("granite-5.0-470m-turboctc-multi", {"model_dir": "D:/models"}, True),
     ("granite-5.0-470m-turboctc-multi", {"custom_vocabulary": "Kubernetes"}, False),
-    ("granite-5.0-470m-turboctc-multi", {"vad_enabled": True}, False),
+    (
+        "granite-5.0-470m-turboctc-multi",
+        {"model_speech_detection_enabled": True},
+        False,
+    ),
     ("granite-5.0-470m-turboctc-multi", {"silence_gate_threshold": 0.02}, False),
     ("granite-5.0-470m-turboctc-multi", {"silence_gate_enabled": False}, False),
     ("granite-5.0-470m-turboctc-multi", {"local_onnx_device": "cpu"}, False),
@@ -2781,7 +2791,7 @@ def test_the_identity_field_order_is_not_load_bearing():
 
     It is a NamedTuple, so ``key[1]`` compiles and returns *a* value; the
     resume teardown used to read the model that way. Inserting a field would
-    have moved it onto ``vad_enabled`` and silently stopped closing the GPU
+    have moved it onto a speech-detection flag and silently stopped closing the GPU
     runtime on resume. This asserts the current order so that a future insert
     fails here -- next to the reminder -- instead of in that teardown.
     """

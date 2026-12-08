@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Auto-stop and model speech detection are independent
+
+- The Audio tab formerly used `vad_enabled` both to end a dictation after
+  700 ms of silence and to turn on Whisper's or Nemotron's speech detection.
+  Switching auto-stop also evicted an already loaded instance of either
+  runtime. The checkbox for skipping silent stretches now has its own setting
+  and only this setting changes the runtime identity. Auto-stop still owns
+  its threshold and uses the same pause length.
+- An older settings file starts the new option at its saved auto-stop value.
+  Both options start off on a fresh install. A new settings file leaves the
+  old reader with the auto-stop value it knows, and its normal saves preserve
+  the new key. The benchmark still uses its own checkbox.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a
