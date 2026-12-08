@@ -32,6 +32,19 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Measure a progress display against an independent counter (the adapter's
   bytes), not against the number it shows; the old tests compared the display
   with itself.
+- Review follow-up (2026-12-08). Three findings, each reproduced first. (1) After
+  a Hub failure midway the ModelScope mirror's reading is below the old peak;
+  the tracker held the peak with rate 0.0 and no ETA (51 %, 0.0 B/s for 28 s).
+  Now the peak and the rate series restart at that switch and the status line
+  says so. (2) Plain HTTP (hub 1.33 without Xet) updates both bars once per
+  10 MiB, and the rate read the gaps between steps as stalls (4.19 falling to
+  1.9 MB/s at a true 4). The suggested fix, adding the `.incomplete` file's size,
+  does not help: it grows in the same 10 MiB steps (checked on disk). The tracker
+  now times each step by when the reader saw it (`reading_at`) and takes the
+  slope between change points; the percentage staircase (1.9 points per step on
+  a 553 MB model) is the hub's granularity. (3) The text rounded 99.6 % to 100;
+  it is capped at 99 until completion. Lesson: check the premise of a suggested
+  fix against the data before building on it.
 
 ## 2026-12-02: release follow-up verification
 

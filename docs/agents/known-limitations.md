@@ -802,3 +802,23 @@ History layout and native runtime cleanup in its
     refusal text, because `_display_url` drops only the query. A server would
     have to write the key into its own `Location` header. Hypothetical; the
     fix is one scrub of the shown address (about 5 lines).
+- **The Models-tab download bar after Xet deduplication** (2026-12-08, P3,
+  accepted). Xet downloads fewer bytes than a file holds when it repeats
+  content inside the file, and the bar follows the network count held at 99 %
+  of the total, so the file's last step (the deduplicated bytes appearing at
+  once) is a jump to 100 %. Measured with the real model: Granite TurboCTC
+  505.3 of 553.0 MB (0.914, a 91 to 100 % jump), faster-whisper `small` 485.5
+  of 486.2 MB (0.9986, no visible jump). The reviewer's replay at a ratio of
+  0.6 jumps from 57 to 100 %; no real model has been found with a ratio near
+  that, and only a recorded transfer of one could show it. Closing it would
+  need the final size before the transfer, which neither bar carries.
+  Second, a file partly served from Xet's local chunk cache: the cached
+  bytes appear in the file count at once, and the worker reports the larger of
+  the two counts as `transferred` (never backwards). The percentage then
+  stands at the cached share and the rate reads "measuring speed" until the
+  bytes that really cross the network have caught up with that jump (the
+  reviewer's replay: 200 MB from the cache of 553 MB, 7 MB/s, 36 % and no rate
+  for 15 s). That was only simulated, never measured: it needs a download of a
+  model whose chunks are already cached. Plain HTTP (a repository without
+  Xet) also steps once per 10 MiB in the hub itself, which no reading of the
+  transfer can refine (`docs/agents/local-models-and-downloads.md`).

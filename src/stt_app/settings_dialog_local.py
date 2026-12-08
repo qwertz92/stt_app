@@ -2005,6 +2005,7 @@ class _LocalModelsMixin:
             display_name=local_model_short_label(model_name),
             from_downloader=sample is not None,
             rate_bytes=None if sample is None else sample.transferred_bytes,
+            reading_at=None if sample is None else sample.measured_at,
         )
 
         self.local_models_action_label.setStyleSheet("color: #0d47a1;")

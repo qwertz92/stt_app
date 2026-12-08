@@ -1,3 +1,4 @@
+import itertools
 from pathlib import Path
 
 import pytest
@@ -149,11 +150,12 @@ def test_a_stalled_network_reads_zero_even_while_the_file_still_fills():
     assert progress.speed_bytes_per_second == 0.0
 
 
-def test_the_mirror_takes_over_from_the_network_count_without_a_fall():
+def test_the_mirror_takes_over_from_the_network_count_with_its_own_figures():
     """Hugging Face failed, the ModelScope mirror has no hook, and the worker
     retires its sample (`DOWNLOAD_PROGRESS_UNKNOWN`). The caller measures the
     directory again, in file bytes: the mirror writes sequentially, so that is
-    exact. The percentage stands while the directory is below it, and the rate
+    exact. The percentage starts again from the directory's size (holding the
+    old figure left the bar standing still while bytes arrived), and the rate
     is the directory's own growth, not a difference between the two series."""
     tracker = ModelDownloadSpeedTracker()
     tracker.reset("small", 0, from_downloader=True, now=0.0)
@@ -165,9 +167,163 @@ def test_the_mirror_takes_over_from_the_network_count_without_a_fall():
     growing = tracker.measure("small", 130_000_000, now=3.0)
     later = tracker.measure("small", 160_000_000, now=4.0)
 
-    assert after_switch.downloaded_bytes == 100_000_000
+    assert after_switch.downloaded_bytes == 40_000_000
+    assert after_switch.restarted
     assert growing.downloaded_bytes == 130_000_000
-    assert later.speed_bytes_per_second == pytest.approx(30_000_000)
+    assert later.speed_bytes_per_second == pytest.approx(60_000_000)
+
+
+_CHUNK = 10 * 1024 * 1024  # huggingface_hub.constants.DOWNLOAD_CHUNK_SIZE
+
+
+def _stepped_polls(*, until: float, stop_after: float | None = None):
+    """A plain HTTP download at 4 MB/s as the Models tab reads it.
+
+    The count grows by one 10 MiB chunk each 2.62 s and the tab polls every
+    0.5 s; each reading carries the moment its chunk completed.
+    """
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    step_s = _CHUNK / 4_000_000
+    polls = []
+    for index in range(1, int(until / 0.5) + 1):
+        now = index * 0.5
+        steps = int(now // step_s)
+        if stop_after is not None:
+            steps = min(steps, int(stop_after // step_s))
+        count = steps * _CHUNK
+        progress = tracker.measure(
+            "small",
+            count,
+            reported_total_bytes=_SMALL_TABLE_BYTES,
+            from_downloader=True,
+            rate_bytes=count,
+            reading_at=min(now, steps * step_s) if steps else None,
+            now=now,
+        )
+        polls.append((now, progress.speed_bytes_per_second))
+    return polls
+
+
+def test_a_count_that_moves_in_chunks_reads_the_rate_of_the_line():
+    """huggingface_hub's plain HTTP path adds a 10 MiB chunk at a time.
+
+    Timed by the poll that noticed it, 4 MB/s read 4.2 right after a chunk and
+    1.9 just before the next one (a 4 MB/s local server, 2026-12-07).
+    Timed by the moment the chunk completed it reads 4 MB/s at every poll.
+    """
+    polls = _stepped_polls(until=40.0)
+
+    settled = [rate for now, rate in polls if now >= 8.0]
+    assert settled
+    assert all(rate == pytest.approx(4_000_000, rel=0.06) for rate in settled)
+
+
+def test_a_chunked_count_that_stops_still_pulls_the_rate_down():
+    polls = _stepped_polls(until=40.0, stop_after=20.0)
+
+    rates = dict(polls)
+    assert rates[20.0] == pytest.approx(4_000_000, rel=0.06)
+    assert rates[40.0] == 0.0
+    # No sudden fall at the end of the grace: the rate only declines.
+    after_stop = [rate for now, rate in polls if now >= 20.0]
+    assert all(
+        later <= earlier * (1 + 1e-9)
+        for earlier, later in itertools.pairwise(after_stop)
+    )
+
+
+def test_the_percentage_restarts_when_the_mirror_starts_over():
+    """Hugging Face failed at 51% and the ModelScope mirror starts again from
+    the destination's size. The old rule held 51% and a rate of 0.0 B/s until
+    the mirror passed it (28 s in this simulation, minutes for a 3 GB model); a bar that stands still while bytes arrive is read as
+    a hang."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    for step in range(1, 41):
+        network = 14_000_000 * step // 2
+        tracker.measure(
+            "small",
+            network,
+            reported_total_bytes=_SMALL_TABLE_BYTES,
+            from_downloader=True,
+            rate_bytes=network,
+            now=step * 0.5,
+        )
+
+    at_switch = tracker.measure("small", 2_000_000, now=20.5)
+    assert at_switch.percent == 0
+    assert at_switch.restarted is True
+    assert at_switch.speed_bytes_per_second is None
+    assert "retrying from the ModelScope mirror" in format_model_download_progress(
+        at_switch
+    )
+
+    for step in range(1, 9):
+        progress = tracker.measure(
+            "small", 2_000_000 + 5_000_000 * step, now=20.5 + step
+        )
+    assert progress.percent == 9
+    assert progress.speed_bytes_per_second == pytest.approx(5_000_000)
+    assert progress.restarted is True
+
+
+def test_losing_the_downloader_at_the_end_is_not_a_restart():
+    """The tab's process reference is dropped just before its timer stops, so
+    the last poll may read the finished destination instead of the worker."""
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.measure(
+        "small",
+        480_000_000,
+        reported_total_bytes=_SMALL_TABLE_BYTES,
+        from_downloader=True,
+        rate_bytes=480_000_000,
+        now=1.0,
+    )
+
+    progress = tracker.measure("small", 486_000_000, now=2.0)
+
+    assert progress.restarted is False
+    assert progress.downloaded_bytes == 486_000_000
+    assert "mirror" not in format_model_download_progress(progress)
+
+
+def test_a_new_download_of_the_same_model_forgets_the_restart():
+    tracker = ModelDownloadSpeedTracker()
+    tracker.reset("small", 0, from_downloader=True, now=0.0)
+    tracker.measure("small", 100_000_000, from_downloader=True, now=1.0)
+    assert tracker.measure("small", 1_000_000, now=2.0).restarted is True
+
+    tracker.reset()
+    tracker.reset("small", 0, from_downloader=True, now=3.0)
+
+    assert (
+        tracker.measure("small", 1_000, from_downloader=True, now=4.0).restarted
+        is False
+    )
+
+
+def test_the_percentage_never_reads_one_hundred_before_the_download_is_complete():
+    """Rounding: 99.5% and a resume with every file but one on disk both
+    round to 100."""
+    almost = measure_model_download_progress(
+        "small", 485_000_000, reported_total_bytes=486_000_000
+    )
+    done = measure_model_download_progress(
+        "small", 486_000_000, reported_total_bytes=486_000_000
+    )
+    resumed = measure_model_download_progress(
+        "granite-5.0-470m-turboctc-multi",
+        551_294_349,
+        reported_total_bytes=551_295_497,
+    )
+
+    assert almost.fraction == pytest.approx(0.99794, abs=1e-4)
+    assert almost.percent == 99
+    assert resumed.percent == 99
+    assert done.percent == 100
+    assert "(99%)" in format_model_download_progress(almost)
 
 
 def test_switching_to_the_worker_keeps_what_the_directory_already_showed():

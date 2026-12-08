@@ -14,6 +14,7 @@ finally 553 MB in single steps.
 
 import itertools
 import json
+import types
 
 import pytest
 from test_model_download_progress import _HubDriver
@@ -44,12 +45,20 @@ class _Screen:
     """The parent's side: the reader's latest sample, polled by a tracker."""
 
     def __init__(self, monkeypatch):
+        self.now = 0.0
         self.sample = None
         self.state = local_model_download._ProgressState()
         self.tracker = ModelDownloadSpeedTracker()
         self.tracker.reset(_MODEL, 0, from_downloader=True, now=0.0)
         self.polls: list[tuple[float, int, float | None]] = []
         monkeypatch.setattr(worker, "_emit", self._receive)
+        # The reader stamps each sample with `time.monotonic()`; replay time.
+        monkeypatch.setattr(
+            local_model_download, "time", types.SimpleNamespace(monotonic=self.clock)
+        )
+
+    def clock(self):
+        return self.now
 
     def _receive(self, event):
         sample = local_model_download._sample_from_event(
@@ -67,6 +76,7 @@ class _Screen:
             reported_total_bytes=sample.total_bytes,
             from_downloader=True,
             rate_bytes=sample.transferred_bytes,
+            reading_at=sample.measured_at,
             now=now,
         )
         self.polls.append((now, progress.percent, progress.speed_bytes_per_second))
@@ -87,6 +97,7 @@ def _replay_one_xet_download(monkeypatch):
     next_poll = _POLL_S
     while network < _NETWORK_BYTES:
         now += _STEP_S
+        screen.now = now
         chunk = min(int(_RATE * _STEP_S), _NETWORK_BYTES - network)
         network += chunk
         driver.network(chunk)
@@ -99,6 +110,7 @@ def _replay_one_xet_download(monkeypatch):
             next_poll += _POLL_S
     # hf_xet flushes the rest of the file when the last network byte is in.
     now += _STEP_S
+    screen.now = now
     driver.reconstructed(_FILE_BYTES - reconstructed)
     reporter.flush()
     screen.poll(now)
@@ -146,3 +158,59 @@ def test_the_rate_is_the_throughput_of_the_network(polls):
 
     assert settled
     assert all(rate == pytest.approx(_RATE, rel=0.15) for rate in settled)
+
+
+_PLAIN_HTTP_BYTES = 553_001_889
+_PLAIN_HTTP_RATE = 4_000_000
+_PLAIN_HTTP_CHUNK = 10 * 1024 * 1024
+
+
+def _replay_one_plain_http_download(monkeypatch):
+    """Hub 1.33 `http_get` without hf_xet: both bars get every 10 MiB chunk at
+    once, so the percentage and the rate see the same staircase."""
+    screen = _Screen(monkeypatch)
+    reporter = worker.ProgressReporter(min_interval_s=0.0)
+    driver = _HubDriver(
+        hub_progress_tqdm_class(reporter.report), with_transfer_bar=True
+    )
+    driver.start_file(_PLAIN_HTTP_BYTES)
+
+    received = 0
+    now = 0.0
+    next_poll = _POLL_S
+    while received < _PLAIN_HTTP_BYTES:
+        chunk = min(_PLAIN_HTTP_CHUNK, _PLAIN_HTTP_BYTES - received)
+        # The chunk is complete after it has crossed the line.
+        arrival = now + chunk / _PLAIN_HTTP_RATE
+        while next_poll <= arrival:
+            screen.now = next_poll
+            screen.poll(next_poll)
+            next_poll += _POLL_S
+        now = arrival
+        screen.now = now
+        received += chunk
+        driver.chunk(chunk)
+    reporter.flush()
+    screen.poll(now)
+    return screen
+
+
+def test_plain_http_reads_the_rate_of_the_line_not_the_chunk_gaps(monkeypatch):
+    polls = _replay_one_plain_http_download(monkeypatch).polls
+
+    settled = [rate for now, _percent, rate in polls if now >= 10.0]
+    assert settled
+    assert all(rate == pytest.approx(_PLAIN_HTTP_RATE, rel=0.1) for rate in settled)
+
+
+def test_plain_http_percentage_never_goes_backwards_and_ends_at_one_hundred(
+    monkeypatch,
+):
+    percents = [
+        percent
+        for _now, percent, _rate in _replay_one_plain_http_download(monkeypatch).polls
+    ]
+
+    assert percents == sorted(percents)
+    assert percents[-1] == 100
+    assert all(percent < 100 for percent in percents[:-1])

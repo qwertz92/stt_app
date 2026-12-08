@@ -62,6 +62,14 @@ _DEFAULT_SPEED_WINDOW_SECONDS = 5.0
 # this long. Without it one 64 MB burst arriving 0.2 s after the previous
 # sample reads as 320 MB/s.
 _MIN_RATE_SPAN_SECONDS = 1.0
+# A reading that is stamped with the moment it changed (`reading_at`) may stay
+# unchanged for a while without the line having stalled: huggingface_hub's
+# plain HTTP path (a repository that is not on Xet) counts once per 10 MiB
+# chunk, 2.6 s apart at 4 MB/s. The rate waits this long, or one and a half
+# times the gap between the last two changes if that is longer, before an
+# unchanged count starts to pull it down.
+_MIN_STEP_GRACE_SECONDS = 1.0
+_STEP_GRACE_FACTOR = 1.5
 # ETA steps, so a number the user is watching does not twitch every poll.
 _ETA_MIN_SECONDS = 5.0
 _ETA_STEP_SECONDS = 5
@@ -128,6 +136,10 @@ class ModelDownloadProgress:
     # than this app's table, which is what lets the text drop "approx.".
     total_is_reported: bool = False
     eta_seconds: float | None = None
+    # True once the downloader's own figures were lost mid-download and the
+    # destination had fallen behind them: Hugging Face failed and the
+    # ModelScope mirror started over, so the percentage began again.
+    restarted: bool = False
 
     @property
     def shown_name(self) -> str:
@@ -145,7 +157,12 @@ class ModelDownloadProgress:
     @property
     def percent(self) -> int | None:
         fraction = self.fraction
-        return None if fraction is None else round(fraction * 100)
+        if fraction is None:
+            return None
+        # Rounding must not claim a finished download: 99.5% and a resume with
+        # every file but one already on disk both round to 100.
+        percent = round(fraction * 100)
+        return percent if fraction >= 1.0 else min(99, percent)
 
 
 class ModelDownloadSpeedTracker:
@@ -172,6 +189,23 @@ class ModelDownloadSpeedTracker:
     window where the file catches up. A source that has no network figure
     (directory growth, the ModelScope mirror, a worker of an older build)
     leaves `rate_bytes` out and the rate is measured on the file bytes.
+
+    A count that moves in steps (huggingface_hub's plain HTTP path adds one
+    10 MiB chunk at a time) is timed by the moment each step happened, not by
+    the poll that noticed it: the caller passes `reading_at`, the time the
+    reading was taken. The samples kept are the points where the count
+    changed, and the rate is the slope between two of them, so 10 MiB every
+    2.6 s reads 3.9 to 4.3 MB/s at every poll instead of 4.2 falling to 1.9
+    between one chunk and the next (a 4 MB/s local server, 2026-12-08). A count that does not change for longer than a step lasts
+    pulls the rate down as before.
+
+    When the downloader's figures disappear and the destination is behind
+    them (the Hugging Face download failed midway and the ModelScope mirror
+    starts over) the high-water mark would hold the old percentage, and a rate
+    of 0.0 B/s, until the mirror had passed it: 28 s in a simulation at
+    10 MB/s, minutes for a 3 GB model. The tracker then
+    starts again from the destination's size, forgets the rate, and says so
+    (`ModelDownloadProgress.restarted`).
     """
 
     def __init__(self, *, window_seconds: float = _DEFAULT_SPEED_WINDOW_SECONDS):
@@ -186,6 +220,7 @@ class ModelDownloadSpeedTracker:
         self._rate: float | None = None
         self._saw_growth = False
         self._from_downloader = False
+        self._restarted = False
 
     def reset(
         self,
@@ -203,6 +238,7 @@ class ModelDownloadSpeedTracker:
         self._rate = None
         self._saw_growth = False
         self._from_downloader = bool(from_downloader)
+        self._restarted = False
         if self._model_name:
             measured_at = time.monotonic() if now is None else float(now)
             self._samples.append((measured_at, self._rate_peak))
@@ -216,6 +252,7 @@ class ModelDownloadSpeedTracker:
         display_name: str = "",
         from_downloader: bool = False,
         rate_bytes: int | None = None,
+        reading_at: float | None = None,
         now: float | None = None,
     ) -> ModelDownloadProgress:
         measured_at = time.monotonic() if now is None else float(now)
@@ -250,9 +287,16 @@ class ModelDownloadSpeedTracker:
             bool(from_downloader) != self._from_downloader
             or in_network_bytes != self._rate_in_network_bytes
         ):
+            lost_the_downloader = self._from_downloader and not from_downloader
             self._from_downloader = bool(from_downloader)
             self._rate_in_network_bytes = in_network_bytes
-            self._peak_bytes = max(self._peak_bytes, reading)
+            if lost_the_downloader and reading < self._peak_bytes:
+                self._peak_bytes = reading
+                self._rate = None
+                self._saw_growth = False
+                self._restarted = True
+            else:
+                self._peak_bytes = max(self._peak_bytes, reading)
             self._rate_peak = (
                 self._peak_bytes if network_reading is None else network_reading
             )
@@ -267,23 +311,39 @@ class ModelDownloadSpeedTracker:
             self._saw_growth = True
             self._rate_peak = rate_reading
         value = self._rate_peak
+        # A reading older than the poll that brought it is timed by itself.
+        stamped = reading_at is not None
+        taken_at = measured_at if reading_at is None else min(reading_at, measured_at)
 
-        if not self._samples:
-            self._samples.append((measured_at, value))
-            return self._build(reported_total_bytes, display_name)
-
-        self._samples.append((measured_at, value))
-        cutoff = measured_at - self._window_seconds
-        # Keep the newest sample that is already older than the cutoff, so the
-        # pair always spans at least the window while there is history for it.
-        while len(self._samples) > 2 and self._samples[1][0] < cutoff:
-            self._samples.popleft()
-
-        oldest_at, oldest_bytes = self._samples[0]
-        span = measured_at - oldest_at
-        if self._saw_growth and span >= _MIN_RATE_SPAN_SECONDS:
-            self._rate = max(0, value - oldest_bytes) / span
+        if not self._samples or value != self._samples[-1][1]:
+            self._samples.append((taken_at, value))
+        self._update_rate(measured_at, value, stepped=stamped)
         return self._build(reported_total_bytes, display_name)
+
+    def _update_rate(self, measured_at: float, value: int, *, stepped: bool) -> None:
+        """The slope from the newest point older than the window to the last change.
+
+        The samples are the points where the count changed. The window is cut
+        so that the first kept point is the newest one at or before it, which
+        keeps a pair spanning the whole window while there is history for it.
+        The pair ends at the last change; only when the count then stays put
+        for longer than a step can last (`stepped` readings only, whose
+        changes are timed exactly) does the interval run on towards now.
+        """
+        cutoff = measured_at - self._window_seconds
+        while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
+            self._samples.popleft()
+        first_at, first_bytes = self._samples[0]
+        last_at = self._samples[-1][0]
+        if stepped:
+            gap = last_at - self._samples[-2][0] if len(self._samples) > 1 else 0.0
+            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * gap)
+            end_at = last_at + max(0.0, measured_at - last_at - grace)
+        else:
+            end_at = measured_at
+        span = end_at - first_at
+        if self._saw_growth and span >= _MIN_RATE_SPAN_SECONDS:
+            self._rate = max(0, value - first_bytes) / span
 
     def _build(
         self,
@@ -296,6 +356,7 @@ class ModelDownloadSpeedTracker:
             reported_total_bytes=reported_total_bytes,
             display_name=display_name,
             speed_bytes_per_second=self._rate,
+            restarted=self._restarted,
         )
 
 
@@ -309,6 +370,7 @@ def measure_model_download_progress(
     reported_total_bytes: int = 0,
     display_name: str = "",
     speed_bytes_per_second: float | None = None,
+    restarted: bool = False,
 ) -> ModelDownloadProgress:
     """Build one progress reading.
 
@@ -349,6 +411,7 @@ def measure_model_download_progress(
         display_name=str(display_name or ""),
         total_is_reported=reported_total > 0 and reported_total >= table_total,
         eta_seconds=eta,
+        restarted=restarted,
     )
 
 
@@ -554,6 +617,9 @@ def format_model_download_progress(
     if eta:
         detail = f"{detail}, {eta}"
 
+    if progress.restarted:
+        # The percentage began again; a bar that falls says why.
+        detail = f"{detail}. Hugging Face failed, retrying from the ModelScope mirror"
     if queued_count > 0:
         suffix = "model" if queued_count == 1 else "models"
         detail = f"{detail}. {queued_count} {suffix} queued"
