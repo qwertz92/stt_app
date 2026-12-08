@@ -259,7 +259,7 @@ def test_the_help_box_does_not_claim_a_mirror_was_tried_when_there_is_none(capsy
     """
     module = _load_download_model()
 
-    module._print_ssl_help("parakeet-tdt-0.6b-v3")
+    module._print_ssl_help("granite-5.0-470m-turboctc-multi")
     unmirrored = capsys.readouterr().err
     assert "no ModelScope mirror" in unmirrored
     assert "both sources were unreachable" not in unmirrored
@@ -308,10 +308,11 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     )
     assert "/tree/main" not in pinned
 
-    module._print_ssl_help("parakeet-tdt-0.6b-v3")
+    # Parakeet v3 is pinned too since 2026-12-08; Cohere is not.
+    module._print_ssl_help("cohere-transcribe-03-2026")
     unpinned = capsys.readouterr().err
     assert "checkout" not in unpinned
-    assert "istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main" in unpinned
+    assert "onnx-community/cohere-transcribe-03-2026-ONNX/tree/main" in unpinned
 
 
 def test_the_model_list_names_each_model_s_runtime_and_mode(capsys, monkeypatch):
