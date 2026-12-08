@@ -41,9 +41,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   the smaller of 1100x720 and 85 % of the screen's available area; minimum
   two columns of 30 average characters plus the controls in one row. While
   shown (a minimised window counts) it follows the ticks (below two it
-  stays and says what to do); a closed one computes nothing and is brought
-  up to date when it opens again, since comparing for it froze the dialog
-  0.5 to 1.2 s per tick with 5,000-word texts (review of 2026-12-08); it
+  stays and says what to do); a closed one starts no new comparisons and is
+  brought up to date when it opens again. It
   closes when the view shows another run (a live run's own finish is the
   same run), and when the owning window closes or is hidden by the program
   (an event filter on `window()`; a minimise is a spontaneous hide and keeps
@@ -52,12 +51,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   differing-word count), with Baseline (first tick until changed),
   "Highlight differences" and "Ignore case and punctuation" (both on; the
   three share a row when it is wide enough, else two). The columns area
-  takes the remaining height; columns share the width, keep 30 average
-  characters and scroll sideways past that; vertical scrolling is
-  synchronised by share of length. Each text keeps at least three lines and
-  prefers no more (`TranscriptTextView.sizeHint`: a scroll area prefers
-  192 px, and word-wrapped headings make the grid size by preference), so a
-  short window scrolls the columns area instead of cutting text off. The
+  takes the remaining height. It fits as many 30-average-character columns
+  as the viewport allows and distributes the ticked runs evenly over the
+  resulting rows, in tick order. Resizing reflows the same text views.
+  Rows share a height, including enough room for the tallest heading and
+  six lines of text. A short window scrolls the rows vertically. Within
+  every text view, scrolling stays synchronized by share of length. On
+  Windows at 9 pt, a 1100 × 720 px window gives eight columns two rows of
+  four, each column 264 px wide and 299 px tall including headings. At
+  the 601 × 312 px minimum it gives rows of 3, 3 and 2, with a 362 px
+  vertical scroll range and zero horizontal range (2026-12-09). The
   comparison was first a pane under the list; measured at the default
   sizes after the second tick, it showed each text 4.5, 3.6 and 3.5 lines
   in the Settings tab (9, 11.25, 13.5 pt; the details area is about 300 px)
@@ -74,24 +77,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   solid underline, baseline words without a counterpart a `[−N]` marker
   (inserted into the document; `TranscriptTextView` removes it from a copy),
   and the baseline marks what any column changed or dropped in the lighter
-  amber with a dotted underline. One colour for "differs", text in
+  amber with a dotted underline. The legend explains why those baseline
+  words are marked. Reset the editor's current character format before
+  writing plain text: Qt otherwise applies the format of the previous
+  first word to the whole transcript. One colour for "differs", text in
   `dialog_style.DIALOG_TEXT_COLOR` (contrast 11.8 and 13.4 to 1). There was
   no earlier word-difference figure to reuse: "Differs from run 1" is exact
   string equality and stays. Runs carry no reference text, so the reference
-  is not offered as a baseline. Each pair of texts and mode is compared
-  once: the window's cache is keyed by the two texts and the mode, not by
-  the runs, so a tick, a baseline change or a switch back computes only a
-  pair not seen before; it keeps `COMPARISON_CACHE_LIMIT` (64) pairs, least
-  recently used dropped (it was keyed by run and emptied on every tick, so
-  each tick compared every shown pair again). The comparison runs on the
-  Qt thread. Measured 2026-12-08 with 5,000-word transcripts at 20 % word
-  error, rendering included (2 / 4 / 6 columns): first open 0.28 / 0.74 /
-  1.09 s, a new baseline 0.21 / 0.60 / 0.95 s, exact on 0.19 / 0.53 /
-  0.97 s (each is new pairs, as fast as before); back to a baseline or mode
-  already seen 0.05 to 0.16 s; unticking and ticking a column again
-  0.08 / 0.21 / 0.41 s, rendering only. A pair whose text is a loop
-  ("und dann" 2,500 times against natural text) takes 6.6 to 12.0 s; both
-  limits are in `known-limitations.md`.
+  is not offered as a baseline. A pair is keyed by the baseline text,
+  compared text and exact mode. A cached result renders immediately, and
+  the window retains 64 pairs by recency of use plus the displayed results.
+  A cache miss runs on one daemon thread at a time per window and reports
+  through `GuiThreadReporter`. Only a pair for the current view can paint
+  it. A running pair may finish after a switch or close. Its result can be
+  cached, and new work starts only for the current open view. A pending
+  column keeps plain text and shows `Comparing...` after 100 ms. Shorter
+  waits show only the key figures until the count is ready. The alignment
+  strategy stays the same, so repeated words can still take several seconds
+  to compare even while the window can process input.
 - **The Results view is one widget, `BenchmarkResultsPanel`**, in the tab and
   in pop-outs: results table, `_BenchmarkDetailsView`, splitter, row height,
   stylesheet, headers. The tab's `benchmark_results_table`,

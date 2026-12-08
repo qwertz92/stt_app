@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Compare transcripts wraps columns and computes missing pairs off the Qt thread
+
+- The word format at the editor cursor survived a render and could color all
+  the plain text in a later render. Reset the format before inserting plain
+  text, and explain dotted baseline marks in the legend.
+- The Compare window distributes ticked runs evenly across rows at the
+  viewport's width. Pending pairs show plain text while a daemon thread
+  computes the differences. The view checks the text pair and mode before
+  painting a result.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a
