@@ -309,9 +309,28 @@ def test_text_blocks_are_joined(recorder):
         _interaction(""),
         {"status": "completed", "steps": []},
         {"status": "completed", "steps": [{"type": "model_output", "content": []}]},
+        # The API may add step and block types; what is not text is skipped.
+        {"status": "completed", "steps": [{"type": "model_output"}]},
+        {"status": "completed", "steps": [{"type": "model_output", "content": None}]},
+        {"status": "completed", "steps": [{"type": "thought", "content": "hmm"}]},
+        {
+            "status": "completed",
+            "steps": [
+                {"type": "model_output", "content": [{"type": "refusal", "reason": "x"}]}
+            ],
+        },
     ],
-    ids=["no-blocks", "empty-text", "no-steps", "empty-content"],
-)
+    ids=[
+        "no-blocks",
+        "empty-text",
+        "no-steps",
+        "empty-content",
+        "no-content",
+        "null-content",
+        "unknown-step-type",
+        "unknown-block-type",
+    ],
+)  # fmt: skip
 def test_a_completed_answer_without_text_is_silence(recorder, answer):
     recorder.answer = json_response(answer)
     assert GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0)) == ""
@@ -339,6 +358,107 @@ def test_a_malformed_answer_is_an_error_not_silence(recorder, answer, says):
     with pytest.raises(TranscriptionError, match="Google Gemini") as caught:
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
     assert says in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [
+        (
+            {"status": "completed", "steps": ["unexpected"]},
+            "a step that is not an object",
+        ),
+        (
+            {"status": "completed", "steps": [{"type": "model_output"}, 5]},
+            "a step that is not an object",
+        ),
+        (
+            {"status": "completed", "steps": [{"type": "model_output", "content": "hi"}]},
+            "content that is not a list",
+        ),
+        (
+            {"status": "completed", "steps": [{"type": "model_output", "content": {}}]},
+            "content that is not a list",
+        ),
+        (
+            {"status": "completed", "steps": [{"type": "model_output", "content": ""}]},
+            "content that is not a list",
+        ),
+        (
+            {"status": "completed", "steps": [{"type": "model_output", "content": ["x"]}]},
+            "a content block that is not an object",
+        ),
+    ],
+    ids=[
+        "step-is-a-string",
+        "step-is-a-number",
+        "content-is-a-string",
+        "content-is-an-object",
+        "content-is-an-empty-string",
+        "block-is-a-string",
+    ],
+)  # fmt: skip
+def test_a_completed_answer_the_parser_does_not_understand_is_an_error(
+    recorder, answer, says
+):
+    """A step that is not an object, or a `model_output` whose `content` is
+    there and is no list, was skipped and the answer read as silence: a part of a
+    split recording would be dropped unseen. What the server sent is not quoted."""
+    recorder.answer = json_response(answer)
+    with pytest.raises(TranscriptionError, match="Google Gemini") as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert says in str(caught.value)
+    assert "unexpected" not in str(caught.value)
+
+
+def test_the_error_of_an_answer_with_an_unreadable_step_is_quoted_first(recorder):
+    recorder.answer = json_response(
+        {
+            "status": "completed",
+            "steps": ["unexpected"],
+            "error": {"code": 500, "message": "Quota exceeded"},
+        }
+    )
+    with pytest.raises(TranscriptionError, match="Quota exceeded"):
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+
+
+def test_an_unfinished_interaction_with_an_unreadable_step_names_its_status(recorder):
+    recorder.answer = json_response({"status": "incomplete", "steps": ["unexpected"]})
+    with pytest.raises(TranscriptionError, match="status 'incomplete'"):
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "completed", "error": {"code": 500}},
+        {"error": {"code": 500}},
+        {"error": {"code": 500, "details": [{"x": 1}]}},
+    ],
+    ids=["completed", "no-status", "code-and-details"],
+)
+def test_an_error_code_is_quoted_when_the_answer_has_no_steps_either(recorder, answer):
+    recorder.answer = json_response(answer)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert "HTTP 200 with an error: error code 500" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "completed", "error": {"code": 0}},
+        {"error": None, "status": "completed"},
+        {"error": {}},
+    ],
+    ids=["code-zero", "null-error", "empty-error"],
+)
+def test_an_answer_without_steps_and_without_an_error_names_its_members(
+    recorder, answer
+):
+    recorder.answer = json_response(answer)
+    with pytest.raises(TranscriptionError, match="no 'steps' field"):
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
 def test_an_unfinished_interaction_is_an_error_carrying_its_text(recorder):

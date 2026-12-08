@@ -135,16 +135,26 @@ def _error_of(parsed: object, redact) -> str:
     return "an error object without a message"
 
 
+def _error_in_a_200_reply(
+    prefix: str, error_text: str, recovered: str = ""
+) -> TranscriptionError:
+    return TranscriptionError(
+        f"{prefix}: the server answered HTTP 200 with an error: {error_text}{recovered}"
+    )
+
+
 def _transcript_of(parsed: object, *, redact) -> str:
     """The transcript in an Interaction, or an error naming what came instead.
 
     The text is every `text` content block of the `model_output` steps,
     joined. A completed answer without one is silence (""); an answer
-    without a `steps` list, a text block whose `text` is not a string, a
-    status other than `completed` or an `error` object is an error (the
-    object's message is quoted) -- read as silence or as a transcript, a part
-    of a split recording would be dropped or a cut transcript pasted as if
-    whole.
+    without a `steps` list, a step or content block that is not an object, a
+    `model_output` whose `content` is there and no list, a text block whose
+    `text` is not a string, a status other than `completed` or an `error`
+    object is an error (the object's message is quoted; an unknown step or
+    block type is skipped, the API may add some) -- read as silence or as a
+    transcript, a part of a split recording would be dropped or a cut
+    transcript pasted as if whole.
     """
     prefix = f"{_PROVIDER_NAME} transcription failed"
     status = parsed.get("status") if isinstance(parsed, dict) else None
@@ -152,16 +162,33 @@ def _transcript_of(parsed: object, *, redact) -> str:
     if not isinstance(steps, list) and (
         status == _COMPLETED or not isinstance(status, str)
     ):
-        # No Interaction at all (a gateway's `{"error": ...}` is quoted), or a
-        # completed one without its output.
+        # No Interaction at all (a gateway's `{"error": ...}` is quoted, also one
+        # that holds only a code), or a completed one without its output.
+        error_text = _error_of(parsed, redact)
+        if error_text:
+            raise _error_in_a_200_reply(prefix, error_text)
         raise missing_field_error(parsed, prefix=prefix, field="steps", redact=redact)
     texts: list[str] = []
+    unreadable = ""
     for step in steps if isinstance(steps, list) else ():
-        if not isinstance(step, dict) or step.get("type") != "model_output":
+        if not isinstance(step, dict):
+            unreadable = unreadable or "the answer holds a step that is not an object."
+            continue
+        if step.get("type") != "model_output":
             continue
         content = step.get("content")
-        for block in content if isinstance(content, list) else ():
-            if not isinstance(block, dict) or block.get("type") != "text":
+        if content is not None and not isinstance(content, list):
+            unreadable = unreadable or (
+                "the answer holds a model_output step with content that is not a list."
+            )
+            continue
+        for block in content or ():
+            if not isinstance(block, dict):
+                unreadable = unreadable or (
+                    "the answer holds a content block that is not an object."
+                )
+                continue
+            if block.get("type") != "text":
                 continue
             text = block.get("text")
             if not isinstance(text, str):
@@ -174,16 +201,16 @@ def _transcript_of(parsed: object, *, redact) -> str:
     if status != _COMPLETED or error_text:
         recovered = recovered_text_suffix([redact(transcript)], "")
         if status == _COMPLETED:
-            raise TranscriptionError(
-                f"{prefix}: the server answered HTTP 200 with an error: "
-                f"{error_text}{recovered}"
-            )
+            raise _error_in_a_200_reply(prefix, error_text, recovered)
         shown = redact(str(status))[:40]
         said = f" Google said: {error_text}" if error_text else ""
         raise TranscriptionError(
             f"{prefix}: Google ended the transcription with status '{shown}', so "
             f"the text may be incomplete.{said}{recovered}"
         )
+    if unreadable:
+        # Only now: an `error` object or an unfinished status says more.
+        raise TranscriptionError(f"{prefix}: {unreadable}")
     return transcript
 
 

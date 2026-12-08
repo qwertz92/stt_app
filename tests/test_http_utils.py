@@ -529,6 +529,104 @@ def test_a_redirect_target_shows_no_percent_encoded_form_of_the_key():
     )
 
 
+def _encoded_again(text: str, times: int) -> str:
+    for _ in range(times):
+        text = urllib.parse.quote(text, safe="")
+    return text
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://evil.example/%2541IzaSy-0123456789/models",
+        "https://evil.example/%252541IzaSy-0123456789/models",
+        f"https://evil.example/{_encoded_again('/AIzaSy-0123456789', 3)}/models",
+        "https://%41izasy-0123456789.evil.example/v1",
+        "https://%2541izasy-0123456789.evil.example/v1",
+        "https://AIZASY-0123456789.evil.example/v1",
+        "https://evil.example/aizasy-0123456789/v1",
+    ],
+    ids=[
+        "path-twice",
+        "path-three-times",
+        "path-slash-and-key-three-times",
+        "host-once",
+        "host-twice",
+        "host-upper-case",
+        "path-lower-case",
+    ],
+)
+def test_a_redirect_target_shows_no_key_however_often_it_is_encoded(location):
+    """The key written with its letters percent-encoded twice, or in the host
+    (which the parser lower-cases and does not decode), was shown whole or
+    in 16 of its 17 characters."""
+    key = "AIzaSy-0123456789"
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models", headers={"x-goog-api-key": key}
+    )
+
+    shown = _http_utils._display_url(location, request)
+
+    assert "0123456789" not in shown
+    assert "[hidden]" in shown
+    assert ".evil.example" in shown or shown.startswith("https://evil.example/")
+
+
+def test_a_redirect_target_encoded_beyond_the_passes_shows_nothing_of_that_part():
+    """A text still changing after the bounded decoding may hide a credential."""
+    key = "AIzaSy-0123456789"
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models", headers={"x-goog-api-key": key}
+    )
+    deep = _encoded_again("%41", 12)
+
+    assert (
+        _http_utils._display_url(f"https://evil.example/{deep}", request)
+        == "https://evil.example/[hidden]"
+    )
+    assert (
+        _http_utils._display_url(f"https://{deep}.example/v1", request)
+        == "https://[hidden]/v1"
+    )
+
+
+def test_a_redirect_target_hides_a_header_value_as_the_server_trims_it():
+    """A value stored with blanks is echoed trimmed, and the longest secret is
+    hidden first, so no half of a `Bearer <key>` pair stays."""
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models",
+        headers={
+            "x-api-key": "  AIzaSy 0123456789  ",
+            "Authorization": "Bearer AIzaSy-0123456789",
+        },
+    )
+
+    assert (
+        _http_utils._display_url("https://evil.example/AIzaSy%200123456789/x", request)
+        == "https://evil.example/[hidden]/x"
+    )
+    assert (
+        _http_utils._display_url(
+            "https://evil.example/Bearer%20AIzaSy-0123456789/x", request
+        )
+        == "https://evil.example/[hidden]/x"
+    )
+
+
+def test_a_redirect_target_without_a_key_is_shown_as_sent():
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models",
+        headers={"x-goog-api-key": "AIzaSy-0123456789"},
+    )
+
+    for url in (
+        "https://evil.example/my%20models",
+        "https://evil.example/a%2520b/100%25",
+        "https://evil.example:8443/v1/%7Euser",
+    ):
+        assert _http_utils._display_url(url, request) == url
+
+
 def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
     """Send one `open_request` GET to a server on 127.0.0.1; its User-Agent."""
     import threading

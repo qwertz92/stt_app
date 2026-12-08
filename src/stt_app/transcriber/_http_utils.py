@@ -682,9 +682,9 @@ def _display_url(url: str, request: urllib.request.Request) -> str:
     URL the server redirects to, and a trailing slash or a `/v1` is often the
     whole difference. But a `Location` can carry the key in its path or its
     host (review of 2026-12-08: it was quoted whole), so every credential
-    header value of the request, and each word of one (`Bearer <key>`), is
-    hidden from the shown URL in any case (the parser lower-cases a host),
-    before it is cut to length.
+    header value of the request, its trimmed form and each word of one
+    (`Bearer <key>`), is hidden from the shown URL in any case (the parser
+    lower-cases a host and decodes neither part), before it is cut to length.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -692,23 +692,48 @@ def _display_url(url: str, request: urllib.request.Request) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    secrets = {
-        secret
-        for name, value in request.header_items()
-        if name.lower() not in _PLAIN_HEADERS
-        for secret in {str(value), *str(value).split()}
-        if len(secret) >= _MIN_SECRET_CHARS
-    }
-    # A path that writes the key with some letters percent-encoded (`%41` for
-    # `A`) matches only once decoded; the path is then shown decoded.
-    path = parts.path
-    decoded = urllib.parse.unquote(path)
-    if any(secret.lower() in decoded.lower() for secret in secrets):
-        path = decoded
-    shown = f"{parts.scheme}://{host}{port}{path}"
+    # Longest first, so that `Bearer <key>` goes whole and not as its two words;
+    # the trimmed form too, as `key_redactor` does.
+    secrets = sorted(
+        {
+            secret
+            for name, value in request.header_items()
+            if name.lower() not in _PLAIN_HEADERS
+            for secret in {str(value), str(value).strip(), *str(value).split()}
+            if len(secret) >= _MIN_SECRET_CHARS
+        },
+        key=len,
+        reverse=True,
+    )
+    shown = (
+        f"{parts.scheme}://{_shown_part(host, secrets)}{port}"
+        f"{_shown_part(parts.path, secrets, f'/{KEY_SCRUBBED}')}"
+    )
     for secret in secrets:
         shown = re.sub(re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE)
     return shown[:_DISPLAY_URL_MAX_CHARS]
+
+
+# How often a shown URL part is percent-decoded to look for a credential in it:
+# a `Location` may encode the key twice (`%2541` is `%41` is `A`).
+_URL_DECODE_PASSES = 5
+
+
+def _shown_part(part: str, secrets: list[str], unreadable: str = KEY_SCRUBBED) -> str:
+    """The host or path of a URL as it is shown: as sent, unless it holds a
+    credential once decoded, then decoded (the caller hides the credential).
+    A part still changing after `_URL_DECODE_PASSES` decodings is shown as
+    `unreadable`."""
+    decoded = part
+    for _ in range(_URL_DECODE_PASSES + 1):
+        again = urllib.parse.unquote(decoded)
+        if again == decoded:
+            break
+        decoded = again
+    else:
+        return unreadable
+    lowered = decoded.lower()
+    return decoded if any(secret.lower() in lowered for secret in secrets) else part
 
 
 class RedirectGuard(urllib.request.HTTPRedirectHandler):

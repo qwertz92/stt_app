@@ -480,9 +480,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   raised for the request, from the caller's own URL and header (a header value
   that cannot be sent is refused before any request). Socket, timeout and
   certificate errors hold OS text and the host name only. A redirect target
-  whose path writes the key with percent-encoded letters (`%41` for `A`) is
-  matched after decoding: `_display_url` shows the decoded path, with the key
-  hidden, only when that path holds a credential.
+  whose path or host writes the key with percent-encoded letters (`%41` for `A`,
+  also twice: `%2541`) is matched after decoding: `_display_url` decodes each of
+  host and path until nothing changes (at most 5 passes), compares without regard
+  to case, hides every header value, its trimmed form and each word of it, longest
+  first, and shows the decoded text only when it holds a credential (else the part
+  as sent). A part still changing after the passes is shown as `[hidden]`.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and
@@ -970,8 +973,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     [{"type": "text", "text": ...}]}], "object": "interaction", "model"}`.
     The text is every text block of every `model_output` step, joined. A
     completed answer without text is silence (""); no `steps` field is an
-    error naming the field; a text block whose `text` is not a string is an
-    error; a status other than `completed` (`failed`, `incomplete`, ...) is an
+    error naming the field; a step that is not an object, a `model_output` step
+    whose `content` is present, not null and no list, a content block that is not
+    an object, and a text block whose `text` is not a string are errors (an unknown
+    step or block type is skipped, the API may add some; the server's text is not
+    quoted); a status other than `completed` (`failed`, `incomplete`, ...) is an
     error that carries any text it held (`recovered_text_suffix`), because
     `incomplete` means "hitting max_tokens" and pasting it as whole would lose
     the end unseen.
@@ -1043,7 +1049,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     message" (a message that is not text, `details` only, a list, a number).
     `null`, `{}`, `[]`, `""`, a blank string, `0` and an object whose code is
     0 and that has no message (google.rpc `OK`) are no error. Only a
-    completed answer with no error and no text is silence.
+    completed answer with no error and no text is silence. An answer without
+    `steps` that holds such an `error` quotes it too ("error code 500"), not only
+    "no 'steps' field"; an unreadable step does not hide the `error` or the
+    status sentence of the same answer.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.
