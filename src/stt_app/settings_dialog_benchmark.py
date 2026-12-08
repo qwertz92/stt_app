@@ -620,6 +620,56 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         super().keyPressEvent(event)
 
 
+_ZERO_WIDTH_SPACE = "\u200b"
+# Where a value may break besides a space: after a path or name separator.
+_BREAK_AFTER_CHARACTERS = frozenset("\\/_.-:")
+# A stretch longer than this with no break opportunity gets one every
+# `_UNBROKEN_STRETCH_STEP` characters (a hash, a run of letters).
+_UNBROKEN_STRETCH_LIMIT = 24
+_UNBROKEN_STRETCH_STEP = 12
+
+
+def _breakable_display_text(text: str) -> str:
+    """*text* with zero-width spaces where a line may also break.
+
+    Qt wraps a cell only where a line may break, and a path has no space: the
+    Audio value of a stored run read "C:" and then a clipped rest. Only the
+    drawing uses this; the item keeps the value, so copying gives it exactly.
+    """
+    marked = "".join(
+        f"{char}{_ZERO_WIDTH_SPACE}"
+        if char in _BREAK_AFTER_CHARACTERS and index < len(text) - 1
+        else char
+        for index, char in enumerate(text)
+    )
+    pieces = re.split(f"(\\s+|{_ZERO_WIDTH_SPACE})", marked)
+    return "".join(
+        _ZERO_WIDTH_SPACE.join(
+            piece[start : start + _UNBROKEN_STRETCH_STEP]
+            for start in range(0, len(piece), _UNBROKEN_STRETCH_STEP)
+        )
+        if len(piece) > _UNBROKEN_STRETCH_LIMIT
+        else piece
+        for piece in pieces
+    )
+
+
+class _BreakableTextDelegate(QtWidgets.QStyledItemDelegate):
+    """Draws and measures a cell with `_breakable_display_text`.
+
+    The item's own text stays the value, so nothing read from the table (a
+    copy, a test, a screen reader) ever carries a zero-width space.
+    """
+
+    def initStyleOption(
+        self,
+        option: QtWidgets.QStyleOptionViewItem,
+        index: QtCore.QModelIndex,
+    ) -> None:
+        super().initStyleOption(option, index)
+        option.text = _breakable_display_text(option.text)
+
+
 class _BenchmarkDetailsView(QtWidgets.QTabWidget):
     """Rendered benchmark context and clickable per-run transcripts."""
 
@@ -643,6 +693,10 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         # first 1100 px and left the rest to the tooltip.
         self.overview_table.setWordWrap(True)
         self.overview_table.setTextElideMode(QtCore.Qt.ElideNone)
+        # A value without spaces (a path) breaks after its separators too.
+        self.overview_table.setItemDelegateForColumn(
+            1, _BreakableTextDelegate(self.overview_table)
+        )
         self.overview_table.verticalHeader().setSectionResizeMode(
             QtWidgets.QHeaderView.ResizeToContents
         )

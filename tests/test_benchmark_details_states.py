@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_benchmark_run_progress import _armed_dialog, _case, _dialog, _options
+from test_settings_dialog_general_ux import _AppFont
 
 from stt_app.benchmark_environment import BenchmarkEnvironment, framework_groups
 from stt_app.benchmark_history import BenchmarkHistoryEntry
@@ -11,6 +14,7 @@ from stt_app.local_benchmark import BenchmarkCancelled
 from stt_app.settings_dialog_benchmark import (
     _benchmark_created_label,
     _BenchmarkDetailsView,
+    _breakable_display_text,
 )
 
 
@@ -203,6 +207,141 @@ def test_a_long_details_value_wraps_and_rewraps_with_the_window():
     item = table.item(row, 1)
     assert item.toolTip() == ""
     assert table.textElideMode() == QtCore.Qt.ElideNone
+
+
+# The owner's 2026-08-26 run had a path of this shape: Qt wraps only where a
+# line may break, and a path has no space, so at 13.5 pt it read "C:" and a
+# clipped rest. The letters have no break opportunity of any kind.
+_LONG_PATH = (
+    "C:\\Users\\someone\\AppData\\Roaming\\stt_app\\recordings\\"
+    "recording_20260826_001258_770300.wav"
+)
+_LETTERS = "abcdefghij" * 16
+
+
+def _long_values_entry() -> BenchmarkHistoryEntry:
+    entry = _stored({"frameworks": _FRAMEWORKS_0_6_0})
+    entry.options.audio_path = _LONG_PATH
+    entry.options.model_names = [_LETTERS]
+    return entry
+
+
+def _value_cell_fit(table: QtWidgets.QTableWidget, row: int) -> tuple[list, float, int]:
+    """The widths of the lines the Value cell draws, the width they have,
+    and the height the drawn lines need.
+
+    Laid out as the style draws an item: the delegate's text, word wrap, the
+    style's text rectangle less its margin on both sides.
+    """
+    index = table.model().index(row, 1)
+    delegate = table.itemDelegateForColumn(1) or table.itemDelegate()
+    option = QtWidgets.QStyleOptionViewItem()
+    option.initFrom(table.viewport())
+    option.rect = table.visualRect(index)
+    option.font = table.font()
+    delegate.initStyleOption(option, index)
+    option.features |= QtWidgets.QStyleOptionViewItem.WrapText
+    style = table.style()
+    text_rect = style.subElementRect(
+        QtWidgets.QStyle.SE_ItemViewItemText, option, table
+    )
+    margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, None, table) + 1
+    available = text_rect.width() - 2 * margin
+    layout = QtGui.QTextLayout(option.text, option.font)
+    text_option = QtGui.QTextOption()
+    text_option.setWrapMode(QtGui.QTextOption.WordWrap)
+    layout.setTextOption(text_option)
+    layout.beginLayout()
+    widths: list[float] = []
+    height = 0.0
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(available)
+        widths.append(line.naturalTextWidth())
+        height += line.height()
+    layout.endLayout()
+    return widths, available, math.ceil(height)
+
+
+def _assert_every_value_line_fits(table: QtWidgets.QTableWidget, label: str) -> None:
+    for row in range(table.rowCount()):
+        widths, available, height = _value_cell_fit(table, row)
+        name = table.item(row, 0).text()
+        assert max(widths) <= available + 0.5, (label, name, widths, available)
+        assert table.rowHeight(row) >= height, (label, name, table.rowHeight(row))
+
+
+def test_a_value_without_spaces_wraps_inside_its_cell_in_a_narrow_view():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    view = _BenchmarkDetailsView()
+    view.set_entry(_long_values_entry())
+    view.resize(380, 520)
+    view.show()
+    QtTest.QTest.qWait(50)
+    app.processEvents()
+
+    _assert_every_value_line_fits(view.overview_table, "380 px view")
+    view.hide()
+
+
+def test_a_value_without_spaces_wraps_inside_its_cell_at_the_settings_minimum(
+    tmp_path,
+):
+    with _AppFont(13.5) as app:
+        dialog, _ = _dialog(tmp_path, ["small"])
+        dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
+        dialog.show()
+        QtTest.QTest.qWait(50)
+        app.processEvents()
+        dialog.resize(dialog.minimumWidth(), dialog.height())
+        dialog.benchmark_results_panel.show_entry(_long_values_entry())
+        QtTest.QTest.qWait(50)
+        app.processEvents()
+
+        _assert_every_value_line_fits(
+            dialog.benchmark_summary_text.overview_table,
+            f"13.5 pt at {dialog.width()} px",
+        )
+        dialog.hide()
+
+
+def test_break_opportunities_only_change_how_a_value_is_drawn():
+    zwsp = "\u200b"
+    assert _breakable_display_text("C:\\a_b.wav") == (
+        f"C:{zwsp}\\{zwsp}a_{zwsp}b.{zwsp}wav"
+    )
+    # A stretch of more than 24 characters with no break gets one every 12.
+    assert _breakable_display_text("x" * 30) == (
+        f"{'x' * 12}{zwsp}{'x' * 12}{zwsp}{'x' * 6}"
+    )
+    assert _breakable_display_text("x" * 24) == "x" * 24
+    assert _breakable_display_text("two words") == "two words"
+    for text in (_LONG_PATH, _LETTERS, "2026-10-03 22:27", ""):
+        assert _breakable_display_text(text).replace(zwsp, "") == text
+
+
+def test_ctrl_c_copies_a_long_value_exactly_as_stored(copied_texts):
+    _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    view = _BenchmarkDetailsView()
+    view.set_entry(_long_values_entry())
+    table = view.overview_table
+    audio = next(
+        r for r in range(table.rowCount()) if table.item(r, 0).text() == "Audio"
+    )
+    copy = next(
+        action
+        for action in table.actions()
+        if action.shortcut() == QtGui.QKeySequence(QtGui.QKeySequence.Copy)
+    )
+
+    table.setCurrentCell(audio, 1)
+    copy.trigger()
+
+    assert copied_texts == [_LONG_PATH]
+    assert "\u200b" not in copied_texts[0]
 
 
 def test_details_values_can_be_selected_and_copied(copied_texts):

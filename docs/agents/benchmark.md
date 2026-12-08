@@ -73,6 +73,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   values are selectable and copied by Ctrl+C or the context menu
   (`copy_selected_overview`, through `clipboard_copy.copy_text`: a row's
   cells joined by tabs, rows by lines), and cells carry no tooltip.
+  A value without spaces wraps too (2026-12-08 review: the 98-character
+  Audio path stood 217 px past a 380 px view's cell). Qt wraps only at
+  break opportunities, so the Value column's `_BreakableTextDelegate` draws
+  `_breakable_display_text`: a zero-width space (U+200B) after each of
+  `\ / _ . - :`, and every 12 characters inside a stretch of more than 24
+  without one. Only the drawn text and the row height see the marks; the
+  item keeps the stored value, so a copy, an export or a screen reader gets
+  it unchanged (the review proposed the marked text as the item's text with
+  the original in `Qt.UserRole`; the delegate needs no second copy that a
+  later writer could forget to fill).
   "Frameworks" is shown as one row per kind, `framework_groups` in
   `benchmark_environment` (it owns the keys `_framework_versions` writes):
   App (version, source revision), Python runtimes, Node.js runtimes, CUDA.
