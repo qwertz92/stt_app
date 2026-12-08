@@ -297,21 +297,43 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   endpoint and redirects. Write only to `*.incomplete`; resume only on a
   matching HTTP 206 and `Content-Range`, else restart. Publish after flush,
   sync, exact-size check and atomic replace; never a partial at a final name.
-- **Two ModelScope hosts, `.cn` first, then `.ai`** (2026-12-08):
-  `modelscope_mirror.DEFAULT_MODELSCOPE_ENDPOINTS`. The sites have separate
-  accounts and catalogues: `.cn` mirrors upstream repositories under their
-  Hugging Face names (Systran, mobiuslabsgmbh, Cohere, Nemotron, FluidVoice,
-  IBM Granite 2B on 2026-12-08), `.ai` holds the owner's own copies
-  (`qwertz92/...`) and none of the upstream names. A repository missing on one
-  host (404, `Success: false`) is a normal miss, logged as
-  `modelscope_repo_missing` / `modelscope_copy_missing`, and the next host is
-  asked; the order is host-major (every candidate repository on `.cn`, then on
-  `.ai`). `.cn` first because it holds the upstream repositories under their
-  own names and served every download so far. `STT_APP_MODELSCOPE_ENDPOINT`,
-  when set, is the ONLY host asked (a company mirror, a test, or keeping the
-  app off one site); `STT_APP_DISABLE_MODELSCOPE` still turns the fallback off.
-  The host that served the files is in the log line, the error text, the
-  status line and the "Downloaded: X (from host)" line.
+- **modelscope.ai is asked only for a hash-checked model; every other model
+  asks modelscope.cn only** (2026-12-08, review of round 41). One function
+  decides: `modelscope_mirror.modelscope_endpoints(hash_checked=)`. A model
+  with an entry in `config.PINNED_MODEL_FILES` (Parakeet v3, Fluid Speech Pro,
+  TurboCTC, Granite 2B) asks `UPSTREAM_MIRROR_ENDPOINT` (`.cn`), then
+  `OWNER_COPIES_ENDPOINT` (`.ai`); Whisper large-v3, large-v3-turbo, Cohere
+  and Nemotron ask `.cn` only (`find_repo`), whether `.cn` misses, errors,
+  answers 429 or times out. Why: an unpinned model is trusted on the host's
+  own listing and checksum, so every extra host is one more namespace whose
+  owner could serve other bytes; on `.ai` none of the upstream repositories
+  (Systran, mobiuslabsgmbh, nvidia, CohereLabs) exists today, so whoever
+  creates one there would be the source. A pinned model's bytes are checked against the repository's
+  table, so a second host adds availability and no trust.
+  - The sites have separate accounts and catalogues: `.cn` mirrors upstream
+    repositories under their Hugging Face names (Systran, mobiuslabsgmbh,
+    Cohere, Nemotron, FluidVoice, IBM Granite 2B on 2026-12-08), `.ai` holds
+    the owner's own copies (`qwertz92/...`) and none of the upstream names.
+    The order is host-major (every candidate repository on `.cn`, then on
+    `.ai`); `.cn` first because it holds the upstream repositories under
+    their own names and served every download so far.
+  - `STT_APP_MODELSCOPE_ENDPOINT`, when set, is the ONLY host asked, for every
+    model, pinned or not: it is the user's own choice (a company mirror, a
+    test, keeping the app off one site). An endpoint that is not plain HTTPS
+    is refused before any request and the error says so instead of "was
+    asked". `STT_APP_DISABLE_MODELSCOPE` turns the fallback off, and the error
+    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host.
+  - The host that served the files is in the log line, the error text, the
+    status line and the "Downloaded: X (from host)" line.
+- **A host failure is told apart from a missing copy** (2026-12-08). A 404 or
+  `Success: false` is "does not exist" (`RepoMissing`); a listing that came
+  but cannot be used (a bad path or size) is "failed: <why>"; any other HTTP status, a network error,
+  a malformed answer and `http.client.HTTPException` (IncompleteRead,
+  BadStatusLine: not an `OSError`, so it escaped the old catch and ended the
+  whole lookup) raise `HostUnreachable`, the host's remaining repository names
+  are skipped, the next host is asked, and the text says "could not be
+  reached (<error>)". When no host answered, the error adds "No ModelScope
+  host could be checked for a copy."
 - **A pinned model takes a mirror copy only when every file's locally
   computed SHA-256 equals `config.PINNED_MODEL_FILES`** (2026-12-08). Why: a
   mirror copy is a re-upload by someone else, and the pin promises the bytes
@@ -326,15 +348,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   file is downloaded and checked against its git blob SHA-1) by
   `scripts/pinned_model_files.py`, and its keys are the layout's allow
   patterns (`_pinned_allow_patterns`), so the Hub path and the mirror path
-  download the same file set. `find_verified_copy` lists each candidate (the
-  model's own repository name, then `config.MODELSCOPE_EXTRA_REPOS`) and
-  picks the first whose listing has every file at its size;
-  `download_verified_files` writes all of them to their `.ms-part` names,
-  hashes each, and moves none to its final name until all matched. A mismatch
-  raises "ModelScope checksum mismatch for '<file>'", nothing is installed,
-  and the error says "Nothing was installed". Files a listing has beyond the
-  table are never downloaded. Hashing runs in the download worker process, so
-  it never blocks the Qt thread and Cancel (killing the worker) stops it.
+  download the same file set. `install_verified_copy` walks the candidates
+  (per host: the model's own repository name, then
+  `config.MODELSCOPE_EXTRA_REPOS`); a candidate whose listing lacks a file or
+  lists another size or SHA-256 is passed over before a byte is fetched; the
+  first that fits is downloaded to the `.ms-part` names, each file hashed,
+  and none moved to its final name until all matched. Files a listing has
+  beyond the table are never downloaded. Hashing runs in the download worker
+  process, so it never blocks the Qt thread and Cancel (killing the worker)
+  stops it.
+  - **A copy that fails makes way for the next** (2026-12-08). A size or hash
+    mismatch, or a 404 mid-transfer, deletes that candidate's `.ms-part`
+    files (`_discard_partials`), records a `CopyAttempt`, and the next
+    candidate is tried; nothing of the failed one is published or reused.
+    When none succeeds, `NoVerifiedCopy` names every copy tried and why
+    ("lists other files than the commit", "failed: ModelScope checksum
+    mismatch for ...", "could not be reached", "does not exist"), and the
+    error says "Nothing was installed".
+  - **A partial is resumed only when the transfer was merely interrupted**.
+    A network error or an HTTP status other than 404 mid-file
+    (`TransferInterrupted`) stops the search and keeps the partials, so the
+    next attempt resumes the same copy, which comes first again; the text
+    says "downloading again resumes where it stopped". A file that ended
+    shorter or longer than the table deletes its partial ("the partial was
+    deleted"). A resumed partial whose finished hash fails is fetched once
+    more from byte 0 in the same attempt (`modelscope_partial_rejected`):
+    stale bytes from another copy must not cost the user a second failed
+    download.
   - Not in the table, and so not downloaded from either source: README.md
     (the owner's copies replace it with their own and keep the upstream one
     as README.upstream.md), `.gitattributes` (ModelScope rewrites it on
@@ -778,8 +818,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   file equal (on 2026-12-08 it was on neither site): with Hugging Face
   unreachable the user reads `format_model_download_error`'s "no ModelScope
   mirror yet ... point 'Model Dir' at it" text. The path is already wired: the
-  table holds its seven files and both hosts are asked for a matching copy
-  even now; the set decides only that error text, so removing the model from
+  table holds its seven files, so as a pinned model it asks modelscope.cn and
+  modelscope.ai for a matching copy even now; the set decides only that error text, so removing the model from
   it (and from the docs' table) is the whole change after the upload. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
   and fp16 if a repository held them).
   - **The English-only export is retired (2026-11-26, owner decision)**:

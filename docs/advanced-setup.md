@@ -287,12 +287,14 @@ does **not** help here; the connection is refused before TLS matters.
 
 **Automatic fallback: ModelScope.** When a Hugging Face download fails for any
 reason, the app and `scripts/download_model.py` automatically retry against
-ModelScope (a model hub operated by Alibaba), first
-[modelscope.cn](https://www.modelscope.cn), then
-[modelscope.ai](https://www.modelscope.ai). Both serve the large weights from
-their own CDN instead of redirecting back to Hugging Face, so they are
-typically reached even when the Hugging Face category is blocked; a proxy may
-treat the two domains differently, so allow both if you ask IT. No
+ModelScope (a model hub operated by Alibaba):
+[modelscope.cn](https://www.modelscope.cn) for every model, and
+[modelscope.ai](https://www.modelscope.ai) after it only for the models whose
+files the app hash-checks (Parakeet v3, Fluid Speech Pro, the Granite models).
+Both serve the large weights from their own CDN instead of redirecting back to
+Hugging Face, so they are typically reached even when the Hugging Face category
+is blocked; a proxy may treat the two domains differently, so allow both if you
+ask IT. No
 configuration is required. To disable the fallback, set
 `STT_APP_DISABLE_MODELSCOPE=1`; to ask one host only (a company mirror), set
 `STT_APP_MODELSCOPE_ENDPOINT=https://<host>`. A model downloaded at a fixed
@@ -307,8 +309,8 @@ and are often in a different category than Hugging Face (verify what your proxy
 actually allows — `curl -I <url>` should return a normal `200`/`302`, not a
 `307` to a corporate block page):
 
-- **ModelScope** (`modelscope.cn`, then `modelscope.ai`) — automatic fallback,
-  tried first.
+- **ModelScope** (`modelscope.cn`; `modelscope.ai` for the hash-checked
+  models) — automatic fallback, tried first.
 - **gitee.com** — a Chinese Git host that serves LFS from its own domain; some
   models are mirrored there and can be `git clone`d.
 - **Kaggle Models / Datasets** (`kaggle.com`) — hosts many model mirrors behind

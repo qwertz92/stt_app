@@ -389,11 +389,14 @@ for you. See
 
 If a Hugging Face download fails for any reason, the app and the download script
 **automatically retry against ModelScope** (Alibaba's model hub), which runs two
-sites with separate catalogues: [modelscope.cn](https://www.modelscope.cn) is
-asked first, then [modelscope.ai](https://www.modelscope.ai). modelscope.cn
+sites with separate catalogues: [modelscope.cn](https://www.modelscope.cn)
 mirrors many upstream repositories under their Hugging Face IDs (`Systran/…`,
-`onnx-community/…`, etc.); modelscope.ai holds the project owner's own copies
-(`qwertz92/…`). Both serve the large weights from their own CDN instead of
+`onnx-community/…`, etc.); [modelscope.ai](https://www.modelscope.ai) holds the
+project owner's own copies (`qwertz92/…`). Every model asks modelscope.cn.
+Only the pinned models below, whose files the app checks byte for byte, also
+ask modelscope.ai when modelscope.cn has no matching copy; Whisper, Cohere and
+Nemotron are never fetched from modelscope.ai, because for them the app has
+only the host's own checksum to go on. Both sites serve the large weights from their own CDN instead of
 redirecting back to Hugging Face, so the fallback usually works even when a
 corporate proxy blocks Hugging Face wholesale under a "Generative AI and ML
 Applications" category rule (see
@@ -405,14 +408,16 @@ Applications" category rule (see
   finished line ("Downloaded: parakeet-tdt-0.6b-v3 (from modelscope.ai)").
 - Disable it with the environment variable `STT_APP_DISABLE_MODELSCOPE=1`.
 - `STT_APP_MODELSCOPE_ENDPOINT=https://<host>` makes that host the **only** one
-  asked (a company mirror, or to keep the app off one of the two sites); with
-  it set, neither modelscope.cn nor modelscope.ai is asked unless it names one.
+  asked, for every model (a company mirror, or to keep the app off one of the
+  two sites); with it set, neither modelscope.cn nor modelscope.ai is asked
+  unless it names one.
 - **Pinned models are checked byte for byte.** Parakeet v3, Fluid Speech Pro,
   Granite 5.0 2B and Granite TurboCTC are downloaded at one fixed Hugging Face
   commit. A mirror copy of one of them is used only when the SHA-256 of every
   downloaded file, computed on your machine, equals the table in
-  `config.PINNED_MODEL_FILES`; otherwise the download fails naming the file
-  and nothing is installed. The hashes ModelScope itself reports are not taken
+  `config.PINNED_MODEL_FILES`. A copy that fails is discarded and the next one
+  is tried; when none passes, the error names every copy tried and why, and
+  nothing is installed. The hashes ModelScope itself reports are not taken
   as proof. On 2026-12-08 the listings of Parakeet v3's copy on modelscope.ai,
   Fluid Speech Pro on both sites and Granite 5.0 2B on modelscope.cn matched
   the table file for file (the check on your machine still runs on every

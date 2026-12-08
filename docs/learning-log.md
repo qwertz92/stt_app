@@ -44,12 +44,42 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: ModelScope review fixes: modelscope.ai only for hash-checked models
+
+- The first version asked modelscope.ai for every model after a miss on
+  modelscope.cn. For Whisper, Cohere and Nemotron the app has no hash table,
+  whoever creates a repository under an upstream name on `.ai` (Systran,
+  nvidia, CohereLabs; none of those repositories exists there today) could
+  have served them. `modelscope_endpoints(
+  hash_checked=)` now decides alone: pinned models ask `.cn` then `.ai`, the
+  rest `.cn` only, even when `.cn` errors, answers 429 or times out; the user's
+  `STT_APP_MODELSCOPE_ENDPOINT` is still asked for everything.
+- A pinned copy that passed the listing but failed the hash ended the search;
+  the next copy (the owner's on `.ai`) was never tried. `install_verified_copy`
+  now discards the failed candidate's partials and tries the next, and the
+  error names every copy and why it failed.
+- `http.client.IncompleteRead` and `BadStatusLine` are not `OSError`, so they
+  escaped the host-failure catch and ended the lookup; they now count as a
+  host that could not be reached. The texts tell "could not be reached" from
+  "does not exist", name a refused override instead of saying it "was asked",
+  and name `STT_APP_DISABLE_MODELSCOPE` instead of blaming the hosts.
+- A file that ended short kept its `.ms-part`, and the next attempt resumed
+  from the wrong bytes. A size or hash failure now deletes it; only an
+  interrupted transfer keeps it for resuming, and a resumed file whose hash
+  fails is fetched once more from byte 0.
+- Found by the reviewer's mutation `ignore_listed_size`, which passed all 65
+  tests: no test noticed when the listed-size check was gone. One now does.
+- Recorded, not built: no overall deadline on a mirror transfer, and the
+  unpinned models' trust in modelscope.cn's checksum
+  (`docs/agents/known-limitations.md`).
+
 ## 2026-12-08: ModelScope fallback asks modelscope.ai too, and pinned models are hash-checked
 
 - ModelScope runs two sites with separate accounts and catalogues. The owner's
   copies of Parakeet v3 and Fluid Speech Pro exist on modelscope.ai only, and
   the app asked modelscope.cn alone, so a blocked network got "no mirror" for
-  both. The fallback now asks `.cn`, then `.ai`; a 404 is a normal miss. The
+  both. The fallback now asks `.cn`, then `.ai` (for pinned models only since
+  the review fixes above); a 404 is a normal miss. The
   host that served the files is named in the log, the error, the status line
   ("Hugging Face failed, downloading from modelscope.ai", through a new
   `mirror` worker event) and the finished line ("Downloaded: X (from host)").

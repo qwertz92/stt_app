@@ -29,6 +29,13 @@ def _no_real_modelscope(monkeypatch):
     monkeypatch.setattr(ms, "_open", refuse)
 
 
+def _no_copy(*_args, **_kwargs):
+    """Every ModelScope host answered, and none has a copy."""
+    from stt_app.transcriber import modelscope_mirror as ms
+
+    raise ms.NoVerifiedCopy([])
+
+
 def test_unmirrored_models_are_named_not_guessed():
     """Every entry must be a model the app can actually offer."""
     for name in MODELS_WITHOUT_MODELSCOPE_MIRROR:
@@ -75,7 +82,7 @@ def test_an_unmirrored_model_reports_the_missing_mirror(monkeypatch, tmp_path):
     from stt_app.transcriber import modelscope_mirror as ms
 
     # ModelScope is reachable but holds no copy.
-    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms, "install_verified_copy", _no_copy)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
 
     repo_id = MODEL_REPO_MAP[GRANITE_CTC_MODEL_SIZE]
@@ -186,7 +193,7 @@ def test_public_download_path_reports_the_missing_mirror(monkeypatch, tmp_path):
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     # ModelScope answers, but holds no copy of this repo.
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
-    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms, "install_verified_copy", _no_copy)
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
@@ -223,13 +230,14 @@ def test_a_pinned_model_asks_for_a_verified_copy_of_its_commit(
         raise OSError("huggingface blocked by proxy")
 
     asked: list[tuple] = []
+
+    def record(repo_ids, _dest, expected, **_kwargs):
+        asked.append((repo_ids, expected))
+        raise ms.NoVerifiedCopy([])
+
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
-    monkeypatch.setattr(
-        ms,
-        "find_verified_copy",
-        lambda repo_ids, expected: asked.append((repo_ids, expected)) or None,
-    )
+    monkeypatch.setattr(ms, "install_verified_copy", record)
     monkeypatch.setattr(
         ms, "find_repo", lambda *_a, **_k: pytest.fail("unverified lookup")
     )
@@ -258,7 +266,7 @@ def test_public_download_path_keeps_the_repo_error_for_mirrored_models(
     """A mirrored model that fails for another reason must not be mislabelled.
 
     Both lookups are stubbed: with only `repo_available` patched, the pinned
-    Granite 2B this test used once went through `find_verified_copy` to the
+    Granite 2B this test used once went through the hash-checked lookup to the
     real modelscope.cn and downloaded 1.73 GB into the test's folder."""
     import huggingface_hub
 
@@ -270,7 +278,7 @@ def test_public_download_path_keeps_the_repo_error_for_mirrored_models(
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)
     monkeypatch.setattr(ms, "find_repo", lambda *_a, **_k: None)
-    monkeypatch.setattr(ms, "find_verified_copy", lambda *_a, **_k: None)
+    monkeypatch.setattr(ms, "install_verified_copy", _no_copy)
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",

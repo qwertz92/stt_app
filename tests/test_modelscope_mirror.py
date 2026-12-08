@@ -78,14 +78,18 @@ def test_modelscope_endpoint_must_use_https(monkeypatch):
         ms.list_repo_files("org/model")
 
 
-def test_both_modelscope_sites_are_asked_cn_first(monkeypatch):
+def test_only_a_hash_checked_model_may_use_modelscope_ai(monkeypatch):
     monkeypatch.delenv(ms.ENDPOINT_OVERRIDE_ENV, raising=False)
-    assert ms.modelscope_endpoints() == (
+    assert ms.modelscope_endpoints(hash_checked=True) == (
         "https://www.modelscope.cn",
         "https://www.modelscope.ai",
     )
+    assert ms.modelscope_endpoints(hash_checked=False) == ("https://www.modelscope.cn",)
     monkeypatch.setenv(ms.ENDPOINT_OVERRIDE_ENV, "https://mirror.example/")
-    assert ms.modelscope_endpoints() == ("https://mirror.example",)
+    for hash_checked in (True, False):
+        assert ms.modelscope_endpoints(hash_checked=hash_checked) == (
+            "https://mirror.example",
+        )
 
 
 @pytest.mark.parametrize(

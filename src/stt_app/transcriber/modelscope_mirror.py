@@ -10,13 +10,13 @@ related repositories under identical repo IDs and serves the large LFS weights
 from its own CDN instead of redirecting back to Hugging Face. It is a separate
 domain that is typically not caught by the same category block, so it works as
 a fallback source. It runs two sites with separate accounts and catalogues,
-`modelscope.cn` and `modelscope.ai` (`modelscope.com` redirects to `.cn`), and
-both are asked, `.cn` first (`modelscope_endpoints`).
+`modelscope.cn` and `modelscope.ai` (`modelscope.com` redirects to `.cn`).
+Which a model may use is decided in one place, `modelscope_endpoints`: a model
+whose files are hash-checked asks `.cn`, then `.ai`; any other asks `.cn` only.
 
 This module implements a minimal, dependency-free downloader (stdlib only) that:
 
-* finds a host that holds a repository (`find_repo`), or a copy of a pinned
-  commit whose listing matches every expected file (`find_verified_copy`),
+* finds the host that holds an unchecked model's repository (`find_repo`),
 * lists a repo's files through the ModelScope API,
 * filters them with the same ``allow_patterns`` the Hugging Face paths use,
 * downloads them (resumable, size- and checksum-verified) into either
@@ -24,15 +24,17 @@ This module implements a minimal, dependency-free downloader (stdlib only) that:
     plain directory), or
   - the Hugging Face hub cache ``models--<repo>/snapshots/<rev>`` layout
     (faster-whisper models, which are loaded through ``huggingface_hub``),
-* or, for a pinned model, downloads exactly the expected files, compares the
-  SHA-256 of each one's bytes on disk with the expected table, and publishes
-  none of them until all of them matched (`download_verified_files`).
+* or, for a pinned model, tries one copy after another until one whose files
+  all match is installed (`install_verified_copy`): exactly the expected files
+  are fetched, the SHA-256 of each one's bytes on disk is compared with the
+  expected table, and none is published until all of them matched.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -50,17 +52,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The two ModelScope sites, in the order they are asked. They hold different
-# catalogues: `.cn` mirrors many upstream repositories under their Hugging Face
-# names, and the owner's own copies of Parakeet v3 and Fluid Speech Pro exist
-# on `.ai` only (checked 2026-12-08). A repository missing on one is a normal
-# miss and the next is asked.
-DEFAULT_MODELSCOPE_ENDPOINTS = (
-    "https://www.modelscope.cn",
-    "https://www.modelscope.ai",
-)
-# Set to one HTTPS endpoint, it is the only host asked: for a company mirror,
-# for testing, or to keep the app off one of the two sites.
+# The two ModelScope sites. They hold different catalogues: `.cn` mirrors many
+# upstream repositories under their Hugging Face names, and the owner's own
+# copies of Parakeet v3 and Fluid Speech Pro exist on `.ai` only (checked
+# 2026-12-08), where every upstream name was unregistered.
+UPSTREAM_MIRROR_ENDPOINT = "https://www.modelscope.cn"
+OWNER_COPIES_ENDPOINT = "https://www.modelscope.ai"
+# Set to one HTTPS endpoint, it is the only host asked, for every model: for a
+# company mirror, for testing, or to keep the app off ModelScope's own sites.
 ENDPOINT_OVERRIDE_ENV = "STT_APP_MODELSCOPE_ENDPOINT"
 
 # ModelScope's default branch is "master" (not "main").
@@ -79,6 +78,39 @@ ProgressCallback = Callable[[str], None]
 
 class ModelScopeError(RuntimeError):
     """Raised when a ModelScope listing or download cannot be completed."""
+
+
+class HostUnreachable(ModelScopeError):
+    """The host gave no usable answer: no connection, TLS, a timeout, an HTTP
+    error other than 404, a broken HTTP answer or one that is not JSON. Not
+    evidence that it lacks a copy."""
+
+
+class RepoMissing(ModelScopeError):
+    """The host answered that it has no such repository (HTTP 404, or
+    `Success: false`). A listing it did send but that is unusable is a plain
+    `ModelScopeError`, so it is never reported as a copy that does not exist."""
+
+
+class TransferInterrupted(ModelScopeError):
+    """The connection broke mid-file. The partial is kept, so the next run
+    resumes it; a wrong file (size or hash) is a plain `ModelScopeError`."""
+
+
+class ChecksumMismatch(ModelScopeError):
+    """A file's locally computed SHA-256 differs from the expected one."""
+
+
+# What a host failing looks like from urllib: `URLError` (and `HTTPError`),
+# `OSError` (timeouts, resets), and `http.client.HTTPException` -- a broken
+# answer (`IncompleteRead`, `BadStatusLine`), which is neither of the others.
+_NETWORK_ERRORS = (urllib.error.URLError, OSError, http.client.HTTPException)
+
+
+def _error_text(exc: BaseException) -> str:
+    """`BadStatusLine: garbage`: some of these say little without their type."""
+    text = str(exc)
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -100,16 +132,40 @@ _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 _CONTENT_RANGE_PATTERN = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 
 
+SWITCHED_OFF_TEXT = (
+    "The ModelScope fallback is switched off (STT_APP_DISABLE_MODELSCOPE), so "
+    "no mirror was asked."
+)
+
+
 def modelscope_fallback_enabled() -> bool:
     """Return True unless the user explicitly disabled the ModelScope fallback."""
     flag = os.environ.get("STT_APP_DISABLE_MODELSCOPE", "").strip().lower()
     return flag not in {"1", "true", "yes", "on"}
 
 
-def modelscope_endpoints() -> tuple[str, ...]:
-    """The ModelScope hosts to ask, in order: the override alone, if set."""
-    override = os.environ.get(ENDPOINT_OVERRIDE_ENV, "").strip().rstrip("/")
-    return (override,) if override else DEFAULT_MODELSCOPE_ENDPOINTS
+def override_endpoint() -> str:
+    """`STT_APP_MODELSCOPE_ENDPOINT` as set, or "" (read at call time)."""
+    return os.environ.get(ENDPOINT_OVERRIDE_ENV, "").strip().rstrip("/")
+
+
+def modelscope_endpoints(*, hash_checked: bool) -> tuple[str, ...]:
+    """The hosts a model may be fetched from, in the order they are asked.
+
+    The one place that decides it. A model whose files are checked against
+    `config.PINNED_MODEL_FILES` (`hash_checked`) may use any host, because
+    the hash decides what is installed, not the host: modelscope.cn, then
+    modelscope.ai. Any other model is trusted on the host's own listing, so it
+    asks modelscope.cn only, where its upstream name is mirrored; on .ai those
+    names were free for anyone to register (2026-12-08). The override is the
+    user's own choice and is the only host asked, for every model.
+    """
+    override = override_endpoint()
+    if override:
+        return (override,)
+    if hash_checked:
+        return (UPSTREAM_MIRROR_ENDPOINT, OWNER_COPIES_ENDPOINT)
+    return (UPSTREAM_MIRROR_ENDPOINT,)
 
 
 def host_label(endpoint: str) -> str:
@@ -225,8 +281,9 @@ def _open(url: str, headers: dict[str, str] | None = None, timeout: float = 60):
     return _HTTPS_OPENER.open(request, timeout=timeout)
 
 
-def _endpoint_or_first(endpoint: str | None) -> str:
-    return endpoint if endpoint else modelscope_endpoints()[0]
+def _endpoint_or_upstream(endpoint: str | None) -> str:
+    # Without an explicit host, a request goes where an unchecked model may go.
+    return endpoint if endpoint else modelscope_endpoints(hash_checked=False)[0]
 
 
 def repo_available(
@@ -242,76 +299,164 @@ def repo_available(
     use it as a cheap guard before attempting a fallback download.
     """
     try:
-        url = _revisions_url(repo_id, _endpoint_or_first(endpoint))
+        url = _revisions_url(repo_id, _endpoint_or_upstream(endpoint))
         with _open(url, timeout=timeout) as response:
             data = json.load(response)
-    except (ModelScopeError, urllib.error.URLError, OSError, ValueError):
+    except (ModelScopeError, ValueError, *_NETWORK_ERRORS):
         return False
     return isinstance(data, dict) and bool(data.get("Success"))
 
 
-def find_repo(repo_ids: Iterable[str]) -> MirrorCopy | None:
-    """The first host, in `modelscope_endpoints` order, that has one of
-    `repo_ids`; None when none has any."""
-    candidates = tuple(repo_ids)
-    for endpoint in modelscope_endpoints():
-        for repo_id in candidates:
-            if repo_available(repo_id, endpoint=endpoint):
-                return MirrorCopy(endpoint, repo_id)
-            logger.info(
-                "modelscope_repo_missing host=%s repo=%s", host_label(endpoint), repo_id
-            )
+def find_repo(repo_id: str) -> MirrorCopy | None:
+    """The host that has `repo_id`, for a model nothing hash-checks.
+
+    Asks only `modelscope_endpoints(hash_checked=False)`: modelscope.cn, or
+    the override. None when it does not have it or cannot be reached.
+    """
+    for endpoint in modelscope_endpoints(hash_checked=False):
+        if repo_available(repo_id, endpoint=endpoint):
+            return MirrorCopy(endpoint, repo_id)
+        logger.info(
+            "modelscope_repo_missing host=%s repo=%s", host_label(endpoint), repo_id
+        )
     return None
 
 
-def find_verified_copy(
-    repo_ids: Iterable[str], expected: Mapping[str, PinnedFile]
-) -> MirrorCopy | None:
-    """The first copy whose listing has every expected file at its size and,
-    where the host reports one, its SHA-256.
+@dataclass(frozen=True)
+class CopyAttempt:
+    """One host or copy asked for a pinned model, and why it was not used."""
 
-    The reported hash proves nothing about the bytes a download will get --
-    `download_verified_files` hashes those itself -- but a copy that lists
-    another hash or size is another version, and fetching it would only end
-    in a mismatch. A missing repository, a missing file and a differing one
-    are all ordinary misses: the next candidate is asked, and the reason is
-    logged.
+    host: str
+    repo_id: str
+    outcome: str  # "refused", "unreachable", "missing", "differs" or "failed"
+    detail: str
+
+    def describe(self) -> str:
+        where = f"{self.host} ({self.repo_id})"
+        if self.outcome == "refused":
+            return (
+                f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not an HTTPS URL "
+                "without credentials, a query or a fragment, so it was not asked"
+            )
+        if self.outcome == "unreachable":
+            return f"{self.host} could not be reached ({self.detail})"
+        if self.outcome == "missing":
+            return f"{where} does not exist"
+        if self.outcome == "differs":
+            return f"{where} lists other files than the commit ({self.detail})"
+        return f"{where} failed: {self.detail}"
+
+
+class NoVerifiedCopy(ModelScopeError):
+    """No host installed a copy that matched; `attempts` says what each did."""
+
+    def __init__(self, attempts: Iterable[CopyAttempt]) -> None:
+        self.attempts = tuple(attempts)
+        super().__init__("; ".join(attempt.describe() for attempt in self.attempts))
+
+    @property
+    def any_reached(self) -> bool:
+        """Whether some host answered at all (a copy exists, or does not)."""
+        return any(a.outcome in {"missing", "differs", "failed"} for a in self.attempts)
+
+
+def install_verified_copy(
+    repo_ids: Iterable[str],
+    dest_dir: str | Path,
+    expected: Mapping[str, PinnedFile],
+    *,
+    on_copy: Callable[[MirrorCopy], None] | None = None,
+) -> MirrorCopy:
+    """Install a pinned model from the first copy whose bytes all match.
+
+    Asks `modelscope_endpoints(hash_checked=True)` host by host, each for
+    every name in `repo_ids`. A copy whose listing lacks a file or reports
+    another size, or another hash where it reports one, is passed over before
+    a byte is fetched: the reported hash cannot vouch for a copy, only rule
+    one out. A copy that is fetched and fails a size or hash check is passed
+    over too, and everything it delivered is deleted first, so the next copy
+    starts clean. A host that cannot be reached is skipped with all its
+    names. A connection that breaks mid-file stops the search with the
+    partial kept: the same copy comes first again, so the next run resumes.
+
+    `on_copy` hears each copy before it is fetched (the status line's host).
+    Raises `NoVerifiedCopy` naming every host and copy and what each did, or
+    `TransferInterrupted`.
     """
     candidates = tuple(repo_ids)
-    for endpoint in modelscope_endpoints():
+    dest = Path(dest_dir)
+    attempts: list[CopyAttempt] = []
+    for endpoint in modelscope_endpoints(hash_checked=True):
         host = host_label(endpoint)
+        try:
+            _validated_endpoint(endpoint)
+        except ModelScopeError as exc:
+            attempts.append(CopyAttempt(endpoint, "", "refused", str(exc)))
+            continue
         for repo_id in candidates:
-            try:
-                listing = {
-                    path: (size, digest)
-                    for path, size, digest in list_repo_files(
-                        repo_id, endpoint=endpoint
-                    )
-                }
-            except ModelScopeError as exc:
+            attempt = _check_listing(endpoint, repo_id, expected)
+            if attempt is not None:
+                attempts.append(attempt)
                 logger.info(
-                    "modelscope_copy_missing host=%s repo=%s reason=%s",
+                    "modelscope_copy_%s host=%s repo=%s detail=%s",
+                    attempt.outcome,
+                    host,
+                    repo_id,
+                    attempt.detail,
+                )
+                if attempt.outcome == "unreachable":
+                    break  # the host failed, not the name: its other names would too
+                continue
+            copy = MirrorCopy(endpoint, repo_id)
+            if on_copy is not None:
+                on_copy(copy)
+            try:
+                _download_verified_files(copy, dest, expected)
+            except TransferInterrupted:
+                raise
+            except ModelScopeError as exc:
+                _discard_partials(dest, expected)
+                attempts.append(CopyAttempt(host, repo_id, "failed", str(exc)))
+                logger.warning(
+                    "modelscope_copy_failed host=%s repo=%s error=%s",
                     host,
                     repo_id,
                     exc,
                 )
                 continue
-            differing = [
-                path
-                for path, pinned in expected.items()
-                if path not in listing
-                or listing[path][0] != pinned.size
-                or listing[path][1] not in (None, pinned.sha256)
-            ]
-            if differing:
-                logger.info(
-                    "modelscope_copy_differs host=%s repo=%s files=%s",
-                    host,
-                    repo_id,
-                    ", ".join(differing[:4]),
-                )
-                continue
-            return MirrorCopy(endpoint, repo_id)
+            return copy
+    raise NoVerifiedCopy(attempts)
+
+
+def _check_listing(
+    endpoint: str, repo_id: str, expected: Mapping[str, PinnedFile]
+) -> CopyAttempt | None:
+    """None when the listing has every expected file at its size and, where
+    the host reports one, its hash; otherwise why the copy is passed over."""
+    host = host_label(endpoint)
+    try:
+        listed = list_repo_files(repo_id, endpoint=endpoint)
+    except HostUnreachable as exc:
+        cause = exc.__cause__
+        detail = _error_text(cause) if cause is not None else str(exc)
+        return CopyAttempt(host, repo_id, "unreachable", detail)
+    except RepoMissing as exc:
+        return CopyAttempt(host, repo_id, "missing", str(exc))
+    except ModelScopeError as exc:  # a listing that came but cannot be used
+        return CopyAttempt(host, repo_id, "failed", str(exc))
+    listing = {path: (size, digest) for path, size, digest in listed}
+    differing = [
+        path
+        for path, pinned in expected.items()
+        if path not in listing
+        or listing[path][0] != pinned.size
+        or listing[path][1] not in (None, pinned.sha256)
+    ]
+    if differing:
+        shown = ", ".join(differing[:4])
+        if len(differing) > 4:
+            shown = f"{shown} and {len(differing) - 4} more"
+        return CopyAttempt(host, repo_id, "differs", shown)
     return None
 
 
@@ -326,17 +471,31 @@ def list_repo_files(
 
     The checksum is what lets a download prove it transferred the bytes it
     meant to; ModelScope omits it for some entries, hence the ``None``.
+
+    A 404 or `Success: false` (ModelScope's answers for a repository it does
+    not have) raises `RepoMissing`; an unusable listing raises
+    `ModelScopeError`; any other failure to get an answer raises
+    `HostUnreachable`, so a blocked host is never reported as one without a
+    copy.
     """
+    url = _api_files_url(repo_id, revision, _endpoint_or_upstream(endpoint))
     try:
-        url = _api_files_url(repo_id, revision, _endpoint_or_first(endpoint))
         with _open(url, timeout=timeout) as response:
             data = json.load(response)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise ModelScopeError(
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise RepoMissing(
+                f"ModelScope does not host '{repo_id}' (HTTP 404)."
+            ) from exc
+        raise HostUnreachable(
             f"ModelScope file listing failed for '{repo_id}': {exc}"
         ) from exc
+    except (ValueError, *_NETWORK_ERRORS) as exc:
+        raise HostUnreachable(
+            f"ModelScope file listing failed for '{repo_id}': {_error_text(exc)}"
+        ) from exc
     if not isinstance(data, dict) or not data.get("Success"):
-        raise ModelScopeError(
+        raise RepoMissing(
             f"ModelScope does not host '{repo_id}' at revision '{revision}'."
         )
     data_payload = data.get("Data", {})
@@ -428,7 +587,7 @@ def _download_file(
 ) -> bool:
     """Fetch one file to `dest`; True when it waits at its partial name.
 
-    With `publish=False` (`download_verified_files`) the verified bytes stay
+    With `publish=False` (`_download_verified_files`) the verified bytes stay
     in the `.ms-part` file for the caller to publish once every file of the
     model has matched, and a file already at `dest` is never touched unless
     it is the verified one: replacing it is the publication's job.
@@ -482,17 +641,62 @@ def _download_file(
         # transfers on exactly the flaky, proxied links that need resume most;
         # the corruption this module guards against came from resuming a
         # *foreign* prefix, which the suffix and _discard_foreign_partials now
-        # rule out.
-        if have == expected_size:
-            return _finish_download(
-                incomplete, dest, path, expected_size, sha256, publish
-            )
+        # rule out. A transfer that ended with the wrong size or failed its
+        # hash deletes its partial (`_fetch_and_finish`), so only a merely
+        # interrupted one is ever resumed.
         if have > expected_size:
             incomplete.unlink()
             have = 0
+    except OSError as exc:
+        raise ModelScopeError(
+            f"ModelScope download could not prepare '{path}': {exc}"
+        ) from exc
 
-        url = _resolve_url(repo_id, revision, path, _endpoint_or_first(endpoint))
-        headers = {"Range": f"bytes={have}-"} if have > 0 else {}
+    def fetch(start: int) -> bool:
+        return _fetch_and_finish(
+            _resolve_url(repo_id, revision, path, _endpoint_or_upstream(endpoint)),
+            path,
+            incomplete,
+            dest,
+            start,
+            expected_size,
+            sha256,
+            publish,
+        )
+
+    try:
+        return fetch(have)
+    except ChecksumMismatch:
+        if have == 0:
+            raise
+        # The partial an earlier run left was not a prefix of this file (the
+        # check deleted it): fetch the file once more from its first byte.
+        logger.warning("modelscope_partial_rejected path=%s", path)
+        return fetch(0)
+
+
+def _fetch_and_finish(
+    url: str,
+    path: str,
+    incomplete: Path,
+    dest: Path,
+    have: int,
+    expected_size: int,
+    sha256: str | None,
+    publish: bool,
+) -> bool:
+    """Bring `incomplete` from `have` bytes to the whole file and verify it.
+
+    A broken connection raises `TransferInterrupted` and keeps the partial
+    for a resume. An answer that ended cleanly with the wrong size is a wrong
+    file (a proxy's error page, a truncated object), not an interrupted one:
+    its partial is deleted, so no later run appends real bytes to it.
+    """
+    if have == expected_size:
+        return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
+    headers = {"Range": f"bytes={have}-"} if have > 0 else {}
+    overflow = False
+    try:
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if have > 0 else "wb"
             expected_response_bytes: int | None = None
@@ -525,18 +729,17 @@ def _download_file(
                     chunk = response.read(_CHUNK_BYTES)
                     if not chunk:
                         break
+                    if written + len(chunk) > expected_size:
+                        overflow = True
+                        break
                     handle.write(chunk)
                     written += len(chunk)
                     response_bytes += len(chunk)
-                    if written > expected_size:
-                        raise ModelScopeError(
-                            f"ModelScope size mismatch for '{path}': "
-                            f"received more than {expected_size} bytes."
-                        )
                 handle.flush()
                 os.fsync(handle.fileno())
             if (
-                expected_response_bytes is not None
+                not overflow
+                and expected_response_bytes is not None
                 and response_bytes != expected_response_bytes
             ):
                 with incomplete.open("r+b") as handle:
@@ -548,16 +751,27 @@ def _download_file(
                 )
     except ModelScopeError:
         raise
-    except (urllib.error.URLError, OSError) as exc:
-        raise ModelScopeError(
-            f"ModelScope download failed for '{path}': {exc}"
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise ModelScopeError(
+                f"ModelScope download for '{path}' failed: the file is not there "
+                f"(HTTP 404)."
+            ) from exc
+        raise TransferInterrupted(
+            f"ModelScope download failed for '{path}': {_error_text(exc)}"
+        ) from exc
+    except _NETWORK_ERRORS as exc:
+        raise TransferInterrupted(
+            f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
 
     final_size = incomplete.stat().st_size
-    if final_size != expected_size:
+    if overflow or final_size != expected_size:
+        incomplete.unlink(missing_ok=True)
+        got = f"more than {expected_size}" if overflow else str(final_size)
         raise ModelScopeError(
-            f"ModelScope size mismatch for '{path}': "
-            f"got {final_size}, want {expected_size}."
+            f"ModelScope size mismatch for '{path}': got {got} bytes, want "
+            f"{expected_size}; the partial was deleted."
         )
     return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
 
@@ -631,7 +845,7 @@ def _verify_download(
         actual = _file_sha256(incomplete)
         if actual != sha256:
             incomplete.unlink(missing_ok=True)
-            raise ModelScopeError(
+            raise ChecksumMismatch(
                 f"ModelScope checksum mismatch for '{path}': the SHA-256 of the "
                 f"downloaded bytes is {actual}, want {sha256}."
             )
@@ -715,7 +929,20 @@ def download_repo_to_dir(
     return str(dest)
 
 
-def download_verified_files(
+def _discard_partials(dest: Path, expected: Mapping[str, PinnedFile]) -> None:
+    """Delete every `.ms-part` of `expected`'s files: what a failed copy
+    delivered, verified or not, is never carried over to the next copy."""
+    for path in expected:
+        target = _contained_destination(dest, path)
+        try:
+            target.with_name(f"{target.name}{_PARTIAL_SUFFIX}").unlink(missing_ok=True)
+        except OSError:
+            logger.warning(
+                "modelscope_partial_not_deleted path=%s", path, exc_info=True
+            )
+
+
+def _download_verified_files(
     copy: MirrorCopy,
     dest_dir: str | Path,
     expected: Mapping[str, PinnedFile],

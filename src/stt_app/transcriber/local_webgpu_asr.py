@@ -36,6 +36,7 @@ from ..config import (
     PARAKEET_MODEL_SIZE,
     PINNED_MODEL_FILES,
     TRAY_MESSAGE_MAX_CHARS,
+    PinnedModelFiles,
     effective_preferred_device,
     language_modes_for_selection,
     modelscope_mirror_repos,
@@ -673,46 +674,36 @@ def _download_onnx_via_modelscope(
     *,
     mirror_hook: MirrorHook | None = None,
 ) -> str:
-    """Fetch the model from the first ModelScope host that has it.
+    """Fetch the model from ModelScope after Hugging Face failed.
 
     A pinned model (`PINNED_MODEL_FILES`) is installed from a copy only when
     every file's SHA-256, computed over the downloaded bytes, equals the
     table: a mirror serves a repository by name at whatever it holds now,
     uploaded by whoever owns that name, and the pin exists so that other
-    weights under the same name are never run. An unpinned model takes the
-    first host that has the repository, as before.
+    weights under the same name are never run. Such a model may use either
+    ModelScope site and tries copy after copy (`install_verified_copy`). An
+    unpinned model has nothing but the host's own listing to check it by, so
+    it asks modelscope.cn only (`find_repo`).
     """
     from . import modelscope_mirror as ms
 
-    pinned = PINNED_MODEL_FILES.get(model_name)
-    copy: ms.MirrorCopy | None = None
-    if ms.modelscope_fallback_enabled():
-        if pinned is not None:
-            copy = ms.find_verified_copy(
-                modelscope_mirror_repos(model_name), pinned.files
-            )
-        else:
-            copy = ms.find_repo((repo_id,))
-    if copy is None:
-        if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR:
-            from .local_faster_whisper import format_model_download_error
-
-            raise RuntimeError(
-                format_model_download_error(model_name, hf_error)
-            ) from hf_error
-        if pinned is not None and ms.modelscope_fallback_enabled():
-            endpoints = ms.modelscope_endpoints()
-            hosts = " and ".join(ms.host_label(e) for e in endpoints)
-            verb = "were" if len(endpoints) > 1 else "was"
-            raise RuntimeError(
-                f"Model download for '{repo_id}' failed: {hf_error}. {hosts} {verb} "
-                f"asked too, and none holds a copy whose files all match commit "
-                f"{pinned.revision[:7]}. See {DOC_MODELS_PATH}."
-            ) from hf_error
+    if not ms.modelscope_fallback_enabled():
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed: {hf_error}. See {DOC_MODELS_PATH}."
+            f"Model download for '{repo_id}' failed: {hf_error}. "
+            f"{ms.SWITCHED_OFF_TEXT} See {DOC_MODELS_PATH}."
         ) from hf_error
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    if pinned is not None:
+        return _install_pinned_from_modelscope(
+            repo_id, local_dir, hf_error, model_name, pinned, mirror_hook
+        )
 
+    copy = ms.find_repo(repo_id)
+    if copy is None:
+        raise RuntimeError(
+            f"Model download for '{repo_id}' failed: {hf_error}. "
+            f"{_unpinned_miss(repo_id)} See {DOC_MODELS_PATH}."
+        ) from hf_error
     logger.warning(
         "Hugging Face download failed for %s (%s); downloading from ModelScope "
         "%s (%s).",
@@ -724,36 +715,100 @@ def _download_onnx_via_modelscope(
     if mirror_hook is not None:
         mirror_hook(copy.host)
     try:
-        if pinned is not None:
-            path = ms.download_verified_files(copy, local_dir, pinned.files)
-        else:
-            path = ms.download_repo_to_dir(
-                copy.repo_id,
-                local_dir,
-                allow_patterns=allow_patterns,
-                endpoint=copy.endpoint,
-            )
+        path = ms.download_repo_to_dir(
+            copy.repo_id,
+            local_dir,
+            allow_patterns=allow_patterns,
+            endpoint=copy.endpoint,
+        )
     except Exception as ms_error:
-        nothing = " Nothing was installed." if pinned is not None else ""
         raise RuntimeError(
             f"Model download for '{repo_id}' failed on Hugging Face ({hf_error}) "
-            f"and on ModelScope {copy.host} ({copy.repo_id}: {ms_error}).{nothing}"
+            f"and on ModelScope {copy.host} ({copy.repo_id}: {ms_error})."
         ) from ms_error
-    if pinned is not None:
-        logger.info(
-            "Downloaded %s from ModelScope %s (%s); the SHA-256 of all %d files "
-            "equals Hugging Face commit %s.",
-            model_name,
+    logger.info(
+        "Downloaded %s from ModelScope %s (%s).", repo_id, copy.host, copy.repo_id
+    )
+    return path
+
+
+def _unpinned_miss(repo_id: str) -> str:
+    """What the ModelScope lookup of an unchecked model found: a sentence."""
+    from . import modelscope_mirror as ms
+
+    host = ms.host_label(ms.modelscope_endpoints(hash_checked=False)[0])
+    return (
+        f"ModelScope {host} has no copy of it or could not be reached (only "
+        f"{host} is asked for a model the app does not hash-check)."
+    )
+
+
+def _install_pinned_from_modelscope(
+    repo_id: str,
+    local_dir: Path,
+    hf_error: Exception,
+    model_name: str,
+    pinned: PinnedModelFiles,
+    mirror_hook: MirrorHook | None,
+) -> str:
+    from . import modelscope_mirror as ms
+
+    def announce(copy: ms.MirrorCopy) -> None:
+        logger.warning(
+            "Hugging Face download failed for %s (%s); downloading from ModelScope "
+            "%s (%s).",
+            repo_id,
+            hf_error,
             copy.host,
             copy.repo_id,
-            len(pinned.files),
-            pinned.revision,
         )
-    else:
-        logger.info(
-            "Downloaded %s from ModelScope %s (%s).", repo_id, copy.host, copy.repo_id
+        if mirror_hook is not None:
+            mirror_hook(copy.host)
+
+    try:
+        copy = ms.install_verified_copy(
+            modelscope_mirror_repos(model_name),
+            local_dir,
+            pinned.files,
+            on_copy=announce,
         )
-    return path
+    except ms.NoVerifiedCopy as missing:
+        if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR and not [
+            attempt for attempt in missing.attempts if attempt.outcome != "missing"
+        ]:
+            # Every host answered that it has no copy: what the set records.
+            from .local_faster_whisper import format_model_download_error
+
+            raise RuntimeError(
+                format_model_download_error(model_name, hf_error)
+            ) from hf_error
+        found = (
+            ""
+            if missing.any_reached
+            else " No ModelScope host could be checked for a copy."
+        )
+        raise RuntimeError(
+            f"Model download for '{repo_id}' failed: {hf_error}. On ModelScope, "
+            f"which must hold a copy whose files all match commit "
+            f"{pinned.revision[:7]}: {missing}.{found} Nothing was installed. "
+            f"See {DOC_MODELS_PATH}."
+        ) from hf_error
+    except ms.TransferInterrupted as interrupted:
+        raise RuntimeError(
+            f"Model download for '{repo_id}' failed on Hugging Face ({hf_error}) "
+            f"and was interrupted on ModelScope ({interrupted}). Nothing was "
+            "installed; downloading again resumes where it stopped."
+        ) from interrupted
+    logger.info(
+        "Downloaded %s from ModelScope %s (%s); the SHA-256 of all %d files "
+        "equals Hugging Face commit %s.",
+        model_name,
+        copy.host,
+        copy.repo_id,
+        len(pinned.files),
+        pinned.revision,
+    )
+    return str(local_dir)
 
 
 def _default_runner_path() -> Path:

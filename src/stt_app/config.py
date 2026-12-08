@@ -361,8 +361,8 @@ DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZE
 # The multilingual TurboCTC export is wired for a mirror (`PINNED_MODEL_FILES`
 # holds its hashes, and the owner's modelscope.ai copy is to carry its
 # Hugging Face name) but that copy is not uploaded yet: on 2026-12-08 neither
-# site had the repository. Both hosts are still asked for it, and a copy whose
-# every file matches would be installed; this set only decides the error text
+# site had the repository. As a pinned model it already asks modelscope.cn
+# and modelscope.ai, and a copy whose every file matches would be installed; this set only decides the error text
 # when none does. Remove it here once
 # `python scripts/pinned_model_files.py --check --mirrors` reports a copy whose
 # every file is equal.
@@ -783,9 +783,9 @@ PINNED_MODEL_FILES: dict[str, PinnedModelFiles] = {
 
 # ModelScope repositories that hold a copy of a model under another name than
 # its Hugging Face repository: the owner's own mirrors on modelscope.ai
-# (account `qwertz92`). Both hosts are asked for the Hugging Face name first
-# and then for these; a pinned model's copy is still only installed when every
-# file matches `PINNED_MODEL_FILES`. The TurboCTC export is owned by the same
+# (account `qwertz92`). Each host the model may use is asked for the Hugging
+# Face name first and then for these; only a pinned model asks modelscope.ai,
+# and its copy is installed only when every file matches `PINNED_MODEL_FILES`. The TurboCTC export is owned by the same
 # account under the same name on both sites, so it needs no entry here.
 MODELSCOPE_EXTRA_REPOS: dict[str, tuple[str, ...]] = {
     PARAKEET_MODEL_SIZE: ("qwertz92/parakeet-tdt-0.6b-v3-onnx",),

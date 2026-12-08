@@ -648,15 +648,22 @@ def _download_faster_whisper_via_modelscope(
 ) -> str:
     """Fall back to ModelScope when Hugging Face is unreachable.
 
-    Corporate proxies (e.g. Zscaler) may block Hugging Face wholesale. ModelScope
-    hosts the same repo IDs and serves the weights from its own CDN; the first
-    of its two sites that has the repository serves it. The files are written
-    into the standard Hugging Face hub cache layout so faster-whisper resolves
-    them exactly like a real download.
+    Corporate proxies (e.g. Zscaler) may block Hugging Face wholesale.
+    modelscope.cn hosts the same repo IDs and serves the weights from its own
+    CDN. These models are not hash-checked against a table, so only
+    modelscope.cn (or the user's override) is asked, never modelscope.ai
+    (`modelscope_mirror.modelscope_endpoints`). The files are written into the
+    standard Hugging Face hub cache layout so faster-whisper resolves them
+    exactly like a real download.
     """
     from . import modelscope_mirror as ms
 
-    copy = ms.find_repo((repo_id,)) if ms.modelscope_fallback_enabled() else None
+    if not ms.modelscope_fallback_enabled():
+        raise RuntimeError(
+            f"{format_model_download_error(model_name, hf_error)} "
+            f"{ms.SWITCHED_OFF_TEXT}"
+        ) from hf_error
+    copy = ms.find_repo(repo_id)
     if copy is None:
         raise RuntimeError(
             format_model_download_error(model_name, hf_error)

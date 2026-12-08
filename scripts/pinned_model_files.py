@@ -111,7 +111,7 @@ def _report_mirrors(model_name: str, expected: dict[str, PinnedFile]) -> bool:
     from stt_app.transcriber.modelscope_mirror import modelscope_endpoints
 
     usable = False
-    for endpoint in modelscope_endpoints():
+    for endpoint in modelscope_endpoints(hash_checked=True):
         for repo_id in modelscope_mirror_repos(model_name):
             listing = _mirror_listing(endpoint, repo_id)
             where = f"  {endpoint} {repo_id}"
