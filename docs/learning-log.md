@@ -3,6 +3,31 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: a test file that passed and still ended with a crash code
+
+- `tests/test_benchmark_results_ux.py`, run alone, printed `46 passed` and
+  ended with exit code 0xC0000409 (sometimes 0xC0000005). The full suite
+  exited 0, so nothing showed it until a package author ran the file by
+  itself. Two separate causes, both in the tests:
+  - Parentless `BenchmarkResultsWindow`s that a test closed and left to the
+    garbage collector. Deleting them as the app does (`deleteLater` and
+    processing the deferred deletes) ended it; the same run on the commit
+    that introduced the window crashed too, so the comparison window was not
+    the cause. What exactly Qt does wrong at exit was not isolated.
+  - Four tests built a widget without creating the `QApplication` and relied
+    on an earlier test having done so. Alone, each ended with 0xC0000409 and
+    no output: Qt's fatal "QWidget: Must construct a QApplication before a
+    QWidget" calls `abort()`, and the message reaches the console only with
+    `QT_LOGGING_TO_CONSOLE=1`. A session fixture now creates the application
+    before the first test.
+- The app itself was checked for both: it keeps one application for its
+  lifetime, parents every results window to the Settings dialog and deletes
+  it with `deleteLater` (`_forget_benchmark_results_window`).
+- Bisecting needed `-o addopts=""`: `pyproject.toml` already passes `-q`, and
+  `--collect-only -q` on top of it is `-qq`, which lists files, not tests.
+- Rules: `docs/agents/testing.md` (`_qt_application`, and the rule on
+  parentless windows).
+
 ## 2026-12-08: benchmark transcripts compared side by side
 
 - The brief assumed a word-difference figure and a reference text already

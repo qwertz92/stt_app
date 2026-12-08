@@ -111,8 +111,26 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     45867172072: two registrations instead of one); locally the timer fired
     later, in a test without an exact assertion. An overlay test that needs
     its overlay beyond its own end does not exist and must not be written.
+  - `_qt_application` (session scope): creates the one `QApplication` before
+    the first test. Qt ends the process on a widget built without one
+    ("QWidget: Must construct a QApplication before a QWidget", an `abort()`
+    pytest can neither catch nor report), so a test that leaves creating the
+    application to an earlier test passes in the suite and, run alone, ends
+    with exit code 0xC0000409 and no output at all (four tests on
+    2026-12-08). To read such a message: `QT_LOGGING_TO_CONSOLE=1` and
+    `-s -o addopts=""`.
   The alphabetical full suite hid the last three leaks; only another file
   order showed them.
+- **A test that builds a top-level window without a parent deletes it as the
+  app does**: `close()`, `deleteLater()`, then
+  `QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)`
+  (`_dispose` in `tests/test_benchmark_results_ux.py`). Parentless
+  `BenchmarkResultsWindow`s left to the garbage collector after `close()`
+  made that file, run alone, end with 0xC0000409 or 0xC0000005 after pytest
+  had printed `46 passed` (2026-12-08; the full suite exited 0, and the cause
+  inside Qt was not isolated). The app parents these windows to the Settings
+  dialog and deletes them with `deleteLater`. A crash code after a green
+  `N passed` line is a finding, not noise.
 - **`tests/conftest.py` blocks the real `create_transcriber`**: the isolated
   arm of `_acquire_transcriber_runtime` calls it directly, past patches of
   `_get_or_create_transcriber`. Tests patching

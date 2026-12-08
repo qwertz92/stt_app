@@ -124,6 +124,23 @@ def test_the_results_table_leads_with_the_run_order_of_every_case():
     _ = app
 
 
+def _dispose(*windows: QtWidgets.QWidget) -> None:
+    """Close parentless results windows and delete them as the app deletes its own.
+
+    A test builds the window without a parent, so Python owns it. Left to the
+    garbage collector after `close()`, a window that had been shown or whose
+    buttons had been clicked made the test process end with 0xC0000409 (or
+    0xC0000005) after pytest had printed "N passed": measured 2026-12-08 for
+    this file and for each such test run alone. The app parents its results
+    windows to the Settings dialog and deletes them with `deleteLater`
+    (`_forget_benchmark_results_window`); this does the same.
+    """
+    for window in windows:
+        window.close()
+        window.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
 def _wide_results_window(entry, layout=None):
     window = BenchmarkResultsWindow(
         entry,
@@ -154,7 +171,7 @@ def test_a_wide_results_table_keeps_the_figures_beside_the_model_name():
     )
     for column in range(table.columnCount()):
         assert header.sectionSize(column) >= table.sizeHintForColumn(column), column
-    window.close()
+    _dispose(window)
 
 
 def test_a_column_the_user_arranged_stays_so_in_the_next_window():
@@ -174,7 +191,7 @@ def test_a_column_the_user_arranged_stays_so_in_the_next_window():
     first.panel.show_entry(entry)
     assert header.sectionSize(model) == 333
     assert header.visualIndex(status) == 0
-    first.close()
+    _dispose(first)
 
     second = _wide_results_window(entry, layout)
     other = second.panel.results_table.horizontalHeader()
@@ -184,7 +201,7 @@ def test_a_column_the_user_arranged_stays_so_in_the_next_window():
     # Columns the user left alone still follow their content.
     device = _RESULT_HEADERS.index("Device")
     assert device not in layout.widths
-    second.close()
+    _dispose(second)
     _ = app
 
 
@@ -223,8 +240,7 @@ def test_a_column_arranged_in_one_view_moves_none_that_is_already_open():
     newest = third.panel.results_table.horizontalHeader()
     assert newest.sectionSize(model) == 60
     assert newest.visualIndex(status) == 0
-    for window in (first, second, third):
-        window.close()
+    _dispose(first, second, third)
     _ = app
 
 
@@ -530,7 +546,7 @@ def test_a_results_window_shows_the_entry_and_exports_exactly_it():
     assert exported == [entry]
     window.run_again_button.click()
     assert again == [entry]
-    window.close()
+    _dispose(window)
     _ = app
 
 
@@ -552,7 +568,7 @@ def test_a_results_window_sorts_on_its_own():
 
     assert _column(window.panel.results_table, 0) == ["2", "4", "1", "3"]
     assert _column(other.results_table, 0) == ["1", "2", "3", "4"]
-    window.close()
+    _dispose(window)
     _ = app
 
 

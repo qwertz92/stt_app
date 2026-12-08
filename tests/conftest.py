@@ -591,6 +591,22 @@ def make_controller(**kwargs):
     return DictationController(**defaults), app
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _qt_application():
+    """One `QApplication` for the whole run, made before the first test.
+
+    Qt ends the process on a widget built without an application ("QWidget:
+    Must construct a QApplication before a QWidget", an `abort()` that pytest
+    cannot catch or report). A test that builds a widget and leaves creating
+    the application to an earlier test passes in the suite and, run alone,
+    ends with exit code 0xC0000409 and no output at all: measured 2026-12-08
+    for one test in `test_benchmark_results_ux.py` and three in
+    `test_benchmark_transcript_compare.py`. Tests keep their own
+    `QApplication.instance() or QApplication([])`; both now find this one.
+    """
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
 @pytest.fixture(scope="session")
 def _download_lock_root(tmp_path_factory):
     """One lock root for the whole run; tests get a child of it.
