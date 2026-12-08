@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import math
 
+import pytest
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_benchmark_run_progress import _armed_dialog, _case, _dialog, _options
 from test_settings_dialog_general_ux import _AppFont
 
 from stt_app.benchmark_environment import BenchmarkEnvironment, framework_groups
 from stt_app.benchmark_history import BenchmarkHistoryEntry
+from stt_app.config import VALID_MODEL_SIZES
 from stt_app.local_benchmark import BenchmarkCancelled
 from stt_app.settings_dialog_benchmark import (
     _benchmark_created_label,
     _BenchmarkDetailsView,
     _breakable_display_text,
+    _BreakableTextDelegate,
 )
 
 
@@ -310,17 +313,150 @@ def test_a_value_without_spaces_wraps_inside_its_cell_at_the_settings_minimum(
 
 def test_break_opportunities_only_change_how_a_value_is_drawn():
     zwsp = "\u200b"
-    assert _breakable_display_text("C:\\a_b.wav") == (
+
+    def every(_token: str) -> bool:
+        return True
+
+    assert _breakable_display_text("C:\\a_b.wav", every) == (
         f"C:{zwsp}\\{zwsp}a_{zwsp}b.{zwsp}wav"
     )
     # A stretch of more than 24 characters with no break gets one every 12.
-    assert _breakable_display_text("x" * 30) == (
+    assert _breakable_display_text("x" * 30, every) == (
         f"{'x' * 12}{zwsp}{'x' * 12}{zwsp}{'x' * 6}"
     )
-    assert _breakable_display_text("x" * 24) == "x" * 24
-    assert _breakable_display_text("two words") == "two words"
+    assert _breakable_display_text("x" * 24, every) == "x" * 24
+    assert _breakable_display_text("two words", every) == "two words"
     for text in (_LONG_PATH, _LETTERS, "2026-10-03 22:27", ""):
-        assert _breakable_display_text(text).replace(zwsp, "") == text
+        assert _breakable_display_text(text, every).replace(zwsp, "") == text
+    # Only the tokens the width check names are marked.
+    assert _breakable_display_text("a.b c.d", lambda token: token == "c.d") == (
+        f"a.b c.{zwsp}d"
+    )
+
+
+# The owner's newest run, as the "Python runtimes" row and the Models row show
+# it: tokens that fit a line must stay whole ("6.12.0", "parakeet-tdt-0.6b-v3").
+_PYTHON_RUNTIMES = (
+    "faster-whisper 1.2.1, CTranslate2 4.9.1, ONNX Runtime 1.32.0, ORT GenAI "
+    "0.20.0, PySide6 6.12.0, NumPy 2.5.3, Nemotron providers CPU only"
+)
+_EIGHT_MODEL_IDS = ", ".join(VALID_MODEL_SIZES)
+
+
+def _drawn_at(value: str, column_width: int) -> tuple[str, list[str], list[str]]:
+    """What the Value delegate draws for *value* in a column this wide, the
+    lines Qt makes of that, and the lines it makes of the plain value."""
+    view = _BenchmarkDetailsView()
+    view.set_entry(_long_values_entry())
+    table = view.overview_table
+    table.item(0, 1).setText(value)
+    index = table.model().index(0, 1)
+    delegate = table.itemDelegateForColumn(1)
+    option = QtWidgets.QStyleOptionViewItem()
+    option.initFrom(table.viewport())
+    option.widget = table
+    option.rect = QtCore.QRect(0, 0, column_width, 400)
+    option.font = table.font()
+    delegate.initStyleOption(option, index)
+    style = table.style()
+    text_rect = style.subElementRect(
+        QtWidgets.QStyle.SE_ItemViewItemText, option, table
+    )
+    margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, None, table) + 1
+    available = text_rect.width() - 2 * margin
+
+    def lines(text: str) -> list[str]:
+        layout = QtGui.QTextLayout(text, option.font)
+        text_option = QtGui.QTextOption()
+        text_option.setWrapMode(QtGui.QTextOption.WordWrap)
+        layout.setTextOption(text_option)
+        layout.beginLayout()
+        found = []
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(available)
+            found.append(text[line.textStart() : line.textStart() + line.textLength()])
+        layout.endLayout()
+        return found
+
+    drawn = option.text
+    view.deleteLater()
+    return drawn, lines(drawn), lines(value)
+
+
+@pytest.mark.parametrize("value", [_PYTHON_RUNTIMES, _EIGHT_MODEL_IDS])
+@pytest.mark.parametrize("column_width", [300, 480, 720])
+def test_a_list_of_short_tokens_wraps_where_qt_wraps_the_plain_value(
+    value, column_width
+):
+    """Every separator was a break opportunity, so a line ended "PySide6 6."
+    and the next began "12.0", and "parakeet-tdt-" stood above "0.6b-v3"."""
+    with _AppFont(9.0):
+        drawn, _drawn_lines, plain_lines = _drawn_at(value, column_width)
+
+    assert len(plain_lines) > 1, "the value fits one line: no test"
+    assert "\u200b" not in drawn, (column_width, _drawn_lines)
+
+
+def test_only_a_token_too_wide_for_a_line_gets_break_opportunities():
+    value = f"large-v3, parakeet-tdt-0.6b-v3, {_LETTERS}, small.wav"
+    with _AppFont(9.0):
+        drawn, drawn_lines, _plain = _drawn_at(value, 300)
+
+    tokens = drawn.split()
+    assert tokens[:2] == ["large-v3,", "parakeet-tdt-0.6b-v3,"]
+    assert tokens[3] == "small.wav"
+    assert "\u200b" in tokens[2]
+    assert tokens[2].replace("\u200b", "") == f"{_LETTERS},"
+    assert len(drawn_lines) > 2
+
+
+def test_the_row_height_and_the_drawing_take_the_same_break_decision():
+    """The view asks the delegate for the row height with the column's width
+    and paints with the item's rectangle; if the two widths differed, a
+    token could be marked in one and not the other, and the drawn lines
+    would not match the row's height."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    seen: dict[str, dict[int, set[tuple[int, str]]]] = {"size": {}, "paint": {}}
+
+    class _Recording(_BreakableTextDelegate):
+        context = ""
+
+        def initStyleOption(self, option, index):
+            super().initStyleOption(option, index)
+            if self.context:
+                seen[self.context].setdefault(index.row(), set()).add(
+                    (option.rect.width(), option.text)
+                )
+
+        def sizeHint(self, option, index):
+            self.context = "size"
+            try:
+                return super().sizeHint(option, index)
+            finally:
+                self.context = ""
+
+        def paint(self, painter, option, index):
+            self.context = "paint"
+            try:
+                super().paint(painter, option, index)
+            finally:
+                self.context = ""
+
+    view = _BenchmarkDetailsView()
+    table = view.overview_table
+    table.setItemDelegateForColumn(1, _Recording(table))
+    view.set_entry(_long_values_entry())
+    view.resize(380, 520)
+    view.show()
+    QtTest.QTest.qWait(50)
+    app.processEvents()
+    seen["paint"].clear()
+    table.viewport().grab()
+
+    assert seen["paint"]
+    for row, painted in seen["paint"].items():
+        assert painted <= seen["size"].get(row, set()), (row, painted, seen["size"])
+    view.hide()
 
 
 def test_ctrl_c_copies_a_long_value_exactly_as_stored(copied_texts):

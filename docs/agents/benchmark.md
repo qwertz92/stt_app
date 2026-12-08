@@ -84,9 +84,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   for text, and at 13.5 pt in the minimum-width dialog 782 px in 733).
   Qt wraps only at
   break opportunities, so the Value column's `_BreakableTextDelegate` draws
-  `_breakable_display_text`: a zero-width space (U+200B) after each of
-  `\ / _ . - :`, and every 12 characters inside a stretch of more than 24
-  without one. Only the drawn text and the row height see the marks; the
+  `_breakable_display_text`: inside a whitespace-delimited token that is
+  wider than the cell's text width on a line of its own, a zero-width space
+  (U+200B) after each of `\ / _ . - :`, and every 12 characters inside a
+  stretch of more than 24 without one. A token that fits stays whole and
+  moves to the next line like a word (2026-12-08, lead's review: marking
+  every token ended a line with "PySide6 6." and began the next with
+  "12.0", and tore "parakeet-tdt-0.6b-v3" after its second hyphen). The
+  text width is the style's item text rectangle (stylesheet padding
+  included) less the text margin Qt's item drawing keeps on each side
+  (`PM_FocusFrameHMargin` + 1); without that margin a token slightly wider
+  than the line would stay unmarked and be clipped. Only the drawn
+  text and the row height see the marks; the
   item keeps the stored value, so a copy, an export or a screen reader gets
   it unchanged (the review proposed the marked text as the item's text with
   the original in `Qt.UserRole`; the delegate needs no second copy that a

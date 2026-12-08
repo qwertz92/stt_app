@@ -633,36 +633,55 @@ _UNBROKEN_STRETCH_LIMIT = 24
 _UNBROKEN_STRETCH_STEP = 12
 
 
-def _breakable_display_text(text: str) -> str:
-    """*text* with zero-width spaces where a line may also break.
-
-    Qt wraps a cell only where a line may break, and a path has no space: the
-    Audio value of a stored run read "C:" and then a clipped rest. Only the
-    drawing uses this; the item keeps the value, so copying gives it exactly.
-    """
+def _marked_token(token: str) -> str:
+    """*token* with a zero-width space after each separator and every
+    `_UNBROKEN_STRETCH_STEP` characters of a longer stretch without one."""
     marked = "".join(
         f"{char}{_ZERO_WIDTH_SPACE}"
-        if char in _BREAK_AFTER_CHARACTERS and index < len(text) - 1
+        if char in _BREAK_AFTER_CHARACTERS and index < len(token) - 1
         else char
-        for index, char in enumerate(text)
+        for index, char in enumerate(token)
     )
-    pieces = re.split(f"(\\s+|{_ZERO_WIDTH_SPACE})", marked)
-    return "".join(
+    return _ZERO_WIDTH_SPACE.join(
         _ZERO_WIDTH_SPACE.join(
             piece[start : start + _UNBROKEN_STRETCH_STEP]
             for start in range(0, len(piece), _UNBROKEN_STRETCH_STEP)
         )
         if len(piece) > _UNBROKEN_STRETCH_LIMIT
         else piece
-        for piece in pieces
+        for piece in marked.split(_ZERO_WIDTH_SPACE)
+    )
+
+
+def _breakable_display_text(text: str, too_wide: Callable[[str], bool]) -> str:
+    """*text* with extra break opportunities inside the tokens that need them.
+
+    Qt wraps a cell only where a line may break, and a path has no space: the
+    Audio value of a stored run read "C:" and then a clipped rest. Only a
+    whitespace-delimited token *too_wide* says cannot fit a line of its own
+    is marked (`_marked_token`); every other token stays whole and moves to
+    the next line like a word, so "6.12.0" is never torn at a dot. Only the
+    drawing uses this; the item keeps the value, so copying gives it exactly.
+    """
+    return "".join(
+        _marked_token(piece)
+        if piece and not piece.isspace() and too_wide(piece)
+        else piece
+        for piece in re.split(r"(\s+)", text)
     )
 
 
 class _BreakableTextDelegate(QtWidgets.QStyledItemDelegate):
     """Draws and measures a cell with `_breakable_display_text`.
 
-    The item's own text stays the value, so nothing read from the table (a
-    copy, a test, a screen reader) ever carries a zero-width space.
+    A token is too wide when it is wider than the width the style lays the
+    cell's text out in: the item's text rectangle, which carries the
+    stylesheet's padding, less the text margin Qt's item drawing keeps on
+    each side (`PM_FocusFrameHMargin` + 1). The view passes the column's
+    width both when it asks for the row height and when it paints, so both
+    take the same decision. The item's own text stays the value, so nothing
+    read from the table (a copy, a test, a screen reader) ever carries a
+    zero-width space.
     """
 
     def initStyleOption(
@@ -671,7 +690,19 @@ class _BreakableTextDelegate(QtWidgets.QStyledItemDelegate):
         index: QtCore.QModelIndex,
     ) -> None:
         super().initStyleOption(option, index)
-        option.text = _breakable_display_text(option.text)
+        widget = option.widget
+        style = widget.style() if widget is not None else QtWidgets.QApplication.style()
+        text_rect = style.subElementRect(
+            QtWidgets.QStyle.SE_ItemViewItemText, option, widget
+        )
+        margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, None, widget)
+        available = text_rect.width() - 2 * (margin + 1)
+        if available <= 0:
+            return
+        metrics = QtGui.QFontMetricsF(option.font)
+        option.text = _breakable_display_text(
+            option.text, lambda token: metrics.horizontalAdvance(token) > available
+        )
 
 
 class _BenchmarkDetailsView(QtWidgets.QTabWidget):

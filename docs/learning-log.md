@@ -3,6 +3,14 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: Details wrap marks only what cannot fit
+
+- A break opportunity is used whenever it is the last one that fits, so
+  marking every separator tore version numbers and model ids that would
+  have moved to the next line whole. Extra opportunities belong only in a
+  token wider than the line (what `WrapAtWordBoundaryOrAnywhere` means),
+  decided from the width the style really lays the text out in.
+
 ## 2026-12-08: benchmark window review fixes
 
 - Word wrap does not help a value without spaces: Qt breaks a line only at a
