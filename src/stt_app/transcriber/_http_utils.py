@@ -618,15 +618,24 @@ def redirect_keeps_origin(old_url: str, new_url: str) -> bool:
     return (old_scheme, old_port, new_scheme, new_port) == ("http", 80, "https", 443)
 
 
-def _display_origin(url: str, request: urllib.request.Request) -> str:
-    """Scheme, host and port of a URL the server named, without the request's
-    credentials.
+# Headers whose values are never credentials; `Host` above all, whose value is
+# the origin the message must still name.
+_PLAIN_HEADERS = frozenset(
+    {"host", "content-type", "content-length", "accept", "user-agent", "connection"}
+)
 
-    Never its path or query: a `Location` can carry the key there, and the
-    origin is all the user needs to recognise a proxy or a moved service
-    (review of 2026-12-08). The host is the server's text too, so every header
-    value the request carries, and each word of one (`Bearer <key>`), is
-    hidden from it, in any case (the parser lower-cases a host name).
+
+def _display_url(url: str, request: urllib.request.Request) -> str:
+    """Scheme, host, port and path of a URL the server named, without its
+    query and without the request's credentials.
+
+    The path stays: the custom endpoint's refusal asks the user to enter the
+    URL the server redirects to, and a trailing slash or a `/v1` is often the
+    whole difference. But a `Location` can carry the key in its path or its
+    host (review of 2026-12-08: it was quoted whole), so every credential
+    header value of the request, and each word of one (`Bearer <key>`), is
+    hidden from the shown URL in any case (the parser lower-cases a host),
+    before it is cut to length.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -634,14 +643,16 @@ def _display_origin(url: str, request: urllib.request.Request) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    shown = f"{parts.scheme}://{host}{port}"[:_DISPLAY_URL_MAX_CHARS]
-    for _name, value in request.header_items():
+    shown = f"{parts.scheme}://{host}{port}{parts.path}"
+    for name, value in request.header_items():
+        if name.lower() in _PLAIN_HEADERS:
+            continue
         for secret in {str(value), *str(value).split()}:
             if len(secret) >= _MIN_SECRET_CHARS:
                 shown = re.sub(
                     re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE
                 )
-    return shown
+    return shown[:_DISPLAY_URL_MAX_CHARS]
 
 
 class RedirectGuard(urllib.request.HTTPRedirectHandler):
@@ -662,7 +673,7 @@ class RedirectGuard(urllib.request.HTTPRedirectHandler):
         self._hint = hint
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = _display_origin(newurl, req)
+        target = _display_url(newurl, req)
         if req.data is not None:
             refusal = (
                 f"{self._provider_name}: the server redirected the upload (HTTP "

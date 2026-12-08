@@ -65,8 +65,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
   showed the key in the error and in the Test's result. A refused redirect
   quoted its target's path, so a `Location` with the key in its path or
   query did the same. The phrase now goes through the engine's redaction;
-  the refusal names only scheme, host and port, with every header value of
-  the request hidden from the host.
+  the refusal drops the query and hides every credential header value of
+  the request from the shown URL. The path stays, against the review's
+  "scheme and host only": the custom endpoint asks the user to enter the
+  URL the server redirects to, and its own test is a redirect that adds
+  only a trailing slash. A first version also hid the `Host` header's value
+  and with it the origin; the focused run caught it.
 - The same review found that only the HTTP error reader unwrapped Google's
   one-element error list: an error in a 200 reply showed "no 'steps' field
   (it holds: list)". Both readers now share one helper.

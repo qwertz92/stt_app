@@ -818,7 +818,7 @@ def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(
     raw_server,
 ):
     """A 307 on the upload and a 302 on the Test to a path and a query that
-    carry the key: refused, and the message names only scheme, host and port."""
+    carry the key: refused, the key hidden in the shown target, no query."""
     target = f"http://localhost:9/{_KEY}/models?key={_KEY}"
     code = {"POST": 307, "GET": 302}
     raw_server(
@@ -833,9 +833,9 @@ def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(
 
     for text in (str(caught.value), message):
         assert "redirected" in text
-        assert "http://localhost:9" in text
+        assert "http://localhost:9/[hidden]/models" in text
         assert _KEY not in text
-        assert "/models" not in text
+        assert "?" not in text.split("localhost:9", 1)[1].split(" ", 1)[0]
     assert not ok
 
 

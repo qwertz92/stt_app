@@ -247,9 +247,11 @@ def _refused_redirect(request, new_url: str, code: int = 307) -> str:
     return str(raised.value)
 
 
-def test_a_refused_redirect_names_only_scheme_host_and_port_of_its_target():
+def test_a_refused_redirect_never_shows_the_key_in_its_target():
     """A `Location` whose path or query holds the key was quoted whole in the
-    refusal (review of 2026-12-08); the path and query are never shown."""
+    refusal (review of 2026-12-08). The path stays (the custom endpoint's
+    refusal asks the user to enter that URL) with the key hidden in it; the
+    query is never shown."""
     import urllib.request
 
     key = "AIzaSy-redirect-secret-123"
@@ -261,14 +263,28 @@ def test_a_refused_redirect_names_only_scheme_host_and_port_of_its_target():
         upload, f"http://127.0.0.1:9000/{key}/x?key={key}&other=1"
     )
     assert key not in message
-    assert "http://127.0.0.1:9000" in message
-    assert "/x" not in message and "other=1" not in message
+    assert "http://127.0.0.1:9000/[hidden]/x" in message
+    assert "other=1" not in message
 
     check = urllib.request.Request("https://api.example.com/v1/models")
     check.add_header("Authorization", f"Bearer {key}")
     message = _refused_redirect(check, f"https://other.example.com/{key}/models", 302)
     assert key not in message
-    assert "https://other.example.com" in message
+    assert "https://other.example.com/[hidden]/models" in message
+
+
+def test_a_refused_redirect_still_names_the_host_the_request_was_sent_to():
+    """`Host` is a header of the request too, but never a credential: hiding
+    its value hid the very origin the message must name."""
+    import urllib.request
+
+    upload = urllib.request.Request(
+        "http://127.0.0.1:50099/v1/upload", data=b"audio", method="POST"
+    )
+    upload.add_unredirected_header("Host", "127.0.0.1:50099")
+    upload.add_header("Authorization", "Bearer sk-host-test-secret-1")
+    message = _refused_redirect(upload, "http://127.0.0.1:50099/v1/upload/")
+    assert "http://127.0.0.1:50099/v1/upload/" in message
 
 
 def test_a_refused_redirect_hides_a_key_the_server_put_into_the_host_name():
