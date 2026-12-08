@@ -955,8 +955,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     human reviewers; paid use does not; in the EEA, Switzerland and the UK the
     paid terms cover unpaid use too.
   - **Live evidence (2026-12-08, the owner's free-tier key, through the app's
-    factory and `GeminiTranscriber`)**: see the learning log entry of that day
-    for the figures and transcripts. **Unverified**: paid-tier rate limits,
+    factory and `GeminiTranscriber`)**: five or more runs per case, medians
+    1.2 to 2.4 s for clips of 4.1 and 12.4 s, single answers up to 10 s; the
+    vocabulary fixed a misheard name in all three runs; the free tier's daily
+    quota came back at midnight Pacific. Figures and transcripts: the learning
+    log entry of that day. **Unverified**: paid-tier rate limits,
     a recording near the one-hour limit (truncation), a part split live (no
     clip over 30 minutes was sent), 402 and 403 bodies, and whether the EEA
     clause applies to a given account (Google decides by the account's

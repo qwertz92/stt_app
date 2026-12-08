@@ -50,34 +50,40 @@ Agents and developers: use this as a knowledge base for past issues and solution
   read: `docs/agents/remote-providers.md`, "Google Gemini"). The API is newer
   than the agents' training data; every request and answer shape was taken
   from the documentation and from live answers.
-- Live, with the owner's free-tier key, 38 requests in all (14 raw shape
-  probes, 24 through the app's factory and `GeminiTranscriber`). Seconds are
-  the whole `transcribe_batch` call from this PC; the clips are 12.4 s German
-  and 4.1 s English:
+- Live, with the owner's free-tier key, 56 requests in all (14 raw shape
+  probes, 42 through the app's factory and `GeminiTranscriber`, 8 of which
+  Google refused with 429). Seconds are the whole `transcribe_batch` call
+  from this PC; the clips are 12.4 s German and 4.1 s English:
 
   | Case | Runs | Median | Range |
   | --- | --- | --- | --- |
-  | de, Auto, verbatim | 3 | 1.52 s | 1.34-1.72 s |
-  | de, `de-DE`, verbatim | 3 | 1.94 s | 1.58-2.05 s |
-  | de, Auto, smart | 2 | 1.82 s | 1.56-2.08 s |
-  | en, Auto, verbatim | 3 | 1.17 s | 1.14-1.19 s |
-  | en, `en-US`, verbatim | 2 | 2.27 s | 1.78-2.77 s |
-  | en, Auto, smart | 2 | 1.24 s | 1.19-1.30 s |
+  | de, Auto, verbatim | 5 | 1.72 s | 1.34-4.27 s |
+  | de, `de-DE`, verbatim | 5 | 1.94 s | 1.58-2.88 s |
+  | de, Auto, smart | 5 | 2.12 s | 1.56-7.66 s |
+  | en, Auto, verbatim | 5 | 1.19 s | 1.14-2.06 s |
+  | en, `en-US`, verbatim | 5 | 2.41 s | 1.78-7.47 s |
+  | en, Auto, smart | 6 | 1.25 s | 1.19-10.05 s |
+  | en, Auto, verbatim, vocabulary | 3 | 1.64 s | 1.52-1.95 s |
 
-  The plan was five runs per case; Google stopped the key after 25 requests
-  that day ("limit: 25 requests per day on Free Tier"), on top of the 3 per
-  minute it had reported earlier.
+  The runs came in two sessions: Google stopped the key after 25 requests on
+  the first day ("limit: 25 requests per day on Free Tier", on top of the 3
+  per minute it had reported earlier), and the quota came back at 09:00
+  Vienna time (midnight Pacific). The second session's runs were the slower
+  ones; single answers took up to 10 s for a 4 s clip, so a free-tier delay
+  of several seconds is normal.
 - German: every run, Auto or `de-DE`, verbatim or smart, returned the same
   text, word for word the reference (only casing and punctuation added).
   English: "Then, like a singer to lead in singing the bhajans." (Auto,
   verbatim, every run), "Then, like a singer to the lead and singing the
   bhajans." (`en-US`), "Then like a thing to delete and singing the
   bhajans." (smart, every run); the reference is "then lakkha singh took the
-  lead in singing the bhajans". With the vocabulary "Lakkha Singh, bhajans"
-  (raw probe) the name came out right: "Then Lakkha Singh started leading in
-  singing the bhajans." Smart made the English clip worse and the German one
-  no different; the clips hold no fillers, so its gain was not measurable
-  here. `verbatim` stays, see the area file.
+  lead in singing the bhajans". Every case returned the same text in every
+  run. The vocabulary fixed the name and nothing else: through the app with
+  "Lakkha Singh" all three runs read "Then Lakkha Singh to delete and singing
+  the bhajans."; a raw probe with "Lakkha Singh, bhajans" read "Then Lakkha
+  Singh started leading in singing the bhajans." Smart made the English clip
+  worse and the German one no different; the clips hold no fillers, so its
+  gain was not measurable here. `verbatim` stays, see the area file.
 - Found live and fixed in the shared reader: the Interactions route sends its
   error object inside a one-element list; `read_http_error_detail` showed it
   as raw JSON. A bare `de` and an invalid `xx-YY` language code were accepted
