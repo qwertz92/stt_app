@@ -24,9 +24,11 @@ from .history_ui_actions import (
     HISTORY_EMPTY_TEXT,
     HISTORY_LIMIT_LABEL,
     HISTORY_NO_MATCH_TEXT,
+    HistoryDetailPane,
     add_history_search,
     format_history_count_label,
     history_engine_label,
+    history_entry_key,
     history_entry_tooltip,
     history_import_dialog_dir,
     history_model_column_label,
@@ -35,7 +37,6 @@ from .history_ui_actions import (
     run_history_clear,
     run_history_export,
     run_history_import,
-    show_history_detail_text,
     visible_history_entries,
 )
 from .settings_dialog_helpers import (
@@ -162,7 +163,7 @@ class _HistoryTabMixin:
             self._on_history_item_double_clicked
         )
 
-        self.history_detail = QtWidgets.QPlainTextEdit()
+        self.history_detail = HistoryDetailPane()
         self.history_detail.setReadOnly(True)
         self.history_detail.setFont(history_font)
         self.history_detail.setMinimumHeight(self.fontMetrics().height() * 4)
@@ -627,7 +628,13 @@ class _HistoryTabMixin:
             self.history_edit_button.setEnabled(bool(text))
             self.history_retranscribe_button.setEnabled(has_audio)
             self.history_show_audio_button.setEnabled(has_audio)
-            show_history_detail_text(self.history_detail, text)
+            self.history_detail.show_text(
+                history_entry_key(
+                    self._history_entries,
+                    self.history_list.row(self._selected_history_items()[0]),
+                ),
+                text,
+            )
         else:
             has_text = any(str(getattr(e, "text", "") or "") for e in entries)
             self.history_copy_button.setEnabled(has_text)
@@ -635,8 +642,8 @@ class _HistoryTabMixin:
             self.history_edit_button.setEnabled(False)
             self.history_retranscribe_button.setEnabled(False)
             self.history_show_audio_button.setEnabled(False)
-            show_history_detail_text(
-                self.history_detail, f"{len(entries)} entries selected."
+            self.history_detail.show_text(
+                "selection", f"{len(entries)} entries selected."
             )
         self.history_delete_button.setEnabled(True)
         self._reset_history_copy_feedback()

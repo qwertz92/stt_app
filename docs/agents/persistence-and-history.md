@@ -131,11 +131,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   out of the Settings list row. The whole id is the tooltip of the row's cells
   (`history_entry_tooltip`: "Engine / model"); the detail pane shows the
   transcript only, so the tooltip is the one place the full id is read.
-  `show_history_detail_text` leaves the pane alone when it already shows the
-  text: `setPlainText` scrolls to the top even for identical text, and switching
-  back to the window, a refresh, or an edit or delete elsewhere re-selects the
-  same entry, so the reader lost their place in a long transcript. A different
-  text still starts at the top.
+  `HistoryDetailPane` (the pane of both views) decides by the entry it shows,
+  not by its text (2026-12-08; the first version compared texts). `setPlainText`
+  scrolls to the top even for identical text, and switching back to the window, a
+  refresh, or an edit or delete elsewhere re-selects the same entry, so the
+  reader lost their place in a long transcript. The key is
+  `history_entry_key(entries, row)`: the entry with its text blanked (an edit
+  changes only the text) plus the count of rows above it with the same other
+  fields, so two dictations of one second with one engine and model stay two
+  entries. The same entry keeps its scroll, also after its own text was edited
+  (clamped to the new text's length); another entry starts at the top, also when
+  its text is identical. `clear()` forgets the entry. The ordinal counts the
+  rows of the list as displayed, so a search that hides one of two identical
+  entries can make the other look like its twin; both are indistinguishable
+  entries anyway.
 - **History export/import/clear exists once, in `history_ui_actions.py`**,
   for both views (incl. "import only free slots" vs "import all and set
   unlimited"). The Settings tab persists a switch to unlimited at once (via

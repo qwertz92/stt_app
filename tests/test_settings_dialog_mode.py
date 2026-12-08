@@ -1251,6 +1251,61 @@ def test_settings_history_refresh_keeps_the_detail_pane_where_it_was_scrolled(
     assert bar.value() == scrolled
 
 
+def _scrolled_halfway_in_the_tab(dialog):
+    dialog.history_list.item(0).setSelected(True)
+    QtWidgets.QApplication.processEvents()
+    bar = dialog.history_detail.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum() // 2)
+    return bar, bar.value()
+
+
+def test_settings_history_edit_keeps_the_detail_scroll_position(monkeypatch, tmp_path):
+    """The pane decides by the entry, not by its text: editing the shown entry
+    used to send the reader back to the top."""
+    text = "\n".join(f"line {number}" for number in range(400))
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = _history_tab_dialog(
+        tmp_path,
+        [
+            TranscriptHistoryEntry.new(
+                text=text, engine="local", model="small", mode="batch"
+            )
+        ],
+    )
+    bar, scrolled = _scrolled_halfway_in_the_tab(dialog)
+    monkeypatch.setattr(
+        "stt_app.settings_dialog.TranscriptEditDialog.get_text",
+        lambda *_args, **_kwargs: text.replace("line 3\n", "line three\n"),
+    )
+
+    dialog._edit_selected_history()
+    QtWidgets.QApplication.processEvents()
+
+    assert "line three" in dialog.history_detail.toPlainText()
+    assert bar.value() == scrolled
+
+
+def test_settings_history_another_entry_with_the_same_text_starts_at_the_top(tmp_path):
+    text = "\n".join(f"line {number}" for number in range(400))
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    entry = TranscriptHistoryEntry.new(
+        text=text, engine="local", model="small", mode="batch"
+    )
+    dialog = _history_tab_dialog(tmp_path, [entry, entry])
+    bar, _scrolled = _scrolled_halfway_in_the_tab(dialog)
+
+    # One selection change, as a click does: a separate `clearSelection` would
+    # empty the pane first and hide the defect.
+    dialog.history_list.setCurrentRow(1)
+    QtWidgets.QApplication.processEvents()
+
+    assert dialog.history_list.item(1).isSelected()
+    assert not dialog.history_list.item(0).isSelected()
+    assert dialog.history_detail.toPlainText() == text
+    assert bar.value() == 0
+
+
 def test_settings_history_edit_tells_the_controller(monkeypatch, tmp_path):
     """A result that was not inserted pastes the edited text, which the
     controller only knows when the editor tells it (owner's rule 2026-10-09)."""

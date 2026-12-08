@@ -23,9 +23,11 @@ from .history_ui_actions import (
     HISTORY_EMPTY_TEXT,
     HISTORY_LIMIT_LABEL,
     HISTORY_NO_MATCH_TEXT,
+    HistoryDetailPane,
     add_history_search,
     format_history_count_label,
     history_engine_label,
+    history_entry_key,
     history_entry_tooltip,
     history_import_dialog_dir,
     history_model_column_label,
@@ -34,7 +36,6 @@ from .history_ui_actions import (
     run_history_clear,
     run_history_export,
     run_history_import,
-    show_history_detail_text,
     visible_history_entries,
 )
 from .retranscribe_dialog import RetranscribeDialog
@@ -187,7 +188,7 @@ class HistoryDialog(QtWidgets.QDialog):
         )
         self._copy_shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
 
-        self._detail = QtWidgets.QPlainTextEdit()
+        self._detail = HistoryDetailPane()
         self._detail.setReadOnly(True)
         self._detail.setFont(self._table.font())
         self._detail.setMinimumHeight(self.fontMetrics().height() * 4)
@@ -480,8 +481,7 @@ class HistoryDialog(QtWidgets.QDialog):
             # Silent: `clearSelection` alone announced "nothing selected",
             # which cleared the detail pane (and its scroll position) before
             # the same rows were selected again. The pane is refreshed once,
-            # below, and `show_history_detail_text` keeps it if the text is
-            # the same.
+            # below, and the pane keeps its place when it is the same entry.
             selection_model = self._table.selectionModel()
             blocker = QtCore.QSignalBlocker(selection_model)
             self._select_rows(rows_to_select)
@@ -509,14 +509,17 @@ class HistoryDialog(QtWidgets.QDialog):
             self._reset_copy_feedback()
             return
         if len(entries) == 1:
-            show_history_detail_text(self._detail, entries[0].text)
+            self._detail.show_text(
+                history_entry_key(self._entries, self._selected_rows()[0]),
+                entries[0].text,
+            )
             self._copy_button.setEnabled(bool(entries[0].text))
             self._edit_button.setEnabled(bool(entries[0].text))
             self._set_audio_actions_enabled(
                 self._entry_audio_path(entries[0]) is not None
             )
         else:
-            show_history_detail_text(self._detail, f"{len(entries)} entries selected.")
+            self._detail.show_text("selection", f"{len(entries)} entries selected.")
             self._copy_button.setEnabled(any(bool(entry.text) for entry in entries))
             self._edit_button.setEnabled(False)
             # Both actions act on exactly one recording.

@@ -10,6 +10,7 @@ limit persistence, limit widget updates).
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unicodedata import normalize
@@ -79,17 +80,53 @@ def history_entry_tooltip(entry: TranscriptHistoryEntry) -> str:
     return f"{engine} / {model}" if model else engine
 
 
-def show_history_detail_text(detail: QtWidgets.QPlainTextEdit, text: str) -> None:
-    """Put `text` in a History detail pane, leaving the pane alone when it
-    already shows it.
+def history_entry_key(
+    entries: list[TranscriptHistoryEntry], row: int
+) -> tuple[TranscriptHistoryEntry, int]:
+    """What tells one History row from another, whatever its text says.
 
-    Switching back to the window, a refresh, an edit or a delete elsewhere in
-    the list re-select the same entry and ask for its text again; `setPlainText`
-    scrolls the pane to the top even for identical text, so the reader lost
-    their place in a long transcript.
+    The row's entry with the text blanked (an edit changes only the text, so the
+    edited entry is still the same entry), plus how many rows above it carry the
+    same remaining fields: two dictations in one second with one engine and
+    model are otherwise the same, text apart, and are not the same entry.
     """
-    if detail.toPlainText() != text:
-        detail.setPlainText(text)
+    blank = replace(entries[row], text="")
+    earlier = sum(1 for other in entries[:row] if replace(other, text="") == blank)
+    return (blank, earlier)
+
+
+class HistoryDetailPane(QtWidgets.QPlainTextEdit):
+    """The read-only transcript pane under a History list.
+
+    It remembers which entry it shows, not which text. Showing the same entry
+    again keeps the reader's place in a long transcript: switching back to the
+    window, a refresh, or a delete elsewhere in the list select the entry anew,
+    and `setPlainText` scrolls to the top even for identical text. An edit of
+    the shown entry changes its text and keeps the place as far as the new text
+    reaches. Another entry starts at the top, also when its text is identical.
+    """
+
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._shown_key: object = None
+
+    def show_text(self, key: object, text: str) -> None:
+        """Show `text` as the transcript of the entry named by `key`."""
+        if key != self._shown_key:
+            self._shown_key = key
+            self.setPlainText(text)
+            return
+        if self.toPlainText() == text:
+            return
+        bar = self.verticalScrollBar()
+        scrolled = bar.value()
+        self.setPlainText(text)
+        bar.setValue(min(scrolled, bar.maximum()))
+
+    def clear(self) -> None:
+        """Show nothing, and forget the entry so the next one starts at the top."""
+        self._shown_key = None
+        super().clear()
 
 
 def notify_history_edit(

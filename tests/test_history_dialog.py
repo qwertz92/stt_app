@@ -1244,3 +1244,44 @@ def test_an_edit_of_one_of_two_identical_entries_is_refused_with_the_reason(
     assert [title for title, _text in shown] == ["Edit failed"]
     assert "identical copies" in shown[0][1]
     assert [e.text for e in dialog._history_store.load()] == ["alpha", "alpha"]
+
+
+def _scrolled_halfway(dialog: HistoryDialog):
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    bar = dialog._detail.verticalScrollBar()
+    assert bar.maximum() > 0
+    bar.setValue(bar.maximum() // 2)
+    assert bar.value() > 0
+    return bar, bar.value()
+
+
+def test_editing_the_shown_entry_keeps_the_detail_scroll_position(
+    monkeypatch, tmp_path
+):
+    """The pane decides by the entry, not by its text: the edited entry is the
+    same entry, and editing it used to send the reader back to the top."""
+    text = "\n".join(f"line {number}" for number in range(400))
+    dialog = _history_dialog(tmp_path, [_long_entry(text)])
+    bar, scrolled = _scrolled_halfway(dialog)
+    monkeypatch.setattr(
+        "stt_app.history_dialog.TranscriptEditDialog.get_text",
+        lambda *_args, **_kwargs: text.replace("line 3\n", "line three\n"),
+    )
+
+    dialog._edit_button.click()
+    QtWidgets.QApplication.processEvents()
+
+    assert "line three" in dialog._detail.toPlainText()
+    assert bar.value() == scrolled
+
+
+def test_another_entry_with_the_same_text_starts_at_the_top(tmp_path):
+    text = "\n".join(f"line {number}" for number in range(400))
+    dialog = _history_dialog(tmp_path, [_long_entry(text), _long_entry(text)])
+    bar, _scrolled = _scrolled_halfway(dialog)
+
+    dialog._table.selectRow(1)
+
+    assert dialog._detail.toPlainText() == text
+    assert bar.value() == 0
