@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark window review fixes
+
+- Word wrap does not help a value without spaces: Qt breaks a line only at a
+  break opportunity, so a file path stayed one line past its cell. A
+  delegate that draws the value with zero-width spaces after path
+  separators (and every 12 characters inside a long unbroken stretch) wraps
+  it; the item keeps the stored text, so nothing that copies or exports the
+  value can pick up the marks.
+- A shared "remembered" layout that every view reads on every fit is not a
+  memory but a remote control: a drag in one results window changed the
+  columns of every open view at its next sort or live case. Each view now
+  copies the remembered arrangement once when it is built and writes its own
+  changes back for views opened later.
+- A fixed two-line status area is right for messages the reader did not ask
+  for (a long failure must not move the page) and wrong for the one they
+  did: Run Again's note listing what it left out was cut to two lines. Only
+  that note grows to its whole text.
+- "Not installed" claims a download would fix it; for a model today's roster
+  no longer lists, it said something false. The roster in `config` decides.
+
 ## 2026-12-08: `distil-large-v3.5` retired, and the English-only rule with it
 
 - Owner decision after a fresh measurement on this PC (25 English FLEURS

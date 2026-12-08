@@ -822,3 +822,14 @@ History layout and native runtime cleanup in its
   lost. It needs a downgrade before the tray of the newer build showed the
   notice; `docs/agents/streaming.md`, "Whisper does not stream", has the
   design.
+- **The Run Benchmark window on a short screen has two vertical scroll bars**
+  (2026-12-08 review, P3, accepted). The window is sized for ten case rows
+  but bounded by the screen's work area, so on a 1366x768 screen (work area
+  minus taskbar) it opens 680 px tall and on 1280x720 632 px. In both, the
+  Cases table shows 4 of 8 cases, and the page scrolls too: the table's own
+  bar and the window's bar are both present, and the wheel moves whichever is
+  under the pointer. Run Benchmark stays reachable, because it sits in the
+  fixed footer outside the scrolling page. Measured by the reviewer with a
+  patched available screen size; no real small screen was tested. The fix,
+  not built: one vertical scroller, where the page scrolls and the Cases
+  table always shows all its rows; about half a day with its layout tests.
