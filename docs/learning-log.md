@@ -3,6 +3,20 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: All local model downloads verify pinned bytes
+
+- Whisper large-v3 and large-v3-turbo, Cohere Transcribe and Nemotron 3.5 now
+  pin the Hugging Face revisions that shipped the measured files. The tables
+  exclude README and Git attributes, as the runtimes do not use them.
+- Both sources publish through the same file replacement code. Hugging Face
+  stages files away from runtime filenames and shares verified files with the
+  mirror fallback. A complete folder from a previous version still loads
+  through the existing inventory checks.
+- The Models tab uses the sum of the pinned sizes throughout the download.
+  Its starting figure counts verified completed files. It tracks incoming
+  bytes separately from the transfer rate. A source change can pause the
+  displayed percentage while the new transfer catches up.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a

@@ -164,60 +164,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     late chunk after a 580 s stall kept a rate of about 18 KB/s alive for
     about 14 minutes (1.5 times the gap) before a real stop read 0 B/s; now it
     reaches 0 about 160 s after that chunk.
-  - **The percentage can fall when a download fetches bytes the baseline already
-    counts, and then it can fall repeatedly** (2026-12-08, final review, left as
-    is). The shown total is `max(baseline + the hub's total, table)`, and the hub
-    adds each file's size to its total only when that file starts. A fresh
-    download (baseline 0) and a resume of missing files (the files left are known
-    at once) never fall. A download that re-fetches files whose old versions are
-    already in the baseline does: every starting file adds to the denominator
-    while the baseline is in the numerator. Real tracker and offset hook,
-    `granite-speech-5.0-2b` (table 1,730 MB), files of 400, 300 and 1,000 MB
-    starting one after another: baseline 1,730 MB shows 81, 71, 88, 62, 71, 100 %
-    (three falls of 10 to 26 points; the directory reading before the first
-    worker event shows 100 %); baseline 1,000 MB shows 58, 58, 81, 52, 63, 100 %;
-    baseline 0 shows 0, 0, 23, 23, 40, 98 %; a resume with 1,330 MB present and
-    400 MB left shows 77, 100 %. So the condition is not `baseline >= table`
-    alone but overlap between the baseline and the files fetched again. No
-    normal flow reaches it: it takes replaced or damaged files over an existing
-    folder, for example a release that changes a model's pin while the hub cache
-    still holds the earlier revision's blobs (`completed_download_bytes` caps the
-    baseline at the table for exactly that reason). Not seen live. Without a
-    baseline the same mechanism can lower the percentage once, when the reported
-    total passes the table (synthetic: 92 % to 79 % for `large-v3-turbo`, 1.5 GB
-    done, 1.9 GB reported against 1,622 MB); that cannot happen for a roster model
-    in the real order, because the totals arrive in the first 1.4 s before bytes
-    count (Granite: 4 KB to 551 MB at 1.4 s, 553.0 MB at 2.2 s, table 552 MB) and
-    every roster model has a table size. There is no percentage floor: with the
-    baseline at the table it would show 100 % for the whole download.
-  - The tracker's first reading of a model starts the rate series from the
-    downloader's figures like a source switch does (`reset(rate_bytes=,
-    reading_at=)`, 2026-12-08, final review): it used to start from the poll's
-    time and without the network flag, so the second reading looked like a
-    switch, dropped the first and showed "measuring speed" once more (reader's
-    two calls: 10 MB at 8 s seen at 10 s, 20 MB at 12 s: no rate, now 2.5 MB/s).
-    The app's own tracker is reset with the directory's size first and reaches
-    that second reading through the real switch, which was always right.
-  - **The mirror takes over mid-download** (2026-12-08). The mirror's reading
-    is directory growth, which starts again from what the failed Hub download
-    left on disk and is below the high-water mark. The tracker restarts its
-    rate series and, when the new reading is below the peak, the peak
-    (`ModelDownloadProgress.restarted`): the bar goes back to the mirror's real
-    figure, not backwards in silence, the rate is measured afresh, and the
-    status line says "Hugging Face failed, retrying from the ModelScope mirror";
-    once the worker has named the host that holds the copy (its `mirror`
-    event, `model_download_process_mirror_host`), it says "Hugging Face
-    failed, downloading from modelscope.ai" and the finished line reads
-    "Downloaded: <model> (from modelscope.ai)".
-    The percentage may therefore step back once, only at this switch.
-    Losing the downloader with a reading at or above the peak (a download
-    that finished, or a mirror that already holds more than the Hub did) is
-    not a restart: the peak stands and only the rate series is cleared. The
-    restart text stays until the next download of the model starts (`reset`).
-    Why the figure falls instead of being held: held at the old peak, the bar
-    stood still with rate 0.0 and no ETA for the minutes the mirror needs to
-    catch up (reproduced: 51 % and 0.0 B/s for 28 s). Not proven live: only
-    a fake switch is tested; a real Hub failure midway was not provoked.
+  - **The total is fixed before the first byte** (2026-12-09).
+    `PINNED_MODEL_FILES[model].total_bytes` sums the exact downloaded sizes.
+    The worker verifies the already-complete files against that table before
+    crediting them. Outdated or damaged files earn progress from zero when
+    fetched again. The Models tab waits for this worker report and does not
+    count files in the download directory itself.
+  - **Both sources report transfer bytes** (2026-12-09). The worker uses the
+    Hub's transfer bar and ModelScope's actual incoming chunks for the
+    rate. Bytes already present on disk only affect the percentage.
+    If failed bytes must be fetched again, the percentage holds at the
+    previous point while the replacement catches up. The transfer rate
+    still moves. The worker reports 100 % after publication.
   - The percentage text is at most 99 until the download is complete
     (`ModelDownloadProgress.percent`): 99.6 % rounds to 100 and would say done
     while the file is still being written.
@@ -243,38 +201,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     reused the first one's `HF_HOME` after the snapshot was deleted: the Xet
     chunk cache held 36 KB and the file went over the network again, so a
     cache-served download was not observed.
-  - Total is `max(reported, MODEL_ESTIMATED_SIZE_MB)` (the Hub grows totals
-    per file; an early 1.1 MB total read 99%); "approx." drops once reported
-    reaches the table. Percent is monotonic (except at the Hub-to-mirror switch). Rates need a >= 1 s span and are
-    measured on `transferred` (`ModelDownloadSpeedTracker.measure(rate_bytes=)`;
-    the worker's event carries it as `"transferred"`, absent from a worker of an
-    older build, then the file bytes are used), because the file count
-    catches up in one step at the end and read 23 MB/s for a 14 MB/s line.
-  - Unrecognised input is ignored and the parent falls back to directory
-    growth, logged once as `model_download_progress_absent`. The ModelScope
-    mirror has no hook; the worker sends `DOWNLOAD_PROGRESS_UNKNOWN` so the
-    display does not freeze. That mark retires the worker's `ProgressReporter`
-    (2026-12-08, final review): the pending publication timer is cancelled,
-    the counts are dropped, later reports from the failed Hub download are
-    ignored, and every write happens under the reporter's lock. Before, the
-    timer, a hook thread that had taken its sample before the mark, and
-    `main()`'s final `flush()` could each write Hugging Face's last sample
-    after the mark, so the parent showed the old percentage and 0 B/s for the
-    whole mirror download.
   - Progress bar and "Next: ..." line take no room while hidden (2026-11-24;
     until then `setRetainSizeWhenHidden`, because the stretching list above
     them moved the buttons 25 px). They sit below the buttons and the list gives
     way instead of the page, so appearing moves nothing above them
     (`docs/agents/settings-dialog.md`, "The Models tab's group").
-  - Already-complete files are invisible to the hook:
-    `completed_download_bytes` measures a baseline first and
-    `offset_progress_hook` adds it, excluding `*.incomplete`, `*.ms-part`
-    (reported via `initial=`), symlinks and `<local_dir>/.cache`, capped at
-    `MODEL_ESTIMATED_SIZE_MB`. A blob hub copied into `snapshots/` (no
-    symlinks, `_create_symlink(..., new_blob=False)`) counts once: a same-size
-    real file there is that blob's copy. A source switch keeps the high-water
-    mark and clears only the rate samples, except the Hub-to-mirror switch
-    above.
   - A reader that outlives its join owns the pipe: on Windows closing a pipe
     under a blocked read blocks (16.56 s with a grandchild holding stdout).
     `_close_progress_reader` logs `model_download_progress_reader_still_reading`
@@ -295,16 +226,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     snapshot functions (`scripts/download_model.py` bypasses the launcher).
     A cancelled large file restarts from zero; stay on
     the newest hub anyway (Xet repos never resumed).
-  - Settle hub's symlink probe before threads start (`_settle_symlink_probe`,
-    keyed by the `commonpath` of blob and pointer): `are_symlinks_supported`
-    caches `True` before testing, so without the privilege a second thread
-    dies with `OSError [WinError 1314]`, not the `PermissionError`
-    `_create_symlink` catches (11 of 12 cold runs failed, 0 after). Only
-    `models--<repo>` layouts; guarded by `except Exception`.
-  - The child runs with `HF_HUB_DISABLE_SYMLINKS_WARNING=1`, or the warning's
-    `warnings.warn(message)` line becomes a failed download's reason.
-  Verified against a local stand-in only, not Xet or the real Hub; such probes
-  must set `STT_APP_DISABLE_MODELSCOPE=1` or they fall back to the mirror.
+  - All Hugging Face downloads use a flat staging directory. This avoids
+    the earlier racing symlink probe in the Hugging Face blob cache on Windows.
 - **Exactly one download slot, across every process of one Windows user**
   (`model_download_coordinator`), because separate preload and queue workers
   on one cache caused hidden downloads, 0%-forever bars and deleted partials.
@@ -372,102 +295,32 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   complete, loadable snapshot (`resolve_cached_webgpu_model_root`,
   `_has_valid_model_snapshot`), so a legacy copy the loader uses (Cohere here)
   is not shown at 0%.
-- **A folder the hub returns incomplete is a failed Hugging Face download**
-  (2026-12-08). huggingface_hub 2.6.0 does not raise when it cannot reach the
-  Hub and the folder already holds something: `_snapshot_download.py` enters
-  its "return what is on disk" branch with `if tree_entries is None or
-  local_files_only`, so a non-empty `local_dir` (a ModelScope `.ms-part`, an
-  old install) or the hub-cache snapshot `refs/main` names comes back as it
-  is unless a cached file listing proves it incomplete. 1.33.0 entered that
-  branch with `if commit_hash is None or local_files_only`, so for a pinned
-  model it went on, failed and raised; for a branch revision (unpinned) it
-  already returned the folder. After the hub returns, both download paths
-  check the folder with the inventory's own test (`_files_not_installed`:
-  the layout's required files, not empty, no Git LFS pointer; Whisper:
-  `_snapshot_missing`) and raise `HubFolderIncomplete` inside the same `try`,
-  so the mirrors are asked, kept partials resumed and the progress figure
-  retired exactly as after a raised error. Its text says the hub returned the
-  folder without N required files "as it does when it cannot reach
-  huggingface.co", never that a download ran and came out incomplete.
-  Measured with `hubgate.py` against the real 2.6.0 behind a refused
-  `huggingface.co`: kept partials only and a Whisper snapshot holding only
-  `config.json` installed nothing and asked no ModelScope host before, and
-  installed from the mirror after; the hub leaves nothing in an empty folder
-  when it raises. An old complete install of a pinned model whose table
-  changed is returned as it is and stays the old, usable model: the Models
-  tab lists it as downloaded and never queues it, and with Hugging Face
-  reachable the hub fetches the pinned commit itself. The test fixture
-  `blocked_hub` runs every fallback test against both forms, because a stub
-  that only raised kept the suite green while the app never reached the
-  mirror.
-- **ModelScope mirror downloads are transactional and path-contained**:
-  listing paths are untrusted; only normalized POSIX-relative paths inside the
-  destination (no absolute, drive, traversal or backslash paths); HTTPS
-  endpoint and redirects. Write only to `*.incomplete`; resume only on a
-  matching HTTP 206 and `Content-Range`, else restart. Publish after flush,
-  sync, exact-size check and atomic replace; never a partial at a final name.
-- **modelscope.ai is asked only for a hash-checked model; every other model
-  asks modelscope.cn only** (2026-12-08, review of round 41). One function
-  decides: `modelscope_mirror.modelscope_endpoints(hash_checked=)`. A model
-  with an entry in `config.PINNED_MODEL_FILES` (Parakeet v3, Fluid Speech Pro,
-  TurboCTC, Granite 2B) asks `UPSTREAM_MIRROR_ENDPOINT` (`.cn`), then
-  `OWNER_COPIES_ENDPOINT` (`.ai`); Whisper large-v3, large-v3-turbo, Cohere
-  and Nemotron ask `.cn` only (`find_repo`), whether `.cn` misses, errors,
-  answers 429 or times out. Why: an unpinned model is trusted on the host's
-  own listing and checksum, so every extra host is one more namespace whose
-  owner could serve other bytes; on `.ai` none of the upstream repositories
-  (Systran, mobiuslabsgmbh, nvidia, CohereLabs) exists today, so whoever
-  creates one there would be the source. A pinned model's bytes are checked against the repository's
-  table, so a second host adds availability and no trust.
-  - The sites have separate accounts and catalogues: `.cn` mirrors upstream
-    repositories under their Hugging Face names (Systran, mobiuslabsgmbh,
-    Cohere, Nemotron, FluidVoice, IBM Granite 2B on 2026-12-08), `.ai` holds
-    the owner's own copies (`qwertz92/...`) and none of the upstream names.
-    The order is host-major (every candidate repository on `.cn`, then on
-    `.ai`); `.cn` first because it holds the upstream repositories under
-    their own names and served every download so far.
-  - `STT_APP_MODELSCOPE_ENDPOINT`, when set, is the ONLY host asked, for every
-    model, pinned or not: it is the user's own choice (a company mirror, a
-    test, keeping the app off one site). An endpoint that is not plain HTTPS
-    is refused before any request and the error says so instead of "was
-    asked". `STT_APP_DISABLE_MODELSCOPE` turns the fallback off, and the error
-    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host; that
-    shared sentence ends with the pointer to `docs/models.md` for every
-    model, Whisper included.
-  - The host that served the files is in the log line, the error text, the
-    status line and the "Downloaded: X (from host)" line.
-- **A host failure is told apart from a missing copy** (2026-12-08). A 404 or
-  `Success: false` is "does not exist" (`RepoMissing`); a listing that came
-  but cannot be used (a bad path or size) is "failed: <why>"; any other HTTP status, a network error,
-  a malformed answer and `http.client.HTTPException` (IncompleteRead,
-  BadStatusLine: not an `OSError`, so it escaped the old catch and ended the
-  whole lookup) raise `HostUnreachable`, the host's remaining repository names
-  are skipped, the next host is asked, and the text says "could not be
-  reached (<error>)". When no host answered, the error adds "No ModelScope
-  host could be checked for a copy."
-- **A pinned model takes a mirror copy only when every file's locally
-  computed SHA-256 equals `config.PINNED_MODEL_FILES`** (2026-12-08). Why: a
-  mirror copy is a re-upload by someone else, and the pin promises the bytes
-  of one Hugging Face commit. Why a table in the repository: it is the only
-  record of those bytes that a mirror cannot change; ModelScope's listing
-  reports a `Sha256` per file, but that number comes from the same server as
-  the bytes, so it can rule a copy out (a listed size or hash that differs, a
-  missing file) and never vouch for one. Why local hashing: the bytes that
-  get installed are the bytes hashed, after they reached the disk, so a
-  truncated, altered or swapped transfer fails. The table holds size and
-  SHA-256 per file, generated from the Hub's tree API (`lfs.oid`; a plain git
-  file is downloaded and checked against its git blob SHA-1) by
-  `scripts/pinned_model_files.py`, and its keys are the layout's allow
-  patterns (`_pinned_allow_patterns`), so the Hub path and the mirror path
-  download the same file set. `install_verified_copy` walks the candidates
-  (per host: the model's own repository name, then
-  `config.MODELSCOPE_EXTRA_REPOS`); a candidate whose listing lacks a file or
-  lists another size or SHA-256 is passed over before a byte is fetched; the
-  first that fits is downloaded to the `.ms-part` names, each file hashed,
-  and none moved to its final name until all matched. Files a listing has
-  beyond the table are never downloaded. Hashing runs in the download worker
-  process, so it never blocks the Qt thread and Cancel (killing the worker)
-  stops it.
+- **Every model download uses the pinned file table** (2026-12-09).
+  `pinned_model_download.download_pinned_snapshot` asks Hugging Face for the
+  specified commit and exact file names in `config.PINNED_MODEL_FILES`. Hugging
+  Face writes into a private directory. After each file's size and SHA-256
+  match, the file moves to a `.ms-part` name shared with the mirror route.
+  A file that fails verification is removed. No fetched file gets a runtime
+  filename until every required table entry matches. Hugging Face may return a
+  non-empty folder when offline, so its return value alone proves nothing.
+  An older complete folder remains usable through the usual inventory checks.
+  Whisper writes verified downloads to `snapshots/stt-<commit>`, alongside
+  native Hugging Face snapshots that can use links into `blobs/`.
+- **ModelScope fallback asks both hosts in order** (2026-12-09).
+  For each host, the Hugging Face ID comes first and the IDs in
+  `config.MODELSCOPE_EXTRA_REPOS` follow. The order is modelscope.cn, then
+  modelscope.ai. modelscope.com returned HTTP 301 to modelscope.cn.
+  `STT_APP_MODELSCOPE_ENDPOINT` selects one HTTPS host only and
+  `STT_APP_DISABLE_MODELSCOPE` turns fallback off. The final error names
+  Hugging Face and the ModelScope results, including the repository name
+  when a listing request fails. An invalid override is reported without
+  exposing its value.
+- **ModelScope accepts only locally verified bytes**.
+  The host's listing can reject an incompatible copy before any transfer.
+  Files beyond the table are ignored. Each fetched file is SHA-256 checked
+  on disk against the Hugging Face commit's pinned hash. The transfer and
+  the final file paths are contained beneath the install folder. Both
+  sources share the same publish and crash recovery code.
   - **Any failure of a copy moves on to the next copy, keeping what
     arrived** (2026-12-08, lead's decision after the second review of round
     41). A transfer that fails on the way (any HTTP error status, a network
@@ -501,17 +354,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     - Kept for a resume (the copy is "interrupted", the next copy or the
       next run resumes it): fewer bytes than announced (a 200 or a 206 cut
       off), any HTTP error status but 404 and, on a resume, 416, a network
-      error, `http.client.HTTPException` (except the one case under
-      "Deleted, still interrupted" below). Also kept: a 404 for the file
+      error or `http.client.HTTPException`. Also kept: a 404 for the file
       (the copy "failed"; the prefix is still the commit's bytes).
-    - Deleted, still "interrupted": a 200 without a Content-Length that a
-      network error (or a broken HTTP answer) cuts off, for a file without
-      a checksum (`sha256` None: an unpinned model whose listing gives
-      none). Nothing can vouch for those bytes: no length tells a cut from
-      the whole, and no hash would catch a wrong prefix once a resume
-      appended to it, so the glued file would be installed unchecked
-      (2026-12-08, external review of round 41). With a checksum the
-      partial is kept, because the final SHA-256 decides.
     - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
       a resume answered with a 416, or with a 206 whose Content-Range cannot
       be read, does not start at the byte asked for, has the total `*` or
@@ -591,7 +435,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     which no host answered, ended with old files and the new `NOTICE` for
     renames 9 to 15, and with either the old folder or only new files once
     the order was changed (2026-12-08).
-    `download_webgpu_model_snapshot` runs it for every pinned model before
+    `download_pinned_snapshot` runs it for every model before
     any request, whether Hugging Face or ModelScope then serves the run, so
     a run in which no host answers still restores the old files and a
     Hugging Face download leaves no `.ms-old`. It runs only there, under the
@@ -600,8 +444,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     **No source is asked while the repair left an undo unfinished**
     (`restore_before_download` raises `UndoUnfinished` when a set-aside
     copy's final name is still empty; 2026-12-08, final reviewer's re-read).
-    Why: Hugging Face writes into the same folder and knows nothing of
-    set-aside copies. A repair that put `config.json` back but failed at the
+    Before Hugging Face used a staging folder, a repair that put
+    `config.json` back but failed at the
     weights let the run go on to Hugging Face, which wrote the new
     `config.json` and was cut; the next repair put the old weights back
     beside it, no `.ms-old` was left, and with the Hub unreachable the
@@ -1199,8 +1043,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     repository's head and second commit on 2026-11-25, verified against the
     Hub API): both repositories are young, and the size table and the
     measurements describe exactly these commits, so a later push must not
-    change what a user downloads. An unpinned model (the others) follows its
-    repository's default branch. Moving a pin means re-measuring size and
+    change what a user downloads. Moving a pin means re-measuring size and
     accuracy first. The pin governs what is DOWNLOADED: a snapshot of another
     commit that is already on disk and has the required files is used as it
     is (`local_webgpu_asr._valid_snapshot_path`), so a user who downloaded
@@ -1228,16 +1071,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   (our own INT8 export, public since 2026-11-26, Apache-2.0, pinned to commit
   `208430c2b4f47a7211e6984fbee9f790fac92e60`: `onnx/model_int8.onnx`
   551,294,349 bytes, sha256 `373123d8...1110f`; IBM publishes no ONNX of it).
-  The model stays in `MODELS_WITHOUT_MODELSCOPE_MIRROR` until its copy
-  `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` is on
-  modelscope.ai and `scripts/pinned_model_files.py --mirrors` shows every
-  file equal (on 2026-12-08 it was on neither site): with Hugging Face
-  unreachable the user reads `format_model_download_error`'s "no ModelScope
-  mirror yet ... point 'Model Folder' at it" text (`config.MODEL_FOLDER_LABEL`). The path is already wired: the
-  table holds its seven files, so as a pinned model it asks modelscope.cn and
-  modelscope.ai for a matching copy even now; the set decides only that error text, so removing the model from
-  it (and from the docs' table) is the whole change after the upload. `onnx/model_int8.onnx` only (`onnx/*.onnx` would add fp32
-  and fp16 if a repository held them).
+  Its matching mirror status is listed in `docs/models.md`. Both sources
+  fetch `onnx/model_int8.onnx` plus the six metadata files in the pinned table.
   - **The English-only export is retired (2026-11-26, owner decision)**:
     `qwertz92/granite-speech-5.0-470m-turboctc-onnx` (rev `e6e3b4d`, nine files,
     552,442,697 bytes) is no longer offered. On 25 English FLEURS clips the

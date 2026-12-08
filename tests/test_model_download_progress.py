@@ -1,22 +1,17 @@
 import itertools
-from pathlib import Path
 
 import pytest
 
-from stt_app.config import MODEL_ESTIMATED_SIZE_MB
+from stt_app.config import MODEL_ESTIMATED_SIZE_MB, PINNED_MODEL_FILES
 from stt_app.model_download_progress import (
-    DOWNLOAD_PROGRESS_UNKNOWN,
     HUB_SNAPSHOT_PROGRESS_BAR_NAME,
     ModelDownloadSpeedTracker,
-    completed_download_bytes,
     format_download_queue_line,
     format_eta,
     format_model_download_progress,
     format_transfer_rate,
     hub_progress_tqdm_class,
     measure_model_download_progress,
-    offset_progress_hook,
-    report_unknown_download_progress,
 )
 
 # The table figure a reported total has to beat, pinned for `large-v3` so the
@@ -28,6 +23,7 @@ _TABLE_BYTES = _TABLE_MB * 1_000_000
 
 @pytest.fixture(autouse=True)
 def _pinned_table_figure(monkeypatch):
+    monkeypatch.delitem(PINNED_MODEL_FILES, "large-v3")
     monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", _TABLE_MB)
 
 
@@ -467,51 +463,6 @@ def test_switching_to_the_worker_keeps_what_the_directory_already_showed():
     assert dipped.percent == 99
 
 
-def test_a_restarted_download_moves_with_the_first_new_bytes(tmp_path):
-    """What the user sees once the orphan is removed before the child starts.
-
-    huggingface_hub 1.32.0 downloads to a process-unique
-    `<etag>.<8 hex>.incomplete` and never reads one back, so the bytes a
-    killed download left there are gone whatever the display says. With the
-    orphan still on the disk the first directory sample counted it -- 34 of
-    78 MB -- and the high-water mark then held that number until the restarted
-    transfer had fetched it all over again. Cleared first, both sources start
-    from the files that really are complete, and the line moves with the first
-    new byte.
-    """
-    from stt_app.transcriber.local_faster_whisper import (
-        estimate_cached_model_bytes,
-        remove_orphaned_hub_partials,
-    )
-
-    completed_files = 2_280_516
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "config", completed_files)
-    _write(destination / "blobs" / "model.1a2b3c4d.incomplete", 33_700_000)
-    tracker = ModelDownloadSpeedTracker()
-
-    remove_orphaned_hub_partials("large-v3", str(tmp_path))
-
-    directory = tracker.measure(
-        "large-v3", estimate_cached_model_bytes("large-v3", str(tmp_path)), now=0.0
-    )
-    baseline = completed_download_bytes("large-v3", destination)
-    first_event = tracker.measure("large-v3", baseline, from_downloader=True, now=0.5)
-    growing = [
-        tracker.measure(
-            "large-v3",
-            baseline + step * 4_000_000,
-            from_downloader=True,
-            now=step * 1.0,
-        ).percent
-        for step in range(1, 5)
-    ]
-
-    assert first_event.percent == directory.percent
-    assert growing == sorted(growing)
-    assert growing[0] > directory.percent, "the first new bytes did not move it"
-
-
 def test_the_rate_is_measured_inside_one_source_and_never_across_the_switch():
     """The peak carries over; the sample history does not.
 
@@ -642,7 +593,7 @@ def test_format_model_download_progress_names_the_model_as_the_screen_does():
 
     assert text.startswith("Downloading IBM Granite Speech 5.0 470M:")
     assert "granite-5.0-470m-turboctc-multi" not in text
-    assert "212 of 552 MB (38%)" in text
+    assert "212 of 553 MB (38%)" in text
 
 
 def test_format_model_download_progress_can_include_text_bar():
@@ -663,176 +614,6 @@ def test_format_download_queue_line_names_what_comes_next():
 
 
 # --- the bytes a resume does not fetch again -----------------------------
-
-
-def _write(path: Path, size: int) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\0" * size)
-    return path
-
-
-def test_the_baseline_counts_the_flat_layout_without_its_partials(tmp_path):
-    """The ONNX models download into a flat `local_dir`.
-
-    Its partials live under `.cache/huggingface/download` and reach the
-    percentage through the per-file bar's `initial=`, so counting them here
-    would count them twice.
-    """
-    destination = tmp_path / "granite-speech-5.0-470m-turboctc-multilingual-onnx"
-    _write(destination / "config.json", 1_148)
-    _write(destination / "onnx" / "model_int8.onnx", 4_000_000)
-    _write(
-        destination / ".cache" / "huggingface" / "download" / "tok.json.incomplete",
-        900_000,
-    )
-    _write(
-        destination / ".cache" / "huggingface" / "download" / "tok.json.metadata", 80
-    )
-
-    assert completed_download_bytes("granite-5.0-470m-turboctc-multi", destination) == (
-        4_001_148
-    )
-
-
-def test_the_baseline_skips_partial_blobs(tmp_path):
-    """faster-whisper downloads into `models--<repo>`.
-
-    There a partial carries an `.incomplete` suffix beside the finished blob,
-    and huggingface_hub resumes it and reports its bytes through the per-file
-    bar's `initial=`.
-    """
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "aaa", 3_000_000)
-    _write(destination / "blobs" / "bbb.incomplete", 500_000)
-    _write(destination / "refs" / "main", 40)
-
-    assert completed_download_bytes("large-v3", destination) == 3_000_040
-
-
-def test_the_baseline_counts_a_blob_copied_into_the_snapshot_once(tmp_path):
-    """Without symlinks huggingface_hub *copies* a blob it did not just fetch.
-
-    `_create_symlink(..., new_blob=False)` is the branch for a blob that is
-    already in `blobs/` while its snapshot pointer is missing -- the state a
-    download killed between the two leaves behind, and the one a resume then
-    finds. On Windows without the symlink privilege it copies the blob to the
-    snapshot path (`file_download.py` ~1253 and ~1304), so both files are
-    real and the baseline counted the model twice: 3,000,000 bytes on disk,
-    6,000,000 returned. A resume of a model whose weights are half that of
-    the table then starts at 100%.
-
-    A snapshot file whose size equals one already-counted blob's is that
-    blob's copy, and each blob absorbs at most one such file. Two unrelated
-    files of exactly the same size under-count one of them, which is the safe
-    direction.
-    """
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "aaa", 3_000_000)
-    _write(destination / "snapshots" / "rev" / "model.bin", 3_000_000)
-    _write(destination / "snapshots" / "rev" / "config.json", 1_148)
-
-    assert completed_download_bytes("large-v3", destination) == 3_001_148
-
-
-def test_the_baseline_counts_two_blobs_of_one_size_beside_one_copy(tmp_path):
-    """The copy is absorbed once, not once per file of that size.
-
-    Two files of the same size in one repo is ordinary (two small JSON files
-    often are), and skipping every snapshot entry that matches any blob would
-    lose the second file's bytes for good.
-    """
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "aaa", 1_000)
-    _write(destination / "blobs" / "bbb", 1_000)
-    _write(destination / "snapshots" / "rev" / "vocabulary.txt", 1_000)
-
-    assert completed_download_bytes("large-v3", destination) == 2_000
-
-
-def test_the_baseline_does_not_follow_a_snapshot_symlink_into_its_blob(tmp_path):
-    """Every snapshot entry points at a blob in the same tree, and `stat()`
-    follows it -- counting the model twice.
-
-    Skipped where Windows refuses the symlink (no Developer Mode and not an
-    administrator, which is this developer's machine): huggingface_hub then
-    *moves* a newly fetched blob to the snapshot path instead of linking it
-    (`new_blob=True`), so there is one real file and nothing to skip. A blob
-    it did not just fetch is copied rather than moved, which is the case the
-    test above covers.
-    """
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    blob = _write(destination / "blobs" / "aaa", 3_000_000)
-    snapshot = destination / "snapshots" / "rev"
-    snapshot.mkdir(parents=True)
-    try:
-        (snapshot / "model.bin").symlink_to(blob)
-    except OSError as exc:
-        pytest.skip(f"this machine cannot create symlinks: {exc}")
-
-    assert completed_download_bytes("large-v3", destination) == 3_000_000
-
-
-def test_the_baseline_never_exceeds_the_models_own_size(tmp_path, monkeypatch):
-    """A blob cache keeps the blobs of every revision it ever fetched.
-
-    A repo re-uploaded upstream therefore leaves a full model's worth of
-    bytes that the next download neither fetches again nor uses. Uncapped
-    that is a download starting above 100%.
-
-    The table size is shrunk to 1 MB for this test: the cap is `min(on-disk
-    bytes, table size)`, so two blobs of the table's size prove it the same
-    way as two 486 MB ones, which cost a second and half a gigabyte of RAM
-    to write (measured here: a `truncate`d file on this NTFS volume was no
-    cheaper, 1.9 s, so a sparse file is not an option).
-    """
-    table_bytes = 1_000_000
-    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", 1)
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "old-revision", table_bytes)
-    _write(destination / "blobs" / "older-revision", table_bytes)
-
-    assert completed_download_bytes("large-v3", destination) == table_bytes
-
-
-def test_the_baseline_of_a_destination_that_is_not_there_yet_is_zero(tmp_path):
-    assert completed_download_bytes("large-v3", None) == 0
-    assert completed_download_bytes("large-v3", tmp_path / "nothing") == 0
-
-
-def test_the_offset_hook_adds_the_baseline_to_both_numbers():
-    report = _Recorder()
-    hook = offset_progress_hook(report, 551_294_349)
-
-    hook(0, 1_148, 0)
-    hook(1_148, 1_148, 1_148)
-
-    assert report.seen == [
-        (551_294_349, 551_295_497),
-        (551_295_497, 551_295_497),
-    ]
-
-
-def test_the_offset_hook_passes_the_unknown_sentinel_through_untouched():
-    """It means "stop believing me", not a byte count to shift."""
-    report = _Recorder()
-
-    offset_progress_hook(report, 551_294_349)(
-        DOWNLOAD_PROGRESS_UNKNOWN,
-        DOWNLOAD_PROGRESS_UNKNOWN,
-        DOWNLOAD_PROGRESS_UNKNOWN,
-    )
-
-    assert report.seen == [(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)]
-
-
-def test_the_offset_hook_is_the_hook_itself_when_there_is_nothing_to_add():
-    report = _Recorder()
-
-    assert offset_progress_hook(report, 0) is report
-    assert offset_progress_hook(None, 42) is None
-
-
-# --- the huggingface_hub seam -------------------------------------------
 
 
 class _Recorder:
@@ -1030,135 +811,6 @@ def test_a_resumed_file_starts_at_the_bytes_already_on_disk():
     assert report.seen[-1] == (500_000, 1_000_000)
 
 
-def test_a_resume_of_a_nearly_finished_download_reads_as_nearly_finished():
-    """The whole chain for the case the reviewer reproduced.
-
-    huggingface_hub returns a file that is already complete before it builds
-    any bar, so the weight file reaches the `tqdm_class` neither as `done` nor
-    as `total`: the only bar of this download is the 1,148-byte config. With
-    the baseline added, the first event says 551 of 552 MB instead of 0.
-    """
-    baseline = 551_294_349
-    report = _Recorder()
-    driver = _HubDriver(hub_progress_tqdm_class(offset_progress_hook(report, baseline)))
-
-    driver.start_file(1_148)
-    driver.chunk(1_148)
-
-    first = measure_model_download_progress(
-        "granite-5.0-470m-turboctc-multi",
-        report.seen[0][0],
-        reported_total_bytes=report.seen[0][1],
-    )
-    last = measure_model_download_progress(
-        "granite-5.0-470m-turboctc-multi",
-        report.seen[-1][0],
-        reported_total_bytes=report.seen[-1][1],
-    )
-
-    assert first.downloaded_bytes == baseline
-    assert first.percent >= 99
-    assert last.downloaded_bytes == baseline + 1_148
-
-
-def _snapshot_download_driving_one_file(total: int, initial: int = 0):
-    """Stand in for `snapshot_download`, fetching exactly one file."""
-
-    def fake(_repo_id, **kwargs):
-        tqdm_class = kwargs.get("tqdm_class")
-        assert tqdm_class is not None, "no tqdm_class was installed"
-        driver = _HubDriver(tqdm_class)
-        driver.start_file(total, initial=initial)
-        driver.chunk(total - initial)
-        return "/snapshot"
-
-    return fake
-
-
-def test_download_model_snapshot_counts_the_files_already_on_disk(
-    monkeypatch, tmp_path
-):
-    """The blob layout, through the real `download_model_snapshot`."""
-    import huggingface_hub
-
-    from stt_app.transcriber import local_faster_whisper
-
-    destination = tmp_path / "models--Systran--faster-whisper-large-v3"
-    _write(destination / "blobs" / "weights", 40_000_000)
-    _write(destination / "blobs" / "tokenizer.incomplete", 7_000)
-    monkeypatch.setattr(
-        huggingface_hub,
-        "snapshot_download",
-        _snapshot_download_driving_one_file(10_000, initial=7_000),
-    )
-    # The stand-in writes no files; completeness is not what this counts.
-    monkeypatch.setattr(local_faster_whisper, "_snapshot_missing", lambda *_a: [])
-    report = _Recorder()
-
-    local_faster_whisper.download_model_snapshot(
-        "large-v3", str(tmp_path), progress_hook=report
-    )
-
-    # The complete blob is the baseline; the partial one is hub's `initial=`
-    # and must not be counted twice.
-    assert report.seen[-1] == (40_010_000, 40_010_000)
-
-
-def test_download_webgpu_model_snapshot_counts_the_files_already_on_disk(
-    monkeypatch, tmp_path
-):
-    """The flat `local_dir` layout, through the real ONNX download."""
-    import huggingface_hub
-
-    from stt_app.transcriber import local_webgpu_asr
-
-    destination = tmp_path / "granite-speech-5.0-470m-turboctc-multilingual-onnx"
-    _write(destination / "onnx" / "model_int8.onnx", 4_000_000)
-    monkeypatch.setattr(
-        huggingface_hub,
-        "snapshot_download",
-        _snapshot_download_driving_one_file(1_148),
-    )
-    monkeypatch.setattr(local_webgpu_asr, "_files_not_installed", lambda *_a: [])
-    report = _Recorder()
-
-    local_webgpu_asr.download_webgpu_model_snapshot(
-        "granite-5.0-470m-turboctc-multi", str(tmp_path), progress_hook=report
-    )
-
-    assert report.seen[-1] == (4_001_148, 4_001_148)
-
-
-def test_a_download_with_no_hook_installs_nothing_and_scans_nothing(
-    monkeypatch, tmp_path
-):
-    """The transcribers' own load-path downloads and `download_model.py`.
-
-    They pass no hook, so neither the bar nor the baseline scan of the
-    destination may run for them.
-    """
-    import huggingface_hub
-
-    from stt_app.transcriber import local_faster_whisper
-
-    seen: list[dict] = []
-    monkeypatch.setattr(
-        huggingface_hub,
-        "snapshot_download",
-        lambda _repo_id, **kwargs: (seen.append(kwargs), "/snapshot")[1],
-    )
-    monkeypatch.setattr(
-        local_faster_whisper,
-        "completed_download_bytes",
-        lambda *_args: pytest.fail("scanned the destination with no hook"),
-    )
-    monkeypatch.setattr(local_faster_whisper, "_snapshot_missing", lambda *_a: [])
-
-    local_faster_whisper.download_model_snapshot("large-v3", str(tmp_path))
-
-    assert "tqdm_class" not in seen[0]
-
-
 def test_a_reporting_hook_that_raises_cannot_break_the_download():
     def explode(_done, _total, _transferred):
         raise RuntimeError("no")
@@ -1172,12 +824,39 @@ def test_no_hook_means_no_tqdm_class_at_all():
     assert hub_progress_tqdm_class(None) is None
 
 
-def test_report_unknown_download_progress_is_silent_and_optional():
-    report = _Recorder()
-    report_unknown_download_progress(None)
-    report_unknown_download_progress(report)
+@pytest.mark.parametrize("old_baseline_mb", [1730, 1000])
+def test_pinned_download_uses_a_fixed_total_even_as_each_hub_file_starts(
+    monkeypatch, old_baseline_mb
+):
+    from stt_app import config
 
-    assert report.seen == [(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)]
+    model = "granite-speech-5.0-2b"
+    mb = 1_000_000
+    files = {"first": 400, "second": 300, "third": 1000, "kept": 30}
+    monkeypatch.setitem(
+        config.PINNED_MODEL_FILES,
+        model,
+        config.PinnedModelFiles(
+            "revision",
+            {name: config.PinnedFile(size * mb, "") for name, size in files.items()},
+        ),
+    )
+    tracker = ModelDownloadSpeedTracker()
+    series = [
+        tracker.measure(
+            model,
+            (30 + fetched) * mb,
+            reported_total_bytes=(old_baseline_mb + announced) * mb,
+            from_downloader=True,
+            rate_bytes=fetched * mb,
+            now=float(index + 1),
+        )
+        for index, (fetched, announced) in enumerate(
+            [(0, 400), (400, 400), (400, 700), (700, 700), (700, 1700), (1700, 1700)]
+        )
+    ]
+    assert {reading.estimated_total_bytes for reading in series} == {1730 * mb}
+    assert [reading.percent for reading in series] == [2, 25, 25, 42, 42, 100]
 
 
 def test_a_slow_transfer_rate_reads_in_kilobytes_not_as_zero_megabytes():
@@ -1186,3 +865,71 @@ def test_a_slow_transfer_rate_reads_in_kilobytes_not_as_zero_megabytes():
     assert format_transfer_rate(40_000) == "40 kB/s (0.3 Mbit/s)"
     assert format_transfer_rate(999_499) == "999 kB/s (8.0 Mbit/s)"
     assert format_transfer_rate(12_500_000) == "12.5 MB/s (100.0 Mbit/s)"
+
+
+@pytest.mark.parametrize("old_baseline", [1730, 1000, 30, 0])
+def test_pinned_hub_progress_counts_verified_files_and_transfer(
+    monkeypatch, tmp_path, old_baseline
+):
+    """Scale the 1,730 MB replay to 1,730 bytes and exercise disk verification."""
+    import hashlib
+    from pathlib import Path
+
+    import huggingface_hub
+
+    from stt_app.config import PinnedFile, PinnedModelFiles
+    from stt_app.transcriber.pinned_model_download import download_pinned_snapshot
+
+    model = "granite-speech-5.0-2b"
+    files = {
+        "first": b"a" * 400,
+        "second": b"b" * 300,
+        "third": b"c" * 1000,
+        "kept": b"d" * 30,
+    }
+    pin = PinnedModelFiles(
+        "commit",
+        {
+            name: PinnedFile(len(data), hashlib.sha256(data).hexdigest())
+            for name, data in files.items()
+        },
+    )
+    monkeypatch.setitem(PINNED_MODEL_FILES, model, pin)
+    if old_baseline:
+        (tmp_path / "kept").write_bytes(files["kept"])
+    if old_baseline == 1730:
+        for name in ("first", "second", "third"):
+            (tmp_path / name).write_bytes(b"x" * len(files[name]))
+    elif old_baseline == 1000:
+        (tmp_path / "third").write_bytes(b"x" * 970)
+
+    report = _Recorder()
+    shown = []
+
+    def percent():
+        return measure_model_download_progress(model, report.seen[-1][0]).percent
+
+    def snapshot(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        driver = _HubDriver(kwargs["tqdm_class"], with_transfer_bar=True)
+        for name in kwargs["allow_patterns"]:
+            data = files[name]
+            driver.start_file(len(data))
+            shown.append(percent())
+            driver.chunk(len(data))
+            shown.append(percent())
+            (stage / name).write_bytes(data)
+        return str(stage)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    download_pinned_snapshot(model, tmp_path, progress_hook=report)
+    shown.append(percent())
+
+    assert shown == (
+        [2, 25, 25, 42, 42, 99, 100]
+        if old_baseline
+        else [0, 23, 23, 40, 40, 98, 98, 99, 100]
+    )
+    assert {total for _done, total in report.seen} == {1730}
+    assert report.transferred[-1] == (1700 if old_baseline else 1730)

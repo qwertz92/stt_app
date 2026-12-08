@@ -387,66 +387,42 @@ for you. See
 
 ## Automatic ModelScope fallback
 
-If a Hugging Face download fails for any reason, the app and the download script
-**automatically retry against ModelScope** (Alibaba's model hub), which runs two
-sites with separate catalogues: [modelscope.cn](https://www.modelscope.cn)
-mirrors many upstream repositories under their Hugging Face IDs (`Systran/…`,
-`onnx-community/…`, etc.); [modelscope.ai](https://www.modelscope.ai) holds the
-project owner's own copies (`qwertz92/…`). Every model asks modelscope.cn.
-Only the pinned models below, whose files the app checks byte for byte, also
-ask modelscope.ai, in the same run, when modelscope.cn has no matching copy or
-its download fails (blocked, rate-limited, cut off); Whisper, Cohere and
-Nemotron are never fetched from modelscope.ai, because for them the app has
-only the host's own checksum to go on. Both sites serve the large weights from their own CDN instead of
-redirecting back to Hugging Face, so the fallback usually works even when a
-corporate proxy blocks Hugging Face wholesale under a "Generative AI and ML
-Applications" category rule (see
-[SSL / proxy issues → Category block](advanced-setup.md#category-block-hugging-face-fully-blocked-not-an-ssl-error)).
+Every new download uses the files of a fixed Hugging Face commit. The app and
+`scripts/download_model.py` verify the size and SHA-256 of every file before
+putting the model in the cache. Existing complete model folders remain usable.
 
-- No setup is required; the fallback lands the files in the same location a
-  Hugging Face download would use. The download status says which site serves
-  them ("Hugging Face failed, downloading from modelscope.ai"), and so does the
-  finished line ("Downloaded: parakeet-tdt-0.6b-v3 (from modelscope.ai)").
-- Disable it with the environment variable `STT_APP_DISABLE_MODELSCOPE=1`.
-- `STT_APP_MODELSCOPE_ENDPOINT=https://<host>` makes that host the **only** one
-  asked, for every model (a company mirror, or to keep the app off one of the
-  two sites); with it set, neither modelscope.cn nor modelscope.ai is asked
-  unless it names one.
-- **Pinned models are checked byte for byte.** Parakeet v3, Fluid Speech Pro,
-  Granite 5.0 2B and Granite TurboCTC are downloaded at one fixed Hugging Face
-  commit. A mirror copy of one of them is used only when the SHA-256 of every
-  downloaded file, computed on your machine, equals the table in
-  `config.PINNED_MODEL_FILES`. When one copy fails (a file with other bytes,
-  or a download that is blocked or cut off), the next copy is tried at once;
-  what already arrived is kept, because every copy must hold the same bytes
-  and the hash decides. When none passes, the error names every copy tried
-  and why, nothing is installed, and a new download resumes what was kept.
-  If a file of an older install cannot be replaced because a program holds
-  it open, no installed file is changed, the error names the file and says to
-  close what uses it, and the next download only puts the verified files in
-  place. Measured on Windows: a file held open blocks the replacement; a file
-  mapped into memory the way a runtime maps weights, with its handle closed,
-  did not, and the new files were installed. A model actually loaded by the
-  app's ONNX runtime was not tried. If a download is killed while it puts
-  files in place, the next download of that model puts the old files back
-  before it asks any host. If a host cannot resume a file (it answers the
-  request for the missing part with another part, or refuses it), the file
-  is fetched again from its start from the same copy. The hashes ModelScope itself reports are not taken
-  as proof. On 2026-12-08 the listings of Parakeet v3's copy on modelscope.ai,
-  Fluid Speech Pro on both sites and Granite 5.0 2B on modelscope.cn matched
-  the table file for file (the check on your machine still runs on every
-  download).
-- One model has **no** verified ModelScope copy yet (checked 2026-12-08):
+If Hugging Face fails, both download paths ask [modelscope.cn](https://www.modelscope.cn),
+then [modelscope.ai](https://www.modelscope.ai). Each site is asked for the
+Hugging Face repository ID first and any documented mirror ID next. The domains
+have separate catalogues. `modelscope.com` returned HTTP 301 to `modelscope.cn`
+on 2026-12-08 and adds no source.
 
-  | Model | Upstream repo |
-  |-------|---------------|
-  | `granite-5.0-470m-turboctc-multi` | `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` (on neither site yet; the owner's copy for modelscope.ai is prepared) |
+- No setup is required. The Models tab names the mirror serving the download.
+  Set `STT_APP_DISABLE_MODELSCOPE=1` to disable fallback, or
+  `STT_APP_MODELSCOPE_ENDPOINT=https://<host>` to use one explicit mirror.
+- A mirror's listing can rule out a copy with missing or different files.
+  Verification always hashes the bytes on disk against the app's pinned table.
+  Good files and interrupted mirror transfers can be reused on the next attempt.
+  If every attempted source fails, the error lists each source and its reason.
+- A running program can hold the installed model files open. If verified files
+  cannot be put in place, close the program using the model and try again. The
+  worker keeps the verified files for that attempt.
 
-  On a network that blocks Hugging Face wholesale it cannot be fetched at all,
-  and the app says so instead of blaming the connection. The list lives in
-  `config.MODELS_WITHOUT_MODELSCOPE_MIRROR`. Download it on an unrestricted
-  machine and point **Model Folder** at the result, or have IT allow
-  `huggingface.co`, `hf.co` and `cas-bridge.xethub.hf.co`.
+Public ModelScope listings compared with the pinned table on 2026-12-09:
+
+| Model | modelscope.cn | modelscope.ai |
+|-------|---------------|---------------|
+| Whisper large-v3 | Matches, 5 files | No copy |
+| Whisper large-v3-turbo | Matches, 5 files | No copy |
+| Cohere Transcribe | Matches, 10 files | No copy |
+| Nemotron 3.5 INT4 | Matches, 12 files | No copy |
+| Parakeet v3 | No copy | `qwertz92/parakeet-tdt-0.6b-v3-onnx` matches, 4 files |
+| Fluid Speech Pro | Matches, 8 files | `qwertz92/fluid-speech-pro-onnx` matches, 8 files |
+| Granite Speech 5.0 2B | Matches, 13 files | No copy |
+| Granite Speech 5.0 TurboCTC multilingual | No copy | Upload incomplete, all 7 pinned files missing at the time checked |
+
+A listing match describes the host's metadata. A user whose network blocks
+Hugging Face needs a matching mirror or an offline copy. See the options below.
 
 ## Offline download
 
@@ -559,9 +535,8 @@ git clone https://huggingface.co/qwertz92/granite-speech-5.0-470m-turboctc-multi
 
 `istupakov/parakeet-tdt-0.6b-v3-onnx` and `FluidVoice-Labs/fluid-speech-pro-onnx`
 are the onnx-asr models; both now have a verified ModelScope copy (above).
-The default, `granite-5.0-470m-turboctc-multi`, matters most here: it is the
-one model with no ModelScope copy yet, so on a network that blocks Hugging
-Face a clone from a machine that can reach it is the only route.
+If neither ModelScope catalogue has a complete matching copy, download from
+Hugging Face on a machine that can reach it.
 
 A plain clone fetches every weight file a repository holds, which is far more
 than the app runs: the `istupakov` Parakeet repository also ships fp32
@@ -661,7 +636,10 @@ When you select e.g. `large-v3` in Settings, faster-whisper resolves the model i
 
 1. **Is the model name a directory path?** → If `model_size_or_path` points to an existing folder on disk (e.g. `C:\models\faster-whisper-large-v3\`), it uses that folder directly.
 
-2. **Is the model in the cache?** → The app maps the short name (`large-v3`) to its Hugging Face repository and opens an existing complete snapshot directly. It prefers the snapshot named by `refs/main` when available.
+2. **Is the model in the cache?** → The app maps the short name to its Hugging
+   Face repository and opens an existing complete snapshot. It first looks for
+   the app's pinned snapshot, then a complete legacy snapshot such as the one
+   named by `refs/main`.
 
 3. **Download from HuggingFace Hub** → If no cache hit, the model is downloaded and cached. This only happens once per model.
 
@@ -674,12 +652,11 @@ The cache uses HuggingFace's internal directory format, not flat files:
 ```
 %USERPROFILE%\.cache\huggingface\hub\
   models--Systran--faster-whisper-large-v3\
-    refs\main                              ← commit hash reference
-    snapshots\abc123...\                   ← actual model files
+    snapshots\stt-abc123...\               ← verified app snapshot
       config.json
       model.bin
       tokenizer.json
-      vocabulary.txt
+      vocabulary.json
 ```
 
 This is why you cannot just drop files into a folder — the download script and import script handle this structure automatically.

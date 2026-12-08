@@ -21,24 +21,16 @@ from ..config import (
     DOC_SSL_PROXY_PATH,
     FASTER_WHISPER_MODEL_SIZES,
     LOCAL_ONNX_MODEL_SIZES,
-    MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
-    MODELS_WITHOUT_MODELSCOPE_MIRROR,
     NEVER_DOWNLOAD_LABEL,
+    PINNED_MODEL_FILES,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     language_modes_for_selection,
     parse_custom_vocabulary,
 )
 from ..model_download_coordinator import cache_directory_key
-from ..model_download_progress import (
-    MirrorHook,
-    ProgressHook,
-    completed_download_bytes,
-    hub_progress_tqdm_class,
-    offset_progress_hook,
-    report_unknown_download_progress,
-)
+from ..model_download_progress import MirrorHook, ProgressHook
 from ..ssl_utils import is_ssl_error as _is_ssl_error
 from .base import (
     AudioInput,
@@ -48,17 +40,10 @@ from .base import (
     TranscriptionError,
     canceled_download_is_a_cancel,
 )
-from .local_webgpu_asr import HubFolderIncomplete, default_hf_cache_dir
+from .local_webgpu_asr import default_hf_cache_dir
+from .pinned_model_download import download_pinned_snapshot
 
 logger = logging.getLogger(__name__)
-
-_DOWNLOAD_ALLOW_PATTERNS: list[str] = [
-    "config.json",
-    "preprocessor_config.json",
-    "model.bin",
-    "tokenizer.json",
-    "vocabulary.*",
-]
 
 # --- HuggingFace repo mapping (imported from config) ---
 _MODEL_REPO_MAP = MODEL_REPO_MAP
@@ -490,77 +475,6 @@ def remove_orphaned_hub_partials(
     return cleanup
 
 
-def _settle_symlink_probe(destination: Path | None) -> None:
-    """Run huggingface_hub's symlink test once before the download threads do.
-
-    `are_symlinks_supported` writes `True` into its per-directory cache
-    *before* it runs its test (`file_download.py`, the
-    `_are_symlinks_supported_in_dir` assignment). On Windows without the
-    symlink privilege -- this machine, and every user who has not turned on
-    Developer Mode -- a second download thread that asks inside that window
-    reads the `True`, calls `os.symlink` and dies with `OSError [WinError
-    1314]`, which is not the `PermissionError` `_create_symlink` catches. The
-    whole `snapshot_download` then fails, and the app falls back to the
-    ModelScope mirror or, for a model without one, reports a failed download.
-    Measured against a zero-latency local Hub stand-in, three small files and
-    a fresh cache per run: 11 of 12 runs failed cold, 0 of 12 after one serial
-    call here. With real network latency the rate is lower and unknown.
-
-    The key is the storage folder, because that is the `commonpath` of a blob
-    and its snapshot pointer, which is what `_create_symlink` asks with. Only
-    this layout is affected: a flat `local_dir` download creates no symlinks.
-    """
-    if destination is None:
-        return
-    try:
-        from huggingface_hub.file_download import (  # type: ignore
-            are_symlinks_supported,
-        )
-
-        are_symlinks_supported(destination)
-    except Exception:
-        # An upstream rename costs the mitigation, not the download. One line
-        # per download start, which is rare enough to read as a diagnosis.
-        logger.warning("hub_symlink_probe_unavailable", exc_info=True)
-
-
-def format_model_download_error(
-    model_name: str, exc: Exception, *, mirror_note: str = ""
-) -> str:
-    """The text for a failed download. `mirror_note` says what the ModelScope
-    hosts that were really asked answered; without one the text names none."""
-    ssl_hint = (
-        " The failure looked like a certificate error, which a corporate proxy "
-        "also produces; if the network does allow Hugging Face, point "
-        f"REQUESTS_CA_BUNDLE at your CA bundle and retry. See {DOC_SSL_PROXY_PATH}."
-        if _is_ssl_error(exc)
-        else ""
-    )
-    if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR:
-        # The generic wording ends in "check your internet connection", which
-        # sends people chasing the one thing that is fine. This model simply
-        # has no second source. A TLS-intercepting proxy reports the block as a
-        # certificate failure, so both causes are named rather than guessed at.
-        asked = f" (on ModelScope: {mirror_note})" if mirror_note else ""
-        return (
-            f"'{model_name}' could not be downloaded: Hugging Face is not "
-            "reachable from this machine and this model has no ModelScope "
-            f"mirror yet{asked}, so there is no second source to fall back to. "
-            "Download it on an unrestricted machine and point "
-            f"'{MODEL_FOLDER_LABEL}' at it, pick a mirrored model, or ask IT "
-            "to allow huggingface.co. See "
-            f"{DOC_MODELS_PATH}.{ssl_hint}"
-        )
-    if _is_ssl_error(exc):
-        return (
-            "SSL certificate verification failed while downloading the model. "
-            "This is commonly caused by a corporate proxy. "
-            "Set REQUESTS_CA_BUNDLE to your corporate CA bundle or download the model "
-            f"on another machine. See {DOC_SSL_PROXY_PATH} and {DOC_MODELS_PATH}."
-        )
-    return f"Model download failed for '{model_name}': {exc}"
-
-
 def download_model_snapshot(
     model_name: str,
     model_dir: str = "",
@@ -568,148 +482,30 @@ def download_model_snapshot(
     progress_hook: ProgressHook | None = None,
     mirror_hook: MirrorHook | None = None,
 ) -> str:
-    """Fetch one model, optionally reporting its byte counts.
-
-    `progress_hook` is how the download worker turns huggingface_hub's own
-    accounting into the percentage the UI shows; see
-    `model_download_progress.hub_progress_tqdm_class`. Without one nothing is
-    measured and no bar is installed, which is the call `scripts/download_model.py`
-    makes. The transcribers' own load-path downloads run in the worker process
-    (`local_model_download.download_model_via_worker_process`), which passes a
-    hook but does not display it. `mirror_hook` hears the ModelScope host when
-    one takes over from a failed Hugging Face download.
-
-    The two pieces of housekeeping below run either way, because both are
-    about the download itself rather than about reporting it.
-    """
+    """Fetch and verify one model for the app worker or the offline CLI."""
     if model_name in LOCAL_ONNX_MODEL_SIZES:
         from .local_webgpu_asr import download_webgpu_model_snapshot
 
         return download_webgpu_model_snapshot(
-            model_name,
-            model_dir,
-            progress_hook=progress_hook,
-            mirror_hook=mirror_hook,
+            model_name, model_dir, progress_hook=progress_hook, mirror_hook=mirror_hook
         )
-
-    try:
-        from huggingface_hub import snapshot_download  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "huggingface_hub is not installed. Install dependencies and try again."
-        ) from exc
-
-    repo_id = _MODEL_REPO_MAP.get(model_name)
-    if repo_id is None:
-        raise ValueError(f"Unknown model '{model_name}'.")
 
     destination = download_destination_dir(model_name, model_dir)
-    # Both before the first byte is asked for: a partial of a killed download
-    # is never read back and only holds the percentage where it left off, and
-    # hub's symlink probe kills whichever download thread loses the race with
-    # it. See `remove_orphaned_hub_partials` and `_settle_symlink_probe`.
+    if destination is None:
+        raise ValueError(f"Unknown model '{model_name}'.")
     remove_orphaned_hub_partials(model_name, model_dir)
-    _settle_symlink_probe(destination)
-
-    kwargs: dict[str, object] = {
-        "allow_patterns": _DOWNLOAD_ALLOW_PATTERNS,
-    }
-    if model_dir and model_dir.strip():
-        kwargs["cache_dir"] = model_dir.strip()
-    if progress_hook is not None:
-        # Files already complete never reach the hook: huggingface_hub returns
-        # them before it builds a bar. See `completed_download_bytes`. Both
-        # the scan and the bar stay behind this check, so a call with no hook
-        # reads nothing off the disk and installs nothing into the download.
-        kwargs["tqdm_class"] = hub_progress_tqdm_class(
-            offset_progress_hook(
-                progress_hook,
-                completed_download_bytes(model_name, destination),
-            )
-        )
-
-    try:
-        path = str(snapshot_download(repo_id, **kwargs))
-        # huggingface_hub 2.6.0 returns the snapshot `refs/main` names as it
-        # is when it cannot reach the Hub (`HubFolderIncomplete`).
-        missing = _snapshot_missing(Path(path), model_name)
-        if missing:
-            raise HubFolderIncomplete(missing)
-        return path
-    except Exception as exc:
-        return _download_faster_whisper_via_modelscope(
-            repo_id,
-            model_dir,
-            model_name,
-            exc,
-            progress_hook=progress_hook,
-            mirror_hook=mirror_hook,
-        )
-
-
-def _download_faster_whisper_via_modelscope(
-    repo_id: str,
-    model_dir: str,
-    model_name: str,
-    hf_error: Exception,
-    *,
-    progress_hook: ProgressHook | None = None,
-    mirror_hook: MirrorHook | None = None,
-) -> str:
-    """Fall back to ModelScope when Hugging Face is unreachable.
-
-    Corporate proxies (e.g. Zscaler) may block Hugging Face wholesale.
-    modelscope.cn hosts the same repo IDs and serves the weights from its own
-    CDN. These models are not hash-checked against a table, so only
-    modelscope.cn (or the user's override) is asked, never modelscope.ai
-    (`modelscope_mirror.modelscope_endpoints`). The files are written into the
-    standard Hugging Face hub cache layout so faster-whisper resolves them
-    exactly like a real download.
-    """
-    from . import modelscope_mirror as ms
-
-    failed = ms.without_full_stop(format_model_download_error(model_name, hf_error))
-    if not ms.modelscope_fallback_enabled():
-        raise RuntimeError(f"{failed}. {ms.SWITCHED_OFF_TEXT}") from hf_error
-    attempts: list[ms.CopyAttempt] = []
-    copy = ms.find_repo(repo_id, attempts)
-    if copy is None:
-        raise RuntimeError(
-            f"{failed}. {ms.unchecked_miss_text(attempts)}"
-        ) from hf_error
-
-    cache_dir = (
-        model_dir.strip() if model_dir and model_dir.strip() else default_hf_cache_dir()
+    return download_pinned_snapshot(
+        model_name,
+        _pinned_snapshot_path(destination, model_name),
+        progress_hook=progress_hook,
+        mirror_hook=mirror_hook,
     )
-    logger.warning(
-        "Hugging Face download failed for %s (%s); downloading from ModelScope "
-        "%s (%s).",
-        repo_id,
-        hf_error,
-        copy.host,
-        copy.repo_id,
-    )
-    if mirror_hook is not None:
-        mirror_hook(copy.host)
-    # The mirror has no progress hook, so the last reported figure would have
-    # stayed frozen on screen for the whole transfer. Retire it: the mirror
-    # writes its files sequentially into the destination, which is exactly the
-    # case directory growth measures correctly.
-    report_unknown_download_progress(progress_hook)
-    try:
-        path = ms.download_faster_whisper_to_cache(
-            copy.repo_id,
-            cache_dir,
-            allow_patterns=_DOWNLOAD_ALLOW_PATTERNS,
-            endpoint=copy.endpoint,
-        )
-    except Exception as ms_error:
-        raise RuntimeError(
-            f"Model download for '{model_name}' failed on Hugging Face "
-            f"({hf_error}) and on ModelScope {copy.host} ({ms_error})."
-        ) from ms_error
-    logger.info("Downloaded %s from ModelScope %s.", repo_id, copy.host)
-    return path
+
+
+def _pinned_snapshot_path(cache_dir: Path, model_name: str) -> Path:
+    # An upstream cache can already have an incomplete SHA-named snapshot
+    # with symlinks into blobs/. Keep app-published files in their own snapshot.
+    return cache_dir / "snapshots" / f"stt-{PINNED_MODEL_FILES[model_name].revision}"
 
 
 # What `WhisperModel` reads from a snapshot (faster_whisper/transcribe.py,
@@ -752,12 +548,16 @@ def _snapshot_missing(directory: Path, model_name: str) -> list[str]:
 
 
 def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
-    """Find a loadable local snapshot, preferring the one named by `refs/main`.
+    """Find a loadable app snapshot or a complete legacy snapshot.
 
     An interrupted update can leave the ref pointing at an incomplete snapshot.
     A complete older one can still be loaded directly without network access.
     """
     snapshots_dir = cache_dir / "snapshots"
+    if model_name in PINNED_MODEL_FILES:
+        current = _pinned_snapshot_path(cache_dir, model_name)
+        if _snapshot_is_complete(current, model_name):
+            return current
     ref = cache_dir / "refs" / "main"
     revision = ""
     try:

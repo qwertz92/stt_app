@@ -288,9 +288,8 @@ does **not** help here; the connection is refused before TLS matters.
 **Automatic fallback: ModelScope.** When a Hugging Face download fails for any
 reason, the app and `scripts/download_model.py` automatically retry against
 ModelScope (a model hub operated by Alibaba):
-[modelscope.cn](https://www.modelscope.cn) for every model, and
-[modelscope.ai](https://www.modelscope.ai) after it only for the models whose
-files the app hash-checks (Parakeet v3, Fluid Speech Pro, the Granite models).
+[modelscope.cn](https://www.modelscope.cn), then
+[modelscope.ai](https://www.modelscope.ai), for every model.
 Both serve the large weights from their own CDN instead of redirecting back to
 Hugging Face, so they are typically reached even when the Hugging Face category
 is blocked; a proxy may treat the two domains differently, so allow both if you
@@ -300,8 +299,8 @@ configuration is required. To disable the fallback, set
 `STT_APP_MODELSCOPE_ENDPOINT=https://<host>`. A model downloaded at a fixed
 commit is accepted from ModelScope only when every file's SHA-256 matches the
 app's own table ([Models → Automatic ModelScope fallback](models.md#automatic-modelscope-fallback)).
-The default Granite TurboCTC has no ModelScope copy yet; for it, use a machine
-without the category block or ask IT to allow the Hugging Face hosts above.
+The model guide lists the latest checked mirror copies. If none matches, use a
+machine that can reach Hugging Face to download an offline copy.
 
 **If ModelScope is *also* blocked.** ModelScope worked in our environment, but
 another proxy may block it too. Other public sources that host the same weights
