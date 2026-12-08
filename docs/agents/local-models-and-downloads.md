@@ -445,6 +445,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     host answered left every name filled, one with the new file and the
     rest with the old ones (the reviewer's `pubprobe`, crash at the 10th
     rename, run in round 4).
+    The repair knows only the set-aside files, so `_publish_all` moves a new
+    file whose name the folder lacked in after every replacement. Moved in
+    first, it stayed beside the restored old files: an old install without
+    its `NOTICE`, killed at each of 15 renames and followed by a run in
+    which no host answered, ended with old files and the new `NOTICE` for
+    renames 9 to 15, and with either the old folder or only new files once
+    the order was changed (2026-12-08).
     `download_webgpu_model_snapshot` runs it for every pinned model before
     any request, whether Hugging Face or ModelScope then serves the run, so
     a run in which no host answers still restores the old files and a

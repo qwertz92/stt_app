@@ -1122,6 +1122,13 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
     model holds open cannot be renamed, and finding that out before anything
     moved keeps the folder from holding files of two downloads. The new files
     then move into the freed names, and the set-aside ones are deleted.
+
+    A new file whose name the folder lacked moves in after every replacement:
+    the repair after a crash (`restore_interrupted_publication`) knows only
+    the set-aside files, so it cannot take such a file back out. Moved in
+    first, it stayed beside the restored old files; moved in last, a crash
+    before it is undone to exactly the old folder, and a crash after it
+    leaves only new files.
     """
     set_aside: list[tuple[Path, Path]] = []
     published: list[tuple[Path, Path]] = []
@@ -1133,7 +1140,10 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
                 aside = _set_aside_name(target)
                 os.replace(target, aside)
                 set_aside.append((aside, target))
-        for path, incomplete, target, size in staged:
+        replaced = {target for _aside, target in set_aside}
+        for path, incomplete, target, size in sorted(
+            staged, key=lambda item: item[2] not in replaced
+        ):
             current = path
             _publish_verified(incomplete, target, size)
             published.append((target, incomplete))

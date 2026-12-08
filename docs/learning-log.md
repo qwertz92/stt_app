@@ -32,6 +32,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
   of leaking a bare `ValueError` or the port into a text. Error texts lose a
   detail's closing full stop where the sentence goes on, and the resume
   sentence names the files it keeps.
+- Reading the repair once more before the merge showed a case no probe had
+  seeded: an old install that lacks one file. The repair puts set-aside
+  files back and cannot know that a file without a set-aside copy is new,
+  so after a crash it stayed beside the restored old ones. New files at
+  names the folder lacked now move in last. A crash probe seeded only with
+  a complete old install cannot show this; seed the incomplete one too.
 
 ## 2026-12-08: ModelScope second review: a cut is a short read, and a failed copy moves on
 

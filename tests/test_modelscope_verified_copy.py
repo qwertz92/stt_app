@@ -1180,6 +1180,35 @@ def test_a_failed_move_puts_back_the_files_already_moved_in(
     assert hosts.fetches == []
 
 
+def test_a_file_the_folder_lacked_moves_in_after_every_replacement(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    """An older install lacks `vocab.txt`, the smallest file and so the first
+    one staged. The repair after a crash puts set-aside files back, and it
+    cannot tell a new file at a name the folder lacked from one that was
+    always there. So such a file moves in only once every replacement has:
+    a crash before that is undone to exactly the old folder, and a crash
+    after it leaves only new files. Moved in first, it stayed beside the
+    restored old files (measured with a process killed at each rename)."""
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+    _old_install(fluid)
+    (fluid / "vocab.txt").unlink()
+    moved: list[str] = []
+    real_publish = ms._publish_verified
+
+    def recording(incomplete, dest, size):
+        moved.append(dest.name)
+        return real_publish(incomplete, dest, size)
+
+    monkeypatch.setattr(ms, "_publish_verified", recording)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert sorted(moved) == sorted(_FILES)
+    assert moved[-1] == "vocab.txt", moved
+    assert _installed(fluid) == _FILES
+
+
 def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monkeypatch):
     """A file in use blocks every copy the same way, so the next copy is not
     asked: it would cost a listing and end with the same error."""
