@@ -506,6 +506,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     case, on a helper thread bounded at 5 s (`open_cpu_clock_monitor`); a
     query that opens after that wait is closed by the helper. Anything
     failing gives an unmeasured reading, never an exception.
+  - A sampler stuck inside Windows is abandoned, not raced (final review of
+    2026-12-08): `_stop_sampling` joins the thread for one interval plus
+    `_STOP_JOIN_GRACE_S` (2 s); a thread still alive after that is inside
+    `PdhCollectQueryData` on the one query, and `end` then collected on it
+    from a second thread while `close` closed it under the first. Now the
+    monitor drops its source (it leaks with the thread, like a query that
+    hung on open): that case reads unmeasured, the counter is never
+    collected on or closed again, `begin` starts no second sampler, and the
+    later cases read unmeasured too. A failed `PdhCollectQueryData` raises
+    in `_PdhProcessorClock.collect`; only an unusable counter value is
+    `None`. The counter averages since its last successful collection, so a
+    raised collection leaves `_last_collected` where it was and the next
+    value is weighed by the whole time since then (before, the time since
+    the failed attempt, which shortened the case's seconds and weight).
+    `None` still moves it: that sample was taken. A failed collection at
+    `begin` is not handled: the first sample after it then also covers the
+    time between cases (not measured; one case's figure at worst).
   - The short-case limit: a case shorter than one sampling interval
     (`_CPU_CLOCK_MIN_SECONDS`, 1 s, in `benchmark_environment.py`) records no
     clock, and a failed case records none (`run_benchmark_cases`). The run's

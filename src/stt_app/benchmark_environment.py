@@ -764,7 +764,14 @@ _CPU_CLOCK_OPEN_TIMEOUT_S = 5.0
 
 
 class _ClockSource(Protocol):
-    def collect(self) -> tuple[float, float] | None: ...
+    def collect(self) -> tuple[float, float] | None:
+        """(percent of nominal, nominal MHz) since the previous collection.
+
+        `None`: the counter took its sample but holds no usable value. An
+        exception: no sample was taken, so the counter's next interval still
+        starts at its last successful collection.
+        """
+        ...
 
     def close(self) -> None: ...
 
@@ -854,8 +861,9 @@ class _PdhProcessorClock:
         return float(value.doubleValue)
 
     def collect(self) -> tuple[float, float] | None:
-        if self._pdh.PdhCollectQueryData(self._query):
-            return None
+        status = self._pdh.PdhCollectQueryData(self._query)
+        if status:
+            raise OSError(f"PdhCollectQueryData failed: 0x{status:08x}")
         percent = self._value(self._performance, self._FMT_DOUBLE | self._FMT_NOCAP100)
         nominal = self._value(self._frequency, self._FMT_DOUBLE)
         if percent is None or nominal is None:
@@ -878,6 +886,10 @@ class CpuClockMonitor:
     unmeasured reading.
     """
 
+    # How long past one sampling interval `_stop_sampling` waits for the
+    # sampler thread before it gives up on it (and on the counter).
+    _STOP_JOIN_GRACE_S = 2.0
+
     def __init__(
         self,
         source: _ClockSource | None,
@@ -895,21 +907,24 @@ class CpuClockMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def _collect(self) -> tuple[float, float] | None:
-        if self._source is None:
-            return None
+    def _collect(self) -> tuple[bool, tuple[float, float] | None]:
+        """Whether the counter took a sample, and its value (see `_ClockSource`)."""
+        source = self._source
+        if source is None:
+            return False, None
         try:
-            return self._source.collect()
+            return True, source.collect()
         except Exception:
-            return None
+            return False, None
 
     def sample(self) -> None:
-        """Record the interval since the previous collection."""
-        value = self._collect()
+        """Record the interval since the previous collection that took a sample."""
+        sampled, value = self._collect()
         now = self._clock()
         with self._lock:
             span = now - self._last_collected
-            self._last_collected = now
+            if sampled:
+                self._last_collected = now
             if value is None:
                 return
             percent, nominal = value
@@ -945,20 +960,34 @@ class CpuClockMonitor:
         while not stop.wait(self._interval_s):
             self.sample()
 
-    def _stop_sampling(self) -> None:
+    def _stop_sampling(self) -> bool:
+        """Stops the sampler; False when it was still inside the counter.
+
+        A thread that outlived the join is stuck in a Windows call on this
+        counter. The counter is then abandoned like one that hung on open:
+        never collected on from a second thread, never closed under the
+        first (it leaks with the thread) and given no second sampler. The
+        monitor is inert from here on, so this and later cases read unmeasured.
+        """
         thread, self._thread = self._thread, None
         self._stop.set()
-        if thread is not None:
-            thread.join(timeout=self._interval_s + 2.0)
+        if thread is None:
+            return True
+        thread.join(timeout=self._interval_s + self._STOP_JOIN_GRACE_S)
+        if not thread.is_alive():
+            return True
+        self._source = None
+        return False
 
     def end(self) -> CpuClockReading:
         try:
-            self._stop_sampling()
-            self.sample()
+            stopped = self._stop_sampling()
+            if stopped:
+                self.sample()
             with self._lock:
                 samples = list(self._samples)
                 self._samples = []
-            return _reading_from_samples(samples)
+            return _reading_from_samples(samples) if stopped else CpuClockReading()
         except Exception:
             return CpuClockReading()
 

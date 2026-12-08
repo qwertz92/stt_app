@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import platform
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -432,3 +434,115 @@ def test_old_environments_load_and_new_fields_round_trip():
     assert environment.power_mode == ""
     assert environment.processor_boost_mode == ""
     assert environment.maximum_processor_state == "100 %"
+
+
+class _StuckSource:
+    """A counter whose second collection never returns (PDH hung inside
+    `PdhCollectQueryData`) until the test releases it."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.collects = 0
+        self.closed = False
+        self._lock = threading.Lock()
+
+    def collect(self) -> tuple[float, float] | None:
+        with self._lock:
+            self.collects += 1
+            number = self.collects
+        if number >= 2:
+            self.release.wait(10.0)
+        return 100.0, _NOMINAL
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _sampler_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "stt_app_cpu_clock"]
+
+
+def test_a_sampler_stuck_inside_the_counter_is_abandoned_not_raced(monkeypatch):
+    """After the join gave up on a sampler still inside `PdhCollectQueryData`,
+    `end` collected on the same query from a second thread and `close` closed
+    it under the first. The case reads unmeasured and that counter is never
+    collected on, closed or given another sampler again."""
+    monkeypatch.setattr(CpuClockMonitor, "_STOP_JOIN_GRACE_S", 0.05)
+    source = _StuckSource()
+    monitor = CpuClockMonitor(source, interval_s=0.01)
+    try:
+        monitor.begin()
+        deadline = time.monotonic() + 3.0
+        while source.collects < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert source.collects == 2, "the sampler never reached the counter"
+
+        assert monitor.end() == CpuClockReading()
+        monitor.begin()
+        assert monitor.end() == CpuClockReading()
+        monitor.close()
+
+        assert source.collects == 2, "collected on a counter another thread is in"
+        assert not source.closed, "closed a counter another thread is in"
+        assert len(_sampler_threads()) == 1, "a second sampler on the same counter"
+    finally:
+        source.release.set()
+        for thread in _sampler_threads():
+            thread.join(timeout=3.0)
+    assert not _sampler_threads()
+
+
+def test_a_failed_collection_does_not_move_the_start_of_the_next_interval():
+    """The counter averages since its last successful collection. A collection
+    that raised took no sample, so the next value covers the time since the
+    one before it; weighed by the time since the failed attempt, the case's
+    seconds and average were short."""
+
+    class _FailsOnce(_ScriptedSource):
+        def collect(self):
+            if not self.values:
+                raise OSError("PdhCollectQueryData failed")
+            return super().collect()
+
+    clock = _FakeClock()
+    source = _FailsOnce([(50.0, _NOMINAL)])
+    monitor = CpuClockMonitor(source, interval_s=3600.0, clock=clock)
+    monitor.begin()  # takes the first value, which is dropped
+    clock.now += 1.0
+    monitor.sample()  # raises: no sample was taken
+    source.values = [(110.0, _NOMINAL), (120.0, _NOMINAL)]
+    clock.now += 2.0
+    monitor.sample()  # covers the 3 s since `begin`
+    clock.now += 1.0
+    reading = monitor.end()  # covers the last second
+
+    assert reading.seconds == pytest.approx(4.0)
+    assert reading.average_mhz == pytest.approx(
+        _NOMINAL * (110.0 * 3.0 + 120.0 * 1.0) / 4.0 / 100.0
+    )
+
+
+def test_a_value_the_counter_cannot_give_still_moves_the_interval():
+    """`None` is a collection that took its sample but holds no usable value
+    (invalid data): the counter's next interval starts there."""
+    clock = _FakeClock()
+    monitor = _monitor([(50.0, _NOMINAL), None, (110.0, _NOMINAL)], clock)
+    monitor.begin()
+    clock.now += 1.0
+    monitor.sample()
+    clock.now += 2.0
+    reading = monitor.end()
+
+    assert reading.seconds == pytest.approx(2.0)
+
+
+def test_a_failed_pdh_collection_is_an_error_not_an_unusable_value():
+    """`PdhCollectQueryData` failing took no sample (see above), so the Windows
+    source raises for it; only an unusable counter value is `None`."""
+    pdh = SimpleNamespace(PdhCollectQueryData=lambda _query: 0x800007D5)
+    clock = object.__new__(benchmark_environment._PdhProcessorClock)
+    clock._pdh = pdh
+    clock._query = None
+
+    with pytest.raises(OSError, match="PdhCollectQueryData"):
+        clock.collect()
