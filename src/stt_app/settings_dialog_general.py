@@ -128,7 +128,7 @@ _VOCABULARY_SUPPORTED_NOTES: dict[str, str] = {
         "{name} uses the custom vocabulary as the request prompt, which only "
         "some of the models behind it honour (batch only)."
     ),
-    "gemini": "{name} is given every term as a word to listen for (batch only).",
+    "gemini": "{name} uses the custom vocabulary as words to listen for (batch only).",
 }
 
 # What the editable model field and its Refresh button say for each engine of
@@ -196,11 +196,10 @@ def _list_models_in_background(
 # Refresh button that could not work.
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
 # Google does list its models, but no field says which of them transcribe, so
-# a Refresh would offer chat models (docs/agents/remote-providers.md).
-_GEMINI_MODEL_LIST_NOTE = (
-    "Google's model list does not say which models transcribe; a new model id "
-    "can be typed."
-)
+# a Refresh would offer chat models (docs/agents/remote-providers.md). Shorter
+# than `_NO_MODEL_LIST_NOTE` on purpose: beside the free-tier sentence the
+# longer wording needed a third line at the 842 px minimum width (measured).
+_GEMINI_MODEL_LIST_NOTE = "Google's list marks no speech models; a new id can be typed."
 
 # Where the two things the Model row does not do are done. The tabs are named
 # Models and Providers, so both sentences name a tab the user can see; they are

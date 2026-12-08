@@ -255,13 +255,13 @@ def test_an_engine_without_a_vendor_list_says_so_instead_of_a_button(
         assert dialog.remote_model_combo.isEditable()
         if engine == "gemini":
             # Google lists its models; none of them is marked as transcribing.
-            assert "Google's model list does not say which models transcribe" in (
+            assert "Google's list marks no speech models" in _note(dialog)
+            assert "publishes no model list" not in _note(dialog)
+            assert "a new id can be typed" in _note(dialog)
+        else:
+            assert "publishes no model list; a new model id can be typed" in (
                 _note(dialog)
             )
-            assert "publishes no model list" not in _note(dialog)
-        else:
-            assert "publishes no model list" in _note(dialog)
-        assert "a new model id can be typed" in _note(dialog)
     finally:
         dialog.deleteLater()
 

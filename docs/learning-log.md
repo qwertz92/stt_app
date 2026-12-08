@@ -55,7 +55,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
   the Transcription tab said Google "publishes no model list" (it lists
   them; none is marked as transcribing); the vocabulary note repeated its
   own name. Each now says what is true. The text of an `incomplete` answer
-  is redacted like other server text.
+  is redacted like other server text. The model-list sentence had to be
+  short: a longer wording took a third line at the 842 px minimum width.
 
 ## 2026-12-08: two places where a server could put the key into a message
 

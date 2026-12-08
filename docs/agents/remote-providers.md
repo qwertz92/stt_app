@@ -970,11 +970,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.
-    The Transcription tab says why in the user's words: Google's model list
-    does not say which models transcribe (it lists them, so "publishes no
-    model list", the other engines' sentence, would be false here).
-  - **Vocabulary note**: "is given every term as a word to listen for".
-    Google takes up to 1,000 terms, but the app's own field stops at
+    The Transcription tab says why in the user's words: "Google's list marks
+    no speech models; a new id can be typed." (it lists them, so "publishes
+    no model list", the other engines' sentence, would be false here). A
+    longer wording needed a third line beside the free-tier sentence at the
+    842 px minimum width (`test_dynamic_notes_fit_their_reserved_area`).
+  - **Vocabulary note**: "uses the custom vocabulary as words to listen for"
+    (every engine's sentence starts "uses the custom vocabulary", which a test
+    holds). Google takes up to 1,000 terms, but the app's own field stops at
     `CUSTOM_VOCABULARY_MAX_TERMS` (100), so a sentence naming 1,000 would
     promise more than the field lets the user type.
   - **The data-use hint** (Providers row tooltip, `GEMINI_DATA_USE_NOTE`, and
