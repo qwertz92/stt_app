@@ -189,7 +189,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - Unrecognised input is ignored and the parent falls back to directory
     growth, logged once as `model_download_progress_absent`. The ModelScope
     mirror has no hook; the worker sends `DOWNLOAD_PROGRESS_UNKNOWN` so the
-    display does not freeze.
+    display does not freeze. That mark retires the worker's `ProgressReporter`
+    (2026-12-08, external review): the pending publication timer is cancelled,
+    the counts are dropped, later reports from the failed Hub download are
+    ignored, and every write happens under the reporter's lock. Before, the
+    timer, a hook thread that had taken its sample before the mark, and
+    `main()`'s final `flush()` could each write Hugging Face's last sample
+    after the mark, so the parent showed the old percentage and 0 B/s for the
+    whole mirror download.
   - Progress bar and "Next: ..." line take no room while hidden (2026-11-24;
     until then `setRetainSizeWhenHidden`, because the stretching list above
     them moved the buttons 25 px). They sit below the buttons and the list gives
