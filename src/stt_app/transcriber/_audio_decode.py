@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..config import AUDIO_SAMPLE_RATE
+from ._pcm_audio import pcm16_wav_bytes
 from .base import TranscriptionError
 
 if TYPE_CHECKING:
@@ -130,6 +131,22 @@ def decode_normalized_audio(
         return np.frombuffer(output.getbuffer(), dtype=np.float32)
     except (MemoryError, OverflowError) as exc:
         raise TranscriptionError(f"Could not hold the decoded audio: {exc}") from exc
+
+
+def pcm16_wav_of(
+    source: Path | io.BytesIO,
+    *,
+    target_rate: int,
+    check_canceled: Callable[[], None] | None = None,
+) -> bytes:
+    """Any audio the decoder reads, as a mono 16-bit WAV at ``target_rate``:
+    what a cloud engine that takes only such a WAV (Meta, Gemini) is sent for
+    an import in another format, rate or channel count."""
+    samples = decode_normalized_audio(
+        source, target_rate=target_rate, check_canceled=check_canceled
+    )
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
+    return pcm16_wav_bytes(pcm.tobytes(), target_rate)
 
 
 def is_native_riff_wav(source: Path) -> bool:
