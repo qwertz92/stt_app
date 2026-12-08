@@ -1000,6 +1000,10 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         # True while the panel itself sizes or moves columns, so only what the
         # user does is remembered as their arrangement.
         self._arranging_columns = False
+        # The model names a running benchmark will show (`begin_run`): the
+        # Model column is sized for them from the start, so a case arriving
+        # mid-run never widens it and moves the columns right of it.
+        self._reserved_model_names: list[str] = []
 
         # Expanding, because the group box that hosts the panel in the tab
         # gives its extra height to whichever child asks for it -- the splitter
@@ -1100,9 +1104,22 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
     def show_entry(self, entry: BenchmarkHistoryEntry) -> None:
         """Show a stored run: its cases plus its full context and transcripts."""
         self._benchmark_results_cases = list(entry.cases)
+        self._reserved_model_names = []
         # Another run: its own content decides the widths, not the last one's.
         self._render(grow_only=False)
         self._details_view.set_entry(entry)
+
+    def begin_run(self, summary: str, model_names: list[str]) -> None:
+        """Empty the table for a run that will measure *model_names*.
+
+        The columns are fitted afresh, with the Model column already as wide
+        as the longest of those names: the other columns size to headers
+        wider than any value, so no finishing case moves a column.
+        """
+        self._benchmark_results_cases = []
+        self._reserved_model_names = list(dict.fromkeys(model_names))
+        self._render(grow_only=False)
+        self._details_view.set_live_results(summary, [])
 
     def show_live(self, summary: str, cases: list[BenchmarkCase]) -> None:
         """Show the cases a running benchmark has finished so far."""
@@ -1120,6 +1137,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
 
     def clear(self) -> None:
         self._benchmark_results_cases = []
+        self._reserved_model_names = []
         self._render(grow_only=False)
         self._details_view.clear()
 
@@ -1133,7 +1151,8 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         """Size each column the user has not resized to its content.
 
         The content is the wider of the header (sort arrow included) and the
-        widest cell. A column the user dragged keeps the width they gave it.
+        widest cell; for the Model column also the names a running benchmark
+        reserved. A column the user dragged keeps the width they gave it.
         """
         table = self._results_table
         header = table.horizontalHeader()
@@ -1146,11 +1165,31 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
                         header.sectionSizeFromContents(column).width(),
                         table.sizeHintForColumn(column),
                     )
+                    if column == _BENCHMARK_RESULT_MODEL_COLUMN:
+                        width = max(width, self._reserved_model_names_width())
                     if grow_only:
                         width = max(width, header.sectionSize(column))
                 header.resizeSection(column, width)
         finally:
             self._arranging_columns = False
+
+    def _reserved_model_names_width(self) -> int:
+        """The Model cells the reserved names will need, measured as cells.
+
+        A hidden one-column table with the same stylesheet and font holds the
+        names, so the cell padding is the style's own, not a guessed constant.
+        """
+        names = self._reserved_model_names
+        if not names:
+            return 0
+        # Parentless and Python-owned: destroyed when this returns.
+        probe = QtWidgets.QTableWidget(len(names), 1)
+        probe.setStyleSheet(self._results_table.styleSheet())
+        probe.setFont(self._results_table.font())
+        for row, name in enumerate(names):
+            probe.setItem(row, 0, QtWidgets.QTableWidgetItem(name))
+        probe.ensurePolished()
+        return probe.sizeHintForColumn(0)
 
     def _apply_column_order(self) -> None:
         order = self._column_layout.order
@@ -2974,9 +3013,11 @@ class _BenchmarkMixin:
         self._benchmark_run_started_at = time.monotonic()
         self._benchmark_case_timer.start()
         # The live view from the first moment, as after each case: "Running",
-        # nothing completed yet.
-        self.benchmark_results_panel.show_live(
-            self._benchmark_summary([], status="running", options=options), []
+        # nothing completed yet, the Model column already as wide as the
+        # longest planned name.
+        self.benchmark_results_panel.begin_run(
+            self._benchmark_summary([], status="running", options=options),
+            [planned_case.model for planned_case in planned],
         )
         self._update_benchmark_actions()
 

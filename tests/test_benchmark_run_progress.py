@@ -868,3 +868,32 @@ def test_the_case_table_brings_the_starting_case_into_view(tmp_path):
     rect = table.visualItemRect(table.item(8, 0))
     assert table.viewport().rect().contains(rect), (rect, table.viewport().rect())
     window.hide()
+
+
+def test_a_starting_run_sizes_the_model_column_for_its_planned_models(
+    monkeypatch, tmp_path
+):
+    """The Model column is content-sized, so a longer name arriving mid-run
+    would widen it and move every column to its right; the start sizes it for
+    the longest planned name instead."""
+    models = ["small", "granite-5.0-470m-turboctc-multi"]
+    widths: list[int] = []
+
+    def _fake_run(**kwargs):
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        kwargs["case_callback"](_case("small", "cpu"))
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        kwargs["case_callback"](_case(models[1], "cpu"))
+        widths.append(dialog.benchmark_results_table.columnWidth(1))
+        return [_case("small", "cpu"), _case(models[1], "cpu")]
+
+    monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, models)
+
+    dialog._run_local_benchmark()
+    app.processEvents()
+
+    assert len(set(widths)) == 1, widths
+    table = dialog.benchmark_results_table
+    assert widths[0] >= table.fontMetrics().horizontalAdvance(models[1]), widths
+    _ = app

@@ -183,6 +183,15 @@ should be re-estimated before it is accepted; the cheaper layout was one row up.
   Speechmatics); the row says so in one line instead of a button that could
   only fail. Details: `docs/agents/remote-providers.md`.
 
+## 2026-12-08: benchmark windows rebased onto the resolved-device work
+
+- Two branches each kept "no live case moves a column" their own way: one
+  by a stretched Model column, the other by content-sized columns the user
+  arranges. Combined, the run's start sizes the Model column for its planned
+  models' names, which also ends the 13.5 pt cut a stretched column had
+  (250 px against a 265 px name). Run Again repeats a run's options, which
+  are its request, never a case's resolved device or compute type.
+
 ## 2026-12-08: benchmark review follow-up
 
 - A cell that grows with what it explains breaks a table whose columns size

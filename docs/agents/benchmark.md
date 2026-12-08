@@ -44,7 +44,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   widest cell, so spare width lies after the last column and a narrow window
   scrolls sideways instead of eliding. A new run (`show_entry`, `clear`) is
   fitted afresh; a case arriving mid-run (`show_cases`) only widens, so no
-  column right of a longer model name shrinks back under the reader. What the
+  column right of a longer model name shrinks back under the reader. A run's
+  start (`begin_run`) fits the Model column to its planned models' names
+  (measured in a hidden table with the same stylesheet and font), so with the
+  other columns sized to headers wider than their values no finishing case
+  moves a column (`test_a_live_case_moves_no_results_column`, 9/11.25/13.5 pt).
+  This also settles the stretched column's 13.5 pt cut (250 px at the minimum
+  width against the 265 px a long name needs): the column is the name's
+  width, and a narrow window scrolls sideways. What the
   user drags or moves is kept in one `BenchmarkResultsColumnLayout` per
   dialog, shared by the tab and every results window, for the session only:
   the app stores no window or header state anywhere, and the dialog lives as

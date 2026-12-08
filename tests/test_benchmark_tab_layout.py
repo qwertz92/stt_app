@@ -124,7 +124,13 @@ def test_a_live_case_moves_no_results_column(point_size: float):
     carry what was asked for and what ran: shown as "auto -> webgpu" and
     "int8 -> int8_float32", the Device and Compute columns widened as each
     case arrived and the Model column fell from 228 to 195 px at 11.25 pt,
-    cutting a 222 px model name."""
+    cutting a 222 px model name.
+
+    The Model column is content-sized since the columns became the user's
+    (it no longer stretches), so the run reserves its planned models' names
+    when it starts: a name arriving later is then never wider. A stretched
+    column at the minimum width was 250 px at 13.5 pt where the longest name
+    needs 265, so it is also checked whole here."""
     with _AppFont(point_size) as app:
         dialog, _ = _dialog()
         dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
@@ -141,9 +147,14 @@ def test_a_live_case_moves_no_results_column(point_size: float):
         def sizes() -> list[int]:
             return [header.sectionSize(c) for c in range(table.columnCount())]
 
-        panel.show_cases([])
+        planned = ["large-v3-turbo", "cohere-transcribe-03-2026", "large-v3"]
+        planned.append(_LONG_MODEL_IDS[0])
+        panel.begin_run("Running", planned)
         _settle_table(app, table)
         empty = sizes()
+        for model in planned:
+            need = _model_column_need(table, model)
+            assert empty[1] >= need, (point_size, model, empty[1], need)
         whisper = _resolved_case(
             "large-v3-turbo",
             0.05,

@@ -162,3 +162,30 @@ def test_run_again_from_a_results_window_and_not_during_a_run(tmp_path):
     assert dialog._selected_benchmark_model_names() == ["small"]
     dialog._close_all_benchmark_results_windows()
     dialog.benchmark_window.hide()
+
+
+def test_run_again_fills_in_what_the_run_asked_for_not_what_ran(tmp_path):
+    """A case stores the request and the runtime's answer (CTranslate2 loads
+    int8 as int8_float32 on a CPU; Auto resolved to the CPU). Run Again
+    repeats the request, which the run's options hold."""
+    picked = _entry(
+        "picked run",
+        model_names=["small"],
+        compute_type="int8",
+        webgpu_devices=["auto"],
+    )
+    for case in picked.cases:
+        case.requested_device = "auto"
+        case.device = "cpu"
+        case.requested_compute_type = "int8"
+        case.compute_type = "int8_float32"
+    dialog, app = _history_dialog(tmp_path, [picked])
+    _with_installed_models(dialog)
+
+    dialog._run_benchmark_again(picked)
+    app.processEvents()
+
+    screen = _options_on_screen(dialog)
+    assert screen["compute_type"] == "int8"
+    assert screen["onnx_device"] == "auto"
+    dialog.benchmark_window.hide()
