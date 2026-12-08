@@ -803,3 +803,22 @@ History layout and native runtime cleanup in its
   "Failed: connection timed out") fit at both sizes, so that part is **not
   reproduced** (another font or display scale may differ). Giving the line its
   own row again would bring back the 24 px blank band the move removed.
+- **A move notice repeats at every start while `settings.json` cannot be
+  written** (recorded 2026-12-07, review of the Whisper streaming removal,
+  P4). Retired-model moves and the Streaming-to-Batch mode move wait in
+  `pending_model_moves` until the tray has shown them;
+  `SettingsStore.clear_model_notice` then writes the file, and when that
+  write fails (a read-only file, a folder the user cannot write) it logs a
+  warning and leaves the move pending, so the same "Speech model updated" or
+  "Dictation mode changed" balloon appears at every start. The settings
+  themselves are right either way. Kept: a repeated notice is the safe side
+  of "never silent", and a file the app cannot write already breaks every
+  Save; a fix would need a second store of what was shown.
+- **Going back to 0.16.0 with a mode move still pending shows it as a model
+  move** (recorded 2026-12-07, P4). The older build drops the move's
+  `"kind": "mode"` key and words it with its model template: "streaming is
+  no longer offered, your choice is now batch", possibly followed by
+  "Downloading it now". Nothing crashes, nothing downloads and no setting is
+  lost. It needs a downgrade before the tray of the newer build showed the
+  notice; `docs/agents/streaming.md`, "Whisper does not stream", has the
+  design.

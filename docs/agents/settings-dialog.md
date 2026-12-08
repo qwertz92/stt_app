@@ -39,8 +39,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   hidden; the group (`ContentCappedGroupBox`) is no taller than its content (its
   maximum is its preferred height with the list at all its rows, recomputed on
   every layout request); and **the list is the flexible part**
-  (`MinimumHeightHintListWidget`): minimum five rows (six until 2026-11-26; fewer if the
-  roster is shorter), maximum all rows, preferred height = the minimum, stretch 1 in the
+  (`MinimumHeightHintListWidget`): minimum four rows (`_LOCAL_LIST_MIN_ROWS`;
+  six until 2026-11-26, five until 2026-12-07; fewer if the roster is
+  shorter), maximum all rows, preferred height = the minimum, stretch 1 in the
   page. The preferred height has to be the minimum because a settings page is
   a `QScrollArea` whose content never gets less than its layout's preferred
   height (wrapped labels make the layout height-for-width): a list preferring
@@ -49,12 +50,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   download's status line, bar and queue line (+47 px) and a four-line error path
   (+63 px) shrink the list instead (860 x 900: 306 -> 260 -> 244 px, the list
   scrolls inside itself) and create no page scroll bar, so the page keeps its
-  834 px width; only below five rows does the page scroll (860 x 700: 822 px
-  wide). Nothing depends on 15 rows. With nine offered models (Canary retired
-  2026-11-26) six minimum rows left room for only three rows to give up, which
-  the four-line error path exceeded: a page scroll bar appeared (test
-  `test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar`),
-  so the minimum is five. **The button row (Refresh, Download
+  834 px width; only below the minimum does the page scroll (860 x 700: 822 px
+  wide). Nothing depends on 15 rows. The floor follows the roster: the list
+  must be able to give up more rows than the download area takes. When Canary
+  was retired (2026-11-26) six minimum rows left too few and the floor became
+  five; when Whisper `small` was retired (2026-12-07, nine models listed) five
+  left too few as well. Measured 2026-12-08 on the real nine-row list with the
+  page exactly as tall as the idle group, download area with a four-line
+  error shown, at 9 / 11.25 / 13.5 pt: a five-row floor scrolled the page at
+  every size (the list stopped at 106 / 126 / 146 px); with four the page
+  does not scroll and the list keeps 102 / 122 / 144 px, about five of its
+  nine rows, scrolling inside itself. So the minimum is four: a short page
+  still shows four model rows, enough to see the selected row and its
+  neighbours (test
+  `test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar`,
+  at all three sizes). **The button row (Refresh, Download
   Selected, Download All Missing, Cancel Downloads, Delete Selected) sits above
   the list** (2026-11-25): the status line, bar and queue line below the list take
   their height from the list, so only the list's lower edge moves and nothing

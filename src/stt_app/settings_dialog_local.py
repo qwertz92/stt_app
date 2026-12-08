@@ -210,8 +210,11 @@ class _CleanupOutcome(NamedTuple):
     left_files: int = 0
 
 
-# Rows of the model list that stay visible when the page is short.
-_LOCAL_LIST_MIN_ROWS = 5
+# Rows of the model list that stay visible when the page is short. Four, not
+# five, since the roster shrank to nine (2026-12-07): the list must be able to
+# give up more rows than a download's area with a four-line error takes
+# (docs/agents/settings-dialog.md).
+_LOCAL_LIST_MIN_ROWS = 4
 
 
 class _LocalModelsMixin:
@@ -321,7 +324,7 @@ class _LocalModelsMixin:
         keep_onnx_note = QtWidgets.QLabel(
             "On by default. Without it every dictation reloads the model; "
             "Cohere and Granite can use several GB of RAM/VRAM while loaded. "
-            "Nemotron stays warm like faster-whisper so streaming starts promptly. "
+            "Nemotron and the Whisper sizes stay loaded either way. "
             "Benchmarks always close each case after measuring it."
         )
         keep_onnx_note.setWordWrap(True)

@@ -1445,8 +1445,8 @@ class _GeneralTabMixin:
             # ('parakeet-tdt-0.6b-v3' matches nothing on screen).
             name = local_model_short_label(model_name)
             return (
-                f"{name} cannot stream; it works in Batch mode only. Pick a "
-                "model from this list, or set Mode to Batch."
+                f"{name} cannot stream; it works in Batch mode only. Pick "
+                f"{LOCAL_STREAMING_MODEL_NAME} from this list, or set Mode to Batch."
             )
         return (
             f"{self._provider_label(engine)} cannot stream; it works in Batch "

@@ -2519,17 +2519,22 @@ def test_only_a_local_whisper_streaming_choice_changes_mode(tmp_path, fields):
 
 def test_a_retired_whisper_streaming_choice_gets_both_lines(tmp_path):
     """`tiny` moves to `large-v3-turbo`, which does not stream: the model line
-    and the mode line, in that order, in one notice."""
+    and then the mode line. Together they exceed one tray balloon, so each is
+    shown in its own, and each must fit the tray's limit on its own."""
+    from stt_app.config import TRAY_MESSAGE_MAX_CHARS
+
     store = _whisper_streaming_store(tmp_path, model_size="tiny")
 
     settings = store.load()
 
     assert settings.model_size == "large-v3-turbo"
     assert settings.mode == "batch"
-    lines = _notice(store).split("\n")
-    assert len(lines) == 2
-    assert lines[0].startswith("Local (on this PC): tiny is no longer offered")
-    assert "Batch" in lines[1]
+    balloons = [text for text, _moves in _notices(store)]
+    assert len(balloons) == 2, balloons
+    assert balloons[0].startswith("Local (on this PC): tiny is no longer offered")
+    assert "Batch" in balloons[1]
+    for text in balloons:
+        assert len(text) <= TRAY_MESSAGE_MAX_CHARS, (len(text), text)
 
 
 def test_a_retirement_lands_a_streaming_choice_on_a_model_that_streams_or_on_batch(
@@ -2574,6 +2579,37 @@ def test_a_pending_mode_move_is_stored_as_a_marked_move(tmp_path):
             "kind": "mode",
         }
     ]
+
+
+def test_a_pending_move_to_a_model_retired_since_lands_on_its_final_successor(
+    tmp_path,
+):
+    """An unannounced `tiny -> small` from a build before `small` was retired
+    must not name `small` ("your choice is now small. Downloading it now",
+    while nothing downloads): it becomes one move to the final successor, and
+    showing it clears it."""
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "model_size": "large-v3-turbo",
+            "pending_model_moves": [
+                {"engine": "local", "from": "tiny", "to": "small", "extra": ""}
+            ],
+        },
+    )
+    store = SettingsStore(path)
+
+    moves = store.load().pending_model_moves
+    notice = _notice(store)
+
+    assert moves == [
+        {"engine": "local", "from": "tiny", "to": "large-v3-turbo", "extra": ""}
+    ]
+    assert "small" not in notice.lower(), notice
+    store.clear_model_notice(moves)
+    assert store.load().pending_model_moves == []
 
 
 @pytest.mark.parametrize("primary", ["missing", "damaged"])

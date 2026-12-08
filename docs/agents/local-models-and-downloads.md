@@ -830,7 +830,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   dialog's warning and the Settings notes; every onnx-asr model now offers
   Auto only and is never sent a language. A history entry made with Canary
   re-runs through the retired-model substitution of the Retranscribe dialog.
-  The Models tab's minimum list height went from six to five rows
+  The Models tab's minimum list height went from six to five rows (four since 2026-12-07)
   (`settings-dialog.md`).
 - **Local ONNX device (`local_onnx_device`, default `auto`, schema 23)**: the
   "ONNX Device" row (Models tab, "Local runtime" group) feeds

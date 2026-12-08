@@ -415,6 +415,28 @@ def test_streaming_mode_hides_engines_that_cannot_stream():
     _ = app
 
 
+def test_the_cannot_stream_note_fits_its_reserved_lines_for_the_longest_name():
+    """The note names the model that streams, which made it longer; the area
+    under the Model row is reserved for two lines and clips a third."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    offered = [m for m in VALID_MODEL_SIZES if m in LOCAL_BATCH_ONLY_MODELS]
+    longest = max(offered, key=lambda model: len(local_model_short_label(model)))
+    stored = AppSettings(engine="local", mode="streaming", model_size=longest)
+    dialog = _dialog_for(stored, _FakeSettingsStore(stored))
+    dialog.show()
+    app.processEvents()
+    try:
+        label = dialog.local_model_runtime_warning_label
+        assert "cannot stream" in label.text()
+        assert label.heightForWidth(label.width()) <= label.height(), (
+            longest,
+            label.text(),
+        )
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
 def test_a_saved_local_combination_that_cannot_stream_is_kept_and_flagged():
     """Never switched silently: the old dialog flipped Mode to Batch on open,
     and the next Save wrote that over the stored choice."""
@@ -430,6 +452,8 @@ def test_a_saved_local_combination_that_cannot_stream_is_kept_and_flagged():
     warning = dialog.local_model_runtime_warning_label.text()
     assert "cannot stream" in warning
     assert local_model_short_label("cohere-transcribe-03-2026") in warning
+    # It names the one local model that streams, not just "a model".
+    assert LOCAL_STREAMING_MODEL_NAME in warning
     assert "b71c1c" in dialog.local_model_runtime_warning_label.styleSheet()
     # The kept selection is the one batch-only entry still listed.
     offered = set(_combo_data(dialog.model_combo))
@@ -4704,7 +4728,7 @@ def test_local_models_list_follows_the_row_count(monkeypatch):
         _settle(app)
 
         assert listing.count() == 40
-        assert listing.minimumHeight() == rows(listing, 5)
+        assert listing.minimumHeight() == rows(listing, 4)
         assert listing.maximumHeight() == rows(listing, 40)
     finally:
         dialog.close()
@@ -4730,8 +4754,9 @@ def _end_the_download(dialog, app) -> None:
     _settle(app)
 
 
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar(
-    monkeypatch,
+    monkeypatch, point_size
 ):
     """A download's status line, progress bar and queue line (and a long error
     path) used to push the page past its viewport: a scroll bar appeared, the
@@ -4739,14 +4764,18 @@ def test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar
     sized to fit the idle group with every row and nothing to spare, which a
     fixed-height list could not survive; the list gives rows up instead.
 
-    Twelve rows, not the real roster: with the nine models offered since
-    2026-12-07 the list can give up four rows above its five-row floor, less
-    than this four-line error path needs, and the guarantee under test is the
-    list yielding, not a row count."""
-    monkeypatch.setattr(
-        "stt_app.settings_dialog_local.VALID_MODEL_SIZES",
-        [f"model-{index}" for index in range(12)],
-    )
+    The real roster, at the three text sizes: with nine models a five-row
+    floor left four rows to give up, too few for the download area, and the
+    page scrolled at every size (measured 2026-12-08); four rows fit."""
+    from test_settings_dialog_general_ux import _AppFont
+
+    from stt_app.settings_dialog_local import _LOCAL_LIST_MIN_ROWS
+
+    with _AppFont(point_size):
+        _download_keeps_the_page_unscrolled(monkeypatch, _LOCAL_LIST_MIN_ROWS)
+
+
+def _download_keeps_the_page_unscrolled(monkeypatch, floor_rows):
     app, dialog = _models_tab_dialog(monkeypatch)
     try:
         page = dialog.tabs.currentWidget()
@@ -4775,7 +4804,7 @@ def test_a_download_gives_the_list_the_height_it_needs_not_the_page_a_scroll_bar
 
         assert not page.verticalScrollBar().isVisible()
         assert page.viewport().width() == width
-        assert rows(listing, 5) <= listing.height() < listing.maximumHeight()
+        assert rows(listing, floor_rows) <= listing.height() < listing.maximumHeight()
     finally:
         dialog.close()
         settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()

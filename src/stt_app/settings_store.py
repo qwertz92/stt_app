@@ -354,6 +354,27 @@ def _stored_moves(raw: dict[str, Any]) -> list[Any]:
     return list(stored) if isinstance(stored, list) else []
 
 
+def _final_successor(engine: str, model: str) -> str:
+    """The model a pending move lands on once every later retirement is applied.
+
+    A move recorded before its target was itself retired (an unannounced
+    `tiny -> small` from before `small` left on 2026-12-07) would otherwise
+    announce a model the app no longer offers, with "Downloading it now" for a
+    download that never starts. Bounded by a seen set, so a cycle in the
+    tables cannot loop.
+    """
+    table = (
+        RETIRED_LOCAL_MODEL_SUCCESSORS
+        if engine == DEFAULT_ENGINE
+        else RETIRED_REMOTE_MODELS.get(engine, {})
+    )
+    seen = {model}
+    while model in table and table[model] not in seen:
+        model = table[model]
+        seen.add(model)
+    return model
+
+
 def _valid_moves(candidates: list[Any]) -> list[dict[str, str]]:
     moves: list[dict[str, str]] = []
     for candidate in candidates:
@@ -370,6 +391,8 @@ def _valid_moves(candidates: list[Any]) -> list[dict[str, str]]:
             continue
         if is_mode_move(candidate):
             move["kind"] = "mode"
+        else:
+            move["to"] = _final_successor(move["engine"], move["to"])
         if not any(
             (m["engine"], m["from"], m["to"])
             == (move["engine"], move["from"], move["to"])
