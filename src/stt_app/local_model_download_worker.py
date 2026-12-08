@@ -47,13 +47,19 @@ def _emit(event: dict) -> None:
         pass
 
 
+def _bytes_event(sample: tuple[int, int, int]) -> dict:
+    done, total, transferred = sample
+    return {"event": "bytes", "done": done, "total": total, "transferred": transferred}
+
+
 class ProgressReporter:
     """Throttle the hook's calls into stdout events.
 
     Called from hf_xet's own threads as well as from the download pool, hence
     the lock. The byte count is held monotonic here as well as in the parent:
     a report that went backwards would be the one thing the parent cannot
-    tell from a restart.
+    tell from a restart. The same holds for the network count beside it
+    (`transferred`), which the parent measures the rate on.
     """
 
     def __init__(self, *, min_interval_s: float):
@@ -61,10 +67,12 @@ class ProgressReporter:
         self._lock = threading.Lock()
         self._done = 0
         self._total = 0
+        self._transferred = 0
         self._emitted_at = 0.0
-        self._emitted: tuple[int, int] | None = None
+        self._emitted: tuple[int, int, int] | None = None
+        self._pending: threading.Timer | None = None
 
-    def report(self, done: int, total: int) -> None:
+    def report(self, done: int, total: int, transferred: int) -> None:
         now = time.monotonic()
         with self._lock:
             if done == DOWNLOAD_PROGRESS_UNKNOWN:
@@ -79,7 +87,8 @@ class ProgressReporter:
                 return
             self._done = max(self._done, int(done))
             self._total = max(self._total, int(total))
-            sample = (self._done, self._total)
+            self._transferred = max(self._transferred, int(transferred))
+            sample = (self._done, self._total, self._transferred)
             if sample == self._emitted:
                 return
             # A changed total is published at once: it is what the percentage
@@ -90,19 +99,41 @@ class ProgressReporter:
                 and not total_changed
                 and now - self._emitted_at < self._min_interval_s
             ):
+                self._publish_when_the_interval_ends(now)
                 return
             self._emitted = sample
             self._emitted_at = now
-        _emit({"event": "bytes", "done": sample[0], "total": sample[1]})
+        _emit(_bytes_event(sample))
+
+    def _publish_when_the_interval_ends(self, now: float) -> None:
+        """Hold the lock. Make sure a held-back sample is not left waiting.
+
+        Hub updates the file bar and then the transfer bar for the same chunk,
+        and a plain HTTP download makes one such pair per 10 MiB (2.6 s at
+        4 MB/s). The first call is published, the second is inside the
+        throttle, and no third call comes for a whole chunk: without this the
+        network count reached the parent one step late.
+        """
+        if self._pending is not None:
+            return
+        delay = max(0.0, self._emitted_at + self._min_interval_s - now)
+        timer = threading.Timer(delay, self.flush)
+        timer.daemon = True
+        self._pending = timer
+        timer.start()
 
     def flush(self) -> None:
         """Publish the last sample the throttle held back."""
         with self._lock:
-            sample = (self._done, self._total)
+            if self._pending is not None:
+                self._pending.cancel()
+                self._pending = None
+            sample = (self._done, self._total, self._transferred)
             if sample == self._emitted or not sample[0]:
                 return
             self._emitted = sample
-        _emit({"event": "bytes", "done": sample[0], "total": sample[1]})
+            self._emitted_at = time.monotonic()
+        _emit(_bytes_event(sample))
 
 
 def build_parser() -> argparse.ArgumentParser:

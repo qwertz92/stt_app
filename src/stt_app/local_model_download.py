@@ -50,6 +50,9 @@ class DownloadBytesSample:
     downloaded_bytes: int
     total_bytes: int
     measured_at: float
+    # Bytes that crossed the network, the count the rate is measured on; None
+    # from a worker of an earlier build, which reports the file bytes only.
+    transferred_bytes: int | None = None
 
 
 class _ProgressState:
@@ -333,10 +336,15 @@ def _sample_from_event(payload: str, state: _ProgressState, model_name: str):
         return None
     if done < 0 or total < 0:
         return _log_malformed(state, model_name, payload)
+    transferred = event.get("transferred")
     return DownloadBytesSample(
         downloaded_bytes=done,
         total_bytes=total,
         measured_at=time.monotonic(),
+        # A damaged figure costs only the rate's better source, not the sample.
+        transferred_bytes=(
+            transferred if isinstance(transferred, int) and transferred >= 0 else None
+        ),
     )
 
 

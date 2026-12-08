@@ -30,6 +30,20 @@ Windows is *not* part of that story: a `stat()` of a file another process is
 appending to tracks it exactly, measured at 1 MiB every 50 ms, buffered and
 flushed alike, through `Path.stat`, `os.scandir` and the app's own
 `rglob`-based sizer.
+
+**The downloader's own count is block-wise too** (measured 2026-12-07, the real
+`granite-speech-5.0-470m-turboctc-multilingual-onnx`, 553 MB at 14 MB/s,
+huggingface_hub 1.33.0 with hf_xet 1.6.0, through this app's worker). The bar
+this module used to read, `huggingface_hub.snapshot_download`, counts bytes
+the Xet reconstruction has *written to the file in order and flushed*. Chunks
+arrive from many parallel ranges, so that count read 2.5 MB for the first 12 s
+of a download that had fetched 150 MB, then 113 MB, 202 MB, 317 MB and 553 MB
+in single steps: 0%, 18%, 27%, 36%, 54%, 100%, with up to 14 s of standing
+still between them and a "rate" between 0.0 and 27 MB/s for a line that
+never left 13 MB/s (the rate was the step divided by the window). The sibling
+bar `huggingface_hub.snapshot_download.transfer` counts bytes as they cross the
+network, every 0.1 s, and equals the adapter's own receive counter. See
+`hub_progress_tqdm_class` for how the two are combined.
 """
 
 from __future__ import annotations
@@ -48,6 +62,14 @@ _DEFAULT_SPEED_WINDOW_SECONDS = 5.0
 # this long. Without it one 64 MB burst arriving 0.2 s after the previous
 # sample reads as 320 MB/s.
 _MIN_RATE_SPAN_SECONDS = 1.0
+# A reading that is stamped with the moment it changed (`reading_at`) may stay
+# unchanged for a while without the line having stalled: huggingface_hub's
+# plain HTTP path (a repository that is not on Xet) counts once per 10 MiB
+# chunk, 2.6 s apart at 4 MB/s. The rate waits this long, or one and a half
+# times the gap between the last two changes if that is longer, before an
+# unchanged count starts to pull it down.
+_MIN_STEP_GRACE_SECONDS = 1.0
+_STEP_GRACE_FACTOR = 1.5
 # ETA steps, so a number the user is watching does not twitch every poll.
 _ETA_MIN_SECONDS = 5.0
 _ETA_STEP_SECONDS = 5
@@ -76,6 +98,15 @@ DOWNLOAD_EVENT_PREFIX = "@@STTDL@@"
 # is identical in 1.8.0 (one byte bar) and 1.32.0 (two), and the match is
 # exact so the transfer bar's dotted child name does not pass it.
 HUB_SNAPSHOT_PROGRESS_BAR_NAME = "huggingface_hub.snapshot_download"
+# The second byte bar of 1.32.0 and later: bytes received over the network,
+# counted as each chunk arrives (the reconstruct bar above counts them once
+# they are in the file, in order).
+HUB_SNAPSHOT_TRANSFER_BAR_NAME = f"{HUB_SNAPSHOT_PROGRESS_BAR_NAME}.transfer"
+# How much of the total the network count alone may claim. Only the
+# reconstruct bar knows that every byte is in its file, and the network count
+# can pass the file's size (framing, a retried range) before the last block is
+# written, so it stops short of 100% and the last point is the file's.
+_NETWORK_PROGRESS_CAP = 0.99
 
 # What marks a file as still being fetched, in the two layouts the app
 # downloads into: huggingface_hub's own suffix, and the ModelScope mirror's.
@@ -88,7 +119,10 @@ _HUB_BOOKKEEPING_DIR = ".cache"
 _BLOB_DIR = "blobs"
 _SNAPSHOT_DIR = "snapshots"
 
-ProgressHook = Callable[[int, int], None]
+# `(done, total, transferred)`: file bytes counted as progress, the file bytes
+# expected, and the bytes that crossed the network (what the rate is measured
+# on). `DOWNLOAD_PROGRESS_UNKNOWN` in all three retires the reporter.
+ProgressHook = Callable[[int, int, int], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +136,10 @@ class ModelDownloadProgress:
     # than this app's table, which is what lets the text drop "approx.".
     total_is_reported: bool = False
     eta_seconds: float | None = None
+    # True once the downloader's own figures were lost mid-download and the
+    # destination had fallen behind them: Hugging Face failed and the
+    # ModelScope mirror started over, so the percentage began again.
+    restarted: bool = False
 
     @property
     def shown_name(self) -> str:
@@ -119,7 +157,12 @@ class ModelDownloadProgress:
     @property
     def percent(self) -> int | None:
         fraction = self.fraction
-        return None if fraction is None else round(fraction * 100)
+        if fraction is None:
+            return None
+        # Rounding must not claim a finished download: 99.5% and a resume with
+        # every file but one already on disk both round to 100.
+        percent = round(fraction * 100)
+        return percent if fraction >= 1.0 else min(99, percent)
 
 
 class ModelDownloadSpeedTracker:
@@ -138,6 +181,31 @@ class ModelDownloadSpeedTracker:
       honest answer and not the same sentence as "no measurement yet".
     * **No rate is computed from one burst over a tiny interval.** The rate
       spans the whole window, oldest kept sample to newest.
+
+    The percentage counts file bytes and the rate counts what came over the
+    network (`rate_bytes`), because the two disagree by design: the file
+    fills in blocks and past the network count (Xet deduplicates inside a
+    file), and a rate taken from it reads 23 MB/s for a 14 MB/s line in the
+    window where the file catches up. A source that has no network figure
+    (directory growth, the ModelScope mirror, a worker of an older build)
+    leaves `rate_bytes` out and the rate is measured on the file bytes.
+
+    A count that moves in steps (huggingface_hub's plain HTTP path adds one
+    10 MiB chunk at a time) is timed by the moment each step happened, not by
+    the poll that noticed it: the caller passes `reading_at`, the time the
+    reading was taken. The samples kept are the points where the count
+    changed, and the rate is the slope between two of them, so 10 MiB every
+    2.6 s reads 3.9 to 4.3 MB/s at every poll instead of 4.2 falling to 1.9
+    between one chunk and the next (a 4 MB/s local server, 2026-12-08). A count that does not change for longer than a step lasts
+    pulls the rate down as before.
+
+    When the downloader's figures disappear and the destination is behind
+    them (the Hugging Face download failed midway and the ModelScope mirror
+    starts over) the high-water mark would hold the old percentage, and a rate
+    of 0.0 B/s, until the mirror had passed it: 28 s in a simulation at
+    10 MB/s, minutes for a 3 GB model. The tracker then
+    starts again from the destination's size, forgets the rate, and says so
+    (`ModelDownloadProgress.restarted`).
     """
 
     def __init__(self, *, window_seconds: float = _DEFAULT_SPEED_WINDOW_SECONDS):
@@ -145,9 +213,14 @@ class ModelDownloadSpeedTracker:
         self._model_name = ""
         self._samples: deque[tuple[float, int]] = deque()
         self._peak_bytes = 0
+        # The series the rate is measured on: the network count while the
+        # source gives one, the file count (`_peak_bytes`) otherwise.
+        self._rate_peak = 0
+        self._rate_in_network_bytes = False
         self._rate: float | None = None
         self._saw_growth = False
         self._from_downloader = False
+        self._restarted = False
 
     def reset(
         self,
@@ -160,12 +233,15 @@ class ModelDownloadSpeedTracker:
         self._model_name = str(model_name or "")
         self._samples.clear()
         self._peak_bytes = max(0, int(downloaded_bytes)) if self._model_name else 0
+        self._rate_peak = self._peak_bytes
+        self._rate_in_network_bytes = False
         self._rate = None
         self._saw_growth = False
         self._from_downloader = bool(from_downloader)
+        self._restarted = False
         if self._model_name:
             measured_at = time.monotonic() if now is None else float(now)
-            self._samples.append((measured_at, self._peak_bytes))
+            self._samples.append((measured_at, self._rate_peak))
 
     def measure(
         self,
@@ -175,10 +251,13 @@ class ModelDownloadSpeedTracker:
         reported_total_bytes: int = 0,
         display_name: str = "",
         from_downloader: bool = False,
+        rate_bytes: int | None = None,
+        reading_at: float | None = None,
         now: float | None = None,
     ) -> ModelDownloadProgress:
         measured_at = time.monotonic() if now is None else float(now)
         reading = max(0, int(downloaded_bytes))
+        network_reading = None if rate_bytes is None else max(0, int(rate_bytes))
 
         if model_name != self._model_name:
             self.reset(
@@ -200,35 +279,71 @@ class ModelDownloadSpeedTracker:
         # difference neither of them measured. The rate itself stands until
         # the new source has produced a pair of its own, rather than falling
         # back to "measuring speed", which is the sentence the field report
-        # was about.
-        if bool(from_downloader) != self._from_downloader:
+        # was about. Gaining or losing the network figure starts a new series
+        # the same way: it counts different bytes (the file's baseline of
+        # files already complete is not in it).
+        in_network_bytes = network_reading is not None
+        if (
+            bool(from_downloader) != self._from_downloader
+            or in_network_bytes != self._rate_in_network_bytes
+        ):
+            lost_the_downloader = self._from_downloader and not from_downloader
             self._from_downloader = bool(from_downloader)
-            self._peak_bytes = max(self._peak_bytes, reading)
+            self._rate_in_network_bytes = in_network_bytes
+            if lost_the_downloader and reading < self._peak_bytes:
+                self._peak_bytes = reading
+                self._rate = None
+                self._saw_growth = False
+                self._restarted = True
+            else:
+                self._peak_bytes = max(self._peak_bytes, reading)
+            self._rate_peak = (
+                self._peak_bytes if network_reading is None else network_reading
+            )
             self._samples.clear()
-            self._samples.append((measured_at, self._peak_bytes))
+            self._samples.append((measured_at, self._rate_peak))
             return self._build(reported_total_bytes, display_name)
 
         if reading > self._peak_bytes:
-            self._saw_growth = True
             self._peak_bytes = reading
-        value = self._peak_bytes
+        rate_reading = self._peak_bytes if network_reading is None else network_reading
+        if rate_reading > self._rate_peak:
+            self._saw_growth = True
+            self._rate_peak = rate_reading
+        value = self._rate_peak
+        # A reading older than the poll that brought it is timed by itself.
+        stamped = reading_at is not None
+        taken_at = measured_at if reading_at is None else min(reading_at, measured_at)
 
-        if not self._samples:
-            self._samples.append((measured_at, value))
-            return self._build(reported_total_bytes, display_name)
-
-        self._samples.append((measured_at, value))
-        cutoff = measured_at - self._window_seconds
-        # Keep the newest sample that is already older than the cutoff, so the
-        # pair always spans at least the window while there is history for it.
-        while len(self._samples) > 2 and self._samples[1][0] < cutoff:
-            self._samples.popleft()
-
-        oldest_at, oldest_bytes = self._samples[0]
-        span = measured_at - oldest_at
-        if self._saw_growth and span >= _MIN_RATE_SPAN_SECONDS:
-            self._rate = max(0, value - oldest_bytes) / span
+        if not self._samples or value != self._samples[-1][1]:
+            self._samples.append((taken_at, value))
+        self._update_rate(measured_at, value, stepped=stamped)
         return self._build(reported_total_bytes, display_name)
+
+    def _update_rate(self, measured_at: float, value: int, *, stepped: bool) -> None:
+        """The slope from the newest point older than the window to the last change.
+
+        The samples are the points where the count changed. The window is cut
+        so that the first kept point is the newest one at or before it, which
+        keeps a pair spanning the whole window while there is history for it.
+        The pair ends at the last change; only when the count then stays put
+        for longer than a step can last (`stepped` readings only, whose
+        changes are timed exactly) does the interval run on towards now.
+        """
+        cutoff = measured_at - self._window_seconds
+        while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
+            self._samples.popleft()
+        first_at, first_bytes = self._samples[0]
+        last_at = self._samples[-1][0]
+        if stepped:
+            gap = last_at - self._samples[-2][0] if len(self._samples) > 1 else 0.0
+            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * gap)
+            end_at = last_at + max(0.0, measured_at - last_at - grace)
+        else:
+            end_at = measured_at
+        span = end_at - first_at
+        if self._saw_growth and span >= _MIN_RATE_SPAN_SECONDS:
+            self._rate = max(0, value - first_bytes) / span
 
     def _build(
         self,
@@ -241,6 +356,7 @@ class ModelDownloadSpeedTracker:
             reported_total_bytes=reported_total_bytes,
             display_name=display_name,
             speed_bytes_per_second=self._rate,
+            restarted=self._restarted,
         )
 
 
@@ -254,6 +370,7 @@ def measure_model_download_progress(
     reported_total_bytes: int = 0,
     display_name: str = "",
     speed_bytes_per_second: float | None = None,
+    restarted: bool = False,
 ) -> ModelDownloadProgress:
     """Build one progress reading.
 
@@ -294,6 +411,7 @@ def measure_model_download_progress(
         display_name=str(display_name or ""),
         total_is_reported=reported_total > 0 and reported_total >= table_total,
         eta_seconds=eta,
+        restarted=restarted,
     )
 
 
@@ -402,11 +520,16 @@ def offset_progress_hook(
         return hook
     baseline = int(baseline_bytes)
 
-    def report(done: int, total: int) -> None:
+    def report(done: int, total: int, transferred: int) -> None:
         if done == DOWNLOAD_PROGRESS_UNKNOWN:
-            hook(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)
+            hook(
+                DOWNLOAD_PROGRESS_UNKNOWN,
+                DOWNLOAD_PROGRESS_UNKNOWN,
+                DOWNLOAD_PROGRESS_UNKNOWN,
+            )
             return
-        hook(done + baseline, total + baseline)
+        # Not shifted: the baseline was never fetched, so it is not throughput.
+        hook(done + baseline, total + baseline, transferred)
 
     return report
 
@@ -420,7 +543,11 @@ def report_unknown_download_progress(hook: ProgressHook | None) -> None:
     if hook is None:
         return
     try:
-        hook(DOWNLOAD_PROGRESS_UNKNOWN, DOWNLOAD_PROGRESS_UNKNOWN)
+        hook(
+            DOWNLOAD_PROGRESS_UNKNOWN,
+            DOWNLOAD_PROGRESS_UNKNOWN,
+            DOWNLOAD_PROGRESS_UNKNOWN,
+        )
     except Exception:
         pass
 
@@ -490,6 +617,9 @@ def format_model_download_progress(
     if eta:
         detail = f"{detail}, {eta}"
 
+    if progress.restarted:
+        # The percentage began again; a bar that falls says why.
+        detail = f"{detail}. Hugging Face failed, retrying from the ModelScope mirror"
     if queued_count > 0:
         suffix = "model" if queued_count == 1 else "models"
         detail = f"{detail}. {queued_count} {suffix} queued"
@@ -511,18 +641,76 @@ def format_download_queue_line(queued_labels: list[str]) -> str:
     return f"Next: {head} (+{extra} more)"
 
 
+class _ByteBars:
+    """What the two byte bars of one snapshot download have counted.
+
+    Shared by every bar the `tqdm_class` builds, because one number is made
+    from both: the file bytes the reconstruct bar has counted, the bytes the
+    transfer bar has counted, and the total only the reconstruct bar carries.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._reconstructed = 0.0
+        self._network = 0.0
+        self._total = 0
+
+    def add(self, network: bool, size: float) -> None:
+        with self._lock:
+            if network:
+                self._network += size
+            else:
+                self._reconstructed += size
+
+    def reading(self, total: int | None = None) -> tuple[int, int, int]:
+        """`(done, total, transferred)` as `ProgressHook` takes them."""
+        with self._lock:
+            if total is not None:
+                self._total = max(self._total, total)
+            reconstructed = int(self._reconstructed)
+            network = int(self._network)
+            total = self._total
+        # The network count leads the file's: the file is written in order
+        # and in blocks, and ends above the network count when Xet
+        # deduplicated inside it. The file count alone says a block has been
+        # written; the network count says bytes are arriving.
+        network_progress = (
+            network if total <= 0 else min(network, int(total * _NETWORK_PROGRESS_CAP))
+        )
+        done = max(reconstructed, network_progress)
+        # A file filled from the local chunk cache moves with no network bytes
+        # at all; its own count is then the best throughput there is.
+        return done, total, network or reconstructed
+
+
 def hub_progress_tqdm_class(report: ProgressHook | None):
     """A `tqdm_class` for `snapshot_download` that reports real byte counts.
 
     `tqdm_class` is the only public seam huggingface_hub offers into its own
     accounting, and it is stable across the versions this app runs on: the
-    class is instantiated for every progress bar the download creates, and the
-    one named `HUB_SNAPSHOT_PROGRESS_BAR_NAME` is the aggregate over every file
-    of the snapshot. Bars this function does not recognise -- the files-count
-    bar of the thread pool, 1.32.0's separate network-transfer bar, anything a
-    later version adds -- are constructed and then ignored, which leaves the
-    caller with no samples and the parent on directory growth rather than on a
-    wrong number.
+    class is instantiated for every progress bar the download creates. Two of
+    them count bytes, and both are read (see the module docstring for the
+    measurement behind this):
+
+    * `HUB_SNAPSHOT_PROGRESS_BAR_NAME`, the aggregate over every file: bytes
+      the Xet reconstruction has written to the file in order. It carries the
+      total, and it is the only count that says the download is complete. It
+      moves in blocks of tens of megabytes.
+    * `HUB_SNAPSHOT_TRANSFER_BAR_NAME` (1.32.0 and later): bytes received from
+      the network, counted as each chunk arrives. Xet deduplication makes its
+      end lower than the file's size (505 of 553 MB measured), so alone it
+      would stop short of 100%.
+
+    The hook is told `(done, total, transferred)`: `done` is the larger of
+    the two counts (the network's held below the last point, so only the
+    file's count can say 100%), `transferred` is the network count, which the
+    rate is measured on. Adding the two counts together would count most
+    bytes twice, which is why this once matched one bar's name only.
+
+    Bars this function does not recognise -- the files-count bar of the thread
+    pool, anything a later version adds -- are constructed and then ignored,
+    which leaves the caller with no samples and the parent on directory growth
+    rather than on a wrong number.
 
     Three details that are not obvious:
 
@@ -532,9 +720,9 @@ def hub_progress_tqdm_class(report: ProgressHook | None):
       needs.
     * The app runs the worker with `HF_HUB_DISABLE_PROGRESS_BARS=1`, so tqdm
       itself is disabled and `tqdm.update` returns before touching `self.n`.
-      The count kept here is therefore our own, never read back off tqdm.
+      The counts kept here are therefore our own, never read back off tqdm.
     * `update` is called from hf_xet's own threads as well as from the
-      download pool, so the count is taken under a lock, and nothing raised
+      download pool, so the counts are taken under a lock, and nothing raised
       here may reach the downloader.
     """
     if report is None:
@@ -544,17 +732,20 @@ def hub_progress_tqdm_class(report: ProgressHook | None):
     # huggingface_hub and tqdm to render a percentage.
     from huggingface_hub.utils import tqdm as hf_tqdm  # type: ignore
 
+    bars = _ByteBars()
+
     class _ReportingTqdm(hf_tqdm):  # type: ignore[misc, valid-type]
         def __init__(self, *args, **kwargs):
-            self._stt_reports = kwargs.get("name") == HUB_SNAPSHOT_PROGRESS_BAR_NAME
-            self._stt_lock = threading.Lock()
-            self._stt_done = float(kwargs.get("initial") or 0)
+            name = kwargs.get("name")
+            self._stt_is_file_bar = name == HUB_SNAPSHOT_PROGRESS_BAR_NAME
+            self._stt_is_network_bar = name == HUB_SNAPSHOT_TRANSFER_BAR_NAME
+            self._stt_reports = self._stt_is_file_bar or self._stt_is_network_bar
+            self._stt_count(float(kwargs.get("initial") or 0))
             super().__init__(*args, **kwargs)
             self._stt_emit()
 
         def update(self, n=1):
-            with self._stt_lock:
-                self._stt_done += float(n or 0)
+            self._stt_count(float(n or 0))
             self._stt_emit()
             return super().update(n)
 
@@ -564,11 +755,22 @@ def hub_progress_tqdm_class(report: ProgressHook | None):
             self._stt_emit()
             return super().refresh(*args, **kwargs)
 
+        def _stt_count(self, size: float) -> None:
+            if self._stt_reports and size:
+                bars.add(self._stt_is_network_bar, size)
+
         def _stt_emit(self) -> None:
             if not getattr(self, "_stt_reports", False):
                 return
             try:
-                report(int(self._stt_done), int(getattr(self, "total", 0) or 0))
+                # The total is the reconstruct bar's: the transfer bar's own
+                # is snapped to what was received when the download ends.
+                total = (
+                    int(getattr(self, "total", 0) or 0)
+                    if self._stt_is_file_bar
+                    else None
+                )
+                report(*bars.reading(total))
             except Exception:
                 # A progress report may not break the download it describes.
                 pass

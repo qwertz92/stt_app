@@ -115,12 +115,66 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   (`local_model_download._pump_progress`) must drain it or the child blocks in
   hf_xet's callback. `model_download_process_error` uses `wait()`, not
   `communicate()` (second reader).
-  - Select the bar by exact name `huggingface_hub.snapshot_download`; 1.32.0
-    adds `...snapshot_download.transfer` (Xet-deduplicated) and `thread_map`
-    a files bar, so selecting by `unit` double-counts.
+  - **Read two bars, by exact name, never by `unit`** (2026-12-07). The
+    aggregate `huggingface_hub.snapshot_download` counts bytes hf_xet has
+    written to the file in order, and moves in blocks: measured with the real
+    Granite TurboCTC model (553 MB, one Xet file, 14 MB/s, hub 1.33.0, hf_xet
+    1.6.0, through the app's worker) it read 2.5 MB for 12 to 14 s, then 113,
+    202, 317 and 553 MB in single steps, so the Models tab showed 0, 18, 27, 36,
+    54 and 100 % with gaps of up to 14 s and a rate between 0.0 and 27 MB/s on
+    a line that never left 13 MB/s (faster-whisper `small`, 486 MB, the same:
+    0, 14, 28, 56 %, a 21.6 s gap). `...snapshot_download.transfer` counts the
+    bytes as they arrive (every 0.1 s, equal to the WiFi adapter's receive
+    counter within 4 %), but ends below the file's size because Xet
+    deduplicates inside it (505 of 553 MB), and carries no total of its own.
+    `hub_progress_tqdm_class` therefore reports `(done, total, transferred)`:
+    `done` is the larger of the file count and the network count (the latter
+    held at 99 % of the total, so only the file's count can say 100 %), `total`
+    is the file bar's, `transferred` is the network count (the file count
+    when the transfer bar never moved: hub 1.8.0, a file served wholly from
+    the local chunk cache). Never add the two counts. The thread-pool files
+    bar and anything unnamed are ignored. The last step of a deduplicating
+    file (91 % to 100 %) is the file catching up and is real.
+  - **Plain HTTP (a repository without Xet, hub 1.33) steps once per 10 MiB**
+    (2026-12-08). `http_get` calls `progress.update(len(chunk))` and
+    `update_transfer` together, once per `DOWNLOAD_CHUNK_SIZE` (10 MiB), so
+    both bars carry the same count and the `.incomplete` file grows in the same
+    steps (checked on disk: it is not a finer reading, so adding it changes
+    nothing). At 4 MB/s a step is 2.6 s, 1.9 points on a 553 MB model; the
+    percentage staircase is the hub's granularity and is accepted. The rate is
+    not: a staircase read as a series of samples looks like a stall between
+    steps and drifted 4.19 to 1.9 MB/s. `measure(reading_at=)` takes the
+    parent's `DownloadBytesSample.measured_at`, the moment the reader saw the
+    count change, and the tracker keeps one point per change of the count and
+    takes the slope between change points. A count that stops is believed
+    only after 1.5 times the last step's length (at least 1 s), so a real stall
+    still pulls the rate to 0 and a smooth series (Xet, 0.1 s) is unaffected.
+  - **The mirror takes over mid-download** (2026-12-08). The mirror's reading
+    is directory growth, which starts again from what the failed Hub download
+    left on disk and is below the high-water mark. The tracker restarts its
+    rate series and, when the new reading is below the peak, the peak
+    (`ModelDownloadProgress.restarted`): the bar goes back to the mirror's real
+    figure, not backwards in silence, the rate is measured afresh, and the
+    status line says "Hugging Face failed, retrying from the ModelScope mirror".
+    The percentage may therefore step back once, only at this switch.
+    Losing the downloader with a reading at or above the peak (a download
+    that finished, or a mirror that already holds more than the Hub did) is
+    not a restart: the peak stands and only the rate series is cleared. The
+    restart text stays until the next download of the model starts (`reset`).
+    Why the figure falls instead of being held: held at the old peak, the bar
+    stood still with rate 0.0 and no ETA for the minutes the mirror needs to
+    catch up (reproduced: 51 % and 0.0 B/s for 28 s). Not proven live: only
+    a fake switch is tested; a real Hub failure midway was not provoked.
+  - The percentage text is at most 99 until the download is complete
+    (`ModelDownloadProgress.percent`): 99.6 % rounds to 100 and would say done
+    while the file is still being written.
   - Total is `max(reported, MODEL_ESTIMATED_SIZE_MB)` (the Hub grows totals
     per file; an early 1.1 MB total read 99%); "approx." drops once reported
-    reaches the table. Percent is monotonic. Rates need a >= 1 s span.
+    reaches the table. Percent is monotonic (except at the Hub-to-mirror switch). Rates need a >= 1 s span and are
+    measured on `transferred` (`ModelDownloadSpeedTracker.measure(rate_bytes=)`;
+    the worker's event carries it as `"transferred"`, absent from a worker of an
+    older build, then the file bytes are used), because the file count
+    catches up in one step at the end and read 23 MB/s for a 14 MB/s line.
   - Unrecognised input is ignored and the parent falls back to directory
     growth, logged once as `model_download_progress_absent`. The ModelScope
     mirror has no hook; the worker sends `DOWNLOAD_PROGRESS_UNKNOWN` so the
@@ -137,7 +191,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     `MODEL_ESTIMATED_SIZE_MB`. A blob hub copied into `snapshots/` (no
     symlinks, `_create_symlink(..., new_blob=False)`) counts once: a same-size
     real file there is that blob's copy. A source switch keeps the high-water
-    mark and clears only the rate samples.
+    mark and clears only the rate samples, except the Hub-to-mirror switch
+    above.
   - A reader that outlives its join owns the pipe: on Windows closing a pipe
     under a blocked read blocks (16.56 s with a grandchild holding stdout).
     `_close_progress_reader` logs `model_download_progress_reader_still_reading`

@@ -7200,6 +7200,8 @@ class DictationController(QtCore.QObject):
             reported_total_bytes=reported_total,
             display_name=_local_model_display_name(model_name),
             from_downloader=sample is not None,
+            rate_bytes=None if sample is None else sample.transferred_bytes,
+            reading_at=None if sample is None else sample.measured_at,
         )
         detail = format_model_download_progress(
             progress,

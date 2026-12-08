@@ -581,7 +581,7 @@ def download_webgpu_model_snapshot(
     *,
     progress_hook: ProgressHook | None = None,
 ) -> str:
-    """Fetch one local ONNX model, optionally reporting `(done, total)` bytes.
+    """Fetch one local ONNX model, optionally reporting its byte counts.
 
     See `download_model_snapshot` for what the hook is; without one nothing is
     measured and no bar is installed.
