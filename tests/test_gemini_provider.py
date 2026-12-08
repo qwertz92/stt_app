@@ -44,6 +44,7 @@ from stt_app.config import (
 )
 from stt_app.transcriber import gemini_provider as provider_module
 from stt_app.transcriber.base import (
+    RECEIVED_BEFORE_FAILURE,
     TranscriptionCanceled,
     TranscriptionError,
 )
@@ -407,6 +408,28 @@ def test_a_completed_answer_the_parser_does_not_understand_is_an_error(
     with pytest.raises(TranscriptionError, match="Google Gemini") as caught:
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
     assert says in str(caught.value)
+    assert "unexpected" not in str(caught.value)
+
+
+def test_an_unreadable_step_beside_text_reports_the_text_it_found(recorder):
+    """Text found beside a step the parser cannot read may be cut short: the
+    error names it, as the error of an unfinished answer does, so it is not
+    lost with the raise."""
+    recorder.answer = json_response(
+        {
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": "hello there"}],
+                },
+                "unexpected",
+            ],
+        }
+    )
+    with pytest.raises(TranscriptionError, match="not an object") as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert f'{RECEIVED_BEFORE_FAILURE}"hello there"' in str(caught.value)
     assert "unexpected" not in str(caught.value)
 
 

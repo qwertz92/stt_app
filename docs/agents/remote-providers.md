@@ -1052,7 +1052,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     completed answer with no error and no text is silence. An answer without
     `steps` that holds such an `error` quotes it too ("error code 500"), not only
     "no 'steps' field"; an unreadable step does not hide the `error` or the
-    status sentence of the same answer.
+    status sentence of the same answer. Every one of these errors names the
+    text found before it ("Received before the failure"), the unreadable-step
+    one included: that text may be cut short, so it is never returned.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.

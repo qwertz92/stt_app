@@ -132,6 +132,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   host. Skipping what a parser does not know is right for new types and wrong for a
   shape that breaks the schema; a decode that runs once is not a decode: run it to a
   fixed point with a bound and treat a text that never settles as hidden.
+- The new "unreadable answer" error dropped text found beside the unreadable step, while the
+  two older error branches of the same function name it. A new raise in a parser that
+  already collected text needs the same "received before the failure" suffix as its
+  neighbours: read the branches beside the one you add.
 
 ## 2026-12-08: the final review of the download progress code
 

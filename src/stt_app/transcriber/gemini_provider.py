@@ -198,8 +198,10 @@ def _transcript_of(parsed: object, *, redact) -> str:
             texts.append(text)
     transcript = " ".join(text.strip() for text in texts if text.strip())
     error_text = _error_of(parsed, redact)
+    # Text found in an answer that then raises may be cut short: it is named
+    # in the error, never returned as if it were the whole transcript.
+    recovered = recovered_text_suffix([redact(transcript)], "")
     if status != _COMPLETED or error_text:
-        recovered = recovered_text_suffix([redact(transcript)], "")
         if status == _COMPLETED:
             raise _error_in_a_200_reply(prefix, error_text, recovered)
         shown = redact(str(status))[:40]
@@ -210,7 +212,7 @@ def _transcript_of(parsed: object, *, redact) -> str:
         )
     if unreadable:
         # Only now: an `error` object or an unfinished status says more.
-        raise TranscriptionError(f"{prefix}: {unreadable}")
+        raise TranscriptionError(f"{prefix}: {unreadable}{recovered}")
     return transcript
 
 
