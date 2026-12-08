@@ -435,8 +435,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     the publication succeeded (reviewer, round 41). A model really loaded
     by ONNX Runtime was not tried.
   - **A publication killed midway is repaired at the start of the next
-    download** (`restore_interrupted_publication`): a set-aside file whose
-    replacement never arrived goes back, one that was replaced is deleted.
+    download** (`restore_interrupted_publication`). If any set-aside file's
+    name is empty, the new files had not all moved in: every set-aside file
+    goes back and a new file already at its name returns to its `.ms-part`
+    name, so the folder is the old install again. If every name holds its
+    new file, the crash came while the old copies were deleted, and they are
+    deleted now. The first version only deleted the set-aside copy of a
+    replaced file; once the repair ran before any request, a run in which no
+    host answered left every name filled, one with the new file and the
+    rest with the old ones (the reviewer's `pubprobe`, crash at the 10th
+    rename, run in round 4).
     `download_webgpu_model_snapshot` runs it for every pinned model before
     any request, whether Hugging Face or ModelScope then serves the run, so
     a run in which no host answers still restores the old files and a

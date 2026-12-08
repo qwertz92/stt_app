@@ -1080,25 +1080,36 @@ def _set_aside_name(target: Path) -> Path:
 def restore_interrupted_publication(
     dest_dir: str | Path, expected: Mapping[str, PinnedFile]
 ) -> None:
-    """Undo a publication (`_publish_all`) a crash cut short: a file set
-    aside whose replacement never arrived goes back; one that was replaced
-    is deleted.
+    """Finish or undo a publication (`_publish_all`) a crash cut short.
+
+    A set-aside file whose name is empty means the new files had not all
+    moved in: every set-aside file goes back, and a new file already at its
+    name returns to its `.ms-part` name first, so the folder is the old
+    install again (deleting only the set-aside copies of the replaced files
+    would leave old and new files side by side). When every set-aside file's
+    name holds its new file, the crash came while the old copies were being
+    deleted, and they are deleted now.
 
     Called first in every download of a pinned model, whatever its source,
     before any request; only under the download slot, never from the
     inventory scan, because another process may be publishing right then.
     """
     dest = Path(dest_dir)
+    aside_files = []
     for path in expected:
         target = _contained_destination(dest, path)
         aside = _set_aside_name(target)
-        if not aside.exists():
-            continue
+        if aside.exists():
+            aside_files.append((path, target, aside))
+    finished = all(target.exists() for _path, target, _aside in aside_files)
+    for path, target, aside in aside_files:
         try:
-            if target.exists():
+            if finished:
                 aside.unlink()
-            else:
-                os.replace(aside, target)
+                continue
+            if target.exists():
+                os.replace(target, target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"))
+            os.replace(aside, target)
         except OSError:
             logger.warning("modelscope_set_aside_not_restored path=%s", path)
 

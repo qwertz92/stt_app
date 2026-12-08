@@ -21,6 +21,12 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - The repair of a killed publication ran only when a ModelScope copy got as
   far as fetching; it now runs first in every download of a pinned model,
   under the download slot and before any request, whatever the source.
+  Moving it earlier exposed a flaw the old place hid: the repair deleted the
+  set-aside copy of every file already replaced, which was harmless while a
+  publication followed at once, but a run in which no host answered then
+  left old and new files side by side (the reviewer's `pubprobe`). An
+  unfinished publication is now undone as a whole. Moving a step changes
+  what runs after it: rerun the probes that cover the step's neighbours.
 - `urlsplit` raises for `https://[x` and reading `.port` for a port that is
   not a number; both now refuse the override like any other non-URL instead
   of leaking a bare `ValueError` or the port into a text. Error texts lose a

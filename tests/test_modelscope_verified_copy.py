@@ -1202,9 +1202,11 @@ def test_a_publication_killed_midway_is_undone_before_any_request(
     hosts, blocked_hub, fluid
 ):
     """A crash inside the publication left `vocab.txt` set aside with nothing
-    at its name, and `config.json` already replaced with its old copy still
-    set aside. The next download repairs both before it asks any host, so a
-    run in which no host answers still leaves the old install whole."""
+    at its name, and `config.json` already replaced by its new file with the
+    old copy still set aside. The next download undoes the publication
+    before it asks any host: both old files return and the new `config.json`
+    goes back to its staged name, so a run in which no host answers leaves
+    the old install whole, not old and new files side by side."""
     old = _old_install(fluid)
     os.replace(fluid / "vocab.txt", fluid / f"vocab.txt{ms._SET_ASIDE_SUFFIX}")
     os.replace(fluid / "config.json", fluid / f"config.json{ms._SET_ASIDE_SUFFIX}")
@@ -1216,9 +1218,28 @@ def test_a_publication_killed_midway_is_undone_before_any_request(
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
     installed = _installed(fluid)
-    assert installed["vocab.txt"] == old["vocab.txt"]
-    assert installed["config.json"] == _FILES["config.json"]
+    assert {name: installed.get(name) for name in _FILES} == old
+    assert installed[f"config.json{ms._PARTIAL_SUFFIX}"] == _FILES["config.json"]
     assert not [name for name in installed if name.endswith(ms._SET_ASIDE_SUFFIX)]
+
+
+def test_a_publication_killed_while_deleting_old_copies_keeps_the_new_install(
+    hosts, blocked_hub, fluid
+):
+    """Every new file had moved in and the crash came while the old copies
+    were deleted: the next download deletes the rest and keeps the new
+    install."""
+    fluid.mkdir(parents=True)
+    for name, data in _FILES.items():
+        (fluid / name).write_bytes(data)
+    (fluid / f"vocab.txt{ms._SET_ASIDE_SUFFIX}").write_bytes(b"old vocab")
+    hosts.fail(CN, urllib.error.URLError("proxy refused modelscope.cn"))
+    hosts.fail(AI, urllib.error.URLError("proxy refused modelscope.ai"))
+
+    with pytest.raises(RuntimeError):  # no host answers this run
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
 
 
 def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypatch):
