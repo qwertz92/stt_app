@@ -37,6 +37,13 @@ Agents and developers: use this as a knowledge base for past issues and solution
   source collected on is still the monitor's. An `error` member without text was still
   silence. One web-page sentence blamed the network for a vendor's own 5xx outage page; it
   is now one helper with a 4xx and a 5xx wording.
+- The final reviewer's re-read found two more. A Gemini answer the parser did not understand
+  (a step that is no object, a string where `content` should be a list) was skipped and
+  read as silence, and an error with only a numeric code and no `steps` showed only "no
+  'steps' field". A refused redirect's URL showed a key encoded twice or written into the
+  host. Skipping what a parser does not know is right for new types and wrong for a
+  shape that breaks the schema; a decode that runs once is not a decode: run it to a
+  fixed point with a bound and treat a text that never settles as hidden.
 
 ## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
 

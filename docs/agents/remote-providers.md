@@ -480,9 +480,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   raised for the request, from the caller's own URL and header (a header value
   that cannot be sent is refused before any request). Socket, timeout and
   certificate errors hold OS text and the host name only. A redirect target
-  whose path writes the key with percent-encoded letters (`%41` for `A`) is
-  matched after decoding: `_display_url` shows the decoded path, with the key
-  hidden, only when that path holds a credential.
+  whose path or host writes the key with percent-encoded letters (`%41` for `A`,
+  also twice: `%2541`) is matched after decoding: `_display_url` decodes each of
+  host and path until nothing changes (at most 5 passes), compares without regard
+  to case, hides every header value, its trimmed form and each word of it, longest
+  first, and shows the decoded text only when it holds a credential (else the part
+  as sent). A part still changing after the passes is shown as `[hidden]`.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and
