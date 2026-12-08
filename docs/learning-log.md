@@ -24,6 +24,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   with a kill, a single failure and a file held open (a failure that sticks
   to its file is what Windows produces, and the old roll-back survived the
   single failure but not the held file).
+- An override endpoint is checked character by character now, not only by
+  what `urlsplit` makes of it: `urlsplit` accepts a space and non-ASCII and
+  silently drops a tab, CR or LF, so a check of its parts passed an endpoint
+  that `http.client` then refused with an error quoting the path. Validate
+  the string that will be sent, not the parsed view of it.
 
 - Keeping the partial whenever a resume was answered wrongly (a 206 for
   another range, one without a readable range, a 416) left a download stuck

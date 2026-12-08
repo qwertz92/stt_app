@@ -1027,6 +1027,15 @@ _SECRET_OVERRIDES = {
     "http userinfo": "http://user:s3cret-token@mirror.example",
     "port": "https://mirror.example:s3cret",
     "unsplittable": "https://[s3cret",
+    # `urlsplit` accepts these, and `http.client` then raises `InvalidURL`
+    # (or `UnicodeEncodeError`) quoting the path, which reached the error
+    # text and the log; an empty query or fragment built a wrong URL.
+    "space": "https://mirror.example/s3cret token",
+    "tab": "https://mirror.example/s3cret\ttoken",
+    "crlf": "https://mirror.example/s3cret\r\nX-Header: 1",
+    "non-ascii": "https://mirror.example/s3crét",
+    "empty query": "https://mirror.example/s3cret?",
+    "empty fragment": "https://mirror.example/s3cret#",
 }
 
 

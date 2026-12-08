@@ -509,7 +509,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     modelscope.ai (`format_model_download_error(mirror_note=)`). An override
     that cannot be split (`https://[x`) or whose port is not a number is
     refused like any other address that is not a URL, with nothing of its
-    value shown (`_validated_endpoint`).
+    value shown (`_validated_endpoint`). So is one holding a space, a control
+    character (tab, CR, LF), a character outside ASCII, `?` or `#`, even an
+    empty query or fragment (2026-12-08, external review of round 41):
+    `urlsplit` accepts all of them (it even drops a tab, CR or LF), and then
+    `http.client` raised `InvalidURL` quoting the path into the error text
+    and the log (or `UnicodeEncodeError`), and `https://host?` built the
+    request paths after the `?`. Measured with the reviewer's `probe_l`
+    variants over a real TLS connection: on 79271b7 the path leaked for
+    Fluid Speech Pro with a space, a tab and CR/LF, and `?`/`#` contacted the
+    host; after the change no variant is looked up or leaks.
   - **No double full stop, and every sentence about a partial names its
     file.** An error's own text that ends in a full stop loses it where a
     sentence goes on (`without_full_stop`: `CopyAttempt.describe`, the

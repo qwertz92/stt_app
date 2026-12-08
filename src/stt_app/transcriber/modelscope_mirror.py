@@ -61,6 +61,11 @@ OWNER_COPIES_ENDPOINT = "https://www.modelscope.ai"
 # Set to one HTTPS endpoint, it is the only host asked, for every model: for a
 # company mirror, for testing, or to keep the app off ModelScope's own sites.
 ENDPOINT_OVERRIDE_ENV = "STT_APP_MODELSCOPE_ENDPOINT"
+# What the override must be (`_validated_endpoint`), in every text refusing it.
+_ENDPOINT_RULE = (
+    "an HTTPS URL without credentials, a query, a fragment, spaces, control "
+    "characters or characters outside ASCII, with a numeric port if any"
+)
 
 # ModelScope's default branch is "master" (not "main").
 DEFAULT_REVISION = "master"
@@ -229,6 +234,14 @@ class MirrorCopy:
         return host_label(self.endpoint)
 
 
+# What `urlsplit` lets through and a request cannot carry: a space or a
+# control character (`http.client` raises `InvalidURL` quoting the path, and
+# `urlsplit` silently drops a tab, CR or LF), a character that is not ASCII
+# (`UnicodeEncodeError`), and `?` or `#`, which an empty query or fragment
+# leaves behind and the request paths would then be appended after.
+_ENDPOINT_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff?#]")
+
+
 def _validated_endpoint(endpoint: str) -> str:
     endpoint = str(endpoint or "").strip().rstrip("/")
     try:
@@ -243,13 +256,9 @@ def _validated_endpoint(endpoint: str) -> str:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
+        or _ENDPOINT_UNSAFE.search(endpoint)
     ):
-        raise ModelScopeError(
-            "ModelScope endpoint must be an HTTPS URL without credentials, "
-            "a query, or a fragment, with a numeric port if any."
-        )
+        raise ModelScopeError(f"ModelScope endpoint must be {_ENDPOINT_RULE}.")
     return endpoint
 
 
@@ -399,9 +408,8 @@ class CopyAttempt:
         detail = without_full_stop(self.detail)  # the sentence ends after it
         if self.outcome == "refused":
             return (
-                f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not an HTTPS URL "
-                "without credentials, a query or a fragment, with a numeric port "
-                "if any, so it was not asked"
+                f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not {_ENDPOINT_RULE}, "
+                "so it was not asked"
             )
         if self.outcome == "unreachable":
             return f"{self.host} could not be reached ({self.detail})"
