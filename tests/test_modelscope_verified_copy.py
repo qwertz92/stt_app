@@ -1195,6 +1195,12 @@ _SECRET_OVERRIDES = {
     "non-ascii": "https://mirror.example/s3crét",
     "empty query": "https://mirror.example/s3cret?",
     "empty fragment": "https://mirror.example/s3cret#",
+    # What `urlsplit` takes for the host of a refused value is part of that
+    # value too: a user name before a port that is not a number, a space, a
+    # line separator.
+    "user as host": "https://s3cret:SEC/RET@mirror.example",
+    "space in host": "https://s3cret host.example",
+    "line separator in host": "https://s3cret\u2028.example",
 }
 
 
@@ -1207,7 +1213,8 @@ def test_an_override_with_credentials_never_shows_them(
 ):
     """An override with credentials, a port that is not a number, or one that
     cannot be split at all is refused before any request, on every model's
-    path, and nothing of its value but the host name reaches a text or log."""
+    path, and nothing of its value reaches a text or log, not even what
+    `urlsplit` reads as its host."""
     endpoint = _SECRET_OVERRIDES[override]
     monkeypatch.setenv("STT_APP_MODELSCOPE_ENDPOINT", endpoint)
     monkeypatch.setattr(
@@ -1224,8 +1231,11 @@ def test_an_override_with_credentials_never_shows_them(
     assert "s3cret" not in message, message
     assert "s3cret" not in caplog.text
     assert "not asked" in message, message
-    if "mirror.example" in endpoint:
-        assert "mirror.example" in message, message
+    # The sentence names the variable and the rule, nothing of the value.
+    assert ms.ENDPOINT_OVERRIDE_ENV in message, message
+    assert "mirror.example" not in message, message
+    assert "mirror.example" not in caplog.text
+    assert "\u2028" not in message and "\u2028" not in caplog.text
 
 
 def test_a_refused_override_for_an_unpinned_model_is_not_reported_as_asked(
@@ -1387,7 +1397,7 @@ def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monke
     hosts.host(CN, FLUID_HUB_REPO, _FILES)
     hosts.host(AI, FLUID_AI_REPO, _FILES)
 
-    def blocked(_staged):
+    def blocked(_staged, _every_target=()):
         raise ms.PublishBlocked("'vocab.txt' could not be replaced; close it.")
 
     monkeypatch.setattr(ms, "_publish_all", blocked)
@@ -1789,6 +1799,93 @@ def test_with_the_mirrors_off_a_returned_folder_is_not_called_downloaded(
     message = _readable(str(excinfo.value))
     assert "downloaded incompletely" not in message, message
     assert ms.SWITCHED_OFF_TEXT in message, message
+    # Every model's text ends with where to read what to do.
+    assert message.endswith(f"See {config.DOC_MODELS_PATH}."), message
     if blocked_hub == "returns the folder":
         assert f"cannot reach huggingface.co. {ms.SWITCHED_OFF_TEXT}" in message
     assert hosts.requests == []
+
+
+# --------------------------------------------------------------------------
+# A set-aside copy of an earlier publication is never taken for part of a
+# later one (final review of round 41, the reviewer's `orphan_probe.py`).
+
+_ORPHAN_V1 = {"a": b"A-v1" * 10, "b": b"B-v1" * 20}
+_ORPHAN_DAMAGED_A = b"A-damaged".ljust(40, b"x")
+
+
+def _orphan_folder(folder: Path) -> None:
+    """What two failed deletions leave: publication 1 installed `a` and `b`
+    but could not delete `b.ms-old`, nor could the repair at the start of
+    the next download. Then `a` was damaged, so the next one replaces it."""
+    folder.mkdir(parents=True)
+    (folder / "a").write_bytes(_ORPHAN_DAMAGED_A)
+    (folder / "b").write_bytes(_ORPHAN_V1["b"])
+    (folder / f"b{ms._SET_ASIDE_SUFFIX}").write_bytes(b"B-v0" * 20)
+
+
+def _publish_orphan_folder(hosts, folder: Path) -> None:
+    hosts.host(CN, "org/m", _ORPHAN_V1)
+    ms._download_verified_files(
+        ms.MirrorCopy(CN, "org/m"), folder, _pinned(_ORPHAN_V1).files
+    )
+
+
+def test_a_set_aside_copy_of_an_earlier_publication_is_never_put_back(
+    hosts, monkeypatch, tmp_path
+):
+    """Publication 2 is killed right after it set `a` aside. The repair
+    undoes publication 2, and `b`, which publication 2 never touched, keeps
+    its current bytes: the stale `b.ms-old` went before anything moved."""
+    folder = tmp_path / "m"
+    _orphan_folder(folder)
+
+    real_replace = os.replace
+    dead: list[bool] = []
+
+    def killed_after_setting_a_aside(src, dst):
+        if dead:
+            raise _Killed  # a dead process runs no roll-back
+        real_replace(src, dst)
+        if Path(dst).name == f"a{ms._SET_ASIDE_SUFFIX}":
+            dead.append(True)
+            raise _Killed
+
+    monkeypatch.setattr(ms.os, "replace", killed_after_setting_a_aside)
+    with pytest.raises(_Killed):
+        _publish_orphan_folder(hosts, folder)
+    monkeypatch.setattr(ms.os, "replace", real_replace)
+    assert _installed(folder).get(f"a{ms._SET_ASIDE_SUFFIX}") == _ORPHAN_DAMAGED_A
+    ms.restore_interrupted_publication(folder, _pinned(_ORPHAN_V1).files)
+
+    files = _installed(folder)
+    assert files["b"] == _ORPHAN_V1["b"], files
+    assert files["a"] == _ORPHAN_DAMAGED_A, files
+    assert not [name for name in files if name.endswith(ms._SET_ASIDE_SUFFIX)], files
+
+
+def test_a_set_aside_copy_that_cannot_be_deleted_blocks_the_publication(
+    hosts, monkeypatch, tmp_path
+):
+    """Then nothing is set aside or moved, and the verified file waits."""
+    folder = tmp_path / "m"
+    _orphan_folder(folder)
+    real_unlink = Path.unlink
+
+    def held(path, missing_ok=False):
+        if path.name == f"b{ms._SET_ASIDE_SUFFIX}":
+            raise PermissionError(13, "The file is in use", str(path))
+        return real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", held)
+    before = _installed(folder)
+
+    with pytest.raises(ms.PublishBlocked) as excinfo:
+        _publish_orphan_folder(hosts, folder)
+
+    message = _readable(str(excinfo.value))
+    assert f"b{ms._SET_ASIDE_SUFFIX}" in message, message
+    assert "were not changed" in message, message
+    files = _installed(folder)
+    assert {name: files.get(name) for name in before} == before
+    assert files[f"a{ms._PARTIAL_SUFFIX}"] == _ORPHAN_V1["a"]

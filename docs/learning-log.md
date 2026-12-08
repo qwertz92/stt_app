@@ -46,6 +46,15 @@ Agents and developers: use this as a knowledge base for past issues and solution
   each rename on a held file, its roll-back killed, failed once or held at
   each of its own renames, then a repair: 315 cases, 28 mixed (and 28 new
   files lost, to be fetched again) on 79271b7, none of either after.
+- The final reviewer's fuzz of the publication and its repair found nothing,
+  and its five P4 items were settled: a refused override now shows nothing
+  of its value (`urlsplit`'s host of a refused value can be a user name or
+  hold a line separator); the rule says a non-ASCII host is written as
+  punycode; a set-aside copy left by an earlier publication is deleted
+  before a new one sets anything aside, or the new one is blocked; the
+  Whisper switched-off text points to `docs/models.md` like the ONNX one;
+  a roll-back that could not finish behind a model listed as installed is
+  recorded in `known-limitations.md`.
 - A 206 that starts at the byte asked for and ends short of the last one is
   now a refused resume (one fetch from byte 0 on the same copy), not a wrong
   file: it used to delete a good partial and fail the copy.

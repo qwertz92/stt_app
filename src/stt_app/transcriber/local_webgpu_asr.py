@@ -733,8 +733,7 @@ def _download_onnx_via_modelscope(
     if not ms.modelscope_fallback_enabled():
         raise RuntimeError(
             f"Model download for '{repo_id}' failed: "
-            f"{ms.without_full_stop(hf_error)}. {ms.SWITCHED_OFF_TEXT} "
-            f"See {DOC_MODELS_PATH}."
+            f"{ms.without_full_stop(hf_error)}. {ms.SWITCHED_OFF_TEXT}"
         ) from hf_error
     pinned = PINNED_MODEL_FILES.get(model_name)
     if pinned is not None:

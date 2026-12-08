@@ -360,7 +360,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     test, keeping the app off one site). An endpoint that is not plain HTTPS
     is refused before any request and the error says so instead of "was
     asked". `STT_APP_DISABLE_MODELSCOPE` turns the fallback off, and the error
-    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host.
+    names that switch (`SWITCHED_OFF_TEXT`) instead of blaming a host; that
+    shared sentence ends with the pointer to `docs/models.md` for every
+    model, Whisper included.
   - The host that served the files is in the log line, the error text, the
     status line and the "Downloaded: X (from host)" line.
 - **A host failure is told apart from a missing copy** (2026-12-08). A 404 or
@@ -552,6 +554,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     (`test_a_repair_cut_short_is_finished_by_the_next_without_mixing`,
     `test_a_roll_back_cut_short_is_finished_by_the_next_repair`) and probed
     with real processes against the fake mirror (learning log).
+  - **No publication sets anything aside while a set-aside copy of an
+    earlier one exists** (`_clear_earlier_set_asides`, 2026-12-08, final
+    review of round 41). Before the first rename, every `.ms-old` file at any
+    of the model's names (staged or kept) is deleted; when one cannot be
+    deleted, or its final name is empty (an undo that did not finish), the
+    publication raises `PublishBlocked` with nothing changed. Why: the repair
+    knows a publication's files only by the set-aside copies, so a stale one
+    (its publication's deletion and the next repair's both failed) was taken
+    for part of a later publication cut short: the repair moved that file's
+    current copy to `.ms-part` and put the stale one back (reviewer's
+    `orphan_probe.py`: two failed deletions and a crash).
+    `test_a_set_aside_copy_of_an_earlier_publication_is_never_put_back`,
+    `test_a_set_aside_copy_that_cannot_be_deleted_blocks_the_publication`.
   - **Texts name only the hosts really asked, by host name only**.
     `CopyAttempt.host` is `host_label(endpoint)`, never the endpoint as
     given, so an override's credentials, query or fragment never reach a
@@ -560,17 +575,28 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     TurboCTC text names the override it asked instead of modelscope.cn and
     modelscope.ai (`format_model_download_error(mirror_note=)`). An override
     that cannot be split (`https://[x`) or whose port is not a number is
-    refused like any other address that is not a URL, with nothing of its
-    value shown (`_validated_endpoint`). So is one holding a space, a control
-    character (tab, CR, LF), a character outside ASCII, `?` or `#`, even an
-    empty query or fragment (2026-12-08, external review of round 41):
-    `urlsplit` accepts all of them (it even drops a tab, CR or LF), and then
-    `http.client` raised `InvalidURL` quoting the path into the error text
-    and the log (or `UnicodeEncodeError`), and `https://host?` built the
-    request paths after the `?`. Measured with the reviewer's `probe_l`
-    variants over a real TLS connection: on 79271b7 the path leaked for
-    Fluid Speech Pro with a space, a tab and CR/LF, and `?`/`#` contacted the
-    host; after the change no variant is looked up or leaks.
+    refused like any other address that is not a URL (`_validated_endpoint`).
+    So is one holding a space, a control character (tab, CR, LF), a
+    character outside ASCII, `?` or `#`, even an empty query or fragment
+    (2026-12-08, external review of round 41): `urlsplit` accepts all of
+    them (it even drops a tab, CR or LF), and then `http.client` raised
+    `InvalidURL` quoting the path into the error text and the log (or
+    `UnicodeEncodeError` for a path outside ASCII), and `https://host?` built
+    the request paths after the `?`. A host name outside ASCII could be
+    carried (urllib encodes it as IDNA, and 79271b7 accepted it), but one
+    rule for the whole string is simpler: such a host is written in its
+    ASCII (punycode) form, `xn--bcher-kva.example` for `bücher.example`, and
+    the refusal says so. Measured with the reviewer's `probe_l` variants over
+    a real TLS connection: on 79271b7 the path leaked for Fluid Speech Pro
+    with a space, a tab and CR/LF, and `?`/`#` contacted the host; after the
+    change no variant is looked up or leaks.
+  - **A refused override shows nothing of its value** (2026-12-08, final
+    review of round 41). Not even its `host_label`: what `urlsplit` reads as
+    the host of a refused value can be a user name
+    (`https://alice:SEC/RET@mirror.corp` gives `alice`), hold a space or a
+    line separator. The text names the variable and the rule, and the log
+    line `modelscope_endpoint_refused` names only the variable
+    (`_refused_override`).
   - **No double full stop, and every sentence about a partial names its
     file.** An error's own text that ends in a full stop loses it where a
     sentence goes on (`without_full_stop`: `CopyAttempt.describe`, the

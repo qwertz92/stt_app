@@ -47,6 +47,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
+from ..config import DOC_MODELS_PATH
+
 if TYPE_CHECKING:
     from ..config import PinnedFile
 
@@ -64,7 +66,8 @@ ENDPOINT_OVERRIDE_ENV = "STT_APP_MODELSCOPE_ENDPOINT"
 # What the override must be (`_validated_endpoint`), in every text refusing it.
 _ENDPOINT_RULE = (
     "an HTTPS URL without credentials, a query, a fragment, spaces, control "
-    "characters or characters outside ASCII, with a numeric port if any"
+    "characters or characters outside ASCII (a host name in its ASCII form, "
+    "such as xn--bcher-kva.example), with a numeric port if any"
 )
 
 # ModelScope's default branch is "master" (not "main").
@@ -172,9 +175,10 @@ _HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
 _CONTENT_RANGE_PATTERN = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 
 
+# Ends every model's switched-off error, so each points to what to do.
 SWITCHED_OFF_TEXT = (
     "The ModelScope fallback is switched off (STT_APP_DISABLE_MODELSCOPE), so "
-    "no mirror was asked."
+    f"no mirror was asked. See {DOC_MODELS_PATH}."
 )
 
 
@@ -236,9 +240,12 @@ class MirrorCopy:
 
 # What `urlsplit` lets through and a request cannot carry: a space or a
 # control character (`http.client` raises `InvalidURL` quoting the path, and
-# `urlsplit` silently drops a tab, CR or LF), a character that is not ASCII
-# (`UnicodeEncodeError`), and `?` or `#`, which an empty query or fragment
-# leaves behind and the request paths would then be appended after.
+# `urlsplit` silently drops a tab, CR or LF), a character that is not ASCII in
+# the path (`UnicodeEncodeError`), and `?` or `#`, which an empty query or
+# fragment leaves behind and the request paths would then be appended after.
+# A host name outside ASCII could be carried (urllib encodes it as IDNA), but
+# one rule for the whole string is simpler: such a host has to be written in
+# its ASCII (punycode) form, `xn--bcher-kva.example` for `bücher.example`.
 _ENDPOINT_UNSAFE = re.compile(r"[\x00-\x20\x7f-\U0010ffff?#]")
 
 
@@ -376,14 +383,14 @@ def find_repo(
     hosts that were asked.
     """
     for endpoint in modelscope_endpoints(hash_checked=False):
-        host = host_label(endpoint)
         try:
             _validated_endpoint(endpoint)
-        except ModelScopeError as exc:
-            logger.warning("modelscope_endpoint_refused host=%s", host)
+        except ModelScopeError:
+            refused = _refused_override(repo_id)
             if attempts is not None:
-                attempts.append(CopyAttempt(host, repo_id, "refused", str(exc)))
+                attempts.append(refused)
             continue
+        host = host_label(endpoint)
         if repo_available(repo_id, endpoint=endpoint):
             return MirrorCopy(endpoint, repo_id)
         logger.info("modelscope_repo_missing host=%s repo=%s", host, repo_id)
@@ -396,7 +403,9 @@ def find_repo(
 class CopyAttempt:
     """One host or copy asked for a model, and why it was not used."""
 
-    host: str  # `host_label`: never the endpoint as given
+    # `host_label`, never the endpoint as given; for a refused override the
+    # variable's name (`_refused_override`), nothing of its value
+    host: str
     repo_id: str
     # "refused", "unreachable", "missing", "absent" (no copy, or no answer:
     # the unchecked lookup cannot tell), "differs", "interrupted" or "failed"
@@ -408,8 +417,7 @@ class CopyAttempt:
         detail = without_full_stop(self.detail)  # the sentence ends after it
         if self.outcome == "refused":
             return (
-                f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not {_ENDPOINT_RULE}, "
-                "so it was not asked"
+                f"{ENDPOINT_OVERRIDE_ENV} is not {_ENDPOINT_RULE}, so it was not asked"
             )
         if self.outcome == "unreachable":
             return f"{self.host} could not be reached ({self.detail})"
@@ -422,6 +430,14 @@ class CopyAttempt:
         if self.outcome == "interrupted":
             return f"{where} was interrupted: {detail}"
         return f"{where} failed: {detail}"
+
+
+def _refused_override(repo_id: str) -> CopyAttempt:
+    """The override failed `_validated_endpoint` (the built-in hosts cannot).
+    Nothing of its value is shown or logged, not even what `urlsplit` reads
+    as its host: a user name, a space or a line separator can sit there."""
+    logger.warning("modelscope_endpoint_refused variable=%s", ENDPOINT_OVERRIDE_ENV)
+    return CopyAttempt(ENDPOINT_OVERRIDE_ENV, repo_id, "refused", "")
 
 
 def describe_attempts(attempts: Iterable[CopyAttempt]) -> str:
@@ -495,13 +511,12 @@ def install_verified_copy(
     dest = Path(dest_dir)
     attempts: list[CopyAttempt] = []
     for endpoint in modelscope_endpoints(hash_checked=True):
-        host = host_label(endpoint)
         try:
             _validated_endpoint(endpoint)
-        except ModelScopeError as exc:
-            logger.warning("modelscope_endpoint_refused host=%s", host)
-            attempts.append(CopyAttempt(host, "", "refused", str(exc)))
+        except ModelScopeError:
+            attempts.append(_refused_override(""))
             continue
+        host = host_label(endpoint)
         for repo_id in candidates:
             attempt = _check_listing(endpoint, repo_id, expected)
             if attempt is not None:
@@ -1194,8 +1209,47 @@ def restore_interrupted_publication(
     )
 
 
-def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
+def _clear_earlier_set_asides(targets: Iterable[Path]) -> None:
+    """Delete the set-aside copies an earlier publication left, before this
+    one sets anything aside; raise `PublishBlocked` with nothing changed when
+    one cannot go.
+
+    The repair tells a publication's files only by the set-aside copies
+    beside them, so one left over from an earlier, finished publication (two
+    failed deletions: its own, then the repair's) would be taken for part of
+    this one if it were cut short: the repair would move that file's current
+    copy away and put the stale one back. A copy whose final name is empty
+    belongs to an undo that did not finish; this publication must not start
+    over it either.
+    """
+    earlier = [(_set_aside_name(t), t) for t in targets]
+    earlier = [(aside, target) for aside, target in earlier if aside.exists()]
+    for aside, target in earlier:
+        error: OSError | None = None
+        try:
+            if target.exists():
+                aside.unlink()
+                continue
+            problem = "could not be put back"  # an undo that did not finish
+        except OSError as exc:
+            problem, error = f"could not be deleted ({_error_text(exc)})", exc
+        raise PublishBlocked(
+            "Every file was downloaded and its SHA-256 matched, but the copy "
+            f"'{aside.name}' an earlier download set aside {problem}. It is most "
+            "likely in use: close what has the model loaded (a transcription, the "
+            "benchmark) and download again. The verified files are kept, so "
+            "nothing is fetched again, and the installed files were not changed."
+        ) from error
+
+
+def _publish_all(
+    staged: list[tuple[str, Path, Path, int]], every_target: Iterable[Path] = ()
+) -> None:
     """Move every verified file into place, or change nothing.
+
+    `every_target`: the final names of all the model's files, staged or
+    kept; a set-aside copy an earlier publication left at any of them goes
+    first (`_clear_earlier_set_asides`).
 
     A file already at a final name (an older or damaged copy) is first set
     aside, all of them before any new file moves: on Windows a file a loaded
@@ -1216,6 +1270,12 @@ def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
     which the next repair settles as a finished publication, so a new file
     at a name the folder lacked never stays beside restored old files.
     """
+    if staged:  # nothing to publish sets nothing aside
+        _clear_earlier_set_asides(
+            dict.fromkeys(
+                [*(target for *_rest, target, _size in staged), *every_target]
+            )
+        )
     set_aside: list[tuple[Path, Path]] = []
     published: list[tuple[Path, Path]] = []
     current = ""
@@ -1281,10 +1341,12 @@ def _download_verified_files(
     """
     dest = Path(dest_dir)
     staged: list[tuple[str, Path, Path, int]] = []
+    targets: list[Path] = []
     for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
         if progress is not None:
             progress(f"ModelScope {copy.repo_id}: {path}")
         target = _contained_destination(dest, path)
+        targets.append(target)
         if _download_file(
             copy.repo_id,
             DEFAULT_REVISION,
@@ -1304,7 +1366,7 @@ def _download_verified_files(
                     pinned.size,
                 )
             )
-    _publish_all(staged)
+    _publish_all(staged, targets)
     return str(dest)
 
 
