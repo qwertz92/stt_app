@@ -890,6 +890,22 @@ each model/device case with its first measured run:
   rows to decide whether the variation is meaningful.
 - **No text** indicates that this run has no stored transcript.
 
+To read transcripts next to each other, tick the box in the **Model** cell of
+two or more rows (or press Space on a row) and click **Compare (N)...**, in the
+row of buttons under History and Results or at the bottom of a run's own
+window. A window opens with one column per ticked run, in the order you
+ticked them, each headed by the model, its real-time factor, time, word count
+and how many words differ from the baseline. The baseline is the first run
+you ticked; pick another under **Baseline**. **Highlight differences** (on by
+default) marks changed or added words with an amber background and an
+underline, shows `[−N]` where N baseline words are missing, and marks the
+affected baseline words in a lighter tone with a dotted underline. **Ignore
+case and punctuation** (on by default) compares words without capitals and
+punctuation; switch it off for an exact comparison. The columns scroll
+together, and copied text leaves the `[−N]` markers out. While the window is
+open, ticking or unticking rows updates it; it closes when another run is
+shown or its Settings dialog or results window closes.
+
 Click a column header in the results table to sort by that column: the first
 click sorts ascending, the second descending, and the third restores the run
 order, which the leading **#** column names for every case. Cases without a

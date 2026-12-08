@@ -3,6 +3,28 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark transcripts compared side by side
+
+- The brief assumed a word-difference figure and a reference text already
+  existed. Neither did: the Transcripts tab only compared each run with run
+  1 by exact string equality, and a run stores no reference. The comparison
+  therefore has its own normalisation (`transcript_diff.py`), and the
+  baseline is always one of the ticked runs.
+- A first timing of `SequenceMatcher(autojunk=False)` on 5,000 words looked
+  like minutes; it had been waiting for the shared test lock. Measured
+  directly it was 0.16 s, 0.56 s at worst, so the anchored two-pass
+  alignment written against it was removed again. Check what a slow
+  command is waiting for before optimising it.
+- A marker inserted into a `QPlainTextEdit` is part of what Qt copies.
+  `QTextCursor.selectedText()` has one character per document position
+  (paragraph breaks as U+2029), so recording the markers' document ranges
+  and cutting them out of the selection in `createMimeDataFromSelection` is
+  enough.
+- The comparison first lived in a pane under the Transcripts list. Measure
+  the room before designing into it: the Settings tab's details area is
+  about 300 px, which left 3.5 to 4.5 lines per text even with the list
+  reduced to three rows, so it moved into a window of its own.
+
 ## 2026-12-08: Details wrap marks only what cannot fit
 
 - A break opportunity is used whenever it is the last one that fits, so
