@@ -32,12 +32,12 @@ def test_the_details_overview_shows_the_recorded_time_as_the_history_list_does(
     """The History list read "2026-10-03 22:27" (local) and the Details
     overview of the same run "2026-10-03T20:27:07+00:00" (UTC): two hours
     apart for one run, in two formats."""
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3-turbo"])
     entry = BenchmarkHistoryEntry.new(
         status="completed",
-        summary="Benchmark summary:\nsmall",
-        options=_options(["small"]),
-        cases=[_case("small", "cpu")],
+        summary="Benchmark summary:\nlarge-v3-turbo",
+        options=_options(["large-v3-turbo"]),
+        cases=[_case("large-v3-turbo", "cpu")],
         environment=BenchmarkEnvironment(),
     )
 
@@ -55,10 +55,10 @@ def test_a_starting_run_reads_running_in_the_overview(monkeypatch, tmp_path):
 
     def _fake_run(**kwargs):
         seen.append(_overview(dialog))
-        return [_case("small", "cpu")]
+        return [_case("large-v3-turbo", "cpu")]
 
     monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
-    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["small"])
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3-turbo"])
 
     dialog._run_local_benchmark()
 
@@ -75,7 +75,7 @@ def test_a_run_canceled_before_any_case_says_so_in_the_overview(monkeypatch, tmp
         raise BenchmarkCancelled("canceled")
 
     monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
-    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["small"])
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3-turbo"])
 
     dialog._run_local_benchmark()
     app.processEvents()
@@ -139,9 +139,9 @@ def test_frameworks_are_split_by_kind():
 def _stored(environment: dict | None) -> BenchmarkHistoryEntry:
     raw = BenchmarkHistoryEntry.new(
         status="completed",
-        summary="Benchmark summary:\nsmall",
-        options=_options(["small"]),
-        cases=[_case("small", "cpu")],
+        summary="Benchmark summary:\nlarge-v3-turbo",
+        options=_options(["large-v3-turbo"]),
+        cases=[_case("large-v3-turbo", "cpu")],
     ).to_dict()
     if environment is None:
         del raw["environment"]
@@ -154,7 +154,7 @@ def test_runs_of_every_stored_format_open_with_their_frameworks_by_kind(tmp_path
     """The earliest runs stored no environment, the next ones five framework
     versions, those of 0.6.0 fourteen; each opens, and no Frameworks row is a
     single line to be read in a tooltip."""
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3-turbo"])
     for environment, expected in (
         (None, set()),
         ({"os": "Windows"}, set()),
@@ -290,7 +290,7 @@ def test_a_value_without_spaces_wraps_inside_its_cell_at_the_settings_minimum(
     tmp_path,
 ):
     with _AppFont(13.5) as app:
-        dialog, _ = _dialog(tmp_path, ["small"])
+        dialog, _ = _dialog(tmp_path, ["large-v3-turbo"])
         dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
         dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
         dialog.show()
@@ -366,9 +366,11 @@ def test_details_values_can_be_selected_and_copied(copied_texts):
 def test_the_live_overview_points_at_the_transcripts_tab(tmp_path):
     """It said the transcripts were "available below"; below is the
     results table, and they are on the Transcripts tab."""
-    dialog, app = _dialog(tmp_path, ["small"])
+    dialog, app = _dialog(tmp_path, ["large-v3-turbo"])
 
-    dialog.benchmark_results_panel.show_live("summary", [_case("small", "cpu")])
+    dialog.benchmark_results_panel.show_live(
+        "summary", [_case("large-v3-turbo", "cpu")]
+    )
 
     hint = _overview(dialog)["Transcripts"]
     assert "Transcripts tab" in hint

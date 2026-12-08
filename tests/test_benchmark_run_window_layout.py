@@ -15,6 +15,8 @@ from PySide6 import QtCore, QtWidgets
 from test_benchmark_run_progress import _armed_dialog, _case, _dialog
 from test_settings_dialog_general_ux import _AppFont
 
+from stt_app.config import VALID_MODEL_SIZES
+
 _MANY_MODELS = [
     "large-v3-turbo",
     "fluid-speech-pro",
@@ -49,7 +51,7 @@ def _rect_in(window: QtWidgets.QWidget, widget: QtWidgets.QWidget) -> QtCore.QRe
 
 
 def test_run_and_cancel_stay_put_and_visible_whatever_the_window_shows(tmp_path):
-    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
     buttons = (dialog.run_benchmark_button, dialog.cancel_benchmark_button)
 
     def geometry():
@@ -80,7 +82,7 @@ def test_run_and_cancel_stay_put_and_visible_whatever_the_window_shows(tmp_path)
 def test_a_long_audio_path_moves_nothing_below_it(tmp_path):
     """The status line under the audio field wrapped to a second line, and
     every row below it -- the model list, the case list -- moved down 9 px."""
-    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
     label = dialog.benchmark_audio_status_label
     models = dialog.benchmark_models_list
 
@@ -101,7 +103,7 @@ def test_a_long_audio_path_moves_nothing_below_it(tmp_path):
 def test_the_audio_line_says_why_a_typed_path_cannot_run(tmp_path):
     """Typing a path left the line at "No audio sample selected." while Run
     stayed disabled, so nothing said what was wrong with the path."""
-    dialog, app, _window = _shown_window(tmp_path, ["small"])
+    dialog, app, _window = _shown_window(tmp_path, ["large-v3"])
     label = dialog.benchmark_audio_status_label
 
     assert label.text() == "No audio sample selected."
@@ -143,7 +145,7 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
         "stt_app.settings_dialog_benchmark.collect_benchmark_environment",
         lambda: None,
     )
-    dialog, app, _window = _shown_window(tmp_path, ["small"])
+    dialog, app, _window = _shown_window(tmp_path, ["large-v3"])
     present = tmp_path / "sample.wav"
     present.write_bytes(b"RIFF")
 
@@ -162,16 +164,9 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
     _ = app
 
 
-_EIGHT_MODELS = [
-    "small",
-    "large-v3",
-    "large-v3-turbo",
-    "cohere-transcribe-03-2026",
-    "granite-speech-5.0-2b",
-    "nemotron-3.5-asr-0.6b",
-    "parakeet-tdt-0.6b-v3",
-    "granite-5.0-470m-turboctc-multi",
-]
+# The whole local roster, one case each at the default ONNX device.
+_EIGHT_MODELS = list(VALID_MODEL_SIZES)
+assert len(_EIGHT_MODELS) == 8
 
 
 def _whole_rows_in_view(table: QtWidgets.QTableWidget) -> int:
@@ -230,7 +225,7 @@ def test_the_case_table_takes_the_height_the_window_is_given(tmp_path):
 def test_the_case_table_scrolls_by_whole_rows_only_when_they_do_not_fit(tmp_path):
     """Scrolled by pixel, a wheel notch moved 17 px against 20 px rows and
     left the top row cut; and the bar stood beside the column titles."""
-    dialog, app, window = _shown_window(tmp_path, ["small", "large-v3-turbo"])
+    dialog, app, window = _shown_window(tmp_path, ["large-v3", "large-v3-turbo"])
     table = dialog.benchmark_plan_table
     bar = table.verticalScrollBar()
 
@@ -258,7 +253,7 @@ def test_show_results_fits_the_footer_at_the_minimum_window_and_never_moves(
     window's minimum size no caption may be cut or overlap a neighbour, and
     enabling the button after a run must move none of the three."""
     with _AppFont(point_size) as app:
-        dialog, _ = _dialog(tmp_path, ["small", "large-v3-turbo"])
+        dialog, _ = _dialog(tmp_path, ["large-v3", "large-v3-turbo"])
         window = dialog.benchmark_window
         window.resize(window.minimumSize())
         window.show()
@@ -308,7 +303,7 @@ def test_the_cases_caption_fits_the_minimum_window_in_every_state(
     file and tick a model.") needed 477 px beside the progress bar's reserved
     170 px, and the page scrolled sideways by 49 px."""
     seen: dict[str, list[str]] = {}
-    models = ["small", "granite-5.0-470m-turboctc-multi"]
+    models = ["large-v3", "granite-5.0-470m-turboctc-multi"]
 
     def _fake_run(**kwargs):
         kwargs["progress_callback"](f"[Case 2/2] {models[1]} (auto/onnx)")

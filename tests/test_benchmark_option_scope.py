@@ -43,7 +43,7 @@ def _notes(dialog) -> dict[str, str]:
     ("model", "expected"),
     [
         (
-            "small",
+            "large-v3-turbo",
             {"compute_type", "beam_size", "language", "vad_filter"},
         ),
         ("cohere-transcribe-03-2026", {"onnx_device", "language"}),
@@ -75,18 +75,18 @@ def test_options_no_selected_model_uses_are_disabled_with_the_reason(tmp_path):
 
 
 def test_each_note_names_the_selected_models_it_changes(tmp_path):
-    dialog, app = _dialog(tmp_path, ["small", "cohere-transcribe-03-2026"])
-    small = local_model_short_label("small")
+    dialog, app = _dialog(tmp_path, ["large-v3-turbo", "cohere-transcribe-03-2026"])
+    turbo = local_model_short_label("large-v3-turbo")
     cohere = local_model_short_label("cohere-transcribe-03-2026")
 
     notes = _notes(dialog)
-    assert notes["compute_type"].endswith(f"Affects {small}.")
-    assert notes["beam_size"].endswith(f"Affects {small}.")
-    assert notes["vad_filter"].endswith(f"Affects {small}.")
+    assert notes["compute_type"].endswith(f"Affects {turbo}.")
+    assert notes["beam_size"].endswith(f"Affects {turbo}.")
+    assert notes["vad_filter"].endswith(f"Affects {turbo}.")
     assert f"Affects {cohere}." in notes["onnx_device"]
     # A mixed selection still says what the Whisper model does with the
-    # device: without it the note read as if Small ran wherever ONNX Device
-    # pointed.
+    # device: without it the note read as if Large v3 Turbo ran wherever
+    # ONNX Device pointed.
     assert "Whisper models pick their device themselves" in notes["onnx_device"]
     assert notes["language"].endswith("Affects all selected models.")
     assert all(control.isEnabled() for control in _controls(dialog).values())
@@ -101,7 +101,7 @@ def test_each_note_names_the_selected_models_it_changes(tmp_path):
 
 
 def test_a_run_disables_every_option_and_its_end_restores_the_scope(tmp_path):
-    dialog, app = _dialog(tmp_path, [PARAKEET_MODEL_SIZE, "small"])
+    dialog, app = _dialog(tmp_path, [PARAKEET_MODEL_SIZE, "large-v3-turbo"])
     dialog._active_benchmark_thread = threading.Thread(target=lambda: None)
     dialog._update_benchmark_actions()
 

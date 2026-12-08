@@ -16,7 +16,7 @@ from test_settings_dialog_general_ux import _AppFont
 
 from stt_app.settings_dialog_helpers import local_model_short_label
 
-_INSTALLED = ["small", "large-v3-turbo"]
+_INSTALLED = ["large-v3-turbo"]
 
 _PREVIOUS_OPTIONS = {
     "compute_type": "float16",
@@ -110,8 +110,15 @@ def test_run_again_fills_the_run_window_with_that_runs_choices(tmp_path):
     picked = _entry(
         "picked run",
         audio_path=str(audio),
-        # Installed, retired (moved to Small), offered but not installed.
-        model_names=["large-v3-turbo", "tiny", "large-v3"],
+        # Installed, three retired (all moved to Large v3 Turbo), offered but
+        # not installed.
+        model_names=[
+            "large-v3-turbo",
+            "tiny",
+            "small",
+            "distil-large-v3.5",
+            "large-v3",
+        ],
         **_PREVIOUS_OPTIONS,
     )
     # Newer, so it is what the first open would fill in.
@@ -132,9 +139,14 @@ def test_run_again_fills_the_run_window_with_that_runs_choices(tmp_path):
     assert dialog._selected_benchmark_model_names() == ["large-v3-turbo"]
     assert dialog.benchmark_options_box.isVisibleTo(dialog.benchmark_window)
     note = dialog.benchmark_window_status_label.text()
-    assert f"{local_model_short_label('tiny')} (no longer offered" in note
-    assert local_model_short_label("small") in note
+    turbo = local_model_short_label("large-v3-turbo")
+    for retired in ("tiny", "small", "distil-large-v3.5"):
+        assert (
+            f"{local_model_short_label(retired)} (no longer offered; its successor "
+            f"is {turbo})"
+        ) in note, note
     assert f"{local_model_short_label('large-v3')} (not installed)" in note
+    assert note.count("(not installed)") == 1, note
     # Everything stays editable.
     assert dialog.benchmark_models_list.isEnabled() is True
     assert dialog.benchmark_runs_spin.isEnabled() is True
@@ -183,8 +195,9 @@ def test_a_model_no_roster_offers_is_never_called_not_installed(tmp_path):
 
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_the_run_again_note_shows_whole(point_size, tmp_path):
-    """The note the reader's click produced was cut to its 42 px area at
-    13.5 pt (the 0.9.0 run's needs 64 px), the rest only in a tooltip."""
+    """The note the reader's click produced was cut to its two reserved
+    lines (the 0.9.0 run's needed 168 px at 13.5 pt and got 58), the rest
+    only in a tooltip."""
     picked = _entry("picked run", model_names=list(_RUN_OF_0_9_0))
     with _AppFont(point_size) as app:
         dialog, _ = _history_dialog(tmp_path, [picked])
@@ -202,7 +215,7 @@ def test_the_run_again_note_shows_whole(point_size, tmp_path):
 
 
 def test_run_again_from_a_results_window_and_not_during_a_run(tmp_path):
-    picked = _entry("picked run", model_names=["small"], **_PREVIOUS_OPTIONS)
+    picked = _entry("picked run", model_names=["large-v3-turbo"], **_PREVIOUS_OPTIONS)
     dialog, app = _history_dialog(tmp_path, [picked])
     _with_installed_models(dialog)
     dialog._open_benchmark_results_window(picked)
@@ -221,7 +234,7 @@ def test_run_again_from_a_results_window_and_not_during_a_run(tmp_path):
 
     assert dialog.benchmark_window.isVisible() is True
     assert _options_on_screen(dialog) == _PREVIOUS_ON_SCREEN
-    assert dialog._selected_benchmark_model_names() == ["small"]
+    assert dialog._selected_benchmark_model_names() == ["large-v3-turbo"]
     dialog._close_all_benchmark_results_windows()
     dialog.benchmark_window.hide()
 
@@ -232,7 +245,7 @@ def test_run_again_fills_in_what_the_run_asked_for_not_what_ran(tmp_path):
     repeats the request, which the run's options hold."""
     picked = _entry(
         "picked run",
-        model_names=["small"],
+        model_names=["large-v3-turbo"],
         compute_type="int8",
         webgpu_devices=["auto"],
     )

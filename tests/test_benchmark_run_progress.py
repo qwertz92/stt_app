@@ -764,11 +764,11 @@ def test_the_running_case_names_its_phase(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "stt_app.settings_dialog_benchmark.time.monotonic", lambda: clock[0]
     )
-    dialog, app = _dialog(tmp_path, ["small", "cohere-transcribe-03-2026"])
+    dialog, app = _dialog(tmp_path, ["large-v3", "cohere-transcribe-03-2026"])
     dialog._set_benchmark_plan_rows(dialog._planned_benchmark_cases_from_widgets())
     dialog._current_benchmark_cases = []
 
-    dialog._on_benchmark_progress("[Case 1/2] small (auto/int8)")
+    dialog._on_benchmark_progress("[Case 1/2] large-v3 (auto/int8)")
     assert _statuses(dialog)[0] == "Running..."
     dialog._on_benchmark_progress("Loading model...")
     assert _statuses(dialog)[0] == "Loading model..."
@@ -776,12 +776,12 @@ def test_the_running_case_names_its_phase(monkeypatch, tmp_path):
     assert _statuses(dialog)[0] == "Loading model..."
     dialog._on_benchmark_progress("[1/3] Warmup transcription...")
     assert _statuses(dialog)[0] == "Warm-up..."
-    dialog._on_benchmark_progress("[2/3] small: run 1/2...")
+    dialog._on_benchmark_progress("[2/3] large-v3: run 1/2...")
     clock[0] += 65.4
     dialog._tick_benchmark_running_case()
     assert _statuses(dialog)[0] == "Run 1 of 2... 1:05"
 
-    dialog._on_benchmark_case_finished(_case("small", "cpu"))
+    dialog._on_benchmark_case_finished(_case("large-v3", "cpu"))
     dialog._on_benchmark_progress("[Case 2/2] cohere-transcribe-03-2026 (auto/onnx-q4)")
     dialog._on_benchmark_progress("Loading local ONNX model...")
 
@@ -813,19 +813,19 @@ def test_the_run_window_counts_the_whole_run(monkeypatch, tmp_path):
 
     def _fake_run(**kwargs):
         clock[0] += 3
-        kwargs["progress_callback"]("[Case 1/2] small (auto/int8)")
-        kwargs["progress_callback"]("[1/1] small: run 1/1...")
+        kwargs["progress_callback"]("[Case 1/2] large-v3 (auto/int8)")
+        kwargs["progress_callback"]("[1/1] large-v3: run 1/1...")
         clock[0] += 70
         dialog._tick_benchmark_running_case()
         seen.append(_window_state())
-        kwargs["case_callback"](_case("small", "cpu"))
+        kwargs["case_callback"](_case("large-v3", "cpu"))
         seen.append(_window_state())
         kwargs["progress_callback"]("[Case 2/2] large-v3-turbo (auto/int8)")
         kwargs["case_callback"](_case("large-v3-turbo", "cpu"))
-        return [_case("small", "cpu"), _case("large-v3-turbo", "cpu")]
+        return [_case("large-v3", "cpu"), _case("large-v3-turbo", "cpu")]
 
     monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
-    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["small", "large-v3-turbo"])
+    dialog, app = _armed_dialog(monkeypatch, tmp_path, ["large-v3", "large-v3-turbo"])
     assert dialog.benchmark_window_progress_bar.isHidden() is True
 
     dialog._run_local_benchmark()
@@ -842,11 +842,12 @@ def test_the_run_window_counts_the_whole_run(monkeypatch, tmp_path):
 
 
 def test_the_case_table_brings_the_starting_case_into_view(tmp_path):
+    # Ten cases: four single-device models, then two measured on three devices.
     models = [
-        "small",
         "large-v3",
         "large-v3-turbo",
-        "distil-large-v3.5",
+        "parakeet-tdt-0.6b-v3",
+        "granite-5.0-470m-turboctc-multi",
         "cohere-transcribe-03-2026",
         "granite-speech-5.0-2b",
     ]
@@ -876,16 +877,16 @@ def test_a_starting_run_sizes_the_model_column_for_its_planned_models(
     """The Model column is content-sized, so a longer name arriving mid-run
     would widen it and move every column to its right; the start sizes it for
     the longest planned name instead."""
-    models = ["small", "granite-5.0-470m-turboctc-multi"]
+    models = ["large-v3", "granite-5.0-470m-turboctc-multi"]
     widths: list[int] = []
 
     def _fake_run(**kwargs):
         widths.append(dialog.benchmark_results_table.columnWidth(1))
-        kwargs["case_callback"](_case("small", "cpu"))
+        kwargs["case_callback"](_case("large-v3", "cpu"))
         widths.append(dialog.benchmark_results_table.columnWidth(1))
         kwargs["case_callback"](_case(models[1], "cpu"))
         widths.append(dialog.benchmark_results_table.columnWidth(1))
-        return [_case("small", "cpu"), _case(models[1], "cpu")]
+        return [_case("large-v3", "cpu"), _case(models[1], "cpu")]
 
     monkeypatch.setattr("stt_app.settings_dialog.run_benchmark_cases", _fake_run)
     dialog, app = _armed_dialog(monkeypatch, tmp_path, models)

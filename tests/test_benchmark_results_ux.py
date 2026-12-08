@@ -198,7 +198,7 @@ def test_a_column_arranged_in_one_view_moves_none_that_is_already_open():
     first = _wide_results_window(entry, layout)
     second = _wide_results_window(entry, layout)
     tab_header = dialog.benchmark_results_table.horizontalHeader()
-    dialog.benchmark_results_panel.begin_run("Running", ["small"])
+    dialog.benchmark_results_panel.begin_run("Running", ["large-v3-turbo"])
     _settle_table(app, dialog.benchmark_results_table)
     model = _RESULT_HEADERS.index("Model")
     status = _RESULT_HEADERS.index("Status")
@@ -210,7 +210,9 @@ def test_a_column_arranged_in_one_view_moves_none_that_is_already_open():
     header.resizeSection(model, 60)
     header.moveSection(header.visualIndex(status), 0)
     other.sectionClicked.emit(_RESULT_HEADERS.index("RTF"))
-    dialog.benchmark_results_panel.show_live("Running", [_measured_case("small", 0.1)])
+    dialog.benchmark_results_panel.show_live(
+        "Running", [_measured_case("large-v3-turbo", 0.1)]
+    )
     _settle_table(app, second.panel.results_table)
 
     assert [other.sectionSize(c) for c in range(other.count())] == before
