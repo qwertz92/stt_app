@@ -524,7 +524,11 @@ def _settle_symlink_probe(destination: Path | None) -> None:
         logger.warning("hub_symlink_probe_unavailable", exc_info=True)
 
 
-def format_model_download_error(model_name: str, exc: Exception) -> str:
+def format_model_download_error(
+    model_name: str, exc: Exception, *, mirror_note: str = ""
+) -> str:
+    """The text for a failed download. `mirror_note` says what the ModelScope
+    hosts that were really asked answered; without one the text names none."""
     ssl_hint = (
         " The failure looked like a certificate error, which a corporate proxy "
         "also produces; if the network does allow Hugging Face, point "
@@ -537,11 +541,11 @@ def format_model_download_error(model_name: str, exc: Exception) -> str:
         # sends people chasing the one thing that is fine. This model simply
         # has no second source. A TLS-intercepting proxy reports the block as a
         # certificate failure, so both causes are named rather than guessed at.
+        asked = f" (on ModelScope: {mirror_note})" if mirror_note else ""
         return (
             f"'{model_name}' could not be downloaded: Hugging Face is not "
             "reachable from this machine and this model has no ModelScope "
-            "mirror yet (neither modelscope.cn nor modelscope.ai holds a "
-            "verified copy), so there is no second source to fall back to. "
+            f"mirror yet{asked}, so there is no second source to fall back to. "
             "Download it on an unrestricted machine and point "
             f"'{MODEL_FOLDER_LABEL}' at it, pick a mirrored model, or ask IT "
             "to allow huggingface.co. See "
@@ -663,10 +667,12 @@ def _download_faster_whisper_via_modelscope(
             f"{format_model_download_error(model_name, hf_error)} "
             f"{ms.SWITCHED_OFF_TEXT}"
         ) from hf_error
-    copy = ms.find_repo(repo_id)
+    attempts: list[ms.CopyAttempt] = []
+    copy = ms.find_repo(repo_id, attempts)
     if copy is None:
         raise RuntimeError(
-            format_model_download_error(model_name, hf_error)
+            f"{format_model_download_error(model_name, hf_error)} "
+            f"{ms.unchecked_miss_text(attempts)}"
         ) from hf_error
 
     cache_dir = (

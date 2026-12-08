@@ -357,24 +357,67 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   beyond the table are never downloaded. Hashing runs in the download worker
   process, so it never blocks the Qt thread and Cancel (killing the worker)
   stops it.
-  - **A copy that fails makes way for the next** (2026-12-08). A size or hash
-    mismatch, or a 404 mid-transfer, deletes that candidate's `.ms-part`
-    files (`_discard_partials`), records a `CopyAttempt`, and the next
-    candidate is tried; nothing of the failed one is published or reused.
-    When none succeeds, `NoVerifiedCopy` names every copy tried and why
-    ("lists other files than the commit", "failed: ModelScope checksum
-    mismatch for ...", "could not be reached", "does not exist"), and the
-    error says "Nothing was installed".
-  - **A partial is resumed only when the transfer was merely interrupted**.
-    A network error or an HTTP status other than 404 mid-file
-    (`TransferInterrupted`) stops the search and keeps the partials, so the
-    next attempt resumes the same copy, which comes first again; the text
-    says "downloading again resumes where it stopped". A file that ended
-    shorter or longer than the table deletes its partial ("the partial was
-    deleted"). A resumed partial whose finished hash fails is fetched once
-    more from byte 0 in the same attempt (`modelscope_partial_rejected`):
-    stale bytes from another copy must not cost the user a second failed
-    download.
+  - **Any failure of a copy moves on to the next copy, keeping what
+    arrived** (2026-12-08, lead's decision after the second review of round
+    41). A transfer that fails on the way (any HTTP error status, a network
+    error, `http.client.HTTPException`, fewer bytes than announced) records
+    an "interrupted" `CopyAttempt`, a wrong file a "failed" one, and the next
+    copy is tried in the same run. Why keep the partials: every copy of a
+    hash-checked file must be the same bytes, so a file verified from one
+    copy, or a prefix one copy delivered before it was cut off, is valid for
+    the next, and the SHA-256 of the finished file against the table decides.
+    Why move on after a mere interruption: the first version stopped there so
+    the next run would resume the same copy, and a modelscope.cn whose
+    weights answer 403 or 429, or redirect to a CDN host
+    (`cdn-lfs-cn-1.modelscope.cn`) a proxy blocks, then stranded the user for
+    good with a good copy on modelscope.ai never asked (the reviewer's
+    probe_e, three runs in a row). Only a wrong file loses its partial, where
+    it is detected. When none succeeds, `NoVerifiedCopy` names every copy and
+    why ("lists other files than the commit", "was interrupted: ...",
+    "failed: ModelScope checksum mismatch for ...", "could not be reached",
+    "does not exist"), the error says "Nothing was installed", and it adds
+    "downloading again resumes where it stopped" only when a `.ms-part` of
+    the model really remains (`partials_kept`).
+  - **Interrupted is fewer bytes than the answer announced**
+    (`_fetch_and_finish`). Python 3.12's `HTTPResponse.read(amt)` returns
+    b"" without raising when a connection closes mid-body after a
+    Content-Length (a FIN, or over TLS an RST, since `ssl` suppresses ragged
+    EOFs), so "the read ended" says nothing. The bytes received are compared
+    with the Content-Length, or the span of a 206's Content-Range: fewer is
+    `TransferInterrupted` and the partial stays; a 200 announcing another
+    length than the table's, or all announced bytes with the wrong final
+    size, is a wrong file and the partial is deleted. A 206 for another
+    range than the one asked for writes nothing and leaves the partial as it
+    was (the copy fails, the next is tried). An
+    answer with no length that ends short is taken for a wrong file, the side
+    on which nothing is glued. The same rule applies to the unchecked models
+    on modelscope.cn, which keep the resume they had before this branch; they
+    use one repository name, so no partial crosses names. A resumed partial
+    whose finished hash fails is fetched once more from byte 0 in the same
+    attempt (`modelscope_partial_rejected`).
+  - **The work is bounded** (`MAX_FETCHES_PER_COPY` = 2): per copy, one
+    request that resumes and one from byte 0, over a finite list of copies
+    walked once (two hosts times at most two names), so at most 8 requests
+    for one file in one attempt and no loop. Measured with four lying copies
+    and a stale partial: 5 (one resume, four whole fetches).
+  - **Publication changes all files or none** (`_publish_all`). An older
+    file at a final name is first set aside as `.ms-old`, all of them before
+    any new file moves; on Windows a file a loaded model holds open cannot be
+    renamed, and finding that out first keeps the folder from mixing two
+    downloads. Then the verified files move in and the set-aside ones are
+    deleted. If a rename fails, what moved is put back, and `PublishBlocked`
+    says which file and to close what uses the model; the verified files stay
+    staged, so the next run publishes without fetching (reproduced in a test
+    with a file held open by `open()` on Windows; a model loaded by ONNX
+    Runtime was not tried). A crash between the steps is undone at the next
+    download (`_restore_set_aside`).
+  - **Texts name only the hosts really asked, by host name only**.
+    `CopyAttempt.host` is `host_label(endpoint)`, never the endpoint as
+    given, so an override's credentials, query or fragment never reach a
+    text or log line; `find_repo` records its attempts too, so an unchecked
+    model with a refused override says so instead of "has no copy", and the
+    TurboCTC text names the override it asked instead of modelscope.cn and
+    modelscope.ai (`format_model_download_error(mirror_note=)`).
   - Not in the table, and so not downloaded from either source: README.md
     (the owner's copies replace it with their own and keep the upstream one
     as README.upstream.md), `.gitattributes` (ModelScope rewrites it on

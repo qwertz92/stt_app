@@ -251,10 +251,13 @@ def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path):
     assert not (destination / "weights.bin").exists()
 
 
-def test_resume_rolls_back_body_that_disagrees_with_content_range(
+def test_resume_body_shorter_than_its_range_is_kept_for_the_next_resume(
     monkeypatch,
     tmp_path,
 ):
+    """The 206 announced bytes 3-5 and the connection closed after two of
+    them: an interrupted transfer, so what came stays and the next run asks
+    from byte 5."""
     destination = tmp_path / "models"
     destination.mkdir()
     incomplete = destination / f"weights.bin{ms._PARTIAL_SUFFIX}"
@@ -274,10 +277,10 @@ def test_resume_rolls_back_body_that_disagrees_with_content_range(
         ),
     )
 
-    with pytest.raises(ms.ModelScopeError, match="does not match Content-Range"):
+    with pytest.raises(ms.TransferInterrupted, match="2 of 3 announced bytes"):
         ms.download_repo_to_dir("org/model", destination)
 
-    assert incomplete.read_bytes() == b"abc"
+    assert incomplete.read_bytes() == b"abcde"
     assert not (destination / "weights.bin").exists()
 
 

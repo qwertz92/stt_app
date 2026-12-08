@@ -698,11 +698,12 @@ def _download_onnx_via_modelscope(
             repo_id, local_dir, hf_error, model_name, pinned, mirror_hook
         )
 
-    copy = ms.find_repo(repo_id)
+    attempts: list[ms.CopyAttempt] = []
+    copy = ms.find_repo(repo_id, attempts)
     if copy is None:
         raise RuntimeError(
             f"Model download for '{repo_id}' failed: {hf_error}. "
-            f"{_unpinned_miss(repo_id)} See {DOC_MODELS_PATH}."
+            f"{ms.unchecked_miss_text(attempts)} See {DOC_MODELS_PATH}."
         ) from hf_error
     logger.warning(
         "Hugging Face download failed for %s (%s); downloading from ModelScope "
@@ -730,17 +731,6 @@ def _download_onnx_via_modelscope(
         "Downloaded %s from ModelScope %s (%s).", repo_id, copy.host, copy.repo_id
     )
     return path
-
-
-def _unpinned_miss(repo_id: str) -> str:
-    """What the ModelScope lookup of an unchecked model found: a sentence."""
-    from . import modelscope_mirror as ms
-
-    host = ms.host_label(ms.modelscope_endpoints(hash_checked=False)[0])
-    return (
-        f"ModelScope {host} has no copy of it or could not be reached (only "
-        f"{host} is asked for a model the app does not hash-check)."
-    )
 
 
 def _install_pinned_from_modelscope(
@@ -773,32 +763,40 @@ def _install_pinned_from_modelscope(
             on_copy=announce,
         )
     except ms.NoVerifiedCopy as missing:
-        if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR and not [
-            attempt for attempt in missing.attempts if attempt.outcome != "missing"
-        ]:
-            # Every host answered that it has no copy: what the set records.
+        if (
+            model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR
+            and missing.attempts
+            and all(attempt.outcome == "missing" for attempt in missing.attempts)
+        ):
+            # Every host asked answered that it has no copy: what the set
+            # records. The text names those hosts, not the default ones.
             from .local_faster_whisper import format_model_download_error
 
             raise RuntimeError(
-                format_model_download_error(model_name, hf_error)
+                format_model_download_error(
+                    model_name, hf_error, mirror_note=str(missing)
+                )
             ) from hf_error
         found = (
             ""
             if missing.any_reached
             else " No ModelScope host could be checked for a copy."
         )
+        resume = (
+            " What arrived is kept, so downloading again resumes where it stopped."
+            if missing.partials_kept
+            else ""
+        )
         raise RuntimeError(
             f"Model download for '{repo_id}' failed: {hf_error}. On ModelScope, "
             f"which must hold a copy whose files all match commit "
-            f"{pinned.revision[:7]}: {missing}.{found} Nothing was installed. "
-            f"See {DOC_MODELS_PATH}."
+            f"{pinned.revision[:7]}: {missing}.{found} Nothing was installed."
+            f"{resume} See {DOC_MODELS_PATH}."
         ) from hf_error
-    except ms.TransferInterrupted as interrupted:
+    except ms.PublishBlocked as blocked:
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed on Hugging Face ({hf_error}) "
-            f"and was interrupted on ModelScope ({interrupted}). Nothing was "
-            "installed; downloading again resumes where it stopped."
-        ) from interrupted
+            f"Model download for '{repo_id}' from ModelScope did not finish: {blocked}"
+        ) from blocked
     logger.info(
         "Downloaded %s from ModelScope %s (%s); the SHA-256 of all %d files "
         "equals Hugging Face commit %s.",

@@ -31,9 +31,19 @@ def _no_real_modelscope(monkeypatch):
 
 def _no_copy(*_args, **_kwargs):
     """Every ModelScope host answered, and none has a copy."""
+    raise _no_copy_error()
+
+
+def _no_copy_error():
+    """What `install_verified_copy` raises when both hosts answered 404."""
     from stt_app.transcriber import modelscope_mirror as ms
 
-    raise ms.NoVerifiedCopy([])
+    return ms.NoVerifiedCopy(
+        [
+            ms.CopyAttempt(host, "qwertz92/model", "missing", "HTTP 404")
+            for host in ("modelscope.cn", "modelscope.ai")
+        ]
+    )
 
 
 def test_unmirrored_models_are_named_not_guessed():
@@ -233,7 +243,7 @@ def test_a_pinned_model_asks_for_a_verified_copy_of_its_commit(
 
     def record(repo_ids, _dest, expected, **_kwargs):
         asked.append((repo_ids, expected))
-        raise ms.NoVerifiedCopy([])
+        raise _no_copy_error()
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
     monkeypatch.setattr(ms, "modelscope_fallback_enabled", lambda: True)

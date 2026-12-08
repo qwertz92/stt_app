@@ -72,6 +72,9 @@ _CHUNK_BYTES = 1 << 20
 # if it were ours corrupts the result -- see ``_discard_foreign_partials``.
 _PARTIAL_SUFFIX = ".ms-part"
 _FOREIGN_PARTIAL_SUFFIXES = (".incomplete",)
+# An installed file waits under this name while its verified replacement
+# moves in (`_publish_all`).
+_SET_ASIDE_SUFFIX = ".ms-old"
 
 ProgressCallback = Callable[[str], None]
 
@@ -93,12 +96,29 @@ class RepoMissing(ModelScopeError):
 
 
 class TransferInterrupted(ModelScopeError):
-    """The connection broke mid-file. The partial is kept, so the next run
-    resumes it; a wrong file (size or hash) is a plain `ModelScopeError`."""
+    """The transfer of a file failed on the way: an HTTP error status other
+    than 404, a network error, a broken HTTP answer, or fewer bytes than the
+    answer announced. The partial is kept for a resume. A wrong file (all
+    announced bytes came, but the size or hash is wrong) is a plain
+    `ModelScopeError` and its partial is deleted."""
 
 
 class ChecksumMismatch(ModelScopeError):
     """A file's locally computed SHA-256 differs from the expected one."""
+
+
+class PublishBlocked(ModelScopeError):
+    """Every file was verified, but one could not be put in place (on Windows,
+    a file a loaded model holds open). No installed file was changed and the
+    verified files stay staged, so the next run publishes without fetching."""
+
+
+# The most requests for one file one copy can cost within one attempt: one
+# that resumes what an earlier copy or run left, and, when the finished file
+# fails its hash, one more from byte 0 (`_download_file`). Copies are a finite
+# list (hosts x repository names) walked once, so an attempt costs at most
+# this times the number of copies, and nothing retries in a loop.
+MAX_FETCHES_PER_COPY = 2
 
 
 # What a host failing looks like from urllib: `URLError` (and `HTTPError`),
@@ -169,9 +189,17 @@ def modelscope_endpoints(*, hash_checked: bool) -> tuple[str, ...]:
 
 
 def host_label(endpoint: str) -> str:
-    """`modelscope.ai` for `https://www.modelscope.ai`: what a person reads."""
-    host = urllib.parse.urlsplit(endpoint).hostname or endpoint
-    return host.removeprefix("www.")
+    """`modelscope.ai` for `https://www.modelscope.ai`: what a person reads.
+
+    The host name only, never the endpoint as given: an override may carry
+    credentials, a query or a fragment, and this label is what every text and
+    log line shows.
+    """
+    try:
+        host = urllib.parse.urlsplit(str(endpoint)).hostname
+    except ValueError:
+        host = None
+    return host.removeprefix("www.") if host else "an address that is not a URL"
 
 
 @dataclass(frozen=True)
@@ -307,28 +335,42 @@ def repo_available(
     return isinstance(data, dict) and bool(data.get("Success"))
 
 
-def find_repo(repo_id: str) -> MirrorCopy | None:
+def find_repo(
+    repo_id: str, attempts: list[CopyAttempt] | None = None
+) -> MirrorCopy | None:
     """The host that has `repo_id`, for a model nothing hash-checks.
 
     Asks only `modelscope_endpoints(hash_checked=False)`: modelscope.cn, or
-    the override. None when it does not have it or cannot be reached.
+    the override. None when it does not have it or cannot be reached; what
+    each host did is appended to `attempts`, so a text can name exactly the
+    hosts that were asked.
     """
     for endpoint in modelscope_endpoints(hash_checked=False):
+        host = host_label(endpoint)
+        try:
+            _validated_endpoint(endpoint)
+        except ModelScopeError as exc:
+            logger.warning("modelscope_endpoint_refused host=%s", host)
+            if attempts is not None:
+                attempts.append(CopyAttempt(host, repo_id, "refused", str(exc)))
+            continue
         if repo_available(repo_id, endpoint=endpoint):
             return MirrorCopy(endpoint, repo_id)
-        logger.info(
-            "modelscope_repo_missing host=%s repo=%s", host_label(endpoint), repo_id
-        )
+        logger.info("modelscope_repo_missing host=%s repo=%s", host, repo_id)
+        if attempts is not None:
+            attempts.append(CopyAttempt(host, repo_id, "absent", ""))
     return None
 
 
 @dataclass(frozen=True)
 class CopyAttempt:
-    """One host or copy asked for a pinned model, and why it was not used."""
+    """One host or copy asked for a model, and why it was not used."""
 
-    host: str
+    host: str  # `host_label`: never the endpoint as given
     repo_id: str
-    outcome: str  # "refused", "unreachable", "missing", "differs" or "failed"
+    # "refused", "unreachable", "missing", "absent" (no copy, or no answer:
+    # the unchecked lookup cannot tell), "differs", "interrupted" or "failed"
+    outcome: str
     detail: str
 
     def describe(self) -> str:
@@ -342,22 +384,52 @@ class CopyAttempt:
             return f"{self.host} could not be reached ({self.detail})"
         if self.outcome == "missing":
             return f"{where} does not exist"
+        if self.outcome == "absent":
+            return f"{where} has no copy or could not be reached"
         if self.outcome == "differs":
             return f"{where} lists other files than the commit ({self.detail})"
+        if self.outcome == "interrupted":
+            return f"{where} was interrupted: {self.detail}"
         return f"{where} failed: {self.detail}"
 
 
-class NoVerifiedCopy(ModelScopeError):
-    """No host installed a copy that matched; `attempts` says what each did."""
+def describe_attempts(attempts: Iterable[CopyAttempt]) -> str:
+    """What each host did, in order; "no ModelScope host was asked" if none."""
+    text = "; ".join(attempt.describe() for attempt in attempts)
+    return text or "no ModelScope host was asked"
 
-    def __init__(self, attempts: Iterable[CopyAttempt]) -> None:
+
+def unchecked_miss_text(attempts: Iterable[CopyAttempt]) -> str:
+    """What `find_repo` found for a model nothing hash-checks: a sentence
+    naming only the hosts that were really asked."""
+    note = ""
+    if not override_endpoint():
+        host = host_label(UPSTREAM_MIRROR_ENDPOINT)
+        note = f" (only {host} is asked for a model the app does not hash-check)"
+    return f"On ModelScope: {describe_attempts(attempts)}{note}."
+
+
+class NoVerifiedCopy(ModelScopeError):
+    """No host installed a copy that matched; `attempts` says what each did.
+
+    `partials_kept`: some of the model's files wait at their `.ms-part`
+    names (verified, or cut off on the way), so the next run resumes.
+    """
+
+    def __init__(
+        self, attempts: Iterable[CopyAttempt], *, partials_kept: bool = False
+    ) -> None:
         self.attempts = tuple(attempts)
-        super().__init__("; ".join(attempt.describe() for attempt in self.attempts))
+        self.partials_kept = partials_kept
+        super().__init__(describe_attempts(self.attempts))
 
     @property
     def any_reached(self) -> bool:
         """Whether some host answered at all (a copy exists, or does not)."""
-        return any(a.outcome in {"missing", "differs", "failed"} for a in self.attempts)
+        return any(
+            a.outcome in {"missing", "differs", "interrupted", "failed"}
+            for a in self.attempts
+        )
 
 
 def install_verified_copy(
@@ -373,15 +445,20 @@ def install_verified_copy(
     every name in `repo_ids`. A copy whose listing lacks a file or reports
     another size, or another hash where it reports one, is passed over before
     a byte is fetched: the reported hash cannot vouch for a copy, only rule
-    one out. A copy that is fetched and fails a size or hash check is passed
-    over too, and everything it delivered is deleted first, so the next copy
-    starts clean. A host that cannot be reached is skipped with all its
-    names. A connection that breaks mid-file stops the search with the
-    partial kept: the same copy comes first again, so the next run resumes.
+    one out. A host that cannot be reached is skipped with all its names.
+
+    A copy whose transfer fails moves on to the next copy, whatever the
+    failure. What arrived stays at the `.ms-part` names: every copy must hold
+    the commit's bytes, so a file verified from one copy, or the prefix one
+    copy delivered before it was cut off, serves the next copy as well, and
+    the SHA-256 of each finished file against `expected` decides. Only a
+    wrong file (all its announced bytes came, but its size or hash is wrong)
+    loses its partial, where it is detected. The work is bounded: see
+    `MAX_FETCHES_PER_COPY`.
 
     `on_copy` hears each copy before it is fetched (the status line's host).
     Raises `NoVerifiedCopy` naming every host and copy and what each did, or
-    `TransferInterrupted`.
+    `PublishBlocked` when the verified files could not be put in place.
     """
     candidates = tuple(repo_ids)
     dest = Path(dest_dir)
@@ -391,7 +468,8 @@ def install_verified_copy(
         try:
             _validated_endpoint(endpoint)
         except ModelScopeError as exc:
-            attempts.append(CopyAttempt(endpoint, "", "refused", str(exc)))
+            logger.warning("modelscope_endpoint_refused host=%s", host)
+            attempts.append(CopyAttempt(host, "", "refused", str(exc)))
             continue
         for repo_id in candidates:
             attempt = _check_listing(endpoint, repo_id, expected)
@@ -412,20 +490,23 @@ def install_verified_copy(
                 on_copy(copy)
             try:
                 _download_verified_files(copy, dest, expected)
-            except TransferInterrupted:
-                raise
+            except PublishBlocked:
+                raise  # not this copy's fault: the next would end the same way
             except ModelScopeError as exc:
-                _discard_partials(dest, expected)
-                attempts.append(CopyAttempt(host, repo_id, "failed", str(exc)))
+                outcome = (
+                    "interrupted" if isinstance(exc, TransferInterrupted) else "failed"
+                )
+                attempts.append(CopyAttempt(host, repo_id, outcome, str(exc)))
                 logger.warning(
-                    "modelscope_copy_failed host=%s repo=%s error=%s",
+                    "modelscope_copy_%s host=%s repo=%s error=%s",
+                    outcome,
                     host,
                     repo_id,
                     exc,
                 )
                 continue
             return copy
-    raise NoVerifiedCopy(attempts)
+    raise NoVerifiedCopy(attempts, partials_kept=_partials_left(dest, expected))
 
 
 def _check_listing(
@@ -687,44 +768,54 @@ def _fetch_and_finish(
 ) -> bool:
     """Bring `incomplete` from `have` bytes to the whole file and verify it.
 
-    A broken connection raises `TransferInterrupted` and keeps the partial
-    for a resume. An answer that ended cleanly with the wrong size is a wrong
-    file (a proxy's error page, a truncated object), not an interrupted one:
-    its partial is deleted, so no later run appends real bytes to it.
+    Compares what arrived with what the answer itself announced (its
+    Content-Length, or the span of a 206's Content-Range). Fewer bytes than
+    announced is an interrupted transfer: `http.client` reports a connection
+    closed mid-body (a FIN, or over TLS an RST) as a short read, not an
+    exception, and the bytes that came are kept for a resume
+    (`TransferInterrupted`). So is an HTTP error status other than 404, a
+    network error and a broken HTTP answer. An answer that announces another
+    length than the file's, or delivered everything it announced and still
+    has the wrong size, is a wrong file (a proxy's error page, another
+    object): its partial is deleted, so no later run appends to it. An answer
+    without a length cannot be told from a cut one; one that ends short is
+    taken for a wrong file, the side on which nothing is glued together.
     """
     if have == expected_size:
         return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
     headers = {"Range": f"bytes={have}-"} if have > 0 else {}
     overflow = False
+    announced: int | None = None
+    received = 0
     try:
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if have > 0 else "wb"
-            expected_response_bytes: int | None = None
-            if have > 0:
-                status = _response_status(response)
-                if status == 200:
-                    # The server ignored Range and sent the complete object.
-                    # Restart through the incomplete file instead of appending.
-                    have = 0
-                    mode = "wb"
-                elif status == 206:
-                    expected_response_bytes = _validate_content_range(
-                        response,
-                        start=have,
-                        total=expected_size,
-                    )
-                else:
+            status = _response_status(response)
+            if have > 0 and status == 206:
+                # Another range than the one asked for: nothing of it is
+                # written, and the partial (ours) stays as it was.
+                announced = _validate_content_range(
+                    response, start=have, total=expected_size
+                )
+            elif status == 200:
+                # A whole object: a fresh fetch, or a server that ignored Range
+                # (start again through the partial instead of appending).
+                have, mode = 0, "wb"
+                announced = _content_length(response)
+                if announced is not None and announced != expected_size:
+                    incomplete.unlink(missing_ok=True)
                     raise ModelScopeError(
-                        f"ModelScope resume for '{path}' returned HTTP {status}."
+                        f"ModelScope answered '{path}' with {announced} bytes, want "
+                        f"{expected_size} (another file, such as a proxy's page); "
+                        "the partial was deleted."
                     )
-            elif _response_status(response) != 200:
-                raise ModelScopeError(
-                    f"ModelScope download for '{path}' did not return HTTP 200."
+            else:
+                raise TransferInterrupted(
+                    f"ModelScope download for '{path}' returned HTTP {status}."
                 )
 
             with incomplete.open(mode) as handle:
                 written = have
-                response_bytes = 0
                 while True:
                     chunk = response.read(_CHUNK_BYTES)
                     if not chunk:
@@ -734,21 +825,9 @@ def _fetch_and_finish(
                         break
                     handle.write(chunk)
                     written += len(chunk)
-                    response_bytes += len(chunk)
+                    received += len(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if (
-                not overflow
-                and expected_response_bytes is not None
-                and response_bytes != expected_response_bytes
-            ):
-                with incomplete.open("r+b") as handle:
-                    handle.truncate(have)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                raise ModelScopeError(
-                    f"ModelScope resume body for '{path}' does not match Content-Range."
-                )
     except ModelScopeError:
         raise
     except urllib.error.HTTPError as exc:
@@ -765,6 +844,11 @@ def _fetch_and_finish(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
 
+    if not overflow and announced is not None and received < announced:
+        raise TransferInterrupted(
+            f"ModelScope download of '{path}' stopped after {received} of "
+            f"{announced} announced bytes (the connection closed)."
+        )
     final_size = incomplete.stat().st_size
     if overflow or final_size != expected_size:
         incomplete.unlink(missing_ok=True)
@@ -774,6 +858,15 @@ def _fetch_and_finish(
             f"{expected_size}; the partial was deleted."
         )
     return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
+
+
+def _content_length(response) -> int | None:
+    raw = _response_header(response, "Content-Length")
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
 
 
 def _finish_download(
@@ -929,17 +1022,84 @@ def download_repo_to_dir(
     return str(dest)
 
 
-def _discard_partials(dest: Path, expected: Mapping[str, PinnedFile]) -> None:
-    """Delete every `.ms-part` of `expected`'s files: what a failed copy
-    delivered, verified or not, is never carried over to the next copy."""
+def _partials_left(dest: Path, expected: Mapping[str, PinnedFile]) -> bool:
+    """Whether any of `expected`'s files waits at its `.ms-part` name."""
     for path in expected:
         target = _contained_destination(dest, path)
+        if target.with_name(f"{target.name}{_PARTIAL_SUFFIX}").exists():
+            return True
+    return False
+
+
+def _set_aside_name(target: Path) -> Path:
+    return target.with_name(f"{target.name}{_SET_ASIDE_SUFFIX}")
+
+
+def _restore_set_aside(dest: Path, expected: Mapping[str, PinnedFile]) -> None:
+    """Undo a publication a crash cut short: a file set aside whose
+    replacement never arrived goes back; one that was replaced is deleted."""
+    for path in expected:
+        target = _contained_destination(dest, path)
+        aside = _set_aside_name(target)
+        if not aside.exists():
+            continue
         try:
-            target.with_name(f"{target.name}{_PARTIAL_SUFFIX}").unlink(missing_ok=True)
+            if target.exists():
+                aside.unlink()
+            else:
+                os.replace(aside, target)
         except OSError:
-            logger.warning(
-                "modelscope_partial_not_deleted path=%s", path, exc_info=True
-            )
+            logger.warning("modelscope_set_aside_not_restored path=%s", path)
+
+
+def _publish_all(staged: list[tuple[str, Path, Path, int]]) -> None:
+    """Move every verified file into place, or change nothing.
+
+    A file already at a final name (an older or damaged copy) is first set
+    aside, all of them before any new file moves: on Windows a file a loaded
+    model holds open cannot be renamed, and finding that out before anything
+    moved keeps the folder from holding files of two downloads. The new files
+    then move into the freed names, and the set-aside ones are deleted.
+    """
+    set_aside: list[tuple[Path, Path]] = []
+    published: list[tuple[Path, Path]] = []
+    current = ""
+    try:
+        for path, _incomplete, target, _size in staged:
+            current = path
+            if target.exists():
+                aside = _set_aside_name(target)
+                os.replace(target, aside)
+                set_aside.append((aside, target))
+        for path, incomplete, target, size in staged:
+            current = path
+            _publish_verified(incomplete, target, size)
+            published.append((target, incomplete))
+    except BaseException as exc:  # put back what moved, then report or re-raise
+        for target, incomplete in reversed(published):
+            try:
+                os.replace(target, incomplete)
+            except OSError:
+                logger.warning("modelscope_unpublish_failed path=%s", target.name)
+        for aside, target in reversed(set_aside):
+            try:
+                os.replace(aside, target)
+            except OSError:
+                logger.warning("modelscope_set_aside_not_restored path=%s", target.name)
+        if not isinstance(exc, OSError):
+            raise
+        raise PublishBlocked(
+            f"Every file was downloaded and its SHA-256 matched, but '{current}' "
+            f"could not be replaced ({_error_text(exc)}). It is most likely in use: "
+            "close what has the model loaded (a transcription, the benchmark) and "
+            "download again. The verified files are kept, so nothing is fetched "
+            "again, and the installed files were not changed."
+        ) from exc
+    for aside, _target in set_aside:
+        try:
+            aside.unlink()
+        except OSError:
+            logger.warning("modelscope_set_aside_not_deleted path=%s", aside.name)
 
 
 def _download_verified_files(
@@ -960,10 +1120,12 @@ def _download_verified_files(
     model is either complete and identical to the commit, or not installed.
     A file already at its final name with the expected hash is kept.
 
-    Raises `ModelScopeError` naming the file that differs.
+    Raises `ModelScopeError` naming the file that differs, `TransferInterrupted`
+    when a transfer failed on the way, or `PublishBlocked` (`_publish_all`).
     """
     dest = Path(dest_dir)
-    staged: list[tuple[Path, Path, int]] = []
+    _restore_set_aside(dest, expected)
+    staged: list[tuple[str, Path, Path, int]] = []
     for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
         if progress is not None:
             progress(f"ModelScope {copy.repo_id}: {path}")
@@ -981,13 +1143,13 @@ def _download_verified_files(
         ):
             staged.append(
                 (
+                    path,
                     target.with_name(f"{target.name}{_PARTIAL_SUFFIX}"),
                     target,
                     pinned.size,
                 )
             )
-    for incomplete, target, size in staged:
-        _publish_verified(incomplete, target, size)
+    _publish_all(staged)
     return str(dest)
 
 

@@ -394,7 +394,8 @@ mirrors many upstream repositories under their Hugging Face IDs (`Systran/…`,
 `onnx-community/…`, etc.); [modelscope.ai](https://www.modelscope.ai) holds the
 project owner's own copies (`qwertz92/…`). Every model asks modelscope.cn.
 Only the pinned models below, whose files the app checks byte for byte, also
-ask modelscope.ai when modelscope.cn has no matching copy; Whisper, Cohere and
+ask modelscope.ai, in the same run, when modelscope.cn has no matching copy or
+its download fails (blocked, rate-limited, cut off); Whisper, Cohere and
 Nemotron are never fetched from modelscope.ai, because for them the app has
 only the host's own checksum to go on. Both sites serve the large weights from their own CDN instead of
 redirecting back to Hugging Face, so the fallback usually works even when a
@@ -415,9 +416,13 @@ Applications" category rule (see
   Granite 5.0 2B and Granite TurboCTC are downloaded at one fixed Hugging Face
   commit. A mirror copy of one of them is used only when the SHA-256 of every
   downloaded file, computed on your machine, equals the table in
-  `config.PINNED_MODEL_FILES`. A copy that fails is discarded and the next one
-  is tried; when none passes, the error names every copy tried and why, and
-  nothing is installed. The hashes ModelScope itself reports are not taken
+  `config.PINNED_MODEL_FILES`. When one copy fails (a file with other bytes,
+  or a download that is blocked or cut off), the next copy is tried at once;
+  what already arrived is kept, because every copy must hold the same bytes
+  and the hash decides. When none passes, the error names every copy tried
+  and why, nothing is installed, and a new download resumes what was kept.
+  If a file of an older install is in use (the model is loaded), nothing is
+  changed and the error says to close what uses it. The hashes ModelScope itself reports are not taken
   as proof. On 2026-12-08 the listings of Parakeet v3's copy on modelscope.ai,
   Fluid Speech Pro on both sites and Granite 5.0 2B on modelscope.cn matched
   the table file for file (the check on your machine still runs on every

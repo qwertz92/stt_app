@@ -44,6 +44,29 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: ModelScope second review: a cut is a short read, and a failed copy moves on
+
+- The first fix round broke resume for every mirrored model. Python 3.12's
+  `HTTPResponse.read(amt)` returns b"" without raising when the connection
+  closes mid-body after a Content-Length (a FIN; over TLS an RST too, since
+  `ssl` suppresses ragged EOFs), so a cut looked like a short wrong file and
+  its partial was deleted. The unit test passed because its fake raised
+  `IncompleteRead`, which `http.client` does not do here. Now the bytes
+  received are compared with what the answer announced; the fake behaves
+  like the real class, and one test runs over a real local socket.
+- "An interruption stops the search" (my decision in the first round) was
+  refuted: a modelscope.cn whose weights answer 403/429 or redirect to a
+  blocked CDN host stranded the user for good with a good copy on
+  modelscope.ai never asked. The lead decided instead: for a hash-checked
+  model any failure of a copy moves on and keeps what arrived, because every
+  copy must hold the same bytes and the hash decides. Bounded at two
+  requests per file per copy.
+- A refused override echoed `user:token@` into the text and the log; labels
+  are now the host name only. Two texts named hosts that were never asked;
+  they now come from the attempt records. Publication sets old files aside
+  first and rolls back, so a file held open fails cleanly with nothing
+  changed and the next run publishes without fetching.
+
 ## 2026-12-08: ModelScope review fixes: modelscope.ai only for hash-checked models
 
 - The first version asked modelscope.ai for every model after a miss on
