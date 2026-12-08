@@ -471,6 +471,11 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
         parsed = json.loads(raw)
     except Exception:
         return raw.strip()[:300]
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        # Google's Interactions API wraps its error object in a one-element
+        # list (`[{"error": {"code": 400, "message": "API key not valid. ..."}}]`,
+        # answered live on 2026-12-08); its other routes send the object bare.
+        parsed = parsed[0]
     if isinstance(parsed, dict):
         # Two nesting levels cover every documented shape: OpenAI's
         # `{"error": {"message"}}`, ElevenLabs' `{"detail": {"message"}}`,

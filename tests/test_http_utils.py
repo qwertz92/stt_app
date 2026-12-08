@@ -111,6 +111,23 @@ def test_the_error_detail_is_what_the_provider_said_not_the_status_phrase():
     )
 
 
+def test_an_error_object_wrapped_in_a_one_element_list_is_read():
+    """Google's Interactions API answered a refused key on 2026-12-08 with
+    its error object inside a list; read as raw text, the user would have got
+    a JSON fragment instead of "API key not valid"."""
+    body = (
+        b'[{"error": {"code": 400, "message": "API key not valid. Please pass a '
+        b'valid API key.", "status": "INVALID_ARGUMENT"}}]'
+    )
+    assert read_http_error_detail(_http_error(body)) == (
+        "API key not valid. Please pass a valid API key."
+    )
+    # A longer list is not one error object: it stays raw text.
+    assert read_http_error_detail(_http_error(b'[{"error": "a"}, {"error": "b"}]')) == (
+        '[{"error": "a"}, {"error": "b"}]'
+    )
+
+
 def test_a_non_json_error_body_is_passed_through_and_capped():
     assert read_http_error_detail(_http_error(b"upstream request timeout")) == (
         "upstream request timeout"
