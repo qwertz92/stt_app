@@ -331,6 +331,8 @@ BENCHMARK_APPENDED_EXPORT_HEADERS = (
     "compute_type_used",
     *CPU_CLOCK_EXPORT_HEADERS,
     *(f"environment_{name}" for name in POWER_EXPORT_FIELDS),
+    "environment_cpu_core_types",
+    "environment_gpu_adapter_details",
 )
 
 
@@ -360,6 +362,8 @@ def benchmark_appended_export_values(
             getattr(environment, name) if environment is not None else ""
             for name in POWER_EXPORT_FIELDS
         ),
+        environment.cpu_core_types if environment is not None else "",
+        " | ".join(environment.gpu_details_labels()) if environment is not None else "",
     ]
 
 

@@ -200,6 +200,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 | `win_tray_icon.py` | Hand-registered Windows notification icon (`Shell_NotifyIcon` + native menu) with a `QSystemTrayIcon` fallback |
 | `hotkey.py` | Global hotkey registration via Win32 RegisterHotKey |
 | `benchmark_environment.py` | Best-effort benchmark system metadata, Windows power settings, and `CpuClockMonitor` (effective CPU clock per case from the PDH counter) |
+| `benchmark_windows_hardware.py` | Native Windows processor core topology and DXGI graphics adapter inventory for benchmark metadata |
 | `local_benchmark.py` | Pure benchmark runner (`run_benchmark_cases`) + result models; used by the CLI and the out-of-process worker |
 | `benchmark_worker.py` | Subprocess entry point: runs `run_benchmark_cases` and streams progress/case/done events as prefixed JSON lines |
 | `benchmark_process.py` | Launches/streams the benchmark worker; re-exports `run_benchmark_cases` (same signature) for the settings dialog so the UI never freezes |

@@ -16,6 +16,12 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, Protocol
 
+from .benchmark_windows_hardware import (
+    DxgiAdapter,
+    ProcessorCores,
+    read_dxgi_adapters,
+    read_windows_core_topology,
+)
 from .process_tree import run_bounded
 
 
@@ -115,6 +121,55 @@ POWER_EXPORT_FIELDS = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class GraphicsAdapter:
+    name: str
+    dedicated_bytes: int | None = None
+    shared_bytes: int | None = None
+    driver_version: str = ""
+    driver_date: str = ""
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> GraphicsAdapter:
+        return cls(
+            name=text_or_empty(raw.get("name")).strip(),
+            dedicated_bytes=_video_memory_bytes(raw.get("dedicated_bytes")),
+            shared_bytes=_video_memory_bytes(raw.get("shared_bytes")),
+            driver_version=text_or_empty(raw.get("driver_version")).strip(),
+            driver_date=text_or_empty(raw.get("driver_date")).strip(),
+        )
+
+    def basic_label(self) -> str:
+        return (
+            f"{self.name} (driver {self.driver_version})"
+            if self.driver_version
+            else self.name
+        )
+
+    def details_label(self) -> str:
+        parts = [self.name]
+        for value, label in (
+            (self.dedicated_bytes, "dedicated video memory"),
+            (self.shared_bytes, "shared system memory"),
+        ):
+            if value is not None:
+                parts.append(f"{value / 2**30:.3g} GB {label}")
+        if self.driver_version:
+            driver = f"driver {self.driver_version}"
+            if self.driver_date:
+                driver += f" ({self.driver_date})"
+            parts.append(driver)
+        elif self.driver_date:
+            parts.append(f"driver date {self.driver_date}")
+        return ", ".join(parts)
+
+
+def _video_memory_bytes(value: Any) -> int | None:
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    return None
+
+
 @dataclass(slots=True)
 class BenchmarkEnvironment:
     os: str = ""
@@ -136,6 +191,8 @@ class BenchmarkEnvironment:
     power_mode: str = ""
     processor_boost_mode: str = ""
     maximum_processor_state: str = ""
+    cpu_core_types: str = ""
+    gpu_adapters: list[GraphicsAdapter] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> BenchmarkEnvironment:
@@ -175,7 +232,16 @@ class BenchmarkEnvironment:
             power_mode=text_or_empty(raw.get("power_mode")),
             processor_boost_mode=text_or_empty(raw.get("processor_boost_mode")),
             maximum_processor_state=text_or_empty(raw.get("maximum_processor_state")),
+            cpu_core_types=text_or_empty(raw.get("cpu_core_types")),
+            gpu_adapters=[
+                adapter
+                for item in _payload_entries(raw.get("gpu_adapters"))
+                if (adapter := GraphicsAdapter.from_dict(item)).name
+            ],
         )
+
+    def gpu_details_labels(self) -> list[str]:
+        return [adapter.details_label() for adapter in self.gpu_adapters]
 
     def summary_details(
         self, cpu_clock_during_run: CpuClockReading | None = None
@@ -197,8 +263,14 @@ class BenchmarkEnvironment:
             "OS": self.os,
             "Python": self.python,
             "CPU": self.cpu,
-            "Logical CPU cores": self.logical_cpus or "",
-            "Physical CPU cores": self.physical_cores or "",
+            **(
+                {"CPU cores": self.cpu_core_types}
+                if self.cpu_core_types
+                else {
+                    "Logical CPU cores": self.logical_cpus or "",
+                    "Physical CPU cores": self.physical_cores or "",
+                }
+            ),
             "CPU clock": self.cpu_clock,
             "CPU clock during the run": cpu_clock_during_run_label(
                 cpu_clock_during_run or CpuClockReading()
@@ -213,7 +285,7 @@ class BenchmarkEnvironment:
             "Maximum processor state (power plan)": self.maximum_processor_state,
             "Memory": self.memory,
             "Memory modules": self.memory_modules,
-            "GPU": self.gpus,
+            "GPU": self.gpu_details_labels() or self.gpus,
             "Frameworks": [
                 f"{name} {version}" for name, version in self.frameworks.items()
             ],
@@ -241,17 +313,23 @@ class _HardwareFacts:
 def collect_benchmark_environment() -> BenchmarkEnvironment:
     hardware = _windows_hardware_facts()
     power = _windows_power_facts()
+    topology = read_windows_core_topology()
+    gpus = _gpu_inventory()
     return BenchmarkEnvironment(
         os=_os_label(),
         python=_python_label(),
         cpu=_cpu_label(hardware.cpu),
-        logical_cpus=os.cpu_count() or 0,
-        physical_cores=hardware.physical_cores,
+        logical_cpus=topology.threads
+        if topology is not None
+        else (os.cpu_count() or 0),
+        physical_cores=sum(topology.classes.values())
+        if topology is not None
+        else hardware.physical_cores,
         cpu_clock=hardware.cpu_clock,
         cpu_cache=hardware.cpu_cache,
         memory=_memory_label(),
         memory_modules=hardware.memory_modules,
-        gpus=_gpu_labels(),
+        gpus=list(dict.fromkeys(adapter.basic_label() for adapter in gpus)),
         frameworks=_framework_versions(),
         node=_node_version(),
         power_source=power.power_source,
@@ -259,7 +337,23 @@ def collect_benchmark_environment() -> BenchmarkEnvironment:
         power_mode=power.power_mode,
         processor_boost_mode=power.processor_boost_mode,
         maximum_processor_state=power.maximum_processor_state,
+        cpu_core_types=_cpu_core_types_label(topology),
+        gpu_adapters=gpus,
     )
+
+
+def _cpu_core_types_label(topology: ProcessorCores | None) -> str:
+    if topology is None or len(topology.classes) < 2:
+        return ""
+    classes = sorted(topology.classes.items(), reverse=True)
+    if len(classes) == 2:
+        cores = f"{classes[0][1]} performance + {classes[1][1]} efficiency cores"
+    else:
+        cores = " + ".join(
+            f"{count} {'core' if count == 1 else 'cores'} in efficiency class {level}"
+            for level, count in classes
+        )
+    return f"{cores}, {topology.threads} threads"
 
 
 def _os_label() -> str:
@@ -1133,22 +1227,105 @@ def _windows_total_memory_bytes() -> int:
     return 0
 
 
-def _gpu_labels() -> list[str]:
+def _gpu_inventory() -> list[GraphicsAdapter]:
     if platform.system().lower() != "windows":
         return []
+    drivers = _windows_display_drivers()
+    adapters = read_dxgi_adapters()
+    if adapters is None:
+        # A failed DXGI query still leaves the names and driver metadata WMI knew.
+        return [
+            GraphicsAdapter(
+                name,
+                dedicated_bytes=_wmi_dedicated_bytes(row),
+                driver_version=_wmi_text(row, "DriverVersion"),
+                driver_date=_wmi_text(row, "DriverDate"),
+            )
+            for row in drivers
+            if (name := _wmi_text(row, "Name"))
+        ]
+    return [_merge_adapter_driver(adapter, drivers) for adapter in adapters]
+
+
+def _windows_display_drivers() -> list[dict[str, Any]]:
     lines = _command_lines(
         [
             "powershell",
             "-NoProfile",
+            "-NonInteractive",
             "-Command",
             (
-                "Get-CimInstance Win32_VideoController | ForEach-Object { "
-                '"$($_.Name) (driver $($_.DriverVersion))" }'
+                "Get-CimInstance Win32_VideoController | Select-Object Name, PNPDeviceID, "
+                "DriverVersion, @{Name='DriverDate'; Expression={if ($_.DriverDate) { "
+                "$_.DriverDate.ToString('yyyy-MM-dd', [CultureInfo]::InvariantCulture) "
+                "}}}, @{Name='DedicatedBytes'; Expression={ "
+                "$device = 'HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\' + $_.PNPDeviceID; "
+                "$driver = Get-ItemPropertyValue -LiteralPath $device -Name Driver "
+                "-ErrorAction SilentlyContinue; if ($driver) { "
+                "Get-ItemPropertyValue -LiteralPath "
+                "('HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\' + $driver) "
+                "-Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue "
+                "}}} | ConvertTo-Json -Compress"
             ),
         ],
         timeout=4.0,
     )
-    return _unique_nonempty(lines)
+    if not lines:
+        return []
+    try:
+        rows = _payload_entries(json.loads("".join(lines)))
+    except ValueError:
+        return []
+    return [
+        row
+        for row in rows
+        if _wmi_text(row, "Name").casefold() != "microsoft basic render driver"
+        and not _wmi_text(row, "PNPDeviceID").upper().startswith("ROOT\\BASICRENDER\\")
+    ]
+
+
+def _wmi_text(row: dict[str, Any], key: str) -> str:
+    return " ".join(text_or_empty(row.get(key)).split())
+
+
+def _wmi_pci_id(row: dict[str, Any]) -> str:
+    prefix, _, instance = _wmi_text(row, "PNPDeviceID").upper().rpartition("\\")
+    return prefix if instance and prefix.startswith("PCI\\") else ""
+
+
+def _wmi_dedicated_bytes(row: dict[str, Any]) -> int | None:
+    return _video_memory_bytes(row.get("DedicatedBytes")) or None
+
+
+def _merge_adapter_driver(
+    adapter: DxgiAdapter, drivers: list[dict[str, Any]]
+) -> GraphicsAdapter:
+    matches = [
+        row for row in drivers if adapter.pci_id and _wmi_pci_id(row) == adapter.pci_id
+    ]
+    if not matches:
+        matches = [
+            row
+            for row in drivers
+            if _wmi_text(row, "Name").casefold() == adapter.name.casefold()
+            and not (adapter.pci_id and _wmi_pci_id(row))
+        ]
+
+    def unambiguous(key: str) -> str:
+        values = {_wmi_text(row, key) for row in matches}
+        return values.pop() if len(values) == 1 else ""
+
+    # The driver's QWORD can be the installed capacity when DXGI exposes
+    # slightly less (the Arc A750 here reports 8 GiB vs 7.91 GiB).
+    capacities = {_wmi_dedicated_bytes(row) for row in matches}
+    installed = capacities.pop() if len(capacities) == 1 else None
+    return GraphicsAdapter(
+        adapter.name,
+        installed if installed is not None else adapter.dedicated_bytes,
+        adapter.shared_bytes,
+        unambiguous("DriverVersion"),
+        unambiguous("DriverDate"),
+    )
 
 
 # The Node.js packages the WebGPU runner loads, by the label a run records.
@@ -1381,15 +1558,6 @@ def _command_lines(args: list[str], *, timeout: float = 3.0) -> list[str]:
         for line in completed.stdout.splitlines()
         if line.strip() and not line.strip().startswith("---")
     ]
-
-
-def _unique_nonempty(values: list[str]) -> list[str]:
-    result: list[str] = []
-    for value in values:
-        normalized = " ".join(str(value).split())
-        if normalized and normalized not in result:
-            result.append(normalized)
-    return result
 
 
 def _format_bytes(value: int) -> str:

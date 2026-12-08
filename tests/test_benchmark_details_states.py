@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 
 import pytest
@@ -308,6 +309,61 @@ def test_a_value_without_spaces_wraps_inside_its_cell_at_the_settings_minimum(
             dialog.benchmark_summary_text.overview_table,
             f"13.5 pt at {dialog.width()} px",
         )
+        dialog.hide()
+
+
+@pytest.mark.pixel_exact
+def test_hardware_details_fit_at_the_settings_minimum_and_copy(tmp_path, copied_texts):
+    entry = _stored(
+        {
+            "cpu_core_types": "8 performance + 8 efficiency cores, 24 threads",
+            "gpu_adapters": [
+                {
+                    "name": "Intel(R) Arc(TM) A750 Graphics",
+                    "dedicated_bytes": 8 * 2**30,
+                    "shared_bytes": 16 * 2**30,
+                    "driver_version": "32.0.101.9150",
+                    "driver_date": "2026-10-08",
+                },
+                {"name": "AMD Radeon(TM) Graphics", "dedicated_bytes": 512 * 2**20},
+            ],
+        }
+    )
+    with _AppFont(13.5) as app:
+        dialog, _ = _dialog(tmp_path, ["large-v3-turbo"])
+        dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
+        dialog.show()
+        dialog.resize(dialog.minimumWidth(), dialog.height())
+        dialog.benchmark_results_panel.show_entry(entry)
+        QtTest.QTest.qWait(50)
+        app.processEvents()
+
+        view = dialog.benchmark_summary_text
+        table = view.overview_table
+        assert dialog.width() == dialog.minimumWidth()
+        rows = [
+            row
+            for row in range(table.rowCount())
+            if table.item(row, 0).text() in ("CPU cores", "GPU")
+        ]
+        assert len(rows) == 3
+        _assert_every_value_line_fits(table, f"13.5 pt at {dialog.width()} px")
+        for row in rows:
+            table.item(row, 1).setSelected(True)
+        view.copy_selected_overview()
+        logging.getLogger(__name__).info(
+            "Hardware layout at %d px: %s (line widths, available width, text height)",
+            dialog.width(),
+            [_value_cell_fit(table, row) for row in rows],
+        )
+        expected = (
+            "8 performance + 8 efficiency cores, 24 threads\n"
+            "Intel(R) Arc(TM) A750 Graphics, 8 GB dedicated video memory, "
+            "16 GB shared system memory, driver 32.0.101.9150 (2026-10-08)\n"
+            "AMD Radeon(TM) Graphics, 0.5 GB dedicated video memory"
+        )
+        assert copied_texts == [expected]
         dialog.hide()
 
 

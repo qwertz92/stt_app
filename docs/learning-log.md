@@ -3,6 +3,22 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Benchmark graphics capacity and hybrid CPU counts
+
+- On the Intel Arc A750, DXGI returned 8,491,368,448 dedicated bytes. The
+  adapter's Windows driver registry key returned 8,589,934,592 bytes in
+  `HardwareInformation.qwMemorySize`, the installed 8 GiB. Keep that value
+  when the driver provides it and use DXGI for shared memory (15.8 GB on
+  this machine). The new rows also carry the driver version and date.
+- Windows' processor records identify efficiency classes directly. The
+  AMD Ryzen 5 7600X returned six cores of one class and 12 threads. A
+  synthetic hybrid CPU now displays both class counts and the thread
+  total, with the same details in the copied text and exports.
+- The review reproduced a topology query holding benchmark startup for the
+  full 1.25 s of an injected stall. CPU topology and DXGI now each give up
+  waiting after 1 s. The CPU and GPU queries use separate locks so one
+  stalled query cannot suppress either the other query or the benchmark.
+
 ## 2026-12-09: `AGENTS.md` was longer than Codex reads
 
 - Codex loads at most 32,768 bytes of a project's `AGENTS.md` and says so only in
