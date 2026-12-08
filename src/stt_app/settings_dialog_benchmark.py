@@ -945,6 +945,8 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             if name == "Frameworks":
                 # One row per kind, so each reads at a glance.
                 rows.extend(framework_groups(entry.environment.frameworks))
+            elif name == "GPU" and entry.environment.gpu_adapters:
+                rows.extend(("GPU", adapter) for adapter in value)
             elif value not in (None, "", [], {}):
                 rows.append((name, value))
         self._set_overview_rows(rows)

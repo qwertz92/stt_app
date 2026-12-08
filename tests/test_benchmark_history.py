@@ -205,6 +205,8 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
         "environment_power_mode",
         "environment_processor_boost_mode",
         "environment_maximum_processor_state",
+        "environment_cpu_core_types",
+        "environment_gpu_adapter_details",
     ]
     assert rows[1][1:4] == ["completed", "C:/sample.wav", "sample.wav"]
     assert rows[1][15:27] == [
@@ -224,7 +226,7 @@ def test_benchmark_export_writes_matching_csv_xlsx_and_markdown(tmp_path):
     assert rows[1][27:32] == ["run", "small", "auto", "int8", "1"]
     assert rows[1][37] == "hello world"
     # This entry predates the appended columns: all empty, none of them 0.
-    assert rows[1][-9:] == [""] * 9
+    assert rows[1][-11:] == [""] * 11
 
     with zipfile.ZipFile(xlsx_path) as archive:
         names = set(archive.namelist())
@@ -255,6 +257,50 @@ def test_the_export_names_the_hardware_facts_in_their_own_columns(tmp_path):
     assert row["environment_cpu_clock"] == "4.70 GHz nominal"
     assert row["environment_cpu_cache"] == "L2 6 MB, L3 32 MB"
     assert row["environment_memory_modules"] == _MEMORY_MODULES
+
+
+def test_hybrid_cpu_and_gpu_details_survive_history_and_all_exports(tmp_path):
+    from stt_app.local_benchmark import _write_csv, format_benchmark_summary
+
+    raw = _entry().to_dict()
+    raw["environment"]["cpu_core_types"] = (
+        "8 performance + 8 efficiency cores, 24 threads"
+    )
+    raw["environment"]["gpu_adapters"] = [
+        {
+            "name": "Intel Arc A750",
+            "dedicated_bytes": 8 * 2**30,
+            "shared_bytes": 16 * 2**30,
+            "driver_version": "32.0.101.9150",
+            "driver_date": "2026-10-08",
+        }
+    ]
+    entry = BenchmarkHistoryEntry.from_dict(raw)
+    assert entry.to_dict()["environment"] == raw["environment"]
+    cpu = raw["environment"]["cpu_core_types"]
+    gpu = (
+        "Intel Arc A750, 8 GB dedicated video memory, 16 GB shared system memory, "
+        "driver 32.0.101.9150 (2026-10-08)"
+    )
+    summary = format_benchmark_summary(entry.cases, environment=entry.environment)
+    assert cpu in summary
+    assert gpu in summary
+    for extension in ("csv", "xlsx", "md"):
+        path = tmp_path / f"hardware.{extension}"
+        export_benchmark_entry(path, entry)
+        if extension == "xlsx":
+            with zipfile.ZipFile(path) as archive:
+                exported = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        else:
+            exported = path.read_text(encoding="utf-8")
+        assert cpu in exported
+        assert gpu in exported
+
+    path = tmp_path / "cli.csv"
+    _write_csv(path, entry.cases, environment=entry.environment)
+    for row in csv.DictReader(path.read_text(encoding="utf-8").splitlines()):
+        assert row["environment_cpu_core_types"] == cpu
+        assert row["environment_gpu_adapter_details"] == gpu
 
 
 def test_a_history_entry_written_before_the_hardware_facts_exports_empty_cells(

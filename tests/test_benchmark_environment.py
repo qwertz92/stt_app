@@ -1,4 +1,8 @@
+import ctypes
 import json
+import struct
+import threading
+from dataclasses import asdict
 from importlib import metadata
 
 import pytest
@@ -416,6 +420,12 @@ def test_collect_benchmark_environment_records_the_hardware_facts(monkeypatch):
         "_command_lines",
         _only_the_hardware_query(json.dumps(_REAL_PAYLOAD)),
     )
+    monkeypatch.setattr(
+        benchmark_environment, "read_windows_core_topology", lambda: None, raising=False
+    )
+    monkeypatch.setattr(
+        benchmark_environment, "read_dxgi_adapters", lambda: None, raising=False
+    )
 
     environment = benchmark_environment.collect_benchmark_environment()
 
@@ -442,6 +452,12 @@ def test_collect_benchmark_environment_survives_a_failed_query(
     """Every new fact stays empty and the CPU name falls back as before."""
     monkeypatch.setattr(benchmark_environment.platform, "system", lambda: "Windows")
     monkeypatch.setattr(benchmark_environment, "_command_lines", command_lines)
+    monkeypatch.setattr(
+        benchmark_environment, "read_windows_core_topology", lambda: None, raising=False
+    )
+    monkeypatch.setattr(
+        benchmark_environment, "read_dxgi_adapters", lambda: None, raising=False
+    )
     monkeypatch.setattr(benchmark_environment.platform, "processor", lambda: "x86_64")
 
     environment = benchmark_environment.collect_benchmark_environment()
@@ -451,6 +467,245 @@ def test_collect_benchmark_environment_survives_a_failed_query(
     assert environment.cpu_clock == "", label
     assert environment.cpu_cache == "", label
     assert environment.memory_modules == "", label
+
+
+def _processor_core(efficiency_class: int, mask: int) -> bytes:
+    # RelationProcessorCore on 64-bit Windows: one GROUP_AFFINITY per core.
+    return struct.pack(
+        "<IIBB20xHQH6x", 0, 48, int(mask.bit_count() > 1), efficiency_class, 1, mask, 0
+    )
+
+
+@pytest.mark.parametrize(
+    ("records", "classes", "threads", "label"),
+    [
+        (
+            [(0, 1), (2, 6), (0, 8), (2, 48)],
+            {0: 2, 2: 2},
+            6,
+            "2 performance + 2 efficiency cores, 6 threads",
+        ),
+        ([(7, 3), (7, 12)], {7: 2}, 4, ""),
+        ([(0, 1)], {0: 1}, 1, ""),
+        (
+            [(0, 1), (1, 2), (3, 12)],
+            {0: 1, 1: 1, 3: 1},
+            4,
+            (
+                "1 core in efficiency class 3 + 1 core in efficiency class 1 + "
+                "1 core in efficiency class 0, 4 threads"
+            ),
+        ),
+    ],
+)
+def test_cpu_core_topology_reads_efficiency_classes_and_affinity_masks(
+    records, classes, threads, label
+):
+    from stt_app.benchmark_windows_hardware import parse_processor_cores
+
+    topology = parse_processor_cores(
+        b"".join(_processor_core(*record) for record in records), pointer_size=8
+    )
+
+    assert topology is not None
+    assert topology.classes == classes
+    assert topology.threads == threads
+    assert benchmark_environment._cpu_core_types_label(topology) == label
+
+
+@pytest.mark.parametrize("cut", [1, 8, 24, 47])
+def test_cpu_core_topology_discards_a_truncated_buffer(cut):
+    from stt_app.benchmark_windows_hardware import parse_processor_cores
+
+    valid = _processor_core(0, 1)
+    assert parse_processor_cores(valid + valid[:cut], pointer_size=8) is None
+
+
+def test_collect_benchmark_environment_records_gpu_memory_and_hybrid_cores(monkeypatch):
+    from stt_app.benchmark_windows_hardware import DxgiAdapter, ProcessorCores
+
+    monkeypatch.setattr(benchmark_environment.platform, "system", lambda: "Windows")
+    # No WMI CPU result is needed to read the core topology.
+    monkeypatch.setattr(
+        benchmark_environment,
+        "_windows_hardware_facts",
+        benchmark_environment._HardwareFacts,
+    )
+    monkeypatch.setattr(
+        benchmark_environment,
+        "read_windows_core_topology",
+        lambda: ProcessorCores({0: 8, 1: 8}, 24),
+    )
+    monkeypatch.setattr(
+        benchmark_environment,
+        "read_dxgi_adapters",
+        lambda: [
+            DxgiAdapter(
+                "GPU",
+                8491368448,
+                16 * 2**30,
+                "PCI\\VEN_8086&DEV_56A1&SUBSYS_10218086&REV_08",
+            ),
+            DxgiAdapter("Integrated GPU", 0, 16 * 2**30, ""),
+        ],
+    )
+    driver = {
+        "Name": "GPU device display name",
+        "PNPDeviceID": r"PCI\VEN_8086&DEV_56A1&SUBSYS_10218086&REV_08\instance",
+        "DriverVersion": "32.0.101.9150",
+        "DriverDate": "2026-10-08",
+        "DedicatedBytes": 8589934592,
+    }
+    monkeypatch.setattr(
+        benchmark_environment,
+        "_command_lines",
+        lambda args, **kwargs: (
+            [json.dumps(driver)] if "Win32_VideoController" in args[-1] else []
+        ),
+    )
+
+    environment = benchmark_environment.collect_benchmark_environment()
+    details = environment.summary_details()
+    assert environment.physical_cores == 16
+    assert environment.logical_cpus == 24
+    assert details["CPU cores"] == "8 performance + 8 efficiency cores, 24 threads"
+    assert details["GPU"] == [
+        (
+            "GPU, 8 GB dedicated video memory, 16 GB shared system memory, "
+            "driver 32.0.101.9150 (2026-10-08)"
+        ),
+        "Integrated GPU, 0 GB dedicated video memory, 16 GB shared system memory",
+    ]
+    assert environment.gpus == ["GPU (driver 32.0.101.9150)", "Integrated GPU"]
+    assert BenchmarkEnvironment.from_dict(asdict(environment)) == environment
+
+
+def test_gpu_inventory_preserves_driver_names_if_dxgi_is_unavailable(monkeypatch):
+    monkeypatch.setattr(benchmark_environment.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        benchmark_environment, "read_dxgi_adapters", lambda: None, raising=False
+    )
+    monkeypatch.setattr(
+        benchmark_environment,
+        "_command_lines",
+        lambda *args, **kwargs: [
+            json.dumps(
+                [
+                    {
+                        "Name": "GPU",
+                        "DriverDate": "2026-10-08",
+                        "AdapterRAM": 2**32 - 1,
+                    },
+                    {"Name": "Microsoft Basic Render Driver"},
+                ]
+            )
+        ],
+    )
+
+    gpus = benchmark_environment._gpu_inventory()
+
+    assert [gpu.details_label() for gpu in gpus] == ["GPU, driver date 2026-10-08"]
+
+
+def test_dxgi_filters_software_and_preserves_a_large_capacity(monkeypatch):
+    from stt_app import benchmark_windows_hardware as hardware
+
+    def get_description(interface, pointer):
+        desc = ctypes.cast(
+            pointer, ctypes.POINTER(hardware._AdapterDescription)
+        ).contents
+        desc.name = (
+            "Microsoft Basic Render Driver" if interface == 1 else "Hardware GPU"
+        )
+        desc.flags = 2 if interface == 1 else 0
+        desc.dedicated_bytes = 12 * 2**30
+        desc.shared_bytes = 16 * 2**30
+        return 0
+
+    monkeypatch.setattr(hardware, "_com_method", lambda *args: get_description)
+
+    assert hardware._describe_adapter(1) is None
+    gpu = hardware._describe_adapter(2)
+    assert gpu is not None
+    assert gpu.dedicated_bytes == 12 * 2**30
+    assert gpu.shared_bytes == 16 * 2**30
+
+
+def test_dxgi_timeout_does_not_call_a_hung_driver_twice(monkeypatch):
+    from stt_app import benchmark_windows_hardware as hardware
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def enumerate_adapters():
+        calls.append(True)
+        started.set()
+        assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware, "_enumerate_adapters", enumerate_adapters)
+    query_lock = threading.Lock()
+    monkeypatch.setattr(hardware, "_DXGI_QUERY_LOCK", query_lock)
+    try:
+        assert hardware.read_dxgi_adapters(timeout_s=0.01) is None
+        assert started.wait(1)
+        assert hardware.read_dxgi_adapters() is None
+        assert calls == [True]
+    finally:
+        release.set()
+        assert query_lock.acquire(timeout=1)
+        query_lock.release()
+
+
+def test_gpu_driver_fields_are_not_taken_from_a_different_or_ambiguous_device():
+    from stt_app.benchmark_windows_hardware import DxgiAdapter
+
+    pci_id = r"PCI\VEN_8086&DEV_56A1&SUBSYS_10218086&REV_08"
+    adapter = DxgiAdapter("GPU", 8 * 2**30, 16 * 2**30, pci_id)
+    wrong_device = {
+        "Name": "GPU",
+        "PNPDeviceID": r"PCI\VEN_8086&DEV_56A2&SUBSYS_10218086&REV_08\instance",
+        "DriverVersion": "wrong",
+        "DedicatedBytes": 12 * 2**30,
+    }
+    identical_devices = [
+        {"PNPDeviceID": rf"{pci_id}\{version}", "DriverVersion": version}
+        for version in ("different", "drivers")
+    ]
+
+    for drivers in ([wrong_device], identical_devices):
+        result = benchmark_environment._merge_adapter_driver(adapter, drivers)
+        assert result.driver_version == ""
+        assert result.dedicated_bytes == 8 * 2**30
+
+
+def test_legacy_and_malformed_gpu_details_still_load_without_losing_other_facts():
+    raw = {"gpus": ["Old GPU (driver 1.0)"], "physical_cores": 4}
+    old = BenchmarkEnvironment.from_dict(raw)
+    assert old.summary_details()["GPU"] == raw["gpus"]
+    assert old.summary_details()["Physical CPU cores"] == 4
+    assert "CPU cores" not in old.summary_details()
+    new = BenchmarkEnvironment.from_dict(
+        {
+            **raw,
+            "cpu_core_types": {},
+            "gpu_adapters": [
+                None,
+                {"name": []},
+                {
+                    "name": "GPU",
+                    "dedicated_bytes": True,
+                    "shared_bytes": 10**400,
+                    "driver_version": ["1.0"],
+                    "driver_date": "2026-10-08",
+                },
+            ],
+        }
+    )
+    assert new.summary_details()["GPU"] == ["GPU, driver date 2026-10-08"]
+    assert new.summary_details()["Physical CPU cores"] == 4
 
 
 def test_from_dict_without_the_new_keys_falls_back_to_the_defaults():

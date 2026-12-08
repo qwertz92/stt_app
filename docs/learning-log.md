@@ -3,6 +3,18 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Benchmark graphics capacity and hybrid CPU counts
+
+- On the Intel Arc A750, DXGI returned 8,491,368,448 dedicated bytes. The
+  adapter's Windows driver registry key returned 8,589,934,592 bytes in
+  `HardwareInformation.qwMemorySize`, the installed 8 GiB. Keep that value
+  when the driver provides it and use DXGI for shared memory (15.8 GB on
+  this machine). The new rows also carry the driver version and date.
+- Windows' processor records identify efficiency classes directly. The
+  AMD Ryzen 5 7600X returned six cores of one class and 12 threads. A
+  synthetic hybrid CPU now displays both class counts and the thread
+  total, with the same details in the copied text and exports.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a

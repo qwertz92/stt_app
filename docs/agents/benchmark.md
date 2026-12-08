@@ -425,7 +425,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     `_payload_entries` also accepts a bare object.
   - Best-effort: timeout 6 s, failure or non-Windows leaves fields empty; CPU
     name falls back to `platform.processor()` and `/proc/cpuinfo`; old
-    entries load via tolerant `from_dict`. Every query goes through
+    entries load via tolerant `from_dict`. Every external command goes through
     `process_tree.run_bounded` (`_command_lines`), so the timeout holds
     even when a descendant keeps the child's pipes open.
   - Clock label says "nominal" (`MaxClockSpeed` is base clock).
@@ -444,10 +444,47 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     indexes are not stable. Keep `fieldnames` in step with
     `_environment_csv_values` (`csv.DictWriter` raises on unknown keys).
   - An unknown count renders "" never 0: `summary_details()` and both export
-    helpers pass core counts through `or ""` (`logical_cpus` is
-    `os.cpu_count() or 0`); `_BenchmarkDetailsView.set_entry`,
+    helpers pass core counts through `or ""` (`logical_cpus` falls back to
+    `os.cpu_count()`); `_BenchmarkDetailsView.set_entry`,
     `format_benchmark_summary`, `benchmark_history._context_rows` drop only
     empty values; `_print_environment` drops 0 itself.
+- **The environment records GPU memory and hybrid CPU topology** (2026-12-09).
+  - DXGI 1.1 enumerates hardware adapters and supplies their names and
+    shared system memory limits. The bounded `Win32_VideoController` query
+    reads the driver version and date and follows the adapter's PnP device
+    instance to its driver registry key. It uses
+    `HardwareInformation.qwMemorySize` (64-bit) for dedicated capacity when
+    available. The DXGI dedicated value is the fallback. The 32-bit
+    `AdapterRAM` field cannot represent 4 GiB or more. On the Arc A750, the
+    registry value was 8,589,934,592 bytes, and DXGI reported 8,491,368,448
+    dedicated bytes and 16,972,445,696 shared bytes. The app displays
+    8 GB dedicated and 15.8 GB shared (1 GB of capacity in the display is
+    2**30 bytes, as in the RAM details).
+  - Match the PnP driver data to the DXGI adapter by PCI hardware ID where
+    available. A matching name is a fallback when a PCI ID is missing.
+    Omit values when matching driver records disagree. DXGI flags software
+    adapters, and the WMI fallback skips Microsoft Basic Render Driver.
+    Give the driver calls in DXGI a 1 s wait budget, and WMI its existing
+    4 s budget. Unavailable fields are omitted independently.
+  - Windows gives no vendor-independent VRAM bandwidth through these
+    APIs. The system RAM figure uses the SMBIOS transfer rate surfaced by
+    `Win32_PhysicalMemory.ConfiguredClockSpeed` (or `Speed` when absent).
+    On the Ryzen 5 7600X, 4,800 MT/s times 8 bytes per 64-bit transfer,
+    divided by 1,000, is 38.4 GB/s theoretical per channel. This is separate
+    from the CPU clock and from any speed the benchmark measures.
+  - `GetLogicalProcessorInformationEx(RelationProcessorCore)` reports one
+    record per physical core. Count Windows' efficiency classes and the
+    logical processor bits in its group affinity masks. With two classes
+    the higher class is shown as performance cores, the lower as
+    efficiency cores. With more classes show the numbered classes. One
+    class keeps the physical/logical rows. The Ryzen 5 7600X reported six
+    cores in class 0 and 12 threads. The fallback counts remain the WMI
+    physical count and Python's logical count.
+  - Benchmark Details gives each adapter a wrappable row. Rich GPU data
+    and the hybrid CPU label are additive JSON keys, with the old GPU
+    labels and numeric core counts still stored for earlier readers.
+    CSV, XLSX and Markdown append the same two columns after existing
+    columns, and CLI JSON preserves the capacity in bytes.
 - **A case records what it was asked for and what really ran it**
   (2026-12-07). `BenchmarkCase.device` / `compute_type` are the runtime's
   answer (CTranslate2's `model.model.device` and `.compute_type`, the Node
