@@ -51,6 +51,7 @@ COLUMN_MINIMUM_CHARACTERS = 30
 _COLUMN_SPACING_PX = 8
 _MINIMUM_TEXT_LINES = 6
 _PENDING_DELAY_MS = 100
+_PENDING_STATUS = "Comparing..."
 _ComparisonKey = tuple[str, str, bool]
 logger = logging.getLogger(__name__)
 # Comparisons a window keeps, the least recently used dropped first: every
@@ -139,6 +140,8 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
     Their document ranges are kept, and the copy removes them again.
     """
 
+    keyboard_scrolled = QtCore.Signal()
+
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self.setReadOnly(True)
@@ -155,6 +158,14 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
         if self.minimumHeight() > 0:
             hint.setHeight(self.minimumHeight())
         return hint
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        # Editor keys can move the scrollbar without a slider action.
+        bar = self.verticalScrollBar()
+        previous = bar.value()
+        super().keyPressEvent(event)
+        if bar.value() != previous:
+            self.keyboard_scrolled.emit()
 
     def setPlainText(self, text: str) -> None:
         self._marker_ranges = []
@@ -524,6 +535,7 @@ class TranscriptComparePane(QtWidgets.QWidget):
     def _set_columns(self, ticked: list[ComparedTranscript]) -> None:
         for column in self._columns:
             bar = column.view.verticalScrollBar()
+            column.view.keyboard_scrolled.disconnect()
             bar.valueChanged.disconnect()
             bar.actionTriggered.disconnect()
             bar.rangeChanged.disconnect(self._schedule_scroll_restore)
@@ -540,6 +552,9 @@ class TranscriptComparePane(QtWidgets.QWidget):
             )
             bar.actionTriggered.connect(
                 lambda _action, source=bar: self._sync_scroll(source, action=True)
+            )
+            column.view.keyboard_scrolled.connect(
+                lambda source=bar: self._sync_scroll(source, action=True)
             )
             bar.rangeChanged.connect(self._schedule_scroll_restore)
         self._arrange_columns()
@@ -749,7 +764,7 @@ class TranscriptComparePane(QtWidgets.QWidget):
                 if key in self._results:
                     column.set_status("Comparison failed")
                 else:
-                    column.set_status("Comparing..." if self._show_pending else "")
+                    column.set_status(_PENDING_STATUS if self._show_pending else "")
                 column.show((), changed_format)
                 continue
             column.set_status(difference_count_text(result.differing_words))
@@ -784,10 +799,15 @@ class _CompareColumn:
         )
         self._summary_layout.setContentsMargins(0, 0, 0, 0)
         self.figures_label = ElidingLabel(transcript.figures)
-        self.status_label = ElidingLabel()
+        self.figures_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed
+        )
+        # Size the one-line status while it has text, then start with it blank.
+        self.status_label = ElidingLabel(_PENDING_STATUS)
         for label in (self.figures_label, self.status_label):
-            label.setMinimumHeight(label.fontMetrics().height())
             make_label_selectable(label)
+            label.setFixedHeight(label.sizeHint().height())
+        self.status_label.setText("")
         self._summary_layout.addWidget(self.figures_label)
         self._summary_layout.addWidget(self.status_label, 1)
         self.status = ""

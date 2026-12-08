@@ -61,9 +61,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   its full text in the tooltip and can be copied. A short window scrolls
   the rows vertically. Within each view, scroll position is a share of
   length, restored across reflow and applied again when Qt updates the
-  scroll ranges as it lays out wrapped lines. A new slider action can
-  replace that share during a range update. On Windows at 9 pt, a
-  1100 × 720 px window gives eight columns two rows of
+  scroll ranges as it lays out wrapped lines. Slider actions and keys in
+  an editor can replace that share during a range update. On Windows at
+  9 pt, a 1100 × 720 px window gives eight columns two rows of
   four, each column 264 px wide and 299 px tall including headings. At
   the 601 × 312 px minimum it gives rows of 3, 3 and 2, with a 362 px
   vertical scroll range and zero horizontal range (2026-12-09). The

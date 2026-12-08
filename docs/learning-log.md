@@ -17,6 +17,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   view in place, and reflow keeps the last scroll share even if Qt adjusts
   the scrollbar range later. A refused worker start shows a failure in
   its column.
+- A PageDown in a plain text editor can change its scrollbar range before
+  reporting the new value. The editor reports scroll movement from a key
+  press directly, so the pending range restore uses the newer position.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

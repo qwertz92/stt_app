@@ -246,12 +246,16 @@ def test_two_ticked_runs_show_side_by_side_in_tick_order_with_their_figures():
         "parakeet-tdt-0.6b-v3 · cpu · run 1",
         "large-v3-turbo · cpu · run 1",
     ]
-    assert pane.columns[0].figures_label.text() == "RTF 0.031 · 1.25s · 8 words"
-    assert pane.columns[0].status_label.text() == "Baseline"
+    baseline, other = pane.columns
+    assert baseline.figures_label.text() == "RTF 0.031 · 1.25s · 8 words"
+    assert baseline.status_label.text() == "Baseline"
+    assert not baseline.figures_label.geometry().intersects(
+        baseline.status_label.geometry()
+    )
     # The first ticked run is the baseline.
-    assert pane.baseline_key == pane.columns[0].key
-    assert pane.columns[0].status == "Baseline"
-    assert pane.columns[1].view.toPlainText().startswith("Heute")
+    assert pane.baseline_key == baseline.key
+    assert baseline.status == "Baseline"
+    assert other.view.toPlainText().startswith("Heute")
     view.close_transcript_comparison()
 
 
@@ -688,7 +692,10 @@ def test_a_fast_comparison_does_not_flash_the_pending_status(monkeypatch):
 
 @pytest.mark.pixel_exact
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
-def test_comparison_status_does_not_move_the_transcript_views(monkeypatch, point_size):
+@pytest.mark.parametrize("column_count", [2, 8])
+def test_comparison_status_does_not_move_the_transcript_views(
+    monkeypatch, point_size, column_count
+):
     original = compare_module.compare_to_baseline
     release = threading.Event()
 
@@ -701,7 +708,7 @@ def test_comparison_status_does_not_move_the_transcript_views(monkeypatch, point
     with _AppFont(point_size):
         owner = QtWidgets.QWidget()
         window = TranscriptCompareWindow(owner)
-        window.resize(1100, 720)
+        window.resize(window.minimumWidth() if column_count == 2 else 1100, 720)
         pane = window.pane
         runs = [
             ComparedTranscript(
@@ -710,10 +717,10 @@ def test_comparison_status_does_not_move_the_transcript_views(monkeypatch, point
                 "RTF 0.050 · 1.25s · 691 words",
                 "first line" if index == 0 else "changed line",
             )
-            for index in range(8)
+            for index in range(column_count)
         ]
         try:
-            pane.set_transcripts(runs, 8)
+            pane.set_transcripts(runs, column_count)
             window.show()
             QtTest.QTest.qWait(20)
             assert pane.columns[1].status == ""
@@ -936,6 +943,13 @@ def test_the_columns_scroll_together():
     source.setSliderPosition(round(0.6 * source.maximum()))
     QtTest.QTest.qWait(20)
     assert_scroll_shares(0.6)
+    pane._scroll_restore.start()
+    before_key_press = source.value()
+    QtTest.QTest.keyClick(others[-1], QtCore.Qt.Key_PageDown)
+    assert source.value() != before_key_press
+    keyboard_share = source.value() / source.maximum()
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(keyboard_share)
     view.close_transcript_comparison()
 
 
