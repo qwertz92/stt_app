@@ -482,6 +482,31 @@ def html_error_page(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     return page if isinstance(page, str) else ""
 
 
+def web_page_error(
+    prefix: str, vendor: str, status: int, page: str, host: str
+) -> TranscriptionError:
+    """The error for a web page that answered where the vendor's JSON belongs.
+
+    `page` is `html_error_page`'s description. On a 4xx (401, 403, 407...) the
+    page is a proxy's or a firewall's, and the network is what to ask about. On
+    a 5xx it is the vendor's own edge (an nginx or Cloudflare outage page) or
+    whatever sits in front of it: the service may simply be down, so the wait
+    comes first and the network only if it stays.
+    """
+    if 500 <= status <= 599:
+        return TranscriptionError(
+            f"{prefix}: {vendor} or something in front of it answered with a web "
+            f"page (HTTP {status}, {page}). The service may be down: try again "
+            "later. If it stays, ask whoever runs the network whether this app "
+            f"may reach {host}."
+        )
+    return TranscriptionError(
+        f"{prefix}: a proxy or firewall answered instead of {vendor} (HTTP "
+        f"{status}, {page}). Ask whoever runs the network to let this app reach "
+        f"{host}."
+    )
+
+
 def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     """Return what the provider actually said, or "" when it said nothing.
 
@@ -565,7 +590,12 @@ def http_error_suffix(exc: urllib.error.HTTPError, redact: Redactor) -> str:
     message (review of 2026-12-08), so it is redacted and capped the same way.
     """
     detail = read_http_error_detail(exc, redact)
-    return f": {detail}" if detail else f": {redact(str(exc.reason))[:300]}"
+    if detail:
+        return f": {detail}"
+    phrase = redact(str(exc.reason))[:300]
+    # `open_request`'s placeholder for a status without a standard phrase adds
+    # nothing to "(HTTP 522)".
+    return "" if phrase == _UNKNOWN_STATUS_PHRASE else f": {phrase}"
 
 
 def format_ssl_error_message(provider_name: str) -> str:

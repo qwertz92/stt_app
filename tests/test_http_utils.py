@@ -607,9 +607,10 @@ def test_the_reason_phrase_of_an_http_error_never_comes_from_the_server(status, 
     assert caught.value.code == status
     assert caught.value.reason == phrase
     assert key not in str(caught.value)
-    # The fallback of a body-less error shows the standard phrase.
+    # The fallback of a body-less error shows the standard phrase, and nothing
+    # for a status that has none (a placeholder says nothing the status does not).
     assert _http_utils.http_error_suffix(caught.value, key_redactor(key)) == (
-        f": {phrase}"
+        "" if status == 599 else f": {phrase}"
     )
 
 
@@ -693,6 +694,39 @@ def test_a_remote_disconnect_keeps_its_own_text_and_class():
         request = urllib.request.Request(f"{base}/v1/models")
         with pytest.raises(http.client.RemoteDisconnected, match="closed connection"):
             _http_utils.open_request(request, timeout=10, provider_name="Test")
+
+
+@pytest.mark.parametrize("status", [401, 403, 407, 429])
+def test_a_web_page_on_a_4xx_is_a_proxys_or_a_firewalls(status):
+    error = _http_utils.web_page_error(
+        "Acme model list",
+        "Acme",
+        status,
+        'an HTML page titled "Blocked"',
+        "api.acme.test",
+    )
+    assert str(error) == (
+        f"Acme model list: a proxy or firewall answered instead of Acme (HTTP {status}, "
+        'an HTML page titled "Blocked"). Ask whoever runs the network to let this app '
+        "reach api.acme.test."
+    )
+
+
+@pytest.mark.parametrize("status", [500, 502, 599])
+def test_a_web_page_on_a_5xx_is_the_services_or_the_one_in_front_of_it(status):
+    error = _http_utils.web_page_error(
+        "Acme model list",
+        "Acme",
+        status,
+        'an HTML page titled "Bad Gateway"',
+        "api.acme.test",
+    )
+    assert str(error) == (
+        "Acme model list: Acme or something in front of it answered with a web page "
+        f'(HTTP {status}, an HTML page titled "Bad Gateway"). The service may be down: '
+        "try again later. If it stays, ask whoever runs the network whether this app "
+        "may reach api.acme.test."
+    )
 
 
 def test_a_rest_request_names_the_app_not_python_urllib():

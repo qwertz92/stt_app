@@ -117,11 +117,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   called live).** Refresh beside the Model row asks the vendor on a worker
   thread, only when clicked (`transcriber/model_listing.py`, bounded to 15 s
   and 2 MB, key redacted from every error, member names included). An error
-  whose body is a web page is named before any status sentence ("a proxy or
-  firewall answered instead of <vendor> (HTTP 403, an HTML page titled ...)",
-  naming the host to allow), so a company proxy's 401/403 block page is not
-  reported as "the API key was refused" (`html_error_page`, as the Gemini
-  engine does; final review of 2026-12-08); `is_html_page` also sees a page
+  whose body is a web page is named before any status sentence, so a company
+  proxy's 401/403 block page is not reported as "the API key was refused"
+  (`html_error_page`, as the Gemini engine does; final review of 2026-12-08).
+  The sentence is one helper, `_http_utils.web_page_error`, for both: on a 4xx
+  "a proxy or firewall answered instead of <vendor> (HTTP 403, an HTML page
+  titled ...)" with the host to allow; on a 5xx "<vendor> or something in
+  front of it answered with a web page (HTTP 502, ...). The service may be
+  down: try again later. If it stays, ask whoever runs the network whether
+  this app may reach <host>" (an nginx or Cloudflare outage page is the
+  vendor's edge, not the network's verdict). A status without a standard
+  phrase ends "(HTTP 522)" with no phrase after it (`http_error_suffix`); `is_html_page` also sees a page
   that opens with `<!-- ... -->`, which `is_markup_page` always skipped, and
   still treats XML, an unterminated comment and a lone comment as no page. A listed
   id is offered only when `config.offered_listed_model` lets it through: not
@@ -1011,8 +1017,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     the fixed authentication sentence; 402 -> prepaid credit used up; 403 ->
     the key may not use the model (the Test: may not list the models) or the
     project is restricted; any status whose body is an HTML page -> "a proxy
-    or firewall answered instead of Google" with the status and the page's
-    title, before any of these, because the owner works behind a company
+    or firewall answered instead of Google" (4xx) or "Google or something in
+    front of it answered with a web page ... may be down: try again later"
+    (5xx), with the status and the page's title (`web_page_error`), before
+    any of these, because the owner works behind a company
     proxy and a block page is not Google's verdict on the key
     (`_http_utils.html_error_page`, review of 2026-12-08); 429 -> "rate
     limit or quota exceeded" plus Google's detail (live: "limit: 3 requests

@@ -232,7 +232,7 @@ def test_a_proxy_page_is_not_a_model_list(monkeypatch):
         list_engine_models("openai", KEY)
 
 
-@pytest.mark.parametrize("status", [401, 403, 407, 502])
+@pytest.mark.parametrize("status", [401, 403, 407, 429])
 @pytest.mark.parametrize(
     "page",
     [
@@ -255,6 +255,24 @@ def test_a_proxy_page_is_named_before_the_key_is_blamed(monkeypatch, status, pag
     )
     assert '"Blocked"' in message
     assert "refused" not in message
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 522])
+def test_a_web_page_on_a_5xx_says_the_service_may_be_down(monkeypatch, status):
+    page = "<html><head><title>Bad Gateway</title></head><body>x</body></html>"
+    _answering(monkeypatch, http_error(_URLS["groq"], status, page))
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("groq", KEY)
+
+    message = str(raised.value)
+    assert message.startswith(
+        "Groq model list: Groq or something in front of it answered with a web page "
+        f'(HTTP {status}, an HTML page titled "Bad Gateway").'
+    )
+    assert "try again later" in message
+    assert "api.groq.com" in message
+    assert "proxy or firewall" not in message
 
 
 def test_an_answer_without_the_list_names_what_it_holds(monkeypatch):

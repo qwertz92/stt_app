@@ -49,6 +49,7 @@ from ._http_utils import (
     open_request,
     recovered_text_suffix,
     reply_error_text,
+    web_page_error,
 )
 from .base import (
     AudioInput,
@@ -333,10 +334,12 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
         """
         page = html_error_page(exc, self._scrub)
         if page:
-            return TranscriptionError(
-                f"{_PROVIDER_NAME}: a proxy or firewall answered instead of Google "
-                f"(HTTP {exc.code}, {page}). Ask whoever runs the network to let "
-                "this app reach generativelanguage.googleapis.com."
+            return web_page_error(
+                _PROVIDER_NAME,
+                "Google",
+                exc.code,
+                page,
+                "generativelanguage.googleapis.com",
             )
         detail = http_error_suffix(exc, self._scrub)
         if exc.code == 400 and "API key" in detail:

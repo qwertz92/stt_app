@@ -549,7 +549,7 @@ def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
-@pytest.mark.parametrize("status", [403, 407, 502])
+@pytest.mark.parametrize("status", [401, 403, 407, 418])
 def test_a_proxy_page_leads_with_the_proxy_and_never_blames_the_key(recorder, status):
     """Behind a company proxy the block page is what the user diagnoses with:
     a web page instead of Google's JSON is named as such, with its status and
@@ -569,6 +569,26 @@ def test_a_proxy_page_leads_with_the_proxy_and_never_blames_the_key(recorder, st
     ok, message = GeminiTranscriber("k").test_connection()
     assert not ok
     assert message.startswith("Google Gemini: a proxy or firewall answered instead")
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 522])
+def test_a_web_page_on_a_5xx_says_the_service_may_be_down(recorder, status):
+    """An outage page of Google's own edge (or of the proxy in front of it) is
+    not a verdict of the network: the service may be down, try later, and only
+    if it stays is the network the next thing to ask about."""
+    page = "<html><head><title>Bad Gateway</title></head><body>x</body></html>"
+    recorder.answer = http_error(_URL, status, page)
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    message = str(caught.value)
+    assert message.startswith(
+        "Google Gemini: Google or something in front of it answered with a web "
+        f'page (HTTP {status}, an HTML page titled "Bad Gateway").'
+    )
+    assert "try again later" in message
+    assert "generativelanguage.googleapis.com" in message
+    assert "key" not in message and "model" not in message
+    assert "proxy or firewall" not in message
 
 
 def test_an_error_list_in_a_200_reply_is_quoted(recorder):
