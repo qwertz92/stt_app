@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import __version__
+from .config import APP_USER_AGENT
 
 GITHUB_RELEASES_URL = "https://github.com/qwertz92/stt_app/releases"
 GITHUB_LATEST_RELEASE_API = (
@@ -176,7 +177,7 @@ def _latest_release_payload(
         GITHUB_LATEST_RELEASE_API,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"stt_app/{__version__}",
+            "User-Agent": APP_USER_AGENT,
         },
     )
     with urlopen(request, timeout=timeout_s) as response:

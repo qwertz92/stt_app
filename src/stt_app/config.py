@@ -3,9 +3,15 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from . import __version__
+
 # Global configuration values. Keep defaults and tunables centralized here.
 
 APP_NAME = "stt_app"
+# The name every HTTP request of the app carries. urllib's own
+# `Python-urllib/3.x` is refused by Groq's edge with HTTP 403 (Cloudflare
+# error 1010, measured 2026-12-08), which read as a refused API key.
+APP_USER_AGENT = f"{APP_NAME}/{__version__}"
 LEGACY_APP_NAME = "tts_app"
 APP_DISPLAY_NAME = "Voice Dictation App"
 APP_LOGGER_NAME = "stt_app"

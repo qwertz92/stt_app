@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: the first live model list was refused as python-urllib
+
+- Groq's "Refresh list" passed every test and two reviews and failed on the
+  first real call: HTTP 403 in 0.11 s, reported as a refused API key. The
+  cause was not the key: Groq's edge (Cloudflare, error 1010) refuses
+  urllib's own `Python-urllib/3.x`. `open_request` now sends
+  `stt_app/<version>` for every REST request. Lesson: a request shape that no
+  fake server would refuse still needs one real call per vendor; here only
+  Groq and AssemblyAI have a key, so the other listings stay unverified live.
+
 ## 2026-12-08: review of typed cloud model ids
 
 - "Keep any unknown id" turns every forgotten old roster id into the user's

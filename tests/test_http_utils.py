@@ -372,3 +372,57 @@ def test_key_redactor_hides_the_key_also_as_json_writes_it_and_ignores_short_val
     assert redact(f"echo {key} and {escaped}") == "echo [hidden] and [hidden]"
     # A short placeholder would garble ordinary words.
     assert redact("a short word") == "a short word"
+
+
+def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:
+    """Send one `open_request` GET to a server on 127.0.0.1; its User-Agent."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("User-Agent", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/v1/models",
+            headers=request_headers,
+            method="GET",
+        )
+        with _http_utils.open_request(request, timeout=10, provider_name="Test"):
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+    assert len(seen) == 1
+    return seen[0]
+
+
+def test_a_rest_request_names_the_app_not_python_urllib():
+    """Groq's edge (Cloudflare, error 1010) answers HTTP 403 to urllib's own
+    `Python-urllib/3.x` and lets a named client through: measured 2026-12-08
+    on `GET /openai/v1/models`, where the model list failed with "the API key
+    was refused" for a key that transcribed. Every REST request goes through
+    `open_request`, so the name is set there once."""
+    from stt_app import __version__
+
+    seen = _user_agent_a_local_server_saw({"Accept": "application/json"})
+    assert seen == f"stt_app/{__version__}"
+
+
+def test_a_user_agent_the_caller_set_is_kept():
+    assert _user_agent_a_local_server_saw({"User-Agent": "other/1"}) == "other/1"

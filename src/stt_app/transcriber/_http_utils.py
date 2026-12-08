@@ -21,7 +21,7 @@ import urllib.response
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from ..config import DOC_SSL_PROXY_PATH
+from ..config import APP_USER_AGENT, DOC_SSL_PROXY_PATH
 from ..ssl_utils import create_ssl_context
 from ._socket_deadline import SocketDeadline
 from .base import (
@@ -689,7 +689,13 @@ def open_request(
     that cannot be sent (a key pasted with a line break or a non-ASCII
     character) before anything goes out, without printing it. Responses and
     HTTP errors own no live connection when returned to the provider.
+
+    A request without a User-Agent gets the app's: urllib's own
+    `Python-urllib/3.x` is refused by Groq's edge with HTTP 403 before the
+    request reaches the API.
     """
+    if not request.has_header("User-agent"):
+        request.add_header("User-Agent", APP_USER_AGENT)
     for _name, value in request.header_items():
         if header_value_unsafe(str(value)):
             raise TranscriptionError(

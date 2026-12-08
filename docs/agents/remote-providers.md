@@ -361,6 +361,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   `_job_poll` (opens nothing itself; its callers use `open_request`).
   Tests: `tests/test_provider_redirects.py` (every REST engine x the five
   codes, upload and key check, and the unsafe keys).
+- **Every request `open_request` sends names the app** (`config.APP_USER_AGENT`,
+  `stt_app/<version>`, set when the caller gave no User-Agent; 2026-12-08).
+  urllib's own `Python-urllib/3.x` is refused by Groq's edge before the request
+  reaches the API: Cloudflare error 1010, HTTP 403 in 0.11 s. The first live
+  run of the Groq model list failed that way with "the API key was refused
+  (HTTP 403)" for a key that transcribed (the SDK sends its own name).
+  Measured without a key: 403 with urllib's name, 401 "Invalid API Key" with
+  the app's; with the key the list then returned its two speech models. The
+  name holds no user data. Unverified live for the ten engines without a key
+  here; a vendor that refuses urllib's name would have failed the same way.
+  Tests: `tests/test_http_utils.py` (a server on 127.0.0.1 reads the header).
 - **A 200 answer that is not a transcript is an error in every REST engine**
   (2026-11-26; review of the last-round providers). The reader is shared:
   `_http_utils.json_from_reply` (an HTML page or a non-JSON body gets a
