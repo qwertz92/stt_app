@@ -618,6 +618,9 @@ def download_webgpu_model_snapshot(
 
     try:
         path = str(snapshot_download(repo_id, **kwargs))
+        missing = _files_not_installed(local_dir, layout)
+        if missing:
+            raise HubFolderIncomplete(missing)
     except Exception as hf_error:
         # Hugging Face may be unreachable (e.g. a corporate proxy blocking the
         # whole "Generative AI and ML Applications" category). Fall back to
@@ -654,22 +657,55 @@ def _verify_downloaded_layout(
     success, the model is left unloadable, and the failure surfaces much later
     as a runtime error that says nothing about the download.
     """
-    unusable = [
+    unusable = _files_not_installed(local_dir, layout)
+    if not unusable:
+        return
+    raise RuntimeError(
+        f"'{label}' downloaded incompletely: {len(unusable)} required file(s) "
+        f"are missing, unreadable, empty or Git LFS pointers "
+        f"({_shown_files(unusable)}). "
+        f"Download the complete model for '{repo_id}' on an unrestricted "
+        f"machine and point '{MODEL_FOLDER_LABEL}' at it. See {DOC_MODELS_PATH}."
+    )
+
+
+def _shown_files(names: list[str]) -> str:
+    shown = ", ".join(names[:4])
+    if len(names) > 4:
+        shown = f"{shown}, and {len(names) - 4} more"
+    return shown
+
+
+def _files_not_installed(local_dir: Path, layout: _OnnxModelLayout) -> list[str]:
+    """The required files that are missing, empty or Git LFS pointers: the
+    same test the inventory applies, so a folder the Models tab lists as
+    downloaded is never fetched again and one it does not list never counts
+    as a finished download."""
+    return [
         relative
         for relative in layout.required_files
         if not _is_complete_onnx_file(local_dir / relative)
     ]
-    if not unusable:
-        return
-    shown = ", ".join(unusable[:4])
-    if len(unusable) > 4:
-        shown = f"{shown}, and {len(unusable) - 4} more"
-    raise RuntimeError(
-        f"'{label}' downloaded incompletely: {len(unusable)} required file(s) "
-        f"are missing, unreadable, empty or Git LFS pointers ({shown}). "
-        f"Download the complete model for '{repo_id}' on an unrestricted "
-        f"machine and point '{MODEL_FOLDER_LABEL}' at it. See {DOC_MODELS_PATH}."
-    )
+
+
+class HubFolderIncomplete(RuntimeError):
+    """huggingface_hub returned a model folder that lacks files the model needs.
+
+    huggingface_hub 2.6.0 does that instead of raising when it cannot reach
+    the Hub and the folder already holds something (a ModelScope partial, a
+    snapshot `refs/main` names): `_snapshot_download.py` returns what is on
+    disk whenever the file listing could not be fetched. 1.33.0 did so for a
+    pinned commit only offline. Raised inside the download's `try` so the
+    ModelScope fallback runs exactly as after a raised error, and worded so
+    that no text claims Hugging Face was reached.
+    """
+
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(
+            f"huggingface_hub returned the model folder without {len(missing)} "
+            f"required file(s) ({_shown_files(missing)}), as it does when it "
+            "cannot reach huggingface.co"
+        )
 
 
 def _download_onnx_via_modelscope(

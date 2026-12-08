@@ -35,6 +35,7 @@ from stt_app.config import (
     PinnedFile,
     PinnedModelFiles,
 )
+from stt_app.model_download_progress import DOWNLOAD_PROGRESS_UNKNOWN
 from stt_app.transcriber import local_faster_whisper, local_webgpu_asr
 from stt_app.transcriber import modelscope_mirror as ms
 
@@ -251,12 +252,48 @@ def hosts(monkeypatch) -> _FakeModelScope:
     return fake
 
 
-@pytest.fixture
-def blocked_hub(monkeypatch) -> None:
-    def blocked(*_args, **_kwargs):
+def _hub_folder_as_it_is(repo_id: str, kwargs: dict) -> str | None:
+    """What huggingface_hub 2.6.0 returns when it cannot reach the Hub and no
+    cached file listing says the folder is incomplete: a non-empty
+    `local_dir` as it is, or the snapshot `refs/<revision>` names in the hub
+    cache (`_snapshot_download.py`, the `tree_entries is None` branch).
+    1.33.0 took that branch for a pinned commit only offline."""
+    local_dir = kwargs.get("local_dir")
+    if local_dir is not None:
+        folder = Path(local_dir)
+        return str(folder) if folder.is_dir() and any(folder.iterdir()) else None
+    if kwargs.get("cache_dir") is None:
+        return None  # the user's real cache: never read by a test
+    root = Path(str(kwargs["cache_dir"])) / f"models--{repo_id.replace('/', '--')}"
+    ref = root / "refs" / str(kwargs.get("revision") or "main")
+    if not ref.is_file():
+        return None
+    snapshot = root / "snapshots" / ref.read_text(encoding="utf-8").strip()
+    return str(snapshot) if snapshot.is_dir() else None
+
+
+@pytest.fixture(params=["raises", "returns the folder"])
+def blocked_hub(request, monkeypatch) -> str:
+    """Hugging Face cannot be reached, in both forms the app meets: the hub
+    raises, or (2.6.0, from a folder that already holds something) it
+    returns that folder as it is. A test that passes against only the first
+    form hid the second for a whole release."""
+
+    def blocked(repo_id, **kwargs):
+        if request.param == "returns the folder":
+            found = _hub_folder_as_it_is(repo_id, kwargs)
+            if found is not None:
+                return found
         raise OSError("huggingface.co blocked by the proxy")
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", blocked)
+    return request.param
+
+
+# For a test whose folder starts as a complete install the mirror must
+# replace: a hub that returns the folder keeps such an install as it is
+# (`test_an_old_complete_install_stays_usable_after_the_pinned_table_changed`).
+_HUB_RAISES = pytest.mark.parametrize("blocked_hub", ["raises"], indirect=True)
 
 
 @pytest.fixture
@@ -454,13 +491,13 @@ _CN_FAILURES = {
 }
 
 
-def _download_unpinned(model_name: str, tmp_path: Path, monkeypatch) -> None:
+def _download_unpinned(model_name: str, tmp_path: Path, monkeypatch, **hooks) -> None:
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
         lambda *_a, **_k: tmp_path / "nemotron",
     )
-    local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
+    local_faster_whisper.download_model_snapshot(model_name, str(tmp_path), **hooks)
 
 
 @pytest.mark.parametrize("failure", sorted(_CN_FAILURES))
@@ -1228,6 +1265,7 @@ def _old_install(destination: Path) -> dict[str, bytes]:
     return old
 
 
+@_HUB_RAISES
 def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     hosts, blocked_hub, fluid, monkeypatch
 ):
@@ -1266,6 +1304,7 @@ def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     assert hosts.fetches == []
 
 
+@_HUB_RAISES
 def test_a_failed_move_puts_back_the_files_already_moved_in(
     hosts, blocked_hub, fluid, monkeypatch
 ):
@@ -1347,6 +1386,7 @@ def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monke
     assert hosts.asked_hosts() == {"www.modelscope.cn"}
 
 
+@_HUB_RAISES
 def test_a_publication_killed_midway_is_undone_before_any_request(
     hosts, blocked_hub, fluid
 ):
@@ -1372,6 +1412,7 @@ def test_a_publication_killed_midway_is_undone_before_any_request(
     assert not [name for name in installed if name.endswith(ms._SET_ASIDE_SUFFIX)]
 
 
+@_HUB_RAISES
 def test_a_publication_killed_while_deleting_old_copies_keeps_the_new_install(
     hosts, blocked_hub, fluid
 ):
@@ -1593,3 +1634,148 @@ def test_a_roll_back_cut_short_is_finished_by_the_next_repair(
             _assert_one_install(folder, where)
             checked += 1
     assert checked > 10
+
+
+# --------------------------------------------------------------------------
+# A hub that returns the folder as it is.
+#
+# huggingface_hub 2.6.0 does not raise when it cannot reach the Hub and the
+# folder already holds something: it hands the folder back, and the download
+# went on to "downloaded incompletely" without asking any ModelScope host.
+# An incomplete folder after the hub returned is treated like a raised error.
+
+_WEIGHTS = "encoder-model.int8.onnx.data"
+
+
+def _progress_reports() -> tuple[list[tuple[int, int, int]], object]:
+    reports: list[tuple[int, int, int]] = []
+    return reports, lambda *report: reports.append(report)
+
+
+def test_kept_partials_alone_are_resumed_from_the_mirror(hosts, blocked_hub, fluid):
+    """What a cut ModelScope download leaves: every file a `.ms-part`, the
+    small ones whole, the weights a third."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    fluid.mkdir(parents=True)
+    kept = len(_FILES[_WEIGHTS]) // 3
+    for name, data in _FILES.items():
+        partial = fluid / f"{name}{ms._PARTIAL_SUFFIX}"
+        partial.write_bytes(data[:kept] if name == _WEIGHTS else data)
+    reports, hook = _progress_reports()
+
+    local_webgpu_asr.download_webgpu_model_snapshot(
+        FLUID_SPEECH_PRO_MODEL_SIZE, progress_hook=hook
+    )
+
+    assert _installed(fluid) == _FILES
+    assert [r for _h, n, r in hosts.fetches if n == _WEIGHTS] == [f"bytes={kept}-"]
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+def test_a_second_attempt_after_both_sources_failed_installs(hosts, blocked_hub, fluid):
+    """What the first attempt leaves behind decides whether the hub returns
+    the folder the second time; huggingface_hub 2.6.0 itself leaves nothing
+    in an empty folder when it raises (measured against the real hub)."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    hosts.cut(CN, _WEIGHTS, 5)
+
+    with pytest.raises(RuntimeError):
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+    hosts.heal()
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+
+
+@pytest.mark.parametrize("sizes", ["same", "other"])
+def test_an_old_complete_install_stays_usable_after_the_pinned_table_changed(
+    hosts, blocked_hub, fluid, sizes
+):
+    """An install from before the pinned table changed, every required file
+    there. The Models tab lists it as downloaded and never queues it, so only
+    `scripts/download_model.py` gets here. Returned as it is, it stays the
+    old model; replaced, only by the verified pinned copy. Never a mix."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    fluid.mkdir(parents=True)
+    old = {
+        name: b"OLD-" + (data[4:] if sizes == "same" else data)
+        for name, data in _FILES.items()
+    }
+    for name, data in old.items():
+        (fluid / name).write_bytes(data)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    expected = old if blocked_hub == "returns the folder" else _FILES
+    assert _installed(fluid) == expected
+    assert bool(hosts.requests) == (blocked_hub == "raises")
+
+
+def test_a_partial_unpinned_model_is_completed_from_modelscope_cn(
+    hosts, blocked_hub, tmp_path, monkeypatch
+):
+    destination = tmp_path / "nemotron"
+    destination.mkdir()
+    first = next(iter(_NEMOTRON_FILES))
+    (destination / first).write_bytes(_NEMOTRON_FILES[first])
+    hosts.host(CN, config.MODEL_REPO_MAP[NEMOTRON_MODEL_SIZE], _NEMOTRON_FILES)
+    reports, hook = _progress_reports()
+
+    _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch, progress_hook=hook)
+
+    assert _installed(destination) == _NEMOTRON_FILES
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+def test_a_partial_whisper_snapshot_is_completed_from_modelscope_cn(
+    hosts, blocked_hub, tmp_path, monkeypatch
+):
+    """The hub cache layout: a snapshot `refs/main` names, holding only the
+    file a cut Hugging Face download finished first."""
+    repo_id = config.MODEL_REPO_MAP["large-v3-turbo"]
+    root = tmp_path / f"models--{repo_id.replace('/', '--')}"
+    snapshot = root / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_bytes(_WHISPER_FILES["config.json"])
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+    hosts.host(CN, repo_id, _WHISPER_FILES)
+    reports, hook = _progress_reports()
+
+    _download_unpinned("large-v3-turbo", tmp_path, monkeypatch, progress_hook=hook)
+
+    found = local_faster_whisper.resolve_cached_whisper_snapshot(
+        "large-v3-turbo", str(tmp_path)
+    )
+    assert found is not None
+    assert hosts.downloads()
+    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+
+
+@pytest.mark.parametrize("model_name", [FLUID_SPEECH_PRO_MODEL_SIZE, "large-v3-turbo"])
+def test_with_the_mirrors_off_a_returned_folder_is_not_called_downloaded(
+    hosts, blocked_hub, fluid, tmp_path, monkeypatch, model_name
+):
+    """Hugging Face was never reached, so the text must not say a download
+    ran and came out incomplete."""
+    monkeypatch.setenv("STT_APP_DISABLE_MODELSCOPE", "1")
+    if model_name == FLUID_SPEECH_PRO_MODEL_SIZE:
+        fluid.mkdir(parents=True)
+        (fluid / f"{_WEIGHTS}{ms._PARTIAL_SUFFIX}").write_bytes(b"cut")
+    else:
+        repo_id = config.MODEL_REPO_MAP[model_name]
+        root = tmp_path / f"models--{repo_id.replace('/', '--')}"
+        (root / "snapshots" / ("a" * 40)).mkdir(parents=True)
+        (root / "snapshots" / ("a" * 40) / "config.json").write_bytes(b"{}")
+        (root / "refs").mkdir()
+        (root / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
+
+    message = _readable(str(excinfo.value))
+    assert "downloaded incompletely" not in message, message
+    assert ms.SWITCHED_OFF_TEXT in message, message
+    if blocked_hub == "returns the folder":
+        assert f"cannot reach huggingface.co. {ms.SWITCHED_OFF_TEXT}" in message
+    assert hosts.requests == []

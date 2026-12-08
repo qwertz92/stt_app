@@ -1392,7 +1392,18 @@ class TestDownloadStartHousekeeping:
             calls.append("download")
             if orphan is not None:
                 calls.append(f"orphan-on-disk:{orphan.exists()}")
-            return str(tmp_path / "snapshot")
+            # A finished download: every file `WhisperModel` reads.
+            snapshot = tmp_path / "snapshot"
+            snapshot.mkdir(exist_ok=True)
+            for name in (
+                "config.json",
+                "model.bin",
+                "tokenizer.json",
+                "vocabulary.json",
+                "preprocessor_config.json",
+            ):
+                (snapshot / name).write_bytes(b"x")
+            return str(snapshot)
 
         monkeypatch.setattr(
             huggingface_hub, "snapshot_download", fake_snapshot_download

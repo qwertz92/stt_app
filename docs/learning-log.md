@@ -3,6 +3,24 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
+
+- huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a
+  non-empty `local_dir`, or the hub-cache snapshot `refs/main` names, as it
+  is when it cannot reach the Hub and no cached listing says the folder is
+  incomplete; 1.33.0 did that only for a branch revision and raised for a
+  pinned commit. The app's ModelScope fallback ran only on a raised error,
+  so a folder holding kept `.ms-part` partials ended in "downloaded
+  incompletely" with no ModelScope host asked, and a Whisper snapshot with
+  only `config.json` was returned as a finished download. Found by a crash
+  probe whose blocked hub was the real one; reproduced with `hubgate.py`
+  (real 2.6.0, `huggingface.co` refused). Both paths now check the returned
+  folder with the inventory's own test and fall back as after an error.
+- Every fallback test used a hub stub that raised, so the suite stayed
+  green through the upgrade. A stub of a third-party function has to cover
+  each way the real one reports the failure, and a dependency upgrade is a
+  reason to re-read the branch the stub stands in for.
+
 ## 2026-12-08: ModelScope final review: undoing a publication survives its own failure
 
 - The repair of a killed publication put the files back one after the

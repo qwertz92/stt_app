@@ -301,6 +301,34 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   complete, loadable snapshot (`resolve_cached_webgpu_model_root`,
   `_has_valid_model_snapshot`), so a legacy copy the loader uses (Cohere here)
   is not shown at 0%.
+- **A folder the hub returns incomplete is a failed Hugging Face download**
+  (2026-12-08). huggingface_hub 2.6.0 does not raise when it cannot reach the
+  Hub and the folder already holds something: `_snapshot_download.py` enters
+  its "return what is on disk" branch with `if tree_entries is None or
+  local_files_only`, so a non-empty `local_dir` (a ModelScope `.ms-part`, an
+  old install) or the hub-cache snapshot `refs/main` names comes back as it
+  is unless a cached file listing proves it incomplete. 1.33.0 entered that
+  branch with `if commit_hash is None or local_files_only`, so for a pinned
+  model it went on, failed and raised; for a branch revision (unpinned) it
+  already returned the folder. After the hub returns, both download paths
+  check the folder with the inventory's own test (`_files_not_installed`:
+  the layout's required files, not empty, no Git LFS pointer; Whisper:
+  `_snapshot_missing`) and raise `HubFolderIncomplete` inside the same `try`,
+  so the mirrors are asked, kept partials resumed and the progress figure
+  retired exactly as after a raised error. Its text says the hub returned the
+  folder without N required files "as it does when it cannot reach
+  huggingface.co", never that a download ran and came out incomplete.
+  Measured with `hubgate.py` against the real 2.6.0 behind a refused
+  `huggingface.co`: kept partials only and a Whisper snapshot holding only
+  `config.json` installed nothing and asked no ModelScope host before, and
+  installed from the mirror after; the hub leaves nothing in an empty folder
+  when it raises. An old complete install of a pinned model whose table
+  changed is returned as it is and stays the old, usable model: the Models
+  tab lists it as downloaded and never queues it, and with Hugging Face
+  reachable the hub fetches the pinned commit itself. The test fixture
+  `blocked_hub` runs every fallback test against both forms, because a stub
+  that only raised kept the suite green while the app never reached the
+  mirror.
 - **ModelScope mirror downloads are transactional and path-contained**:
   listing paths are untrusted; only normalized POSIX-relative paths inside the
   destination (no absolute, drive, traversal or backslash paths); HTTPS

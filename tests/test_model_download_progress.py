@@ -980,6 +980,8 @@ def test_download_model_snapshot_counts_the_files_already_on_disk(
         "snapshot_download",
         _snapshot_download_driving_one_file(10_000, initial=7_000),
     )
+    # The stand-in writes no files; completeness is not what this counts.
+    monkeypatch.setattr(local_faster_whisper, "_snapshot_missing", lambda *_a: [])
     report = _Recorder()
 
     local_faster_whisper.download_model_snapshot(
@@ -1006,9 +1008,7 @@ def test_download_webgpu_model_snapshot_counts_the_files_already_on_disk(
         "snapshot_download",
         _snapshot_download_driving_one_file(1_148),
     )
-    monkeypatch.setattr(
-        local_webgpu_asr, "_verify_downloaded_layout", lambda *_args: None
-    )
+    monkeypatch.setattr(local_webgpu_asr, "_files_not_installed", lambda *_a: [])
     report = _Recorder()
 
     local_webgpu_asr.download_webgpu_model_snapshot(
@@ -1041,6 +1041,7 @@ def test_a_download_with_no_hook_installs_nothing_and_scans_nothing(
         "completed_download_bytes",
         lambda *_args: pytest.fail("scanned the destination with no hook"),
     )
+    monkeypatch.setattr(local_faster_whisper, "_snapshot_missing", lambda *_a: [])
 
     local_faster_whisper.download_model_snapshot("large-v3", str(tmp_path))
 

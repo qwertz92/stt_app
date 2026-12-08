@@ -48,7 +48,7 @@ from .base import (
     TranscriptionError,
     canceled_download_is_a_cancel,
 )
-from .local_webgpu_asr import default_hf_cache_dir
+from .local_webgpu_asr import HubFolderIncomplete, default_hf_cache_dir
 
 logger = logging.getLogger(__name__)
 
@@ -629,7 +629,13 @@ def download_model_snapshot(
         )
 
     try:
-        return str(snapshot_download(repo_id, **kwargs))
+        path = str(snapshot_download(repo_id, **kwargs))
+        # huggingface_hub 2.6.0 returns the snapshot `refs/main` names as it
+        # is when it cannot reach the Hub (`HubFolderIncomplete`).
+        missing = _snapshot_missing(Path(path), model_name)
+        if missing:
+            raise HubFolderIncomplete(missing)
+        return path
     except Exception as exc:
         return _download_faster_whisper_via_modelscope(
             repo_id,
@@ -662,17 +668,14 @@ def _download_faster_whisper_via_modelscope(
     """
     from . import modelscope_mirror as ms
 
+    failed = ms.without_full_stop(format_model_download_error(model_name, hf_error))
     if not ms.modelscope_fallback_enabled():
-        raise RuntimeError(
-            f"{format_model_download_error(model_name, hf_error)} "
-            f"{ms.SWITCHED_OFF_TEXT}"
-        ) from hf_error
+        raise RuntimeError(f"{failed}. {ms.SWITCHED_OFF_TEXT}") from hf_error
     attempts: list[ms.CopyAttempt] = []
     copy = ms.find_repo(repo_id, attempts)
     if copy is None:
         raise RuntimeError(
-            f"{format_model_download_error(model_name, hf_error)} "
-            f"{ms.unchecked_miss_text(attempts)}"
+            f"{failed}. {ms.unchecked_miss_text(attempts)}"
         ) from hf_error
 
     cache_dir = (
@@ -729,18 +732,23 @@ PREPROCESSOR_CONFIG_MODELS = frozenset({"large-v3", "large-v3-turbo"})
 
 
 def _snapshot_is_complete(directory: Path, model_name: str) -> bool:
-    if not directory.is_dir():
-        return False
-    try:
-        files = {entry.name for entry in directory.iterdir() if entry.is_file()}
-    except OSError:
-        return False
+    return not _snapshot_missing(directory, model_name)
+
+
+def _snapshot_missing(directory: Path, model_name: str) -> list[str]:
+    """The files `WhisperModel` needs that `directory` lacks, sorted; a
+    folder that cannot be listed lacks all of them."""
     required = set(_SNAPSHOT_REQUIRED_FILES)
     if model_name in PREPROCESSOR_CONFIG_MODELS:
         required.add("preprocessor_config.json")
-    return required.issubset(files) and any(
-        name.startswith(_SNAPSHOT_VOCABULARY_PREFIX) for name in files
-    )
+    try:
+        files = {entry.name for entry in directory.iterdir() if entry.is_file()}
+    except OSError:
+        files = set()
+    missing = sorted(required - files)
+    if not any(name.startswith(_SNAPSHOT_VOCABULARY_PREFIX) for name in files):
+        missing.append(f"{_SNAPSHOT_VOCABULARY_PREFIX}*")
+    return missing
 
 
 def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
