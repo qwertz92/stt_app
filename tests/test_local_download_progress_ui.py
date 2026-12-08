@@ -1,9 +1,7 @@
 """The Local tab's download progress area: its numbers and its geometry.
 
-Two separate questions. Which bytes the percentage is measured from -- the
-worker's own report where there is one, the destination directory otherwise --
-is driven here through the mixin with a light stub. Whether showing it moves
-anything needs the real dialog, and is measured rather than eyeballed.
+The tests drive the worker's verified progress reports through the mixin
+with a light stub. The layout tests measure the real dialog.
 """
 
 from __future__ import annotations
@@ -170,6 +168,35 @@ def test_a_controller_download_uses_the_controllers_own_sample(monkeypatch):
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
 
     assert dialog.local_model_download_progress_bar.value == 50
+
+
+def test_a_download_to_another_folder_does_not_inherit_the_preload_progress(
+    monkeypatch,
+):
+    model = "granite-5.0-470m-turboctc-multi"
+    total = 553_000_000
+    dialog = _mixin_dialog(
+        directory_bytes=0,
+        preload_sample=DownloadBytesSample(548_000_000, total, 1.0, 548_000_000),
+        monkeypatch=monkeypatch,
+    )
+    dialog._local_model_download_active = None
+    dialog._local_model_download_worker_running = False
+    dialog._preload_downloading_model = lambda: model
+    dialog.model_dir_edit = SimpleNamespace(text=lambda: "folder-a")
+    _LocalModelsMixin._refresh_local_model_download_progress(dialog)
+    assert dialog.local_model_download_progress_bar.value == 99
+
+    dialog._local_model_download_active = (model, "folder-b")
+    dialog._local_model_download_worker_running = True
+    dialog._local_model_download_process = SimpleNamespace()
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_local.model_download_process_progress",
+        lambda _process: DownloadBytesSample(55_300_000, total, 2.0, 55_300_000),
+    )
+    _LocalModelsMixin._refresh_local_model_download_progress(dialog)
+
+    assert dialog.local_model_download_progress_bar.value == 10
 
 
 def test_the_queue_line_names_what_starts_next(monkeypatch):

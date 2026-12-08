@@ -2043,6 +2043,16 @@ class _LocalModelsMixin:
         else:
             model_name, model_dir = downloading
             from_preload = False
+        # A queued download can replace the preload shown on the previous
+        # poll, including when both use the same model in different folders.
+        progress_target = (model_name, None if from_preload else model_dir)
+        tracker = self._local_model_download_speed_tracker
+        if (
+            getattr(self, "_local_model_download_progress_target", progress_target)
+            != progress_target
+        ):
+            tracker.reset()
+        self._local_model_download_progress_target = progress_target
         sample = self._download_sample(from_preload=from_preload)
         if sample is not None:
             downloaded_bytes = sample.downloaded_bytes
@@ -2053,7 +2063,7 @@ class _LocalModelsMixin:
             downloaded_bytes = _facade().estimate_cached_model_bytes(
                 model_name, model_dir
             )
-        progress = self._local_model_download_speed_tracker.measure(
+        progress = tracker.measure(
             model_name,
             downloaded_bytes,
             reported_total_bytes=0 if sample is None else sample.total_bytes,

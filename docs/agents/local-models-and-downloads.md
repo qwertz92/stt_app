@@ -170,6 +170,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     crediting them. Outdated or damaged files earn progress from zero when
     fetched again. The Models tab waits for this worker report and does not
     count files in the download directory itself.
+    A queued download and a controller preload have separate progress even
+    for the same model. Starting a queued download in another folder clears
+    the previous attempt's percentage.
   - **Both sources report transfer bytes** (2026-12-09). The worker uses the
     Hub's transfer bar and ModelScope's actual incoming chunks for the
     rate. Bytes already present on disk only affect the percentage.
