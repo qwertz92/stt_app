@@ -1003,6 +1003,36 @@ def test_the_retranscribe_status_line_never_cuts_a_message_unreadably(
         app.setFont(original)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Failed: <h1>502 Bad Gateway</h1><p>nginx",
+        "Failed: <br><br><br>x",
+    ],
+)
+def test_a_provider_error_with_markup_is_shown_as_text_and_moves_nothing(
+    tmp_path, message
+):
+    """A gateway's HTML error page reached the status line and was rendered as
+    rich text: the label grew to 64-126 px and the buttons moved. The label is
+    plain text, so the tags are the text."""
+    app, dialog = _status_row_dialog(
+        tmp_path, QtWidgets.QApplication.font().pointSizeF()
+    )
+    before = _button_row_rects(dialog)
+    height = dialog._status_label.height()
+
+    dialog._set_status(message, error=True)
+    app.processEvents()
+
+    assert _button_row_rects(dialog) == before
+    assert dialog._status_label.height() == height
+    assert dialog._status_label.textFormat() == QtCore.Qt.PlainText
+    assert "<" in QtWidgets.QLabel.text(dialog._status_label)
+    assert dialog._status_label.text() == message
+    dialog.close()
+
+
 def test_retranscribe_dialog_is_resizable(tmp_path):
     """A long transcript needs a bigger window, so nothing may fix the size."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
