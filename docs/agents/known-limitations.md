@@ -821,14 +821,16 @@ History layout and native runtime cleanup in its
   that, and only a recorded transfer of one could show it. Closing it would
   need the final size before the transfer, which neither bar carries.
   Second, a file partly served from Xet's local chunk cache: the cached
-  bytes appear in the file count at once, and the worker reports the larger of
-  the two counts as `transferred` (never backwards). The percentage then
-  stands at the cached share and the rate reads "measuring speed" until the
-  bytes that really cross the network have caught up with that jump (the
-  reviewer's replay: 200 MB from the cache of 553 MB, 7 MB/s, 36 % and no rate
-  for 15 s). That was only simulated, never measured: it needs a download of a
-  model whose chunks are already cached. Plain HTTP (a repository without
-  Xet) also steps once per 10 MiB in the hub itself, which no reading of the
+  bytes appear in the file count at once and never in the network count, so
+  the percentage stands at the cached share until the bytes that really cross
+  the network have caught up with that jump (the reviewer's replay: 200 MB
+  from the cache of 553 MB, 36 % for 15 s at 7 MB/s). The rate is not
+  affected since 2026-12-08: it is measured on the network count alone. The
+  percentage plateau was only simulated, never measured: a second download of
+  the same 78 MB model into the same `HF_HOME` left only 36 KB in `xet/` and
+  went over the network again, so the cache did not serve it; it needs a
+  download of a model whose chunks are already cached. Plain HTTP (a repository
+  without Xet) also steps once per 10 MiB in the hub itself, which no reading of the
   transfer can refine (`docs/agents/local-models-and-downloads.md`).
 - **The History Model column is capped by characters, not pixels** (accepted
   2026-12-08, review of the small-limits branch, P4). `history_model_column_label`

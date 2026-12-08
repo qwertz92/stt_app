@@ -224,6 +224,9 @@ class ModelDownloadSpeedTracker:
         self._saw_growth = False
         self._from_downloader = False
         self._restarted = False
+        # The time between the last two changes of the count: how long a step
+        # can last. Kept apart from the samples, which the window evicts.
+        self._last_gap = 0.0
 
     def reset(
         self,
@@ -242,6 +245,7 @@ class ModelDownloadSpeedTracker:
         self._saw_growth = False
         self._from_downloader = bool(from_downloader)
         self._restarted = False
+        self._last_gap = 0.0
         if self._model_name:
             measured_at = time.monotonic() if now is None else float(now)
             self._samples.append((measured_at, self._rate_peak))
@@ -286,6 +290,9 @@ class ModelDownloadSpeedTracker:
         # the same way: it counts different bytes (the file's baseline of
         # files already complete is not in it).
         in_network_bytes = network_reading is not None
+        # A reading older than the poll that brought it is timed by itself.
+        stamped = reading_at is not None
+        taken_at = measured_at if reading_at is None else min(reading_at, measured_at)
         if (
             bool(from_downloader) != self._from_downloader
             or in_network_bytes != self._rate_in_network_bytes
@@ -304,7 +311,8 @@ class ModelDownloadSpeedTracker:
                 self._peak_bytes if network_reading is None else network_reading
             )
             self._samples.clear()
-            self._samples.append((measured_at, self._rate_peak))
+            self._samples.append((taken_at, self._rate_peak))
+            self._last_gap = 0.0
             return self._build(reported_total_bytes, display_name)
 
         if reading > self._peak_bytes:
@@ -314,11 +322,10 @@ class ModelDownloadSpeedTracker:
             self._saw_growth = True
             self._rate_peak = rate_reading
         value = self._rate_peak
-        # A reading older than the poll that brought it is timed by itself.
-        stamped = reading_at is not None
-        taken_at = measured_at if reading_at is None else min(reading_at, measured_at)
 
         if not self._samples or value != self._samples[-1][1]:
+            if self._samples:
+                self._last_gap = taken_at - self._samples[-1][0]
             self._samples.append((taken_at, value))
         self._update_rate(measured_at, value, stepped=stamped)
         return self._build(reported_total_bytes, display_name)
@@ -339,8 +346,7 @@ class ModelDownloadSpeedTracker:
         first_at, first_bytes = self._samples[0]
         last_at = self._samples[-1][0]
         if stepped:
-            gap = last_at - self._samples[-2][0] if len(self._samples) > 1 else 0.0
-            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * gap)
+            grace = max(_MIN_STEP_GRACE_SECONDS, _STEP_GRACE_FACTOR * self._last_gap)
             end_at = last_at + max(0.0, measured_at - last_at - grace)
         else:
             end_at = measured_at
@@ -661,6 +667,12 @@ class _ByteBars:
         self._reconstructed = 0.0
         self._network = 0.0
         self._total = 0
+        # The transfer bar exists from huggingface_hub 1.32.0 on.
+        self._has_network_bar = False
+
+    def has_network_bar(self) -> None:
+        with self._lock:
+            self._has_network_bar = True
 
     def add(self, network: bool, size: float) -> None:
         with self._lock:
@@ -677,6 +689,7 @@ class _ByteBars:
             reconstructed = int(self._reconstructed)
             network = int(self._network)
             total = self._total
+            has_network_bar = self._has_network_bar
         # The network count leads the file's: the file is written in order
         # and in blocks, and ends above the network count when Xet
         # deduplicated inside it. The file count alone says a block has been
@@ -685,9 +698,11 @@ class _ByteBars:
             network if total <= 0 else min(network, int(total * _NETWORK_PROGRESS_CAP))
         )
         done = max(reconstructed, network_progress)
-        # A file filled from the local chunk cache moves with no network bytes
-        # at all; its own count is then the best throughput there is.
-        return done, total, network or reconstructed
+        # Bytes served from hf_xet's local chunk cache enter the file count and
+        # never the network count: the rate is measured on the network alone.
+        # Only a hub without a transfer bar (before 1.32.0) has no network
+        # count, and its file count is then the best throughput there is.
+        return done, total, network if has_network_bar else reconstructed
 
 
 def hub_progress_tqdm_class(report: ProgressHook | None):
@@ -747,6 +762,8 @@ def hub_progress_tqdm_class(report: ProgressHook | None):
             self._stt_is_file_bar = name == HUB_SNAPSHOT_PROGRESS_BAR_NAME
             self._stt_is_network_bar = name == HUB_SNAPSHOT_TRANSFER_BAR_NAME
             self._stt_reports = self._stt_is_file_bar or self._stt_is_network_bar
+            if self._stt_is_network_bar:
+                bars.has_network_bar()
             self._stt_count(float(kwargs.get("initial") or 0))
             super().__init__(*args, **kwargs)
             self._stt_emit()

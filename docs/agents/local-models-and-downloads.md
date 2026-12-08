@@ -131,8 +131,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     `done` is the larger of the file count and the network count (the latter
     held at 99 % of the total, so only the file's count can say 100 %), `total`
     is the file bar's, `transferred` is the network count (the file count
-    when the transfer bar never moved: hub 1.8.0, a file served wholly from
-    the local chunk cache). Never add the two counts. The thread-pool files
+    only when the hub has no transfer bar, before 1.32.0; a file served from
+    the local chunk cache adds nothing to it). Never add the two counts. The thread-pool files
     bar and anything unnamed are ignored. The last step of a deduplicating
     file (91 % to 100 %) is the file catching up and is real.
   - **Plain HTTP (a repository without Xet, hub 1.33) steps once per 10 MiB**
@@ -149,6 +149,27 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     takes the slope between change points. A count that stops is believed
     only after 1.5 times the last step's length (at least 1 s), so a real stall
     still pulls the rate to 0 and a smooth series (Xet, 0.1 s) is unaffected.
+    Final review (2026-12-08): the last gap is kept apart from the samples,
+    because the 5 s window evicts the older point of a step longer than 5 s
+    (10 MiB every 6 s, 1.75 MB/s) and the grace then shrank to 1 s, so every
+    step read 0.0 B/s for its last second (reproduced: polls at 11.0 and
+    11.5 s of each step). A series that starts at a source switch starts at
+    the moment its count changed, not at the poll that saw it (a rate twice
+    too high for the first step: 5.0 against 2.5 MB/s). A JSON `true` is not
+    a byte count.
+  - **The percentage can fall once if the reported total outgrows the table**
+    (2026-12-08, final review, left as is): `total` is `max(reported, table)`,
+    so a repository bigger than `MODEL_ESTIMATED_SIZE_MB` says shows a lower
+    percentage when its reported total passes the table (synthetic: 92 % to
+    79 % for `large-v3-turbo` at 1.5 GB done, 1.9 GB reported against a 1,622 MB
+    table). It cannot happen for a roster model in the real callback order: the
+    totals arrive in the first 1.4 s, before bytes count (Granite: 4 KB to
+    551 MB at 1.4 s, 553.0 MB at 2.2 s, table 552 MB), and every roster model
+    has a table size. A floor would trade a one-time correction for a bar that
+    stands still until the truth passes it, so there is none.
+  - The tracker's first `measure()` call does not take `rate_bytes`: the second
+    call starts the rate series (one 0.5 s poll later, 1.5 s instead of 1.0 s
+    for a 2 MB/s line); nobody can see that, so `reset` is unchanged.
   - **The mirror takes over mid-download** (2026-12-08). The mirror's reading
     is directory growth, which starts again from what the failed Hub download
     left on disk and is below the high-water mark. The tracker restarts its
@@ -179,6 +200,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     on both, every sequence monotonic and ending at the full size, no
     `*.incomplete` left. The large-model staircase and the plain-HTTP 10 MiB
     step above were not re-measured on 2.6.0.
+  - **Two real downloads through the app's worker on 2.6.0 and hf-xet 1.8.0**
+    (2026-12-08, faster-whisper `tiny`, 78.2 MB, Xet, throwaway `HF_HOME`;
+    the real `ProgressReporter`, parser and tracker, the retired model mapped
+    back to its repository for the run): 42 and 39 events, `done` and
+    `transferred` monotonic, last event 78,203,619 of 78,203,619 with 77,845,049
+    network bytes, the percentage monotonic and 100 at the end, no
+    `*.incomplete`. The first 11.0 s, the second 9.0 s; the network count ran
+    9.0 and 10.4 MB/s from its first to its last event; replaying the recorded
+    events at the tab's 0.5 s polls, the shown rate had a median of 7.7 and
+    9.3 MB/s (a maximum of 11.6 and 12.3) and the first 3 to 4 s read
+    "measuring speed" (8 and 6 of 24 and 20 polls: the metadata files, then
+    the 1 s minimum span). The second run
+    reused the first one's `HF_HOME` after the snapshot was deleted: the Xet
+    chunk cache held 36 KB and the file went over the network again, so a
+    cache-served download was not observed.
   - Total is `max(reported, MODEL_ESTIMATED_SIZE_MB)` (the Hub grows totals
     per file; an early 1.1 MB total read 99%); "approx." drops once reported
     reaches the table. Percent is monotonic (except at the Hub-to-mirror switch). Rates need a >= 1 s span and are
