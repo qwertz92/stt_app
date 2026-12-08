@@ -8,6 +8,7 @@ from test_benchmark_results_ux import _dialog
 from test_benchmark_transcript_ui import _entry, _run
 from test_settings_dialog_general_ux import _AppFont
 
+import stt_app.benchmark_transcript_compare as compare_module
 from stt_app.benchmark_history import BenchmarkHistoryEntry
 from stt_app.benchmark_transcript_compare import (
     BASELINE_DIFFERENCE_BACKGROUND,
@@ -18,6 +19,7 @@ from stt_app.benchmark_transcript_compare import (
     COMPARE_WINDOW_HINT,
     COMPARE_WINDOW_SCREEN_SHARE,
     DIFFERENCE_BACKGROUND,
+    ComparedTranscript,
     TranscriptComparePane,
     TranscriptCompareWindow,
     compare_button_text,
@@ -147,8 +149,12 @@ def test_rows_with_text_carry_a_visible_tick_box_and_the_others_say_why():
     assert table.item(2, 5).text() == "No transcript text is available for this run."
     table.selectRow(1)
     assert "out of memory" in view.transcript_text.toPlainText()
-    # Two rows of four can be compared, so the hint invites it.
+    # Two rows of four can be compared, so the hint invites it. It sits in
+    # the action row under the History table too, so it names what it
+    # compares and where the ticks are.
     assert view.compare_hint.text() == COMPARE_HINT
+    assert "transcripts" in COMPARE_HINT.lower()
+    assert "Transcripts tab" in COMPARE_HINT
 
 
 def test_compare_is_disabled_until_two_rows_are_ticked_and_says_why():
@@ -338,6 +344,124 @@ def test_closing_the_settings_dialog_closes_the_window():
     app.processEvents()
 
     assert not window.isVisible()
+    # Deleted here, not by a garbage collection during a later test.
+    dialog.deleteLater()
+    app.processEvents()
+
+
+def test_escape_on_the_results_window_closes_the_window():
+    """Escape rejects the results window: a dialog hides itself without a
+    Close event, so only the owner's Hide can close the comparison."""
+    _app()
+    entry = _stored(
+        [_case("large-v3-turbo", _BASE), _case("parakeet-tdt-0.6b-v3", _OTHER)]
+    )
+    owner = BenchmarkResultsWindow(entry, export_entry=_ignore, run_again=_ignore)
+    owner.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+    owner.show()
+    details = owner.panel.details_view
+    _tick(details, 0, 1)
+    _compare(details)
+    window = details.compare_window
+    assert window.isVisible()
+
+    QtTest.QTest.keyClick(owner, QtCore.Qt.Key_Escape)
+    _app().processEvents()
+
+    assert not owner.isVisible()
+    assert not window.isVisible()
+    owner.deleteLater()
+    _app().processEvents()
+
+
+def _counting_comparisons(monkeypatch) -> list[tuple[str, str, bool]]:
+    """Record every pair the pane has compared, in order."""
+    calls: list[tuple[str, str, bool]] = []
+    original = compare_module.compare_to_baseline
+
+    def counted(baseline: str, other: str, *, exact: bool = False):
+        calls.append((baseline, other, exact))
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", counted)
+    return calls
+
+
+def test_a_closed_window_is_brought_up_to_date_only_when_it_opens(monkeypatch):
+    calls = _counting_comparisons(monkeypatch)
+    view = _view(
+        [
+            _case("large-v3-turbo", _BASE),
+            _case("parakeet-tdt-0.6b-v3", _OTHER),
+            _case("fluid-speech-pro", _THIRD),
+        ]
+    )
+    _tick(view, 0, 1)
+    pane = _compare(view)
+    view.compare_window.close()
+    calls.clear()
+
+    _tick(view, 2)
+    _untick(view, 1)
+    _tick(view, 1)
+
+    assert calls == []
+    _compare(view)
+    assert [column.title_label.text() for column in pane.columns] == [
+        "large-v3-turbo · cpu · run 1",
+        "fluid-speech-pro · cpu · run 1",
+        "parakeet-tdt-0.6b-v3 · cpu · run 1",
+    ]
+    assert pane.columns[0].status == "Baseline"
+    assert pane.columns[2].status == "4 words differ from the baseline"
+    view.close_transcript_comparison()
+
+
+def _compared(*texts: str) -> list[ComparedTranscript]:
+    return [
+        ComparedTranscript(
+            key=f"run-{index}", title=f"model-{index}", figures="RTF 0.1", text=text
+        )
+        for index, text in enumerate(texts)
+    ]
+
+
+def test_each_pair_is_compared_once(monkeypatch):
+    calls = _counting_comparisons(monkeypatch)
+    pane = TranscriptComparePane()
+    runs = _compared(_BASE, _OTHER, _THIRD)
+
+    pane.set_transcripts(runs, 3)
+    assert len(calls) == 2
+    pane.baseline_combo.setCurrentIndex(1)
+    assert len(calls) == 4
+    pane.baseline_combo.setCurrentIndex(0)
+    pane.ignore_case_checkbox.setChecked(False)
+    assert len(calls) == 6
+    pane.ignore_case_checkbox.setChecked(True)
+    pane.highlight_checkbox.setChecked(False)
+    pane.highlight_checkbox.setChecked(True)
+    # Unticking and ticking a run again compares nothing either.
+    pane.set_transcripts(runs[:2], 3)
+    pane.set_transcripts(runs, 3)
+
+    assert len(calls) == 6
+    assert len(set(calls)) == 6
+
+
+def test_the_comparison_cache_is_bounded(monkeypatch):
+    calls = _counting_comparisons(monkeypatch)
+    pane = TranscriptComparePane()
+    limit = compare_module.COMPARISON_CACHE_LIMIT
+    for index in range(limit + 5):
+        pane.set_transcripts(_compared(_BASE, f"{_OTHER} {index}"), 2)
+
+    assert len(pane._comparisons) == limit
+    # A recent pair is kept, the oldest was dropped.
+    pane.set_transcripts(_compared(_BASE, f"{_OTHER} {limit + 3}"), 2)
+    assert len(calls) == limit + 5
+    pane.set_transcripts(_compared(_BASE, f"{_OTHER} 0"), 2)
+    assert len(calls) == limit + 6
 
 
 def test_the_controls_are_reachable_by_keyboard():
@@ -350,22 +474,35 @@ def test_the_controls_are_reachable_by_keyboard():
         assert widget.focusPolicy() & QtCore.Qt.TabFocus, widget
 
 
-def test_space_ticks_the_current_row():
+def test_space_ticks_the_current_row_from_any_cell():
     _app()
     view = _view(
-        [_case("large-v3-turbo", _BASE), _case("parakeet-tdt-0.6b-v3", _OTHER)]
+        [
+            _case("large-v3-turbo", _BASE),
+            _case("parakeet-tdt-0.6b-v3", _OTHER),
+            _failed("large-v3"),
+        ]
     )
     view.show()
     table = view.transcripts_table
     view.setCurrentIndex(1)
     table.setFocus()
-    for row in (0, 1):
-        table.setCurrentCell(row, 0)
+    for row, column in ((0, 0), (1, 5)):
+        table.setCurrentCell(row, column)
         QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
 
     assert table.item(0, 0).checkState() == QtCore.Qt.Checked
     assert table.item(1, 0).checkState() == QtCore.Qt.Checked
     assert view.compare_button.isEnabled() is True
+    # Space again unticks, from another cell of the row.
+    table.setCurrentCell(1, 3)
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
+    assert table.item(1, 0).checkState() == QtCore.Qt.Unchecked
+    # A row without text has no box, and Space leaves it so.
+    table.setCurrentCell(2, 4)
+    QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
+    assert table.item(2, 0).data(QtCore.Qt.CheckStateRole) is None
+    assert view.compare_button.text() == "Compare (1)..."
     view.hide()
 
 
@@ -472,6 +609,58 @@ def test_a_copy_leaves_the_markers_out():
     other.setTextCursor(cursor)
     assert other.createMimeDataFromSelection().text() == "Satz."
     view.close_transcript_comparison()
+
+
+# Characters outside the Basic Multilingual Plane take two document positions
+# (UTF-16) but are one character of a Python string.
+_EMOJI = chr(0x1F600)
+_CJK_EXTENSION_B = chr(0x20000)
+
+
+def _select(view: QtWidgets.QPlainTextEdit, start: int, end: int) -> str:
+    """Copy the shown text's characters ``start`` to ``end``."""
+    shown = view.toPlainText()
+
+    def position(index: int) -> int:
+        return len(shown[:index].encode("utf-16-le")) // 2
+
+    cursor = view.textCursor()
+    cursor.setPosition(position(start))
+    cursor.setPosition(position(end), QtGui.QTextCursor.KeepAnchor)
+    view.setTextCursor(cursor)
+    return view.createMimeDataFromSelection().text()
+
+
+@pytest.mark.parametrize("wide", [_EMOJI, _CJK_EXTENSION_B])
+def test_a_copy_counts_wide_characters_before_and_after_a_marker(wide: str):
+    _app()
+    pane = TranscriptComparePane()
+    before = f"{wide} eins drei vier"
+    after = f"eins drei {wide} vier"
+    pane.set_transcripts(
+        _compared(f"{wide} eins zwei drei vier", before),
+        2,
+    )
+    view = pane.columns[1].view
+    shown = view.toPlainText()
+    assert shown == f"{wide} eins {missing_marker_text(1)} drei vier"
+
+    view.selectAll()
+    assert view.createMimeDataFromSelection().text() == before
+    marker = shown.index("[")
+    assert _select(view, 0, marker) == f"{wide} eins "
+    assert _select(view, marker + 1, len(shown)) == "drei vier"
+    assert _select(view, 0, 1) == wide
+
+    pane.set_transcripts(_compared(f"eins zwei drei {wide} vier", after), 2)
+    view = pane.columns[1].view
+    shown = view.toPlainText()
+    assert shown == f"eins {missing_marker_text(1)} drei {wide} vier"
+    view.selectAll()
+    assert view.createMimeDataFromSelection().text() == after
+    marker = shown.index("[")
+    assert _select(view, marker + 1, shown.index(wide) + 1) == f"drei {wide}"
+    assert _select(view, shown.index(wide), len(shown)) == f"{wide} vier"
 
 
 def test_the_columns_scroll_together():

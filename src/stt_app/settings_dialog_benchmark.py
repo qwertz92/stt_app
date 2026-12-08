@@ -646,6 +646,34 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         super().keyPressEvent(event)
 
 
+class _TranscriptsTable(QtWidgets.QTableWidget):
+    """The Transcripts list, where Space ticks the current row from any cell.
+
+    Qt toggles a check box only when the current cell is the one holding it,
+    the Model cell. No other cell of this read-only list does anything with
+    Space (it went to the keyboard search), so the row's box takes it.
+    """
+
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        item = self.item(self.currentRow(), 0) if self.currentRow() >= 0 else None
+        if (
+            event.key() in (QtCore.Qt.Key_Space, QtCore.Qt.Key_Select)
+            and event.modifiers() == QtCore.Qt.NoModifier
+            and self.currentColumn() != 0
+            and item is not None
+            and item.flags() & QtCore.Qt.ItemIsUserCheckable
+            and item.flags() & QtCore.Qt.ItemIsEnabled
+        ):
+            item.setCheckState(
+                QtCore.Qt.Unchecked
+                if item.checkState() == QtCore.Qt.Checked
+                else QtCore.Qt.Checked
+            )
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 _ZERO_WIDTH_SPACE = "\u200b"
 # Where a value may break besides a space: after a path or name separator.
 _BREAK_AFTER_CHARACTERS = frozenset("\\/_.-:")
@@ -784,7 +812,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         transcript_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         transcript_splitter.setChildrenCollapsible(False)
 
-        self.transcripts_table = QtWidgets.QTableWidget(0, 6)
+        self.transcripts_table = _TranscriptsTable(0, 6)
         self.transcripts_table.setHorizontalHeaderLabels(
             ["Model", "Device", "Run", "Consistency", "Words", "Preview"]
         )
@@ -1205,7 +1233,10 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             hint = COMPARE_HINT if markable >= 2 else COMPARE_NEEDS_TWO_HINT
         self.compare_button.setToolTip(hint)
         self.compare_hint.setText("" if count >= 2 else hint)
-        if self.compare_window is not None:
+        # Only a shown window follows the ticks (a minimised one is shown); a
+        # closed one is brought up to date when it opens again. Comparing for
+        # a closed window took 0.5 to 1.2 s per tick with 5,000-word texts.
+        if self.compare_window is not None and self.compare_window.isVisible():
             self.compare_window.pane.set_transcripts(ticked, markable)
 
     def _fit_compare_button(self, markable: int) -> None:

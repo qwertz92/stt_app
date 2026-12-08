@@ -19,7 +19,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 
 - **Transcripts are compared side by side in a Compare window**
   (2026-12-07, window 2026-12-08). Every Transcripts row with text has a
-  tick box in its Model cell (Space toggles it); a row without text has
+  tick box in its Model cell (Space toggles it from any cell of the row,
+  `_TranscriptsTable`: Qt toggles only from the box's own cell, and no
+  other cell of the read-only list uses Space); a row without text has
   none, and its Preview says why ("No transcript text ..." or, for a failed
   case, which now gets a row of its own, "Failed: <error>").
   "Compare (N)..." (N = ticked rows) sits in the action row of the owner of
@@ -30,13 +32,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   count, more digits when the run has more rows), disabled below two ticks
   with the reason as tooltip and in the eliding hint beside it, which takes
   the row's spare width in place of its stretch and is empty while the
-  button is enabled; so ticking moves nothing (a test compares the button's
+  button is enabled. The hint names transcripts and the Transcripts tab,
+  because in the Settings tab it sits under the History table. So ticking
+  moves nothing (a test compares the button's
   and the list's rectangles at 0 to 3 ticks in both places). It opens one
   non-modal `TranscriptCompareWindow` per details view, a child of the view
   (destroyed with it); pressing it again raises that window. Default size
   the smaller of 1100x720 and 85 % of the screen's available area; minimum
   two columns of 30 average characters plus the controls in one row. While
-  open it follows the ticks (below two it stays and says what to do); it
+  shown (a minimised window counts) it follows the ticks (below two it
+  stays and says what to do); a closed one computes nothing and is brought
+  up to date when it opens again, since comparing for it froze the dialog
+  0.5 to 1.2 s per tick with 5,000-word texts (review of 2026-12-08); it
   closes when the view shows another run (a live run's own finish is the
   same run), and when the owning window closes or is hidden by the program
   (an event filter on `window()`; a minimise is a spontaneous hide and keeps
@@ -71,10 +78,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `dialog_style.DIALOG_TEXT_COLOR` (contrast 11.8 and 13.4 to 1). There was
   no earlier word-difference figure to reuse: "Differs from run 1" is exact
   string equality and stays. Runs carry no reference text, so the reference
-  is not offered as a baseline. Measured on two 5,000-word transcripts (with
-  a full test suite running beside it): 0.16 s per pair at 5 % or 20 % word
-  error rate or unrelated text, 0.56 s for unrelated text of 90 % function
-  words; results are cached per baseline, column and exactness.
+  is not offered as a baseline. Each pair of texts and mode is compared
+  once: the window's cache is keyed by the two texts and the mode, not by
+  the runs, so a tick, a baseline change or a switch back computes only a
+  pair not seen before; it keeps `COMPARISON_CACHE_LIMIT` (64) pairs, least
+  recently used dropped (it was keyed by run and emptied on every tick, so
+  each tick compared every shown pair again). The comparison runs on the
+  Qt thread. Measured 2026-12-08 with 5,000-word transcripts at 20 % word
+  error, rendering included (2 / 4 / 6 columns): first open 0.28 / 0.74 /
+  1.09 s, a new baseline 0.21 / 0.60 / 0.95 s, exact on 0.19 / 0.53 /
+  0.97 s (each is new pairs, as fast as before); back to a baseline or mode
+  already seen 0.05 to 0.16 s; unticking and ticking a column again
+  0.08 / 0.21 / 0.41 s, rendering only. A pair whose text is a loop
+  ("und dann" 2,500 times against natural text) takes 6.6 to 12.0 s; both
+  limits are in `known-limitations.md`.
 - **The Results view is one widget, `BenchmarkResultsPanel`**, in the tab and
   in pop-outs: results table, `_BenchmarkDetailsView`, splitter, row height,
   stylesheet, headers. The tab's `benchmark_results_table`,

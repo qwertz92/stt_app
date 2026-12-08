@@ -17,6 +17,7 @@ leaves them out.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import chain
 
@@ -41,7 +42,13 @@ BASELINE_DIFFERENCE_BACKGROUND = "#fff4cc"
 DIFFERENCE_UNDERLINE = "#92400e"
 COLUMN_MINIMUM_CHARACTERS = 30
 _COLUMN_SPACING_PX = 8
-COMPARE_HINT = "Tick two or more rows to compare."
+# Comparisons a window keeps, the least recently used dropped first: every
+# baseline of six columns in one mode is 30 pairs. A pair keeps about one
+# span per differing word, so the bound keeps a long session's memory flat.
+COMPARISON_CACHE_LIMIT = 64
+# It sits in the action row under the History table too, so it names what is
+# compared and where the ticks are.
+COMPARE_HINT = "To compare transcripts, tick two or more rows on the Transcripts tab."
 COMPARE_NEEDS_TWO_HINT = "Comparing needs two or more runs with a transcript."
 COMPARE_READY_HINT = "Shows the ticked transcripts side by side in a window."
 COMPARE_WINDOW_HINT = (
@@ -85,6 +92,12 @@ class ComparedTranscript:
     title: str
     figures: str
     text: str
+
+
+def _utf16_text(units: bytes, begin: int, end: int | None = None) -> str:
+    """Code units ``begin`` to ``end`` of UTF-16LE ``units`` as text."""
+    stop = None if end is None else 2 * end
+    return units[2 * begin : stop].decode("utf-16-le", "surrogatepass")
 
 
 def _format(background: str, underline: QtGui.QTextCharFormat.UnderlineStyle):
@@ -174,22 +187,31 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
         self.moveCursor(QtGui.QTextCursor.Start)
 
     def transcript_text(self, start: int, end: int) -> str:
-        """The document between ``start`` and ``end`` without the markers."""
+        """The document between ``start`` and ``end`` without the markers.
+
+        Positions count UTF-16 code units, the unit of a Qt document: a
+        character outside the Basic Multilingual Plane (an emoji, a rare CJK
+        character) takes two of them and is one character of a Python string,
+        so the selection is cut as UTF-16 (sliced as `str`, a copy lost one
+        character after the marker for every such character before it).
+        """
         cursor = QtGui.QTextCursor(self.document())
         cursor.setPosition(start)
         cursor.setPosition(end, QtGui.QTextCursor.KeepAnchor)
-        # One character per document position, paragraph breaks as U+2029.
-        selected = cursor.selectedText()
+        # One code unit per document position, paragraph breaks as U+2029.
+        units = cursor.selectedText().encode("utf-16-le", "surrogatepass")
         kept: list[str] = []
         position = start
         for marker_start, marker_end in self._marker_ranges:
             if marker_end <= start or marker_start >= end:
                 continue
             kept.append(
-                selected[position - start : max(position, marker_start) - start]
+                _utf16_text(
+                    units, position - start, max(position, marker_start) - start
+                )
             )
             position = max(position, marker_end)
-        kept.append(selected[position - start :])
+        kept.append(_utf16_text(units, position - start))
         return "".join(kept).replace("\u2029", "\n")
 
     def createMimeDataFromSelection(self) -> QtCore.QMimeData:
@@ -213,9 +235,11 @@ class TranscriptComparePane(QtWidgets.QWidget):
         self._transcripts: list[ComparedTranscript] = []
         self._baseline_key = ""
         self._columns: list[_CompareColumn] = []
-        # (baseline key, column key, exact) -> its comparison. The ticked
-        # runs' texts are fixed, so it is emptied only when they change.
-        self._comparisons: dict[tuple[str, str, bool], TranscriptComparison] = {}
+        # (baseline text, other text, exact) -> its comparison, least
+        # recently used first (`_comparison`).
+        self._comparisons: OrderedDict[tuple[str, str, bool], TranscriptComparison] = (
+            OrderedDict()
+        )
         self._syncing_scroll = False
 
         layout = QtWidgets.QVBoxLayout(self)
@@ -313,7 +337,6 @@ class TranscriptComparePane(QtWidgets.QWidget):
         if ticked == self._transcripts:
             return
         self._transcripts = list(ticked)
-        self._comparisons.clear()
         if not self.comparing:
             self._baseline_key = ""
             self._set_columns([])
@@ -430,6 +453,25 @@ class TranscriptComparePane(QtWidgets.QWidget):
         finally:
             self._syncing_scroll = False
 
+    def _comparison(
+        self, baseline: str, other: str, exact: bool
+    ) -> TranscriptComparison:
+        """``other`` compared with ``baseline``, each pair and mode once.
+
+        Keyed by the texts, not by the runs: a tick, a baseline change or a
+        switch back and forth then compares only a pair not seen before.
+        """
+        key = (baseline, other, exact)
+        result = self._comparisons.get(key)
+        if result is not None:
+            self._comparisons.move_to_end(key)
+            return result
+        result = compare_to_baseline(baseline, other, exact=exact)
+        self._comparisons[key] = result
+        if len(self._comparisons) > COMPARISON_CACHE_LIMIT:
+            self._comparisons.popitem(last=False)
+        return result
+
     def _render(self) -> None:
         if not self.comparing:
             return
@@ -439,18 +481,13 @@ class TranscriptComparePane(QtWidgets.QWidget):
         baseline = next(
             column for column in self._columns if column.key == self._baseline_key
         )
-        comparisons: dict[str, TranscriptComparison] = {}
-        for column in self._columns:
-            if column is baseline:
-                continue
-            # Up to half a second per pair at 5,000 words (`transcript_diff`),
-            # so switching the highlight or back to a baseline recomputes none.
-            cache_key = (baseline.key, column.key, exact)
-            if cache_key not in self._comparisons:
-                self._comparisons[cache_key] = compare_to_baseline(
-                    baseline.transcript.text, column.transcript.text, exact=exact
-                )
-            comparisons[column.key] = self._comparisons[cache_key]
+        comparisons = {
+            column.key: self._comparison(
+                baseline.transcript.text, column.transcript.text, exact
+            )
+            for column in self._columns
+            if column is not baseline
+        }
         changed_format = _format(
             DIFFERENCE_BACKGROUND, QtGui.QTextCharFormat.SingleUnderline
         )

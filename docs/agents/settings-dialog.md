@@ -247,8 +247,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     and engine lines leaves the pin unmoved).
   - It stops at `_available_dialog_size().width()`, lowering a minimum a
     wider screen allowed (`_apply_initial_dialog_size` runs first).
-  - The Benchmark test's 640 px budget is a 9 pt number; at other fonts the
-    test skips and reports the need.
+  - The Benchmark test's 740 px budget is a 9 pt number; at other fonts the
+    test skips and reports the need. It was 640 px until "Compare (N)..."
+    joined the tab's action row as its seventh button (2026-12-08).
   - `_let_wrapped_labels_narrow` (right after `_build_ui`) gives every
     wrapped label a 1 px minimum width, since a wrapped `QLabel` reports its
     longest word (a long path gave 1538 px). The Import path line and the

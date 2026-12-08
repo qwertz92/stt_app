@@ -891,9 +891,9 @@ each model/device case with its first measured run:
 - **No text** indicates that this run has no stored transcript.
 
 To read transcripts next to each other, tick the box in the **Model** cell of
-two or more rows (or press Space on a row) and click **Compare (N)...**, in the
-row of buttons under History and Results or at the bottom of a run's own
-window. A window opens with one column per ticked run, in the order you
+two or more rows (or press Space on any cell of a row) and click **Compare
+(N)...**, in the row of buttons under History and Results or at the bottom of
+a run's own window. A window opens with one column per ticked run, in the order you
 ticked them, each headed by the model, its real-time factor, time, word count
 and how many words differ from the baseline. The baseline is the first run
 you ticked; pick another under **Baseline**. **Highlight differences** (on by
