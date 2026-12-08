@@ -46,6 +46,7 @@ from .config import (
     onnx_auto_device_order,
     remote_model_choice,
     retired_remote_successor,
+    shown_model_id,
     streaming_engines_phrase,
     supports_custom_vocabulary,
     supports_streaming,
@@ -850,11 +851,12 @@ class _GeneralTabMixin:
             typed = str(self._remote_model_values.get(provider, "") or "").strip()
             successor = retired_remote_successor(provider, typed)
             if successor:
-                # Typed by hand: Save writes the successor, so say it now.
-                successor_label = dict(_REMOTE_MODEL_CHOICES[provider]).get(
-                    successor, successor
+                # Typed by hand: Save writes the successor, so say it now,
+                # by its id (the picker's caption is too long for the note).
+                return (
+                    f"'{shown_model_id(typed)}' was retired; {successor} will "
+                    "be used instead."
                 )
-                return f"'{typed}' was retired; {successor_label} will be used instead."
             model = self._remote_model_value_for_provider(provider)
             if is_typed_remote_model(provider, model):
                 default = DEFAULT_REMOTE_MODELS[provider]

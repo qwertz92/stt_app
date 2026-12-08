@@ -16,6 +16,7 @@ from ..config import (
     DEFAULT_LANGUAGE_MODE,
     VALID_LANGUAGE_MODES,
     is_typed_remote_model,
+    shown_model_id,
 )
 
 _base_logger = logging.getLogger(__name__)
@@ -98,7 +99,7 @@ def typed_model_note(engine: str, model: str, provider_name: str) -> str:
     if not is_typed_remote_model(engine, model):
         return ""
     return (
-        f"The model id '{model.strip()}' is not one this app version was "
+        f"The model id '{shown_model_id(model)}' is not one this app version was "
         f"tested with; if {provider_name} does not offer it, pick a listed "
         "model in Settings."
     )
@@ -197,11 +198,18 @@ def keep_model_refusal_mark(source: BaseException, target: BaseException) -> Non
         setattr(target, _REFUSED_MODEL_ATTR, True)
 
 
+# Starts the text a failure reports as already received
+# (`_http_utils.recovered_text_suffix`); the model note goes before it, right
+# after the vendor's own words.
+RECEIVED_BEFORE_FAILURE = " Received before the failure: "
+
+
 def _with_note(message: str, note: str) -> str:
+    message, marker, received = message.partition(RECEIVED_BEFORE_FAILURE)
     message = message.rstrip()
     if message and message[-1] not in ".!?":
         message += "."
-    return f"{message} {note}"
+    return f"{message} {note}{marker}{received}"
 
 
 def names_a_typed_model(method):

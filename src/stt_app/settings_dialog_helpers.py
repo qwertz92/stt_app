@@ -790,15 +790,24 @@ def model_choices_for_engine(
         return ()
     choices = list(roster)
     seen = {value.casefold() for value, _label in roster}
-    candidates = [
-        (str(model or "").strip(), UNTESTED_MODEL_SUFFIX)
-        for model in kept_models
-        if is_typed_remote_model(normalized, str(model or ""))
-    ] + [
-        (str(model or "").strip(), LISTED_MODEL_SUFFIX)
+    offered = [
+        str(model or "").strip()
         for model in listed_models
         if offered_listed_model(normalized, str(model or ""))
     ]
+    from_list = {value.casefold() for value in offered}
+    # A kept id the stored vendor list holds (a saved pick from it) keeps
+    # that list's label after a reopen.
+    candidates = [
+        (
+            value,
+            LISTED_MODEL_SUFFIX
+            if value.casefold() in from_list
+            else UNTESTED_MODEL_SUFFIX,
+        )
+        for value in (str(model or "").strip() for model in kept_models)
+        if is_typed_remote_model(normalized, value)
+    ] + [(value, LISTED_MODEL_SUFFIX) for value in offered]
     for value, suffix in candidates:
         if value.casefold() in seen:
             continue

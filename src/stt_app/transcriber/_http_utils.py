@@ -24,7 +24,11 @@ from pathlib import Path
 from ..config import DOC_SSL_PROXY_PATH
 from ..ssl_utils import create_ssl_context
 from ._socket_deadline import SocketDeadline
-from .base import TranscriptionError, keep_model_refusal_mark
+from .base import (
+    RECEIVED_BEFORE_FAILURE,
+    TranscriptionError,
+    keep_model_refusal_mark,
+)
 
 _AUDIO_CONTENT_TYPE_BY_SUFFIX = {
     ".wav": "audio/wav",
@@ -365,7 +369,7 @@ def recovered_text_suffix(finalized: list[str], current: str) -> str:
         return ""
     if len(text) > RECOVERED_TEXT_MAX_CHARS:
         text = text[:RECOVERED_TEXT_MAX_CHARS].rstrip() + "..."
-    return f' Received before the failure: "{text}"'
+    return f'{RECEIVED_BEFORE_FAILURE}"{text}"'
 
 
 # What is read off the socket, as opposed to what survives into the message.

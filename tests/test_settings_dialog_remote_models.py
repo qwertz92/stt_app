@@ -374,7 +374,7 @@ def test_a_typed_retired_id_names_the_model_save_will_use(
                 "voxtral-mini-latest",
                 "voxtral-mini-2507",
                 "voxtral-small-2507",
-                "voxtral-mini-transcribe-2507",
+                "voxtral-mini-2602",
                 "voxtral-mini-transcribe-3-0-2602",
                 "voxtral-mini-transcribe-4",
             ),
@@ -411,9 +411,44 @@ def test_an_id_differing_from_a_known_one_only_in_case_is_not_offered_twice():
     choices = model_choices_for_engine(
         "openai", ("Gpt-Transcribe-2",), ("gpt-transcribe-2",)
     )
+    # The saved pick keeps the label of the list it came from.
     assert choices[len(roster) :] == (
-        ("Gpt-Transcribe-2", f"Gpt-Transcribe-2 ({UNTESTED_MODEL_SUFFIX})"),
+        ("Gpt-Transcribe-2", f"Gpt-Transcribe-2 ({LISTED_MODEL_SUFFIX})"),
     )
+    assert model_choices_for_engine("openai", ("gpt-transcribe-2",))[len(roster) :] == (
+        ("gpt-transcribe-2", f"gpt-transcribe-2 ({UNTESTED_MODEL_SUFFIX})"),
+    )
+
+
+def test_a_saved_pick_from_the_vendor_list_keeps_its_label_after_a_reopen(
+    no_listing,
+):
+    dialog, _store, _secrets = _dialog(
+        AppSettings(
+            engine="groq",
+            groq_model="whisper-large-v4",
+            discovered_models={"groq": ("whisper-large-v4",)},
+        )
+    )
+    try:
+        assert dialog.remote_model_combo.currentData() == "whisper-large-v4"
+        assert (
+            "whisper-large-v4",
+            f"whisper-large-v4 ({LISTED_MODEL_SUFFIX})",
+        ) in _items(dialog)
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_retired_note_quotes_a_short_clean_id(no_listing):
+    dialog, _store, _secrets = _dialog(AppSettings(engine="assemblyai", mode="batch"))
+    try:
+        _type(dialog, "BEST")
+        assert _note(dialog) == (
+            "'BEST' was retired; assemblyai-stt-3-7 will be used instead."
+        )
+    finally:
+        dialog.deleteLater()
 
 
 def test_a_save_keeps_a_list_another_instance_saved_for_another_engine(

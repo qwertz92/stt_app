@@ -25,6 +25,7 @@ from stt_app.config import (
     RETIRED_REMOTE_MODELS,
     is_typed_remote_model,
     language_modes_for_selection,
+    offered_listed_model,
     remote_model_choice,
     request_shape_model,
     supports_custom_vocabulary,
@@ -38,8 +39,14 @@ from stt_app.transcriber import mistral_provider as mistral_module
 from stt_app.transcriber import openai_provider as openai_module
 from stt_app.transcriber import soniox_provider as soniox_module
 from stt_app.transcriber import speechmatics_provider as speechmatics_module
+from stt_app.transcriber._http_utils import recovered_text_suffix
 from stt_app.transcriber.azure_provider import AzureLlmSpeechTranscriber
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionError,
+    mark_model_refusal,
+    names_a_typed_model,
+    typed_model_note,
+)
 from stt_app.transcriber.deepgram_provider import DeepgramTranscriber
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
 from stt_app.transcriber.meta_provider import MetaTranscriber
@@ -162,6 +169,31 @@ def test_the_list_of_ids_ever_offered_covers_every_engine_and_current_id():
 def test_an_id_differing_only_in_case_or_spaces_is_the_known_id(engine, value, known):
     assert remote_model_choice(engine, value) == known
     assert not is_typed_remote_model(engine, value)
+
+
+@pytest.mark.parametrize(
+    ("engine", "model", "offered"),
+    [
+        # A family prefix ends at a separator: these are newer ids.
+        ("mistral", "voxtral-mini-2612", True),
+        ("mistral", "voxtral-small-2701", True),
+        ("deepgram", "nova-20", True),
+        ("groq", "whisper-large-v10", True),
+        ("groq", "whisper-large-v4", True),
+        ("deepgram", "nova-4", True),
+        ("openai", "gpt-transcribe-2", True),
+        ("soniox", "stt-async-v7", True),
+        # Older families, their variants and their historic dated ids.
+        ("deepgram", "nova-2", False),
+        ("deepgram", "nova-2-medical", False),
+        ("groq", "whisper-large-v2", False),
+        ("mistral", "voxtral-mini-2507", False),
+        ("openai", "gpt-4o-transcribe-diarize", False),
+        ("soniox", "stt-async-v5", False),
+    ],
+)
+def test_an_older_family_prefix_ends_at_a_separator(engine, model, offered):
+    assert offered_listed_model(engine, model) is offered
 
 
 def test_a_typed_id_is_not_lower_cased_or_corrected():
@@ -371,6 +403,34 @@ def test_a_typed_azure_id_is_sent_as_typed_with_the_clean_style(monkeypatch):
     assert definition["enhancedMode"]["modelOptions"] == {"transcribeStyle": "clean"}
 
 
+@pytest.mark.parametrize("status", [403, 408, 413, 429, 500, 503])
+def test_a_groq_sdk_error_with_another_status_does_not_blame_the_model(
+    tmp_path, status
+):
+    # The REST engines read no body for a 429, so only an SDK error, whose
+    # text is its own message, shows that the status alone keeps a 429 off.
+    class _SdkError(Exception):
+        status_code = status
+
+    class _Transcriptions:
+        def create(self, **_kwargs):
+            raise _SdkError("The model is overloaded or you lack access to model")
+
+    class _Client:
+        def __init__(self, **_kwargs):
+            self.audio = type("Audio", (), {"transcriptions": _Transcriptions()})()
+
+    from stt_app.transcriber.groq_provider import GroqTranscriber
+
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(wav_seconds(1.0))
+    transcriber = GroqTranscriber("k" * 12, model=TYPED, groq_client_class=_Client)
+
+    message = _message(lambda: transcriber.transcribe_batch(str(wav)))
+
+    assert _NOTE not in message
+
+
 def test_a_typed_groq_id_is_sent_and_a_refusal_names_it(tmp_path):
     class _BadRequest(Exception):
         status_code = 400
@@ -547,3 +607,118 @@ def test_a_funasr_task_failing_after_it_started_does_not_blame_the_model():
         transcriber.transcribe_batch(_wav_bytes())
 
     assert _NOTE not in str(raised.value)
+
+
+def test_the_note_quotes_at_most_80_printable_characters():
+    note = typed_model_note("openai", "evil\x1b[31m\n" + "x" * 200, "OpenAI")
+
+    quoted = note.split("'")[1]
+    assert len(quoted) <= 80
+    assert quoted.isprintable()
+    assert quoted.startswith("evil[31m")
+
+
+def test_on_a_multi_part_failure_the_note_follows_the_vendor_text():
+    class _PartedTranscriber:
+        _typed_model_note = typed_model_note("openai", TYPED, "OpenAI")
+
+        @names_a_typed_model
+        def transcribe_batch(self, _audio):
+            error = TranscriptionError(
+                "Transcribing part 2 of 3 failed: invalid model"
+                + recovered_text_suffix(["hello there"], "")
+            )
+            mark_model_refusal(error, "invalid model")
+            raise error
+
+    message = _message(lambda: _PartedTranscriber().transcribe_batch(b""))
+
+    assert message == (
+        "Transcribing part 2 of 3 failed: invalid model. "
+        f"{typed_model_note('openai', TYPED, 'OpenAI')}"
+        ' Received before the failure: "hello there"'
+    )
+
+
+# The two tests above with vendor texts that do say "model": only the request
+# scope keeps the sentence off (second review of 2026-12-08: moving the mark
+# onto Soniox's shared POST helper or Speechmatics' whole request left every
+# test green).
+
+
+def test_an_upload_refusal_naming_a_model_does_not_blame_it(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        raise http_error(
+            request.full_url,
+            400,
+            b'{"message": "File too large for the transcription model"}',
+        )
+
+    monkeypatch.setattr(soniox_module, "open_request", answer)
+
+    message = _message(
+        lambda: SonioxTranscriber(
+            "k" * 12, model=TYPED, poll_interval_s=0.0
+        ).transcribe_batch(wav_seconds(1.0))
+    )
+
+    assert "File too large" in message
+    assert _NOTE not in message
+
+
+def test_a_status_poll_404_naming_a_model_does_not_blame_it(monkeypatch):
+    def answer(request, timeout=None, **_kwargs):
+        if request.get_method() == "POST":
+            return json_response({"id": "job-1"}, status=201)
+        if request.get_method() == "DELETE":
+            return fake_response(b"", 204)
+        raise http_error(
+            request.full_url,
+            404,
+            b'{"code": 404, "error": "Job not found: model queue"}',
+        )
+
+    monkeypatch.setattr(speechmatics_module, "open_request", answer)
+
+    message = _message(
+        lambda: SpeechmaticsTranscriber(
+            "k" * 12, model=TYPED, poll_interval_s=0.0
+        ).transcribe_batch(wav_seconds(1.0))
+    )
+
+    assert _NOTE not in message
+
+
+_STATUS_ENGINES = {
+    "openai": (openai_module, OpenAITranscriber),
+    "deepgram": (deepgram_module, DeepgramTranscriber),
+    "mistral": (mistral_module, MistralTranscriber),
+}
+
+
+@pytest.mark.parametrize("status", [403, 408, 413, 429, 500, 503])
+@pytest.mark.parametrize("engine", sorted(_STATUS_ENGINES))
+def test_a_refusal_with_another_status_does_not_blame_the_model(
+    monkeypatch, engine, status
+):
+    # Access, timeout, size, quota and outage answers often name the model;
+    # only 400, 404 and 422 can be about an unknown one.
+    module, transcriber_class = _STATUS_ENGINES[engine]
+
+    def answer(request, timeout=None, **_kwargs):
+        raise http_error(
+            request.full_url,
+            status,
+            b'{"error": {"message": "The model is overloaded or you lack'
+            b' access to model"}}',
+        )
+
+    monkeypatch.setattr(module, "open_request", answer)
+
+    message = _message(
+        lambda: transcriber_class("k" * 12, model=TYPED).transcribe_batch(
+            wav_seconds(1.0)
+        )
+    )
+
+    assert _NOTE not in message

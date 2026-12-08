@@ -2067,12 +2067,16 @@ DEFAULT_REMOTE_MODELS: dict[str, str] = {
 # What "Refresh list" does not offer from a vendor's list, besides current and
 # retired ids, their dated snapshots and `-latest` aliases
 # (`offered_listed_model`): the id prefixes of model families older than the
-# roster, per engine. A roster change updates this tuple in the same commit.
-# Only the engines of `REMOTE_MODEL_LIST_ENGINES` need one.
+# roster, per engine. A prefix matches an id equal to it or continuing with a
+# character that is not a letter or digit, so `nova-2` covers `nova-2-medical`
+# and not `nova-20`. Date-coded ids are listed whole: a prefix like
+# `voxtral-mini-2` would also swallow next year's `voxtral-mini-2612`. A
+# roster change updates this tuple in the same commit. Only the engines of
+# `REMOTE_MODEL_LIST_ENGINES` need one.
 REMOTE_MODEL_OLDER_FAMILIES: dict[str, tuple[str, ...]] = {
     # whisper-1, gpt-4o-transcribe(-diarize), gpt-4o-mini-transcribe and
     # their dated snapshots.
-    "openai": ("whisper", "gpt-4o", "gpt-4-", "gpt-3"),
+    "openai": ("whisper", "gpt-4o", "gpt-4", "gpt-3"),
     # Nova-2 and Nova-1 with their domain variants, the Enhanced and Base
     # tiers and Deepgram's hosted Whisper.
     "deepgram": (
@@ -2084,11 +2088,13 @@ REMOTE_MODEL_OLDER_FAMILIES: dict[str, tuple[str, ...]] = {
         "whisper",
     ),
     "groq": ("distil-whisper", "whisper-large-v1", "whisper-large-v2"),
-    # Voxtral Mini/Small 2507 and 2602 (Transcribe 2), named by date.
-    "mistral": ("voxtral-mini-2", "voxtral-small-2", "voxtral-mini-transcribe-2"),
+    # Voxtral Mini and Small 2507, named by date (Mini 2602, Transcribe 2, is
+    # retired and so never offered).
+    "mistral": ("voxtral-mini-2507", "voxtral-small-2507"),
     "meta": (),
     "soniox": (
         "stt-async-preview",
+        "stt-async-v1",
         "stt-async-v2",
         "stt-async-v3",
         "stt-async-v4",
@@ -2213,9 +2219,30 @@ def offered_listed_model(engine: str, model: str) -> bool:
     if undated != folded and known_remote_model(normalized, undated):
         return False
     return not any(
-        folded.startswith(prefix.casefold())
+        _is_of_family(folded, prefix.casefold())
         for prefix in REMOTE_MODEL_OLDER_FAMILIES.get(normalized, ())
     )
+
+
+MODEL_ID_SHOWN_MAX_CHARS = 80
+
+
+def shown_model_id(model: object) -> str:
+    """A typed model id as a note quotes it: without control characters and
+    at most `MODEL_ID_SHOWN_MAX_CHARS` long, so a pasted blob cannot fill the
+    note or break its lines."""
+    text = "".join(char for char in str(model or "") if char.isprintable()).strip()
+    if len(text) <= MODEL_ID_SHOWN_MAX_CHARS:
+        return text
+    return text[: MODEL_ID_SHOWN_MAX_CHARS - 3].rstrip() + "..."
+
+
+def _is_of_family(model: str, prefix: str) -> bool:
+    """Whether ``model`` is ``prefix`` or continues it after a separator."""
+    if not model.startswith(prefix):
+        return False
+    rest = model[len(prefix) :]
+    return not rest or not rest[0].isalnum()
 
 
 # A bring-your-own OpenAI-compatible endpoint: a LiteLLM or vLLM gateway, a

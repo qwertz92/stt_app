@@ -464,12 +464,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     through are added as "(from the vendor's list, not tested with this app
     version)" -- never "new", which the app cannot know -- and the choice
     stays; a failure or an empty answer is red under the row and leaves the
-    saved list and the unsaved-changes state untouched.
-  - **A typed retired id is named at once**: "'whisper-1' was retired; GPT
-    Transcribe will be used instead." replaces the description, because Save
-    writes the successor (review of 2026-12-08: it saved silently). It fits
-    the two reserved lines at the minimum width (same test as the typed-id
-    sentence).
+    saved list and the unsaved-changes state untouched. A saved id that the
+    stored list still holds keeps that label after a reopen; only an id
+    found nowhere is "(not tested with this app version)".
+  - **A typed retired id is named at once**: "'whisper-1' was retired;
+    gpt-transcribe will be used instead." replaces the description, because
+    Save writes the successor (review of 2026-12-08: it saved silently). The
+    successor is named by its id: the picker's caption with its description
+    did not read as a name. It fits the two reserved lines at the minimum
+    width (same test as the typed-id sentence). A typed id quoted in any note
+    is cut to 80 characters and stripped of control characters
+    (`config.shown_model_id`).
 - **A remote engine that cannot dictate says so on the Transcription tab**
   (2026-10-03, UX review item 6d). `_remote_engine_setup_issue` (remote
   mixin) names the first gap: the custom endpoint's base URL, then the key

@@ -88,7 +88,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     that carries the model id is wrapped (`base.marks_model_refusal` or
     `model_refusal_marked`: OpenAI, Groq, Mistral, Meta, Azure, Deepgram and
     ElevenLabs' transcription request, Speechmatics' job submit, Soniox's
-    transcription create, AssemblyAI's `submit`; Fun-ASR's `task-failed` as
+    transcription create, AssemblyAI's `submit` -- which, without a progress
+    callback, is the SDK's `submit(file_path)` and uploads the file inside
+    the marked call, so there an upload refusal with 400/404/422 naming a
+    model would get the sentence too; with a progress callback the upload
+    runs first, outside it; Fun-ASR's `task-failed` as
     the first event, before `task-started`). A failure there is marked only
     when its HTTP status is 400, 404 or 422 and the vendor's own detail
     mentions a model; `base.names_a_typed_model` on `transcribe_batch`
@@ -118,7 +122,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   (`gpt-transcribe-2025-12-01`), not an alias (`...-latest`), and not of an
   older family (`config.REMOTE_MODEL_OLDER_FAMILIES`, one tuple of id
   prefixes per vendor next to the roster: `gpt-4o`, `whisper`, `nova-2`,
-  `enhanced`, `voxtral-mini-2`...). It is labelled "(from the vendor's list,
+  `enhanced`, `voxtral-mini-2507`...; a prefix matches the id itself or the
+  id continued after a non-alphanumeric character, so `nova-2` covers
+  `nova-2-medical` but not `nova-20`, and date-coded ids are listed whole so
+  a future `voxtral-mini-2612` stays offered). It is labelled "(from the vendor's list,
   not tested with this app version)" -- never "new", because the app cannot
   know that; a first version offered `gpt-4o-transcribe-diarize`, dated
   snapshots and `nova-2-*` as "new" (review of 2026-12-08). Nothing is
