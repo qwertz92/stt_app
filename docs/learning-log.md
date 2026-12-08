@@ -44,6 +44,17 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: two places where a server could put the key into a message
+
+- Found by the review of the Gemini engine with a local fake server, fixed in
+  `_http_utils` for every REST engine. An error with an empty body fell back
+  to the HTTP status phrase unredacted, so `HTTP/1.1 400 Bad key <key>`
+  showed the key in the error and in the Test's result. A refused redirect
+  quoted its target's path, so a `Location` with the key in its path or
+  query did the same. The phrase now goes through the engine's redaction;
+  the refusal names only scheme, host and port, with every header value of
+  the request hidden from the host.
+
 ## 2026-12-08: Google Gemini 3.5 Transcribe added as the `gemini` engine
 
 - A batch engine of its own on Google's Interactions API (design and pages

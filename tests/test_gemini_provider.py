@@ -677,6 +677,104 @@ def test_the_request_on_the_wire_carries_the_key_only_in_its_header(server):
     ]
 
 
+class _RawServer:
+    """A local server whose every answer is `respond(handler)`: for status
+    lines and redirects a well-behaved fake would never send."""
+
+    def __init__(self, respond):
+        class Handler(BaseHTTPRequestHandler):
+            def _any(self):
+                length = int(self.headers.get("Content-Length", 0) or 0)
+                if length:
+                    self.rfile.read(length)
+                try:
+                    respond(self)
+                except OSError:
+                    pass
+
+            do_GET = _any
+            do_POST = _any
+
+            def log_message(self, *_args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1beta"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def raw_server(monkeypatch):
+    made: list[_RawServer] = []
+
+    def start(respond) -> _RawServer:
+        instance = _RawServer(respond)
+        made.append(instance)
+        monkeypatch.setattr(
+            provider_module, "_INTERACTIONS_URL", f"{instance.base}/interactions"
+        )
+        monkeypatch.setattr(provider_module, "_MODELS_URL", f"{instance.base}/models")
+        return instance
+
+    yield start
+    for instance in made:
+        instance.close()
+
+
+def _send_empty(handler, code: int, reason: str | None = None, headers=()):
+    handler.send_response(code, reason)
+    for name, value in headers:
+        handler.send_header(name, value)
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()
+
+
+def test_a_status_line_that_echoes_the_key_does_not_show_it(raw_server):
+    """`HTTP/1.1 400 Bad key <key>` with an empty body: the status phrase is
+    the only detail, and it is the server's text like the body."""
+    raw_server(lambda handler: _send_empty(handler, 400, f"Bad key {_KEY}"))
+
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+    ok, message = GeminiTranscriber(_KEY).test_connection()
+
+    assert _KEY not in str(caught.value)
+    assert "Bad key [hidden]" in str(caught.value)
+    assert not ok
+    assert _KEY not in message
+    assert "Bad key [hidden]" in message
+
+
+def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(
+    raw_server,
+):
+    """A 307 on the upload and a 302 on the Test to a path and a query that
+    carry the key: refused, and the message names only scheme, host and port."""
+    target = f"http://localhost:9/{_KEY}/models?key={_KEY}"
+    code = {"POST": 307, "GET": 302}
+    raw_server(
+        lambda handler: _send_empty(
+            handler, code[handler.command], headers=[("Location", target)]
+        )
+    )
+
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+    ok, message = GeminiTranscriber(_KEY).test_connection()
+
+    for text in (str(caught.value), message):
+        assert "redirected" in text
+        assert "http://localhost:9" in text
+        assert _KEY not in text
+        assert "/models" not in text
+    assert not ok
+
+
 def test_a_service_that_does_not_answer_in_time_fails_within_the_bound(
     server, monkeypatch
 ):

@@ -228,6 +228,62 @@ def test_an_unreadable_or_empty_body_falls_back_to_the_status_phrase():
     assert http_error_suffix(_http_error(b'{"error": {"message": "nope"}}')) == ": nope"
 
 
+def test_a_status_phrase_that_echoes_the_key_is_redacted():
+    """A server can put anything into its status line (`HTTP/1.1 400 Bad key
+    <key>`); with an empty body that phrase is the whole detail."""
+    key = "sk-status-line-secret-123"
+    exc = urllib.error.HTTPError(
+        "https://api.example/x", 400, f"Bad key {key}", {}, io.BytesIO(b"")
+    )
+    suffix = _http_utils.http_error_suffix(exc, key_redactor(key))
+    assert key not in suffix
+    assert suffix == ": Bad key [hidden]"
+
+
+def _refused_redirect(request, new_url: str, code: int = 307) -> str:
+    guard = _http_utils.RedirectGuard("Example")
+    with pytest.raises(TranscriptionError) as raised:
+        guard.redirect_request(request, io.BytesIO(b""), code, "", {}, new_url)
+    return str(raised.value)
+
+
+def test_a_refused_redirect_names_only_scheme_host_and_port_of_its_target():
+    """A `Location` whose path or query holds the key was quoted whole in the
+    refusal (review of 2026-12-08); the path and query are never shown."""
+    import urllib.request
+
+    key = "AIzaSy-redirect-secret-123"
+    upload = urllib.request.Request(
+        "http://127.0.0.1:8000/v1/upload", data=b"audio", method="POST"
+    )
+    upload.add_header("x-goog-api-key", key)
+    message = _refused_redirect(
+        upload, f"http://127.0.0.1:9000/{key}/x?key={key}&other=1"
+    )
+    assert key not in message
+    assert "http://127.0.0.1:9000" in message
+    assert "/x" not in message and "other=1" not in message
+
+    check = urllib.request.Request("https://api.example.com/v1/models")
+    check.add_header("Authorization", f"Bearer {key}")
+    message = _refused_redirect(check, f"https://other.example.com/{key}/models", 302)
+    assert key not in message
+    assert "https://other.example.com" in message
+
+
+def test_a_refused_redirect_hides_a_key_the_server_put_into_the_host_name():
+    """The host is shown, so a key sent in a header is redacted from it,
+    whatever case the URL parser gave the host name."""
+    import urllib.request
+
+    key = "Lower-and-UPPER-secret-42"
+    check = urllib.request.Request("https://api.example.com/v1/models")
+    check.add_header("x-api-key", key)
+    message = _refused_redirect(check, f"https://{key}.evil.example/", 302)
+    assert key.lower() not in message.lower()
+    assert "[hidden].evil.example" in message
+
+
 def test_reading_a_body_that_raises_is_not_an_error_of_its_own():
     class _Unreadable(urllib.error.HTTPError):
         def read(self, *_args, **_kwargs):

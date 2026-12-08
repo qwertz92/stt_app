@@ -346,9 +346,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   key then goes only to the host the user already trusts with it (a vendor
   moving a route inside its own host); another host, another port or
   https -> http is refused. The refusal names the engine, the HTTP status and
-  the target's scheme, host, port and path (no query), says the key was not
-  sent there, and names a likely cause: a TLS-intercepting proxy answering with
-  its sign-in page is the realistic trigger. Third, it refuses a header value
+  the target's scheme, host and port, never its path or query, says the key
+  was not sent there, and names a likely cause: a TLS-intercepting proxy
+  answering with its sign-in page is the realistic trigger. Until 2026-12-08
+  it showed the path too, and a `Location` with the key in its path put the
+  key into the message (review of the Gemini engine); the host is shown with
+  every header value of the request hidden in it, in any case. The status
+  phrase an error falls back to when its body is empty is the server's text
+  as well and goes through the engine's redaction (`http_error_suffix`; a
+  `400 Bad key <key>` status line showed the key). Third, it refuses a header value
   that cannot be sent (a key with a line break, a non-breaking space or a
   non-ASCII letter) before any request, with a sentence that does not print
   it; `http.client` would put the whole `Bearer <key>` into its `ValueError`.

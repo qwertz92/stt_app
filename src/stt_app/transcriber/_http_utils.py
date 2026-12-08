@@ -516,9 +516,14 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
 
 
 def http_error_suffix(exc: urllib.error.HTTPError, redact: Redactor) -> str:
-    """`": <what the provider said>"`, falling back to the status phrase."""
+    """`": <what the provider said>"`, falling back to the status phrase.
+
+    The phrase is the server's text like the body: a status line such as
+    `HTTP/1.1 400 Bad key <key>` with an empty body put the key into the
+    message (review of 2026-12-08), so it is redacted and capped the same way.
+    """
     detail = read_http_error_detail(exc, redact)
-    return f": {detail}" if detail else f": {exc.reason}"
+    return f": {detail}" if detail else f": {redact(str(exc.reason))[:300]}"
 
 
 def format_ssl_error_message(provider_name: str) -> str:
@@ -581,15 +586,30 @@ def redirect_keeps_origin(old_url: str, new_url: str) -> bool:
     return (old_scheme, old_port, new_scheme, new_port) == ("http", 80, "https", 443)
 
 
-def _display_url(url: str) -> str:
-    """Scheme, host, port and path of a URL the server named; no query."""
+def _display_origin(url: str, request: urllib.request.Request) -> str:
+    """Scheme, host and port of a URL the server named, without the request's
+    credentials.
+
+    Never its path or query: a `Location` can carry the key there, and the
+    origin is all the user needs to recognise a proxy or a moved service
+    (review of 2026-12-08). The host is the server's text too, so every header
+    value the request carries, and each word of one (`Bearer <key>`), is
+    hidden from it, in any case (the parser lower-cases a host name).
+    """
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    return f"{parts.scheme}://{host}{port}{parts.path}"[:_DISPLAY_URL_MAX_CHARS]
+    shown = f"{parts.scheme}://{host}{port}"[:_DISPLAY_URL_MAX_CHARS]
+    for _name, value in request.header_items():
+        for secret in {str(value), *str(value).split()}:
+            if len(secret) >= _MIN_SECRET_CHARS:
+                shown = re.sub(
+                    re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE
+                )
+    return shown
 
 
 class RedirectGuard(urllib.request.HTTPRedirectHandler):
@@ -610,7 +630,7 @@ class RedirectGuard(urllib.request.HTTPRedirectHandler):
         self._hint = hint
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = _display_url(newurl)
+        target = _display_origin(newurl, req)
         if req.data is not None:
             refusal = (
                 f"{self._provider_name}: the server redirected the upload (HTTP "
