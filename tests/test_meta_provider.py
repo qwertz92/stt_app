@@ -443,3 +443,43 @@ def test_the_connection_test_reports_an_invalid_key(recorder):
     ok, message = MetaTranscriber("k").test_connection()
     assert not ok
     assert "401" in message
+
+
+def _stereo_44_1_khz(left: float, right: float) -> bytes:
+    frames = 44_100
+    phase = np.sin(np.arange(frames) * (2 * np.pi * 1_000 / frames))
+    pcm = np.stack(
+        [(left * phase * 32767).astype("<i2"), (right * phase * 32767).astype("<i2")],
+        axis=1,
+    )
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(frames)
+        handle.writeframes(pcm.tobytes())
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("left", "right", "peak"), [(0.9, 0.9, 0.9), (0.8, 0.0, 0.4)])
+def test_a_stereo_import_is_sent_as_the_channel_mean_and_never_clips(left, right, peak):
+    """The mono mix of a stereo import is the mean of the channels, from the
+    same decoder as the local models: identical channels at 0.9 were sent 27 %
+    louder, 6,600 of 16,000 samples at full scale, with PyAV's 0.707 mix."""
+    sent = provider_module._wav_for_meta(_stereo_44_1_khz(left, right), "talk.wav")
+
+    with wave.open(io.BytesIO(sent), "rb") as handle:
+        samples = (
+            np.frombuffer(handle.readframes(handle.getnframes()), dtype="<i2") / 32768.0
+        )
+    middle = np.abs(samples[1_000:-1_000])
+    assert float(middle.max()) == pytest.approx(peak, abs=0.01)
+    assert int((middle >= 0.999).sum()) == 0
+
+
+def test_a_header_below_8_khz_is_refused_in_words_that_fit_a_cloud_provider():
+    """The shared decoder's refusal named "the local models"; Meta is a service."""
+    with pytest.raises(TranscriptionError, match=r"7999 Hz") as refused:
+        provider_module._wav_for_meta(_wav(0.1, rate=7_999), "talk.wav")
+
+    assert "local" not in str(refused.value).lower()

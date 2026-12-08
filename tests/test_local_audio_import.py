@@ -22,7 +22,7 @@ from stt_app.transcriber._audio_decode import (
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.local_granite_ctc import LocalGraniteCtcTranscriber
 from stt_app.transcriber.local_nemotron import LocalNemotronTranscriber
-from stt_app.transcriber.local_onnx_asr import LocalOnnxAsrTranscriber
+from stt_app.transcriber.local_onnx_asr import LocalOnnxAsrTranscriber, read_local_audio
 from stt_app.transcriber.local_webgpu_asr import LocalOnnxWebGpuTranscriber
 
 
@@ -339,3 +339,74 @@ def test_onnx_asr_still_gets_the_files_own_rate_for_its_own_resampler(monkeypatc
     transcriber.transcribe_batch(_pcm_wav(48_000, 440))
 
     assert calls == [(48_000, 48_000)]
+
+
+def _channel_wav(rate: int, *channels: float) -> bytes:
+    """One second of 16-bit PCM, one 1 kHz sine per entry in `channels`, each at
+    the amplitude given (0.0 is a silent channel)."""
+    phase = np.sin(np.arange(rate) * (2 * np.pi * 1_000 / rate))
+    columns = [(amplitude * phase * 32767).astype("<i2") for amplitude in channels]
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(len(channels))
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(np.stack(columns, axis=1).tobytes())
+    return buffer.getvalue()
+
+
+def _peak_and_clipped(samples: np.ndarray) -> tuple[float, int]:
+    return float(np.abs(samples).max()), int((np.abs(samples) >= 0.999).sum())
+
+
+@pytest.mark.parametrize(
+    ("channels", "peak"),
+    [
+        ((0.9, 0.9), 0.9),  # identical channels: the mean is the channel itself
+        ((0.8, 0.0), 0.4),  # one silent channel: half, as a mean does
+        ((0.5,), 0.5),  # mono keeps its level
+    ],
+)
+def test_the_mono_mix_of_a_44_1_khz_import_is_the_channel_mean(channels, peak):
+    """PyAV's own stereo-to-mono mix is 0.707 * (L + R): identical channels at
+    0.9 came out 27 % louder and 6,600 of 16,000 samples sat at full scale.
+    The mono result is the mean of the channels, as the reader of 16 kHz WAV
+    always did, and so never clips where the source did not."""
+    audio = _channel_wav(44_100, *channels)
+
+    waveform, rate = read_local_audio(audio, normalize_rate=True)
+
+    assert rate == AUDIO_SAMPLE_RATE
+    measured, clipped = _peak_and_clipped(waveform[1_000:-1_000])
+    assert measured == pytest.approx(peak, abs=0.01)
+    assert clipped == 0
+
+
+def test_a_stereo_flac_is_mixed_to_mono_by_the_same_mean(tmp_path):
+    """The mix is in the one decoder every container goes through."""
+    path = tmp_path / "stereo.flac"
+    rate = 44_100
+    tone = (0.9 * np.sin(np.arange(rate) * (2 * np.pi * 1_000 / rate))).astype(
+        np.float32
+    )
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("flac", rate=rate)
+        stream.layout = "stereo"
+        for start in range(0, rate, 1024):
+            block = tone[start : start + 1024]
+            frame = av.AudioFrame.from_ndarray(
+                np.stack([block, block]), format="fltp", layout="stereo"
+            )
+            frame.sample_rate = rate
+            frame.pts = start
+            frame.time_base = Fraction(1, rate)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+
+    waveform = decode_normalized_audio(path, target_rate=AUDIO_SAMPLE_RATE)
+
+    measured, clipped = _peak_and_clipped(waveform[1_000:-1_000])
+    assert measured == pytest.approx(0.9, abs=0.01)
+    assert clipped == 0

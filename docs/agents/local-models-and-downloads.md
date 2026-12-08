@@ -697,7 +697,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     anti-aliasing filter, the path MP3, M4A, FLAC, Ogg and WebM already took.
     The fast reader refuses such a file from its header (`required_rate`), so
     nothing is read twice, and a WAV already at 16 kHz (every recording the app
-    makes) keeps it. `_wav_for_meta` converts through the same decoder. The
+    makes) keeps it. The decoder resamples in the file's own channel layout and
+    takes the **mean** of the channels (`_normalized_blocks`, 2026-12-08): asking
+    PyAV for layout `mono` mixes at 0.707 * (L + R), which turned two identical
+    channels at 0.9 into 1.27, clipped (6,600 of 16,000 samples at +-1.0 in a
+    44.1 kHz test), where the former reader's mean kept 0.9. WAV, FLAC, MP3, M4A,
+    Ogg, WebM, the Meta provider and the Node runner's converted WAV all go
+    through that one place, so they mix alike; a file with one silent channel
+    comes out at half amplitude (that is the mean). `_wav_for_meta` converts through the same decoder. The
     former `_pcm_audio.resample_linear` (linear interpolation, no filter, 8 kHz
     floor, block-wise) had these three callers and no other: nothing resamples
     microphone chunks, which arrive at 16 kHz, so it was deleted. The 8 kHz

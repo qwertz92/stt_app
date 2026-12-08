@@ -68,7 +68,7 @@ def _validate_rate(rate: int) -> None:
     if rate < _MIN_SOURCE_SAMPLE_RATE_HZ:
         raise TranscriptionError(
             f"Could not read the audio: the file declares a sample rate of {rate} Hz, "
-            f"and the local models need {_MIN_SOURCE_SAMPLE_RATE_HZ} Hz or more."
+            f"and the lowest the decoder accepts is {_MIN_SOURCE_SAMPLE_RATE_HZ} Hz."
         )
 
 
@@ -81,7 +81,13 @@ def _normalized_blocks(
         import av
 
         _validate_rate(stream.codec_context.sample_rate)
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=target_rate)
+        # Planar float in the file's own channel layout: asking the resampler
+        # for "mono" mixes at 0.707 * (L + R), so two identical channels at 0.9
+        # came out at 1.27 and clipped. The mono signal is the mean of the
+        # channels below, which stays inside the source's own range. Every
+        # container goes through here, so WAV, FLAC, MP3, M4A, Ogg and the
+        # Node runner's converted WAV mix alike.
+        resampler = av.AudioResampler(format="fltp", rate=target_rate)
         total = 0
 
         def resampled_frames() -> Iterator[av.AudioFrame]:
@@ -99,7 +105,7 @@ def _normalized_blocks(
             total += frame.samples
             if total > _MAX_NORMALIZED_SECONDS * target_rate:
                 raise TranscriptionError("The decoded audio exceeds eight hours.")
-            samples = frame.to_ndarray()[0]
+            samples = frame.to_ndarray().mean(axis=0, dtype=np.float32)
             np.nan_to_num(samples, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             np.clip(samples, -1.0, 1.0, out=samples)
             yield samples
