@@ -419,7 +419,7 @@ Public ModelScope listings compared with the pinned table on 2026-12-09:
 | Parakeet v3 | No copy | `qwertz92/parakeet-tdt-0.6b-v3-onnx` matches, 4 files |
 | Fluid Speech Pro | Matches, 8 files | `qwertz92/fluid-speech-pro-onnx` matches, 8 files |
 | Granite Speech 5.0 2B | Matches, 13 files | No copy |
-| Granite Speech 5.0 TurboCTC multilingual | No copy | Upload incomplete, all 7 pinned files missing at the time checked |
+| Granite Speech 5.0 TurboCTC multilingual | No copy | `qwertz92/granite-speech-5.0-470m-turboctc-multilingual-onnx` matches, 7 files |
 
 A listing match describes the host's metadata. A user whose network blocks
 Hugging Face needs a matching mirror or an offline copy. See the options below.

@@ -12,6 +12,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   stages files away from runtime filenames and shares verified files with the
   mirror fallback. A complete folder from a previous version still loads
   through the existing inventory checks.
+- The owner's new ModelScope TurboCTC copy lists all seven files with the
+  pinned sizes and hashes. All eight models now have a matching listing on
+  at least one mirror host.
 - The Models tab uses the sum of the pinned sizes throughout the download.
   Its starting figure counts verified completed files. It tracks incoming
   bytes separately from the transfer rate. A source change can pause the
