@@ -21,8 +21,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   1.3 s wall-clock assertion. The shared loopback fixture now takes at least
   12.6 s to finish the drip. The request budget is 2 s and the ceiling is 8 s.
   The header and body cases measure the request first and then wait for the
-  server to confirm it sent the prefix. A 2.5 s pause after the send reproduced
-  a false failure when the test checked the confirmation immediately.
+  server to report which prefix it sent. A 2.5 s pause after the send reproduced
+  a false failure when the test checked the confirmation immediately. Asking
+  for the slow body instead of the slow headers now fails the header test.
 
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 

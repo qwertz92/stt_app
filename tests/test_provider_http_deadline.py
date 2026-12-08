@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import queue
 import socket
 import ssl
 import threading
@@ -26,7 +27,7 @@ _DRIP_INTERVAL_S = 0.035
 def slow_service(monkeypatch):
     client, server = socket.socketpair()
     server.settimeout(_WALL_LIMIT_S)
-    phase_started = threading.Event()
+    sent_prefixes = queue.SimpleQueue[str]()
     set_socket_option = socket.socket.setsockopt
 
     def set_option(sock, level, option, *values):
@@ -53,7 +54,7 @@ def slow_service(monkeypatch):
                 request += packet
             if request.startswith(b"GET /headers "):
                 server.sendall(b"HTTP/1.1 200 OK\r\nX-Progress: ")
-                phase_started.set()
+                sent_prefixes.put("headers")
                 send_slowly(b"x" * _DRIP_BYTES)
                 server.sendall(b'\r\nContent-Length: 8\r\n\r\n"speech"')
             else:
@@ -70,7 +71,7 @@ def slow_service(monkeypatch):
                     + length
                     + b"\r\n\r\n"
                 )
-                phase_started.set()
+                sent_prefixes.put("body")
                 send_slowly(b" " * _DRIP_BYTES)
                 server.sendall(body)
         except OSError:
@@ -84,7 +85,7 @@ def slow_service(monkeypatch):
     thread = threading.Thread(target=respond, daemon=True)
     thread.start()
     try:
-        yield "http://test.invalid", phase_started
+        yield "http://test.invalid", sent_prefixes
     finally:
         client.close()
         thread.join(timeout=10)
@@ -93,7 +94,7 @@ def slow_service(monkeypatch):
 
 @pytest.mark.parametrize("phase", ["headers", "body"])
 def test_slow_response_cannot_exceed_request_timeout(slow_service, phase):
-    base_url, phase_started = slow_service
+    base_url, sent_prefixes = slow_service
     request = Request(f"{base_url}/{phase}")
     start = time.monotonic()
     with (
@@ -105,8 +106,14 @@ def test_slow_response_cannot_exceed_request_timeout(slow_service, phase):
         response.read()
     assert time.monotonic() - start < _WALL_LIMIT_S
     # The server can be descheduled between sending the prefix and recording
-    # it. Check its signal separately so it does not affect the request timing.
-    assert phase_started.wait(timeout=_WALL_LIMIT_S), f"the {phase} drip never started"
+    # it. Check the phase separately so it does not affect the request timing.
+    try:
+        sent_phase = sent_prefixes.get(timeout=_WALL_LIMIT_S)
+    except queue.Empty:
+        pytest.fail(f"the {phase} drip never started")
+    assert sent_phase == phase, (
+        f"expected the {phase} drip, server started {sent_phase}"
+    )
 
 
 def test_slow_error_body_preserves_status_without_extending_request(slow_service):
