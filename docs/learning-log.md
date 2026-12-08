@@ -44,6 +44,33 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: Settings wording and enabled states (round 41)
+
+- Thirteen label, hint and enabled-state changes, no key, default or
+  behaviour changed; the decisions are in `docs/agents/settings-dialog.md`,
+  "Round 41".
+- "Offline mode" is now "Never download models" and "Model Dir" is "Model
+  Folder": older entries of this log that use the old names mean these two.
+  The first name suggested a machine without network; it only stops model
+  downloads, and a cloud engine still uploads recordings.
+- Greying "Keep ONNX model loaded" for models that do not use it was built,
+  and a review found its flaw: an import and a History retranscription pick
+  their own engine and model and read the checkbox as it stands, so the
+  greyed box stranded a Cohere import on a value nobody could change. It is
+  always enabled now, with one static hint naming the models and the three
+  uses. The first version's changing note also moved the checkbox above it in
+  the Models tab's bottom-anchored group (the "device row never moves the
+  fields below" test caught it).
+- A picker's minimum width follows its longest entry, so the "(default)" mark
+  on that entry raised the Transcription tab's content minimum from 909 to
+  982 px at 13.5 pt and left 6 px before a sideways scroll bar appears next to
+  a vertical one. `keep_minimum_width_without_mark` pins it back (912 px). A
+  caption that already said "current default" read "nova-3 (current default)
+  (default)"; the mark is the only statement now.
+- The silence threshold's readers were found by searching for its settings
+  key, not by trusting the old sentence in the docs: the gate and the
+  part-splitter for long cloud recordings read it, so it stays editable.
+
 ## 2026-12-08: Details wrap marks only what cannot fit
 
 - A break opportunity is used whenever it is the last one that fits, so

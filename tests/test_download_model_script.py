@@ -282,7 +282,7 @@ def test_the_manual_download_step_does_not_send_onnx_models_to_the_wrong_guide(
 
     module._print_ssl_help("parakeet-tdt-0.6b-v3")
     onnx = capsys.readouterr().err.split("4. MANUAL BROWSER DOWNLOAD:")[1]
-    assert "Model Dir" in onnx
+    assert "Model Folder" in onnx
     assert "for how to arrange the files" not in onnx
 
     module._print_ssl_help("large-v3")

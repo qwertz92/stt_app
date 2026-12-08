@@ -9,6 +9,97 @@ tabs, sizing, save/merge and unsaved-changes logic. Entry order is kept, so
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md` (original AGENTS.md: `df2642a`).
 
+- **Round 41: wording and enabled states** (2026-12-08; labels, hints and
+  enabled states only: no key, default or behaviour changed).
+  - **A greyed-out control says why in text beside it, not in a tooltip.**
+    "Keep Recordings" is greyed while archiving is off, with the reason in its
+    hint. A disabled control keeps its value; the unsaved-changes fingerprint
+    and the save baseline never see the state.
+  - **"Keep ONNX model loaded" is never greyed out** (tried first, rejected in
+    review the same day). It is read by Cohere and Granite Speech 5.0 2B
+    (`LOCAL_WEBGPU_MODEL_SIZES`) in dictation, in an import and in a History
+    retranscription alike (`controller._get_or_create_transcriber`, through
+    `transcribe_audio_file`). The Import Audio tab and a retranscription pick
+    their own engine and model and build their settings from the dialog's
+    current values (`_build_current_settings`), so greying the checkbox because
+    another model is selected on the Transcription tab left a Cohere import
+    running with a value the user could not change. One static hint says which
+    models and which uses; it no longer changes with the selection, so it
+    needs no reserved height. A control that a reader outside the selection can
+    still use is not greyed out by the selection. (The ONNX Device picker next
+    to it is greyed by the selection as before; that predates round 41.)
+  - **The silence threshold stays editable whenever a reader is active.** It
+    has two readers: the batch silence gate (`controller`) and the splitter
+    that sends a long recording to a cloud service in parts and skips a part
+    that holds no sound (`transcriber/_audio_parts.py`, through
+    `factory._part_silence_threshold`), which runs with the gate off too.
+    Linking it to the gate checkbox would grey a value the splitter still
+    uses. Its hint says what it is used for and its default. Same for the VAD
+    threshold: the default is in the hint.
+  - **Defaults are marked on the entry, not only in a hint.** Every combo
+    whose default is the same on every machine ends its default entry with
+    "(default)" (`mark_default_choice`; engine, language, remote model, mode,
+    paste mode, insert target, concurrent mode, overlay corner, ONNX device,
+    local model, timezone, tones). Logic stays data-based (`currentData`);
+    the editable remote model combo compares typed text with the marked
+    caption, so the mark is part of it. Skipped: combos whose default depends
+    on the machine (Microphone, the Import tab's copies of the engine and model
+    pickers, the custom endpoint's API Style) and the Benchmark tab. Hotkey and
+    number fields name their default in the hint ("off by default" where
+    that is the default).
+  - **One label case: Title Case**, the majority of the existing form labels
+    ("Recording Hotkey", "Model Folder", "History Limit"); a test
+    (`test_settings_dialog_polish.py`) pins it for the form rows.
+  - **Names.** "Offline mode" is now "Never download models" (a constant,
+    `config.NEVER_DOWNLOAD_LABEL`, shared by the checkbox and every message
+    that quotes it) because it only stops downloads: a cloud engine still
+    uploads the recording and the update check still runs, which its hint
+    says. "Model Dir" is "Model Folder", the placeholder shows the real default
+    path (`config.MODEL_FOLDER_LABEL`). Every rule and message names them as
+    they are today; only the learning log's dated entries keep the old words
+    ("Offline mode", "Model Dir"), and they mean these two. The History tab has a hint under the limit
+    controls. "While Busy" moved into the Text insertion group, because it
+    governs what happens to the paste.
+  - **The mark is the only statement of "default" in a caption, and it never
+    widens a picker.** A roster caption no longer says "current default"
+    (`_REMOTE_MODEL_LABELS`); "recommended by OpenAI" stays where it is
+    information. Typing a default entry's caption without the mark into the
+    editable model field selects that entry (`without_default_mark`), it is
+    not saved as a model id. A combo's minimum width follows its longest entry,
+    so the mark on that entry raised the Transcription tab's content minimum
+    width (909 to 982 px at 13.5 pt, 6 px before a sideways scroll bar next to
+    a vertical one); `keep_minimum_width_without_mark` pins the minimum to what
+    the entries need without the mark, called after every fill or relabel.
+    Width given when there is room is unchanged.
+  - **Auto-stop, silence gate and personal corrections** each say what they
+    do in the hint: auto-stop also switches on Whisper's and Nemotron's own
+    speech detection; the gate applies to batch recordings only and skips
+    those that are too quiet or in which the Silero check hears no speech,
+    keeping them for a manual retry unless the microphone sent no signal at all
+    (`controller._silence_gate_blocks`); "Keep Recordings" says nothing is
+    deleted while archiving is off and that files archived earlier stay. The
+    corrections button counts the rules `apply_personal_corrections` would
+    apply, from its parser (`parse_corrections`: a file edited outside the app
+    with a line the parser rejects applies none, so the button says 0), and
+    the button's hint and the editor dialog say the same scope
+    (`_PERSONAL_CORRECTIONS_SCOPE`: batch results, imports and
+    retranscriptions; not while streaming).
+    The Hotkeys & Display tab points to the overlay's header button and
+    opacity slider, where always-on-top and opacity are changed.
+  - **Measured** (9 / 11.25 / 13.5 pt, main 3a99e43 against round 41, same
+    harness): the dialog's minimum width stays 842 / 923 / 1026 px and no tab
+    scrolls sideways. Content minimum widths of the tabs that changed, main to
+    now: Transcription 639 / 772 / 909 to 641 / 775 / 912 px (before the
+    picker fix 689 / 836 / 982: the "(default)" mark on the longest entry of a
+    picker), Hotkeys & Display +2 / +2 / +3 and Audio +2 / +3 / +3 (the shared
+    label column is 2-3 px wider in Title Case); Models, Providers, History,
+    Import Audio, Benchmark are unchanged. Content minimum height of the Models
+    tab at 13.5 pt: 615 to 663 px (720 with the three-line keep-loaded note);
+    no tab that fitted before scrolls vertically now. The Audio tab already
+    scrolled at 11.25 and 13.5 pt (54 and 164 px) and now scrolls 92 and 256
+    px there: its hints grew by the reasons and defaults above. That is a
+    known cost, not fixed here; the Audio tab's reorganisation is its own task.
+
 - **Async reports update the inputs that started them** (2026-12-02).
   Provider test results match the provider configuration and the model
   discovery callback matches its base URL. A pending import keeps its own
@@ -133,7 +224,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   `custom_vocabulary`" for every engine and local model. The note is reserved
   (42 px), amber when ignored; the field stays editable.
 - **Personal corrections run after completed batch recognition.** The
-  Transcription tab edits a draft in its own dialog. Rules are applied
+  Transcription tab edits a draft in its own dialog; its button shows the
+  number of rules ("Edit replacements (N)...", counted by non-blank lines,
+  refreshed by `_set_personal_corrections`, the one place that assigns the
+  draft) and the hint says where they run: a finished batch dictation, an
+  imported file, a History retranscription, never a streamed result
+  (`controller._correct_completed_batch`). Rules are applied
   after Settings Save. The vocabulary sent to supporting providers and
   the words delivered during streaming have their own behavior.
 - **`_configure_combo_popups` runs after the root layout is built** (before,
@@ -143,11 +239,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **An Audio-tab value read only while its checkbox is on is disabled while
   off** (VAD threshold, start and completion tone): `toggled` -> `setEnabled`,
   synced once at build (`setChecked(False)` emits nothing). **The
-  silence-gate threshold is not linked**: streaming reads it with the gate
-  off. The reason is on screen (2026-11-24): the VAD hint turns into "Used
-  only while auto-stop is on."; each tone picker sits beside its checkbox, so a
-  greyed picker explains itself and the tab needs no scrollbar at 860x960 or
-  801 wide (scroll range 41 and 71 px with the hints on their own rows, 0 now).
+  silence-gate threshold is not linked** (rewritten 2026-12-08; the reader
+  the old sentence named, Whisper streaming, is gone): see "Round 41" above
+  for its two readers. The reason is on screen (2026-11-24): the VAD hint turns
+  into "Used only while auto-stop is on."; each tone picker sits beside its
+  checkbox, so a greyed picker explains itself and the tab needs no scrollbar at
+  860x960 or 801 wide (scroll range 41 and 71 px with the hints on their own
+  rows, 0 now). "Keep Recordings" joined them on 2026-12-08, with the same
+  reason-in-the-hint pattern.
 - **Notes say facts in the neutral grey, problems in red** (2026-11-24): the
   Transcription tab's model note is red only for the `unavailable_reason`
   branch; "Batch mode only ..." (WebGPU) and the Nemotron chunk note are
@@ -159,7 +258,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   and going moves only what lies below it. The benchmark case caption names what Run Benchmark still waits
   for ("choose an audio file", "tick a model").
 - **One name for the history limit, one empty state** (2026-11-24): "History
-  limit" on both History surfaces (`HISTORY_LIMIT_LABEL`); an empty list shows
+  Limit" ("History limit" until 2026-12-08, see "Round 41") on both History
+  surfaces (`HISTORY_LIMIT_LABEL`); an empty list shows
   `HISTORY_EMPTY_TEXT` through `ui_feedback.EmptyListNotice`, a label on the
   view's viewport, not a row or span the refresh logic must know about.
 - **Search both History views against all stored transcript text.** Use
@@ -277,7 +377,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     `_populate_setting_widgets` from `_populated_settings`, since
     `reload_from_store` waits during work; `_populate_views` (connection-test
     target, Import pickers, local inventory views, history lists) runs only
-    on a full reload. A restored Model Dir is set with signals blocked, then
+    on a full reload. A restored Model Folder is set with signals blocked, then
     `_on_model_dir_changed` runs.
   - Discarding typed keys refreshes the Import tab's credential note.
 - **The dialog persists for the app lifetime**; closing hides it, since it

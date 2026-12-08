@@ -21,8 +21,10 @@ from ..config import (
     DOC_SSL_PROXY_PATH,
     FASTER_WHISPER_MODEL_SIZES,
     LOCAL_ONNX_MODEL_SIZES,
+    MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
+    NEVER_DOWNLOAD_LABEL,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     language_modes_for_selection,
@@ -538,8 +540,8 @@ def format_model_download_error(model_name: str, exc: Exception) -> str:
             f"'{model_name}' could not be downloaded: Hugging Face is not "
             "reachable from this machine and this model has no ModelScope "
             "mirror, so there is no second source to fall back to. Download it "
-            "on an unrestricted machine and point 'Model Dir' at it, pick a "
-            "mirrored model, or ask IT to allow huggingface.co. See "
+            f"on an unrestricted machine and point '{MODEL_FOLDER_LABEL}' at "
+            "it, pick a mirrored model, or ask IT to allow huggingface.co. See "
             f"{DOC_MODELS_PATH}.{ssl_hint}"
         )
     if _is_ssl_error(exc):
@@ -877,8 +879,8 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                         if self._offline_mode:
                             raise ModelNotCachedError(
                                 f"Whisper model '{self.model_size}' is not cached "
-                                "locally. Disable Offline mode or download it "
-                                f"first. See {DOC_MODELS_PATH}."
+                                f'locally. Turn off "{NEVER_DOWNLOAD_LABEL}" or '
+                                f"download it first. See {DOC_MODELS_PATH}."
                             )
                         raise TranscriptionError(
                             f"Downloaded '{self.model_size}', but no complete "
@@ -989,7 +991,7 @@ class LocalFasterWhisperTranscriber(ITranscriber):
                 "Fix: download the model on a machine with internet access "
                 "(run the app once), then copy the folder "
                 "%USERPROFILE%\\.cache\\huggingface to this machine. "
-                "Alternatively, enable 'Offline mode' in Settings "
+                f"Alternatively, enable '{NEVER_DOWNLOAD_LABEL}' in Settings "
                 "if the model is already cached."
                 f" See {DOC_MODELS_PATH}."
             )

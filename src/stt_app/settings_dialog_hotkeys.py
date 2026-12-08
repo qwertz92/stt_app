@@ -11,10 +11,18 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .config import VALID_OVERLAY_CORNERS
+from .config import (
+    DEFAULT_CANCEL_HOTKEY,
+    DEFAULT_HOTKEY,
+    DEFAULT_OVERLAY_CORNER,
+    DEFAULT_SHOW_OVERLAY_HOTKEY,
+    VALID_OVERLAY_CORNERS,
+)
+from .overlay_ui import PIN_BUTTON_FLOATING_TEXT, PIN_BUTTON_PINNED_TEXT
 from .settings_dialog_helpers import (
     _OVERLAY_CORNER_LABELS,
     _WheelPassthroughComboBox,
+    mark_default_choice,
     unlabelled_row_label,
 )
 
@@ -50,46 +58,52 @@ class _HotkeysTabMixin:
         self.hotkey_edit.setMaximumSequenceLength(1)
         if hasattr(self.hotkey_edit, "setClearButtonEnabled"):
             self.hotkey_edit.setClearButtonEnabled(True)
-        hotkey_hint = QtWidgets.QLabel(
-            "Click the hotkey field and press the combination to record it."
+        self.hotkey_hint_label = QtWidgets.QLabel(
+            "Starts and stops a recording. Click the field and press the "
+            f"combination to record it. Default: {DEFAULT_HOTKEY}."
         )
         # Wrapped like every other hint: unwrapped, its full text width was
         # the page's minimum width.
-        hotkey_hint.setWordWrap(True)
-        self._style_field_hint_label(hotkey_hint)
+        self.hotkey_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.hotkey_hint_label)
         hotkey_form.addRow(
-            "Hotkey", self._field_with_hint(self.hotkey_edit, hotkey_hint)
+            "Recording Hotkey",
+            self._field_with_hint(self.hotkey_edit, self.hotkey_hint_label),
         )
 
         self.cancel_hotkey_edit = QtWidgets.QKeySequenceEdit()
         self.cancel_hotkey_edit.setMaximumSequenceLength(1)
         if hasattr(self.cancel_hotkey_edit, "setClearButtonEnabled"):
             self.cancel_hotkey_edit.setClearButtonEnabled(True)
-        cancel_hotkey_hint = QtWidgets.QLabel(
-            "Cancel hotkey stops current recording/transcription (must differ from main hotkey)."
+        self.cancel_hotkey_hint_label = QtWidgets.QLabel(
+            "Stops the current recording or transcription (must differ from "
+            f"the recording hotkey). Default: {DEFAULT_CANCEL_HOTKEY}."
         )
-        cancel_hotkey_hint.setWordWrap(True)
-        self._style_field_hint_label(cancel_hotkey_hint)
+        self.cancel_hotkey_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.cancel_hotkey_hint_label)
         hotkey_form.addRow(
             "Cancel Hotkey",
-            self._field_with_hint(self.cancel_hotkey_edit, cancel_hotkey_hint),
+            self._field_with_hint(
+                self.cancel_hotkey_edit, self.cancel_hotkey_hint_label
+            ),
         )
 
         self.show_overlay_hotkey_edit = QtWidgets.QKeySequenceEdit()
         self.show_overlay_hotkey_edit.setMaximumSequenceLength(1)
         if hasattr(self.show_overlay_hotkey_edit, "setClearButtonEnabled"):
             self.show_overlay_hotkey_edit.setClearButtonEnabled(True)
-        show_overlay_hotkey_hint = QtWidgets.QLabel(
+        self.show_overlay_hotkey_hint_label = QtWidgets.QLabel(
             "Brings the overlay to the front to check the last transcript, "
-            "like the tray's Show overlay. Clear the field to disable."
+            "like the tray's Show overlay. Clear the field to disable. "
+            f"Default: {DEFAULT_SHOW_OVERLAY_HOTKEY}."
         )
-        show_overlay_hotkey_hint.setWordWrap(True)
-        self._style_field_hint_label(show_overlay_hotkey_hint)
+        self.show_overlay_hotkey_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.show_overlay_hotkey_hint_label)
         hotkey_form.addRow(
             "Overlay Hotkey",
             self._field_with_hint(
                 self.show_overlay_hotkey_edit,
-                show_overlay_hotkey_hint,
+                self.show_overlay_hotkey_hint_label,
             ),
         )
 
@@ -97,15 +111,19 @@ class _HotkeysTabMixin:
         self.repaste_hotkey_edit.setMaximumSequenceLength(1)
         if hasattr(self.repaste_hotkey_edit, "setClearButtonEnabled"):
             self.repaste_hotkey_edit.setClearButtonEnabled(True)
-        repaste_hotkey_hint = QtWidgets.QLabel(
-            "Optional: pastes the last transcript again into the currently "
-            "focused window (also in the tray menu). Leave empty to disable."
+        # `DEFAULT_REPASTE_HOTKEY` is empty: the default is "no hotkey".
+        self.repaste_hotkey_hint_label = QtWidgets.QLabel(
+            "Pastes the last transcript again into the currently focused "
+            "window (also in the tray menu). Leave empty to disable; off by "
+            "default."
         )
-        repaste_hotkey_hint.setWordWrap(True)
-        self._style_field_hint_label(repaste_hotkey_hint)
+        self.repaste_hotkey_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.repaste_hotkey_hint_label)
         hotkey_form.addRow(
             "Re-paste Hotkey",
-            self._field_with_hint(self.repaste_hotkey_edit, repaste_hotkey_hint),
+            self._field_with_hint(
+                self.repaste_hotkey_edit, self.repaste_hotkey_hint_label
+            ),
         )
         layout.addWidget(hotkey_box)
 
@@ -117,6 +135,7 @@ class _HotkeysTabMixin:
             self.overlay_corner_combo.addItem(
                 _OVERLAY_CORNER_LABELS.get(value, value), value
             )
+        mark_default_choice(self.overlay_corner_combo, DEFAULT_OVERLAY_CORNER)
         overlay_corner_hint = QtWidgets.QLabel(
             "Choose where the always-on-top recording overlay appears."
         )
@@ -142,6 +161,17 @@ class _HotkeysTabMixin:
                 tray_middle_click_hint,
             ),
         )
+        # People look for these two here. They are the overlay's own controls
+        # (`overlay_ui.py`) and are saved from there, so Settings has no copy.
+        self.display_overlay_note_label = QtWidgets.QLabel(
+            "Overlay opacity is the slider in the overlay's footer, and whether "
+            f"it stays on top is its {PIN_BUTTON_PINNED_TEXT} / "
+            f"{PIN_BUTTON_FLOATING_TEXT} button. Both are saved when you "
+            "change them there."
+        )
+        self.display_overlay_note_label.setWordWrap(True)
+        self._style_field_hint_label(self.display_overlay_note_label)
+        display_form.addRow(unlabelled_row_label(), self.display_overlay_note_label)
         layout.addWidget(display_box)
         self._fit_hotkey_fields()
 

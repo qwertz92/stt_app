@@ -46,14 +46,14 @@ History layout and native runtime cleanup in its
   ~2 h over three call sites for no user-visible gain.
 - **The download slot is not enforced across Windows user accounts**: the lock
   lives under each user's `%APPDATA%` (`appdata_root() / "locks"`); two
-  accounts sharing one Model Dir can corrupt it. Not an offered configuration;
+  accounts sharing one Model Folder can corrupt it. Not an offered configuration;
   `_download_lock_dir`'s docstring says why the lock is not in the cache.
   Kept (2026-10-03, owner decision needed): a machine-wide lock location
   (`%PROGRAMDATA%`) needs a permissions design for a configuration nobody
   uses; about 2 h plus the decision.
-- **With a custom Model Dir, a faster-whisper copy only in the default HF
+- **With a custom Model Folder, a faster-whisper copy only in the default HF
   cache cannot be deleted from the Models tab**: the inventory answers
-  "loadable from Model Dir" (`WhisperModel(download_root=...)` reads one
+  "loadable from Model Folder" (`WhisperModel(download_root=...)` reads one
   root). `cached_model_paths` / `delete_cached_model` still reach it. Fix needs
   per-model paths in the scan subprocess protocol. Kept (2026-10-03): the
   scan side is about an hour, but the Models tab needs a row state "in the
@@ -751,7 +751,7 @@ History layout and native runtime cleanup in its
     nothing selects it, and the successor is fetched by the first dictation
     (`_retirement_download` is cleared by the ending worker, one poll late).
   - A Nemotron stream whose connect thread finds the model missing in
-    offline mode shows the runtime's own text with the model id; every other
+    "Never download models" shows the runtime's own text with the model id; every other
     path names the model as the pickers do.
   - A retired model's folder that is itself a junction cannot be deleted
     from the Models tab (`shutil.rmtree` refuses it; the row stays), and when

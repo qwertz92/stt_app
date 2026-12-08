@@ -64,7 +64,7 @@ class IncompleteStreamError(TranscriptionError):
 
 
 class ModelNotCachedError(TranscriptionError):
-    """A local model is not on this PC and Offline mode forbids fetching it.
+    """A local model is not on this PC and "Never download models" forbids fetching.
 
     The controller shows the readable "not on this PC" text for it and logs
     this message, whose raw model id and docs path mean little to a user.

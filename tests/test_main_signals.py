@@ -11,7 +11,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 import stt_app.main as main_module
 from stt_app.app_icon import app_icon_path, load_app_icon
-from stt_app.config import APP_DISPLAY_NAME
+from stt_app.config import APP_DISPLAY_NAME, NEVER_DOWNLOAD_LABEL
 from stt_app.controller import DictationController, PendingQuitWork
 from stt_app.last_recording_store import LastRecordingStore
 from stt_app.main import (
@@ -1965,7 +1965,7 @@ def test_the_pending_notice_is_written_for_the_disk_as_it_is_at_display_time(
 
     assert "Downloading it now (~1.73 GB)" in text()
     settings.offline_mode = True
-    assert "Offline mode is on" in text()
+    assert f'"{NEVER_DOWNLOAD_LABEL}" is on' in text()
     cached.append("granite-speech-5.0-2b")
     assert text().endswith("2B.")
 

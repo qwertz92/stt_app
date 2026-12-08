@@ -18,8 +18,9 @@ Usage examples:
     # List available models without downloading:
     python scripts/download_model.py --list
 
-After downloading, the models are ready for offline use.  Set "Offline mode"
-in the app settings, and optionally set "Model Dir" to the --output-dir path.
+After downloading, the models are ready for offline use.  Turn on "Never download
+models" in the app settings, and optionally set "Model Folder" to the --output-dir
+path.
 faster-whisper models use CTranslate2. Cohere and Granite Speech 5.0 2B use
 q4 ONNX/WebGPU snapshots and require the JavaScript runtime from
 package.json. Parakeet (v3 and Fluid Speech Pro) use INT8 ONNX through the
@@ -41,7 +42,7 @@ MODELS_WITHOUT_MODELSCOPE_MIRROR in config.py). On a network that blocks Hugging
 Face, clone from a machine that
 can reach it (`git lfs install` first, or the clone yields 130-byte pointer
 files; the repository list is in docs/models.md), copy the folder over, and
-set "Model Dir" in the app to the folder that contains it. --output-dir is an
+set "Model Folder" in the app to the folder that contains it. --output-dir is an
 argument of this script and does not apply to a clone you already have.
 """
 
@@ -63,8 +64,10 @@ from stt_app.config import (
     LOCAL_NEMOTRON_MODEL_SIZES,
     LOCAL_ONNX_MODEL_PRECISION,
     LOCAL_ONNX_MODEL_SIZES,
+    MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
     MODELS_WITHOUT_MODELSCOPE_MIRROR,
+    NEVER_DOWNLOAD_LABEL,
 )
 from stt_app.model_download_coordinator import (
     run_coordinated_download,
@@ -137,14 +140,15 @@ def _print_ssl_help(model_name: str) -> None:
         "  3. GIT CLONE (may bypass proxy for git traffic):\n"
         f"     git clone https://huggingface.co/{repo_id}\n"
         + checkout_step
-        + "     Then set 'Model Dir' in the app to the cloned folder's parent.\n"
+        + f"     Then set '{MODEL_FOLDER_LABEL}' in the app to the cloned folder's "
+        "parent.\n"
         "\n"
         "  4. MANUAL BROWSER DOWNLOAD:\n"
         f"     Download files from https://huggingface.co/{repo_id}"
         f"/tree/{revision or 'main'}\n"
         + (
             f"     Put them in a folder named {repo_folder!r} and\n"
-            "     set 'Model Dir' in the app to that folder's parent.\n"
+            f"     set '{MODEL_FOLDER_LABEL}' in the app to that folder's parent.\n"
             if model_name not in FASTER_WHISPER_MODEL_SIZES
             else f"     See {DOC_MODELS_PATH} for how to arrange the files.\n"
         )
@@ -310,8 +314,11 @@ def main() -> None:
     print()
     print("Done! Models are cached and ready for offline use.")
     if args.output_dir:
-        print(f"Set 'Model Dir' in the app settings to: {args.output_dir}")
-    print("Enable 'Offline mode' in settings to prevent future network access.")
+        print(f"Set '{MODEL_FOLDER_LABEL}' in the app settings to: {args.output_dir}")
+    print(
+        f"Turn on '{NEVER_DOWNLOAD_LABEL}' in settings to prevent future "
+        "network access."
+    )
 
 
 if __name__ == "__main__":

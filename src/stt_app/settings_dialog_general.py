@@ -13,9 +13,11 @@ from .config import (
     CUSTOM_VOCABULARY_SUPPORTED_SUMMARY,
     DEFAULT_CUSTOM_API_MODE,
     DEFAULT_ENGINE,
+    DEFAULT_INSERT_TARGET,
     DEFAULT_LANGUAGE_MODE,
     DEFAULT_MODE,
     DEFAULT_MODEL_SIZE,
+    DEFAULT_PASTE_MODE,
     DEFAULT_REMOTE_MODELS,
     DEVICE_AWARE_LOCAL_MODELS,
     ELEVENLABS_STREAMING_MODEL,
@@ -54,6 +56,7 @@ from .config import (
 from .gui_thread import GuiThreadReporter
 from .personal_corrections import parse_corrections
 from .settings_dialog_helpers import (
+    _CONCURRENT_MODE_DEFAULT_UI_VALUE,
     _CONCURRENT_MODE_UI_CHOICES,
     _INLINE_FIELD_BUTTON_SPACING_PX,
     _INSERT_TARGET_LABELS,
@@ -68,14 +71,17 @@ from .settings_dialog_helpers import (
     exception_reason,
     fill_engine_combo,
     hint_font,
+    keep_minimum_width_without_mark,
     local_model_label,
     local_model_precision_label,
     local_model_short_label,
+    mark_default_choice,
     mode_label,
     model_choices_for_engine,
     onnx_device_label,
     onnx_device_order_text,
     unlabelled_row_label,
+    without_default_mark,
 )
 from .settings_store import (
     _REMOTE_MODEL_FIELDS,
@@ -192,6 +198,11 @@ def _list_models_in_background(
 
 # The one line a cloud engine without a vendor model list gets instead of a
 # Refresh button that could not work.
+# Which dictations the personal corrections reach, said the same way by the
+# button's hint and the editor (`controller._correct_completed_batch`).
+_PERSONAL_CORRECTIONS_SCOPE = (
+    "Applied to batch results, imports and retranscriptions; not while streaming."
+)
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
 
 # Where the two things the Model row does not do are done. The tabs are named
@@ -292,6 +303,7 @@ class _GeneralTabMixin:
 
         self.engine_combo = _WheelPassthroughComboBox()
         fill_engine_combo(self.engine_combo, VALID_ENGINES)
+        mark_default_choice(self.engine_combo, DEFAULT_ENGINE)
         self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
         engine_hint = QtWidgets.QLabel(
             "Local runs on this PC. Cloud engines upload the audio to the "
@@ -384,6 +396,7 @@ class _GeneralTabMixin:
         self.language_combo = _WheelPassthroughComboBox()
         for value in VALID_LANGUAGE_MODES:
             self.language_combo.addItem(LANGUAGE_MODE_LABELS.get(value, value), value)
+        mark_default_choice(self.language_combo, DEFAULT_LANGUAGE_MODE)
         # A saved language the selected engine does not offer is shown as the
         # engine's first choice (Auto) but is not the user's decision:
         # (shown value, saved language). Any change of the combo ends it.
@@ -431,8 +444,7 @@ class _GeneralTabMixin:
                 self.vocabulary_support_label,
             ),
         )
-        self._personal_corrections = ""
-        self.personal_corrections_button = QtWidgets.QPushButton("Edit replacements…")
+        self.personal_corrections_button = QtWidgets.QPushButton()
         self.personal_corrections_button.setToolTip(
             "Apply exact word or phrase replacements after a batch transcription. "
             "Works with any model."
@@ -440,28 +452,23 @@ class _GeneralTabMixin:
         self.personal_corrections_button.clicked.connect(
             self._edit_personal_corrections
         )
-        engine_form.addRow("Personal corrections", self.personal_corrections_button)
-
-        self.concurrent_mode_combo = _WheelPassthroughComboBox()
-        for value, label in _CONCURRENT_MODE_UI_CHOICES:
-            self.concurrent_mode_combo.addItem(label, value)
-        # The hint that sat under this combo is the tooltip's first paragraph
-        # now; the combo's own choices already say "previous" four times.
-        self.concurrent_mode_combo.setToolTip(
-            "While busy: what happens when you press the recording hotkey "
-            "again before the previous transcription finishes, and when "
-            "finished results are inserted. Jobs run one at a time, finished "
-            "results keep their recording order, and a finished transcription "
-            "is never discarded.\n"
-            "- Insert when idle: results are inserted once no transcription "
-            "is running anymore.\n"
-            "- Insert immediately: each result is inserted the moment it is "
-            "ready, into the window captured for its recording.\n"
-            "- History only: results are saved to history without inserting.\n"
-            "- Cancel: stop the older transcription (a result that still "
-            "finishes is kept in history)."
+        # Which dictations are corrected is decided by the controller
+        # (`_correct_completed_batch`): a finished batch result, an imported
+        # file, a History retranscription -- never a streamed one.
+        self.personal_corrections_hint_label = QtWidgets.QLabel(
+            _PERSONAL_CORRECTIONS_SCOPE
         )
-        engine_form.addRow("While busy", self.concurrent_mode_combo)
+        self.personal_corrections_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.personal_corrections_hint_label)
+        self._set_personal_corrections("")
+        engine_form.addRow(
+            "Personal Corrections",
+            self._field_with_hint(
+                self.personal_corrections_button,
+                self.personal_corrections_hint_label,
+            ),
+        )
+
         layout.addWidget(engine_box)
 
         # --- Text Insertion section ---
@@ -470,6 +477,7 @@ class _GeneralTabMixin:
         self.paste_mode_combo = _WheelPassthroughComboBox()
         for value in VALID_PASTE_MODES:
             self.paste_mode_combo.addItem(_PASTE_MODE_LABELS.get(value, value), value)
+        mark_default_choice(self.paste_mode_combo, DEFAULT_PASTE_MODE)
         self.paste_mode_combo.setToolTip(
             "Auto tries SendInput first and falls back to WM_PASTE. "
             "SendInput simulates the real Ctrl+V keyboard shortcut. "
@@ -491,6 +499,7 @@ class _GeneralTabMixin:
             self.insert_target_combo.addItem(
                 _INSERT_TARGET_LABELS.get(value, value), value
             )
+        mark_default_choice(self.insert_target_combo, DEFAULT_INSERT_TARGET)
         self.insert_target_combo.setToolTip(
             "Which window receives the finished transcript.\n"
             "- Window focused when the recording started: a queued result "
@@ -501,6 +510,30 @@ class _GeneralTabMixin:
             "insert time; Windows cannot paste at a remembered caret offset."
         )
         paste_form.addRow("Insert Into", self.insert_target_combo)
+
+        self.concurrent_mode_combo = _WheelPassthroughComboBox()
+        for value, label in _CONCURRENT_MODE_UI_CHOICES:
+            self.concurrent_mode_combo.addItem(label, value)
+        mark_default_choice(
+            self.concurrent_mode_combo, _CONCURRENT_MODE_DEFAULT_UI_VALUE
+        )
+        # The hint that sat under this combo is the tooltip's first paragraph
+        # now; the combo's own choices already say "previous" four times.
+        self.concurrent_mode_combo.setToolTip(
+            "While busy: what happens when you press the recording hotkey "
+            "again before the previous transcription finishes, and when "
+            "finished results are inserted. Jobs run one at a time, finished "
+            "results keep their recording order, and a finished transcription "
+            "is never discarded.\n"
+            "- Insert when idle: results are inserted once no transcription "
+            "is running anymore.\n"
+            "- Insert immediately: each result is inserted the moment it is "
+            "ready, into the window captured for its recording.\n"
+            "- History only: results are saved to history without inserting.\n"
+            "- Cancel: stop the older transcription (a result that still "
+            "finishes is kept in history)."
+        )
+        paste_form.addRow("While Busy", self.concurrent_mode_combo)
 
         self.keep_clipboard_checkbox = QtWidgets.QCheckBox(
             "Leave the transcript in the clipboard after inserting it"
@@ -567,14 +600,25 @@ class _GeneralTabMixin:
             self._fetched_models_for(engine),
         )
 
+    def _set_personal_corrections(self, text: str) -> None:
+        """Hold the rules and say on the button how many there are."""
+        self._personal_corrections = text
+        # What `apply_personal_corrections` would apply, from its own
+        # parser: a line it rejects makes it apply none of them.
+        try:
+            count = len(parse_corrections(text))
+        except ValueError:
+            count = 0
+        self.personal_corrections_button.setText(f"Edit replacements ({count})…")
+
     def _edit_personal_corrections(self) -> None:
         draft = self._personal_corrections
         while True:
             draft, accepted = QtWidgets.QInputDialog.getMultiLineText(
                 self,
-                "Personal corrections",
+                "Personal Corrections",
                 "Enter one case-sensitive replacement per line, such as Splonk => Splunk.\n"
-                "Applies to new batch dictations and audio imports after recognition.\n"
+                f"{_PERSONAL_CORRECTIONS_SCOPE}\n"
                 "Clear the list to turn it off. Use Save in Settings to apply changes.",
                 draft,
             )
@@ -585,7 +629,7 @@ class _GeneralTabMixin:
             except ValueError as exc:
                 QtWidgets.QMessageBox.warning(self, "Invalid replacement", str(exc))
                 continue
-            self._personal_corrections = draft
+            self._set_personal_corrections(draft)
             self._refresh_unsaved_changes_ui()
             return
 
@@ -754,6 +798,11 @@ class _GeneralTabMixin:
             choices = ((ELEVENLABS_STREAMING_MODEL, ELEVENLABS_STREAMING_MODEL_LABEL),)
         for value, label in choices:
             self.remote_model_combo.addItem(label, value)
+        if has_roster and not fixed_streaming_model:
+            # A typed id and a free-text engine's list have no default entry.
+            mark_default_choice(
+                self.remote_model_combo, _REMOTE_MODEL_DEFAULTS.get(provider, "")
+            )
         self._select_combo_data(
             self.remote_model_combo,
             ELEVENLABS_STREAMING_MODEL
@@ -1040,6 +1089,7 @@ class _GeneralTabMixin:
                 LANGUAGE_MODE_LABELS.get(value, value),
                 value,
             )
+        mark_default_choice(self.language_combo, DEFAULT_LANGUAGE_MODE)
 
         target_mode = (
             selected_mode if selected_mode in supported_modes else supported_modes[0]
@@ -1497,6 +1547,7 @@ class _GeneralTabMixin:
         for index in range(self.mode_combo.count()):
             value = str(self.mode_combo.itemData(index))
             self.mode_combo.setItemText(index, mode_label(value, engine, model_name))
+        keep_minimum_width_without_mark(self.mode_combo)
 
     def _update_mode_hint(self) -> None:
         if not hasattr(self, "mode_hint_label"):
@@ -1574,6 +1625,10 @@ class _GeneralTabMixin:
         )
         combo.setMinimumContentsLength(24 if editable else 0)
         if editable:
+            # A roster engine's pinned minimum (`keep_minimum_width_without_mark`)
+            # does not apply to a list of typed or fetched ids.
+            combo.setMinimumWidth(0)
+        if editable:
             combo.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
             combo.lineEdit().textEdited.connect(self._on_model_text_edited)
 
@@ -1593,7 +1648,12 @@ class _GeneralTabMixin:
         combo = self.remote_model_combo
         value = typed
         for index in range(combo.count()):
-            if typed in (combo.itemText(index), combo.itemData(index)):
+            caption = combo.itemText(index)
+            if typed in (
+                caption,
+                without_default_mark(caption),
+                combo.itemData(index),
+            ):
                 value = str(combo.itemData(index))
                 break
         self._remote_model_values[provider] = value

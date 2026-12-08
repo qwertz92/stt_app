@@ -28,6 +28,7 @@ from ..config import (
     FLUID_SPEECH_PRO_MODEL_SIZE,
     LOCAL_ONNX_ASR_MODEL_SIZES,
     LOCAL_ONNX_MODEL_PRECISION,
+    NEVER_DOWNLOAD_LABEL,
     PARAKEET_MODEL_SIZE,
     language_modes_for_selection,
 )
@@ -157,7 +158,8 @@ def resolve_or_download_onnx_model(
     if offline_mode:
         raise ModelNotCachedError(
             f"Local model '{model_size}' is not cached locally. "
-            f"Disable Offline mode or download it first. See {DOC_MODELS_PATH}."
+            f'Turn off "{NEVER_DOWNLOAD_LABEL}" or download it first. '
+            f"See {DOC_MODELS_PATH}."
         )
     from ..local_model_download import download_model_via_worker_process
     from ..model_download_coordinator import run_coordinated_download

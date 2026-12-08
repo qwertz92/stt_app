@@ -57,6 +57,7 @@ from .config import (
     LOCAL_NEMOTRON_MODEL_SIZES,
     LOCAL_ONNX_ASR_MODEL_SIZES,
     LOCAL_WEBGPU_MODEL_SIZES,
+    NEVER_DOWNLOAD_LABEL,
     NODE_PACKAGES_UPDATING_TEXT,
     OVERLAY_ERROR_ACTION_INSERT,
     OVERLAY_ERROR_ACTION_NONE,
@@ -271,14 +272,14 @@ def _local_model_name_and_size(model_size: str) -> tuple[str, str]:
 
 
 def _model_missing_offline_text(model_size: str) -> str:
-    """The text for a selected local model that is not on this PC while Offline
-    mode forbids fetching it: shared by the preload's failure and by a dictation
-    that ran without a preload."""
+    """The text for a selected local model that is not on this PC while
+    "Never download models" forbids fetching it: shared by the preload's failure
+    and by a dictation that ran without a preload."""
     name, size = _local_model_name_and_size(model_size)
     return (
-        f"{name}{size} is not on this PC, and Offline mode is on, so nothing "
-        "was downloaded. Turn Offline mode off under Settings > Models and "
-        "download it there, or choose a model that is already on this PC "
+        f'{name}{size} is not on this PC, and "{NEVER_DOWNLOAD_LABEL}" is on, so '
+        "nothing was downloaded. Turn it off under Settings > Models and "
+        "download the model there, or choose a model that is already on this PC "
         "under Settings > Transcription. No fallback model was used."
     )
 
@@ -292,7 +293,7 @@ def _preload_failure_text(
     library's text about it ("outgoing traffic has been disabled ...
     local_files_only=False", `HF_HUB_OFFLINE=0`) means nothing to a user of this
     app. Two cases, both naming the model as the pickers do and its size: the
-    preload's download failed (no network), or offline mode is on, so none was
+    preload's download failed (no network), or "Never download models" is on, so none was
     tried. The raw detail is in the log. A first dictation in this state is
     refused with this text and records nothing; audio recorded while the
     download was still running goes to the Retry slot like any failed job.
@@ -6805,7 +6806,7 @@ class DictationController(QtCore.QObject):
     ) -> str:
         """What the overlay shows for a transcriber's refusal.
 
-        A local model that is missing while Offline mode is on has a readable
+        A local model that is missing while "Never download models" is on has a readable
         text (`_model_missing_offline_text`); the transcriber's own wording, with
         its raw id and a docs path, goes to the log. Any other error is shown as
         it was raised.

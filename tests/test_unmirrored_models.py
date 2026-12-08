@@ -60,7 +60,7 @@ def test_unmirrored_download_error_does_not_blame_the_connection(model_name):
     assert "no ModelScope mirror" in message
     assert "internet connection" not in message
     # It must say what to do instead of only what broke.
-    assert "Model Dir" in message or "unrestricted machine" in message
+    assert "Model Folder" in message or "unrestricted machine" in message
 
 
 def test_mirrored_model_keeps_the_generic_error():

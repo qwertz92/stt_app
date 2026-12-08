@@ -36,7 +36,12 @@ from pathlib import Path
 # Add src/ to path so we can import from the package.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from stt_app.config import FASTER_WHISPER_MODEL_SIZES, MODEL_REPO_MAP
+from stt_app.config import (
+    FASTER_WHISPER_MODEL_SIZES,
+    MODEL_FOLDER_LABEL,
+    MODEL_REPO_MAP,
+    NEVER_DOWNLOAD_LABEL,
+)
 from stt_app.persistence import atomic_write_text
 from stt_app.transcriber import local_webgpu_asr
 from stt_app.transcriber.local_faster_whisper import PREPROCESSOR_CONFIG_MODELS
@@ -443,8 +448,8 @@ def main() -> None:
         help=(
             "Target cache directory. If omitted, uses the default HuggingFace "
             "cache (%%USERPROFILE%%\\.cache\\huggingface\\hub on Windows, "
-            "~/.cache/huggingface/hub on Linux). If you set 'Model Dir' in the "
-            "app settings, use that same path here."
+            f"~/.cache/huggingface/hub on Linux). If you set '{MODEL_FOLDER_LABEL}' "
+            "in the app settings, use that same path here."
         ),
     )
     parser.add_argument(
@@ -594,10 +599,10 @@ def main() -> None:
     print("  Next steps:")
     print(f"  1. In the app Settings, select model size: {model_name}")
     if target_dir:
-        print(f"  2. Set 'Model Dir' in Settings to: {target_dir}")
-        print("  3. Enable 'Offline mode' in Settings.")
+        print(f"  2. Set '{MODEL_FOLDER_LABEL}' in Settings to: {target_dir}")
+        print(f"  3. Turn on '{NEVER_DOWNLOAD_LABEL}' in Settings.")
     else:
-        print("  2. Enable 'Offline mode' in Settings (optional).")
+        print(f"  2. Turn on '{NEVER_DOWNLOAD_LABEL}' in Settings (optional).")
     print("\n  The app will now find the model automatically.")
 
 

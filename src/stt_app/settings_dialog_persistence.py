@@ -195,7 +195,7 @@ class _PersistenceMixin:
         self.custom_vocabulary_edit.setPlainText(
             str(getattr(settings, "custom_vocabulary", DEFAULT_CUSTOM_VOCABULARY))
         )
-        self._personal_corrections = settings.personal_corrections
+        self._set_personal_corrections(settings.personal_corrections)
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()
         self._update_custom_vocabulary_note()
