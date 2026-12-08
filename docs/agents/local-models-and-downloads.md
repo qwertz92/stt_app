@@ -829,8 +829,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   is tested without touching the `.venv` a running source checkout uses:
   `UV_PROJECT_ENVIRONMENT=<folder outside the repository> uv sync --frozen`,
   then that environment's `pytest.exe` from the repository root (2026-11-27:
-  5791 passed, 3 skipped on the three new runtimes; 2026-12-07: 6116 passed,
-  5 skipped on this round's lock, plus the one test that follows a pin, below);
+  5791 passed, 3 skipped on the three new runtimes; 2026-12-08: 6117 passed,
+  5 skipped on this round's lock, 605 s, the pre-existing `websockets`
+  deprecation warning of the AssemblyAI SDK aside);
   Windows cannot replace a runtime's DLLs while the app has them loaded.
   `uv audit` and `pip-audit` report no known vulnerability on the lock
   (2026-12-07; earlier 2026-11-26, after certifi 2026.11.20, filelock 4.3.1
@@ -895,6 +896,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     Not measured: Nemotron streaming (onnxruntime-genai unchanged, numpy
     only), the GPU path of genai, the packaged build. The earlier run of
     2026-11-26 is below.
+  - **Packages off the transcription path, 2026-12-07** (comtypes 1.4.17 to
+    1.5.0, truststore 0.10.4 to 0.10.5, httpx 0.28.1 to 0.29.0, assemblyai
+    1.10.11 to 1.10.15, PySide6 6.12.0 to 6.12.1, pytest 9.2.0, pytest-mock
+    3.17.0, ruff 0.17.6, hatchling 1.33.0). The suite fakes most of what they
+    do, so a script made real calls through the new environment: a real
+    `IMMNotificationClient` registered and unregistered on the Windows
+    MMDevice enumerator through `AudioDeviceChangeListener` (comtypes), the
+    system trust store injected through `inject_system_trust_store` and one
+    HTTPS request answered 200 through both `urllib` and `httpx` (httpx 0.29.0
+    negotiated HTTP/1.1), an `assemblyai.Transcriber` and a `groq.Groq` client
+    built (no request, no key), and a loopback WebSocket handshake and frame
+    through `websocket-client`. PySide6 6.12.1 moved no pixel: both
+    pixel-exact layout tests of `AGENTS.md` pass in the full suite. `ruff
+    0.17.6` reports nothing on `src tests scripts` and formats them
+    unchanged. Not run: a remote provider call (no keys used, by rule).
   - **The three native runtimes moved together on 2026-11-26** (onnxruntime
     1.30.0 to 1.32.0, onnxruntime-genai 0.17.1 to 0.20.0, ctranslate2 4.8.2
     to 4.9.1; released v0.15.0 still ships the old three). Measured through
