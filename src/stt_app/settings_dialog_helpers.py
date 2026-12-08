@@ -352,18 +352,15 @@ class _WheelPassthroughDoubleSpinBox(QtWidgets.QDoubleSpinBox):
 _REMOTE_MODEL_LABELS: dict[str, str] = {
     "whisper-large-v3": "whisper-large-v3 (best quality, $0.111/hr)",
     "whisper-large-v3-turbo": "whisper-large-v3-turbo (faster, $0.04/hr)",
-    "gpt-transcribe": "gpt-transcribe (current default, recommended by OpenAI)",
-    "nova-3": "nova-3 (current default)",
+    "gpt-transcribe": "gpt-transcribe (recommended by OpenAI)",
     "assemblyai-stt-3-7": "assemblyai-stt-3-7 (latest, highest accuracy; 32 languages)",
     "universal-2": "universal-2 (fast, broad language coverage)",
-    "scribe_v3": "scribe_v3 (current default, highest published accuracy)",
-    "mai-transcribe-2": "mai-transcribe-2 (current default, 60 languages)",
+    "scribe_v3": "scribe_v3 (highest published accuracy)",
+    "mai-transcribe-2": "mai-transcribe-2 (60 languages)",
     "fun-asr-realtime": "fun-asr-realtime (30 languages)",
-    "melia-1": "melia-1 (current default; Auto detects the language)",
+    "melia-1": "melia-1 (Auto detects the language)",
     "enhanced": "enhanced (highest accuracy; pick a language)",
-    "voxtral-mini-transcribe-3-0": (
-        "voxtral-mini-transcribe-3-0 (current default, $0.21/hr)"
-    ),
+    "voxtral-mini-transcribe-3-0": "voxtral-mini-transcribe-3-0 ($0.21/hr)",
     "voxtral-small-transcribe-3": (
         "voxtral-small-transcribe-3 (slightly more accurate, $0.24/hr)"
     ),
@@ -537,6 +534,39 @@ def default_choice_label(label: str) -> str:
     return f"{label} {DEFAULT_CHOICE_MARK}"
 
 
+def without_default_mark(label: str) -> str:
+    """`label` as the entry reads without the default mark."""
+    suffix = f" {DEFAULT_CHOICE_MARK}"
+    return label[: -len(suffix)] if label.endswith(suffix) else label
+
+
+def keep_minimum_width_without_mark(combo: QtWidgets.QComboBox) -> None:
+    """Do not let the default mark widen the picker's minimum width.
+
+    A combo's minimum follows its longest entry, so a mark on the longest
+    one raised a tab's content minimum width (Transcription at 13.5 pt:
+    909 to 982 px, leaving 6 px before a sideways scroll bar appears next to
+    a vertical one). The mark is for the reader: the width a picker is
+    given when there is room is unchanged, and the minimum stays what the
+    entries need without it. Called after every fill or relabel, since it
+    measures the entries as they are now.
+    """
+    policy = combo.sizeAdjustPolicy()
+    if policy == QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon:
+        combo.setMinimumWidth(0)
+        return
+    metrics = combo.fontMetrics()
+    marked = unmarked = 0
+    for index in range(combo.count()):
+        text = combo.itemText(index)
+        marked = max(marked, metrics.horizontalAdvance(text))
+        unmarked = max(unmarked, metrics.horizontalAdvance(without_default_mark(text)))
+    extra = marked - unmarked
+    combo.setMinimumWidth(
+        max(0, combo.minimumSizeHint().width() - extra) if extra > 0 else 0
+    )
+
+
 def mark_default_choice(combo: QtWidgets.QComboBox, default_value: object) -> None:
     """Put the default mark on the entry holding `default_value`, once.
 
@@ -546,6 +576,7 @@ def mark_default_choice(combo: QtWidgets.QComboBox, default_value: object) -> No
     index = combo.findData(default_value)
     if index >= 0 and not combo.itemText(index).endswith(DEFAULT_CHOICE_MARK):
         combo.setItemText(index, default_choice_label(combo.itemText(index)))
+    keep_minimum_width_without_mark(combo)
 
 
 def mode_label(mode: str, engine: str, model: str = "") -> str:

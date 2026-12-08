@@ -178,10 +178,11 @@ class _AudioTabMixin:
         # Batch only: `controller._silence_gate_blocks` runs when a batch
         # recording stops, level check first, then the Silero speech check.
         self.silence_gate_hint_label = QtWidgets.QLabel(
-            "Batch mode only. A recording is dropped, and kept for a manual "
-            "retry, when it is quieter than the level below or the Silero "
-            "speech check hears no speech. On by default: Cohere and Granite "
-            "have no no-speech detection of their own."
+            "Batch mode only. A recording quieter than the level below, or in "
+            "which the Silero speech check hears no speech, is skipped and "
+            "kept for a manual retry (not if it has no signal at all). On by "
+            "default: Cohere and Granite have no no-speech detection of "
+            "their own."
         )
         self.silence_gate_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.silence_gate_hint_label)
@@ -441,7 +442,8 @@ class _AudioTabMixin:
         if not self.save_all_recordings_checkbox.isChecked():
             return (
                 f'Used only while "{self.save_all_recordings_checkbox.text()}" is '
-                "on: without the archive there are no recordings to count. "
+                "on: nothing is deleted while it is off, and files archived "
+                "earlier stay. "
                 f"Default: {DEFAULT_RECORDINGS_MAX_COUNT}."
             )
         return (

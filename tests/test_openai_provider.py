@@ -209,7 +209,7 @@ class TestOpenAIModelRoster:
     def test_the_model_has_a_label(self):
         from stt_app.settings_dialog_helpers import _REMOTE_MODEL_LABELS
 
-        assert "current" in _REMOTE_MODEL_LABELS["gpt-transcribe"]
+        assert "recommended by OpenAI" in _REMOTE_MODEL_LABELS["gpt-transcribe"]
 
 
 class TestGptTranscribeRequestFields:

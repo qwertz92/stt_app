@@ -71,6 +71,7 @@ from .settings_dialog_helpers import (
     exception_reason,
     fill_engine_combo,
     hint_font,
+    keep_minimum_width_without_mark,
     local_model_label,
     local_model_precision_label,
     local_model_short_label,
@@ -80,6 +81,7 @@ from .settings_dialog_helpers import (
     onnx_device_label,
     onnx_device_order_text,
     unlabelled_row_label,
+    without_default_mark,
 )
 from .settings_store import (
     _REMOTE_MODEL_FIELDS,
@@ -196,6 +198,11 @@ def _list_models_in_background(
 
 # The one line a cloud engine without a vendor model list gets instead of a
 # Refresh button that could not work.
+# Which dictations the personal corrections reach, said the same way by the
+# button's hint and the editor (`controller._correct_completed_batch`).
+_PERSONAL_CORRECTIONS_SCOPE = (
+    "Applied to batch results, imports and retranscriptions; not while streaming."
+)
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
 
 # Where the two things the Model row does not do are done. The tabs are named
@@ -449,8 +456,7 @@ class _GeneralTabMixin:
         # (`_correct_completed_batch`): a finished batch result, an imported
         # file, a History retranscription -- never a streamed one.
         self.personal_corrections_hint_label = QtWidgets.QLabel(
-            "Applied to batch results, imports and retranscriptions; not "
-            "while streaming."
+            _PERSONAL_CORRECTIONS_SCOPE
         )
         self.personal_corrections_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.personal_corrections_hint_label)
@@ -597,7 +603,12 @@ class _GeneralTabMixin:
     def _set_personal_corrections(self, text: str) -> None:
         """Hold the rules and say on the button how many there are."""
         self._personal_corrections = text
-        count = sum(1 for line in text.splitlines() if line.strip())
+        # What `apply_personal_corrections` would apply, from its own
+        # parser: a line it rejects makes it apply none of them.
+        try:
+            count = len(parse_corrections(text))
+        except ValueError:
+            count = 0
         self.personal_corrections_button.setText(f"Edit replacements ({count})…")
 
     def _edit_personal_corrections(self) -> None:
@@ -607,7 +618,7 @@ class _GeneralTabMixin:
                 self,
                 "Personal Corrections",
                 "Enter one case-sensitive replacement per line, such as Splonk => Splunk.\n"
-                "Applies to new batch dictations and audio imports after recognition.\n"
+                f"{_PERSONAL_CORRECTIONS_SCOPE}\n"
                 "Clear the list to turn it off. Use Save in Settings to apply changes.",
                 draft,
             )
@@ -1536,6 +1547,7 @@ class _GeneralTabMixin:
         for index in range(self.mode_combo.count()):
             value = str(self.mode_combo.itemData(index))
             self.mode_combo.setItemText(index, mode_label(value, engine, model_name))
+        keep_minimum_width_without_mark(self.mode_combo)
 
     def _update_mode_hint(self) -> None:
         if not hasattr(self, "mode_hint_label"):
@@ -1613,6 +1625,10 @@ class _GeneralTabMixin:
         )
         combo.setMinimumContentsLength(24 if editable else 0)
         if editable:
+            # A roster engine's pinned minimum (`keep_minimum_width_without_mark`)
+            # does not apply to a list of typed or fetched ids.
+            combo.setMinimumWidth(0)
+        if editable:
             combo.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
             combo.lineEdit().textEdited.connect(self._on_model_text_edited)
 
@@ -1632,7 +1648,12 @@ class _GeneralTabMixin:
         combo = self.remote_model_combo
         value = typed
         for index in range(combo.count()):
-            if typed in (combo.itemText(index), combo.itemData(index)):
+            caption = combo.itemText(index)
+            if typed in (
+                caption,
+                without_default_mark(caption),
+                combo.itemData(index),
+            ):
                 value = str(combo.itemData(index))
                 break
         self._remote_model_values[provider] = value

@@ -165,6 +165,39 @@ def test_the_corrections_button_shows_how_many_rules_there_are(
     assert button.text() == "Edit replacements (0)…"
 
 
+@pytest.mark.parametrize(
+    "rules",
+    ["not a rule\nSplonk => Splunk", "a => b\na => c", "Splonk =>"],
+)
+def test_the_corrections_count_is_what_the_app_would_apply(
+    make_dialog, rules: str
+) -> None:
+    """A settings file edited outside the app can hold lines the parser
+    rejects; `apply_personal_corrections` then applies none, so the button must
+    not claim one per nonblank line."""
+    from stt_app.personal_corrections import apply_personal_corrections
+
+    assert apply_personal_corrections("Splonk", rules) == "Splonk"
+    dialog = make_dialog(AppSettings(personal_corrections=rules))
+    assert dialog.personal_corrections_button.text() == "Edit replacements (0)…"
+
+
+def test_the_corrections_editor_says_the_same_scope_as_the_hint(
+    make_dialog, monkeypatch
+) -> None:
+    dialog = make_dialog()
+    shown: list[str] = []
+
+    def fake(_parent, _title, label, text=""):
+        shown.append(label)
+        return text, False
+
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getMultiLineText", fake)
+    dialog.personal_corrections_button.click()
+    assert len(shown) == 1
+    assert dialog.personal_corrections_hint_label.text() in shown[0]
+
+
 def test_a_cancelled_corrections_edit_keeps_the_count(make_dialog, monkeypatch) -> None:
     dialog = make_dialog(AppSettings(personal_corrections="a => b"))
     monkeypatch.setattr(
@@ -195,6 +228,11 @@ def test_the_recordings_limit_is_greyed_out_while_nothing_is_archived(
     assert not dialog.save_all_recordings_checkbox.isChecked()
     assert not spin.isEnabled()
     assert dialog.save_all_recordings_checkbox.text() in hint.text()
+    # Files archived earlier are still on disk: the hint must not claim
+    # there is nothing to count, it says nothing is pruned.
+    assert "no recordings to count" not in hint.text()
+    assert "nothing is deleted" in hint.text()
+    assert "earlier" in hint.text()
 
     dialog.save_all_recordings_checkbox.setChecked(True)
     assert spin.isEnabled()
@@ -238,6 +276,9 @@ def test_the_silence_hints_say_what_is_dropped_and_for_which_mode(
     gate = dialog.silence_gate_hint_label.text()
     assert "batch" in gate.lower()
     assert "speech check" in gate
+    # A recording with no signal at all is not kept
+    # (`controller._silence_gate_blocks`, below AUDIO_NO_SIGNAL_LEVEL).
+    assert "no signal" in gate
     assert "recording_peak_level" not in gate
     threshold = dialog.silence_threshold_hint_label.text()
     assert "RMS" not in threshold
@@ -321,6 +362,27 @@ def test_the_display_group_says_where_opacity_and_pinning_are_changed(
     assert "opacity" in note.lower()
     assert PIN_BUTTON_PINNED_TEXT in note
     assert PIN_BUTTON_FLOATING_TEXT in note
+
+
+def test_the_display_note_is_on_screen_in_the_hotkeys_and_display_tab(
+    make_dialog,
+) -> None:
+    """The text alone stays green when the row that shows it is removed."""
+    dialog = make_dialog()
+    dialog.show()
+    index = next(
+        i
+        for i in range(dialog.tabs.count())
+        if dialog.tabs.tabText(i) == "Hotkeys && Display"
+    )
+    dialog.tabs.setCurrentIndex(index)
+    QtWidgets.QApplication.processEvents()
+    note = dialog.display_overlay_note_label
+    assert dialog.tabs.widget(index).isAncestorOf(note)
+    assert note.isVisible()
+    assert note.height() > 0
+    assert note.width() > 0
+    assert _group_title_of(note) == "Display"
 
 
 # --- 10. Model folder -------------------------------------------------------
@@ -413,6 +475,84 @@ def test_the_remote_model_picker_marks_the_engines_default_model(make_dialog) ->
             assert combo.itemText(position).endswith(_DEFAULT_MARK), engine
             assert len(_marked(combo)) == 1, engine
             checked += 1
+    assert checked >= 5
+
+
+def test_the_default_mark_never_widens_a_pickers_minimum_width(make_dialog) -> None:
+    """A combo's minimum follows its longest entry: the mark on that entry
+    raised the Transcription tab's content minimum from 909 to 982 px at 13.5 pt
+    and left 6 px before a sideways scroll bar. The minimum must be what the
+    entries need without the mark."""
+    from stt_app.settings_dialog_helpers import without_default_mark
+
+    dialog = make_dialog()
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    checked = 0
+    for combo in dialog.findChildren(QtWidgets.QComboBox):
+        texts = [combo.itemText(i) for i in range(combo.count())]
+        if not any(text.endswith(_DEFAULT_MARK) for text in texts):
+            continue
+        # What the layout uses: an explicit minimum overrides the hint.
+        effective = combo.minimumWidth() or combo.minimumSizeHint().width()
+        # The same picker with the marks taken off and no pinned minimum.
+        for index, text in enumerate(texts):
+            combo.setItemText(index, without_default_mark(text))
+        combo.setMinimumWidth(0)
+        without_marks = combo.minimumSizeHint().width()
+        assert effective <= without_marks, (
+            combo.objectName() or texts[:1],
+            effective,
+            without_marks,
+        )
+        checked += 1
+    assert checked >= 8
+
+
+def test_no_roster_caption_says_default_besides_the_uniform_mark(make_dialog) -> None:
+    """One statement per entry: "(current default)" in a caption plus the mark
+    read "nova-3 (current default) (default)"."""
+    from stt_app.settings_dialog_helpers import _REMOTE_MODEL_LABELS
+
+    assert [
+        model for model, label in _REMOTE_MODEL_LABELS.items() if "default" in label
+    ] == []
+    dialog = make_dialog()
+    for engine in config.REMOTE_MODEL_ROSTERS:
+        index = dialog.engine_combo.findData(engine)
+        if index < 0:
+            continue
+        dialog.engine_combo.setCurrentIndex(index)
+        for position in range(dialog.remote_model_combo.count()):
+            text = dialog.remote_model_combo.itemText(position)
+            assert text.lower().count("default") <= 1, text
+
+
+def test_typing_a_default_entrys_caption_without_the_mark_selects_it(
+    make_dialog,
+) -> None:
+    """The editable model field compares typed text with the entries' captions,
+    which now end in the mark; the caption as the user sees it without the
+    mark is still that entry, never a model id of its own."""
+    from stt_app.settings_dialog_helpers import _REMOTE_MODEL_DEFAULTS
+
+    dialog = make_dialog()
+    checked = 0
+    for engine, default_model in _REMOTE_MODEL_DEFAULTS.items():
+        index = dialog.engine_combo.findData(engine)
+        if engine not in config.REMOTE_MODEL_ROSTERS or index < 0:
+            continue
+        dialog.engine_combo.setCurrentIndex(index)
+        combo = dialog.remote_model_combo
+        position = combo.findData(default_model)
+        if position < 0:
+            continue
+        caption = combo.itemText(position)
+        assert caption.endswith(_DEFAULT_MARK)
+        bare = caption[: -len(_DEFAULT_MARK)].strip()
+        dialog._on_model_text_edited(bare)
+        assert dialog._remote_model_values[engine] == default_model, (engine, bare)
+        checked += 1
     assert checked >= 5
 
 

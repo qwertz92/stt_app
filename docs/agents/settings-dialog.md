@@ -60,11 +60,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     ("Offline mode", "Model Dir"), and they mean these two. The History tab has a hint under the limit
     controls. "While Busy" moved into the Text insertion group, because it
     governs what happens to the paste.
+  - **The mark is the only statement of "default" in a caption, and it never
+    widens a picker.** A roster caption no longer says "current default"
+    (`_REMOTE_MODEL_LABELS`); "recommended by OpenAI" stays where it is
+    information. Typing a default entry's caption without the mark into the
+    editable model field selects that entry (`without_default_mark`), it is
+    not saved as a model id. A combo's minimum width follows its longest entry,
+    so the mark on that entry raised the Transcription tab's content minimum
+    width (909 to 982 px at 13.5 pt, 6 px before a sideways scroll bar next to
+    a vertical one); `keep_minimum_width_without_mark` pins the minimum to what
+    the entries need without the mark, called after every fill or relabel.
+    Width given when there is room is unchanged.
   - **Auto-stop, silence gate and personal corrections** each say what they
     do in the hint: auto-stop also switches on Whisper's and Nemotron's own
-    speech detection; the gate applies to batch recordings only and drops
-    those that are too quiet or in which the Silero check hears no speech; the
-    corrections button shows the rule count and its hint says where they apply.
+    speech detection; the gate applies to batch recordings only and skips
+    those that are too quiet or in which the Silero check hears no speech,
+    keeping them for a manual retry unless the microphone sent no signal at all
+    (`controller._silence_gate_blocks`); "Keep Recordings" says nothing is
+    deleted while archiving is off and that files archived earlier stay. The
+    corrections button counts the rules `apply_personal_corrections` would
+    apply, from its parser (`parse_corrections`: a file edited outside the app
+    with a line the parser rejects applies none, so the button says 0), and
+    the button's hint and the editor dialog say the same scope
+    (`_PERSONAL_CORRECTIONS_SCOPE`: batch results, imports and
+    retranscriptions; not while streaming).
     The Hotkeys & Display tab points to the overlay's header button and
     opacity slider, where always-on-top and opacity are changed.
   - **Measured** (9 / 11.25 / 13.5 pt, before and after): the dialog's minimum
