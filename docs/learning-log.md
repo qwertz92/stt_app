@@ -19,6 +19,15 @@ Agents and developers: use this as a knowledge base for past issues and solution
   file that cannot leave stops the undo, and the next repair continues it.
   `PublishBlocked` no longer says the installed files were not changed when
   the undo could not put every file back.
+- Measured with real processes against the local fake mirror (an old
+  install of 7 files lacking `NOTICE`, 8 verified files staged; Hugging Face
+  blocked; the last run with no host answering). Publication killed at each
+  of its renames, then the repair killed or failed once at each of its
+  renames, then one more repair: 182 cases, old and new files side by side
+  in 23 on 79271b7 and in none after the change. Publication failing at
+  each rename on a held file, its roll-back killed, failed once or held at
+  each of its own renames, then a repair: 315 cases, 28 mixed (and 28 new
+  files lost, to be fetched again) on 79271b7, none of either after.
 - A crash probe seeded at the start of a step cannot show what a crash
   inside the undo of that step leaves. Break every rename of the undo too,
   with a kill, a single failure and a file held open (a failure that sticks
