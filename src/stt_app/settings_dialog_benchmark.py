@@ -15,7 +15,10 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_icon import load_app_icon
-from .benchmark_environment import BenchmarkEnvironment, collect_benchmark_environment
+from .benchmark_environment import (
+    BenchmarkEnvironment,
+    collect_benchmark_environment,
+)
 from .benchmark_history import (
     BenchmarkHistoryEntry,
     BenchmarkOptions,
@@ -32,6 +35,9 @@ from .local_benchmark import (
     PlannedBenchmarkCase,
     _format_number,
     _format_seconds,
+    benchmark_compute_type_label,
+    benchmark_request_note,
+    benchmark_run_cpu_clock,
     format_benchmark_summary,
     measured_fastest_devices,
     normalize_webgpu_benchmark_devices,
@@ -250,6 +256,16 @@ def _benchmark_running_text(elapsed_seconds: float) -> str:
     return f"{_BENCHMARK_PLAN_STATUS_RUNNING} {seconds // 60}:{seconds % 60:02d}"
 
 
+def _benchmark_plan_done_status(case: BenchmarkCase) -> str:
+    """A finished case's Status in the case list: "Done (RTF 0.05)", plus
+    any explicit choice the runtime did not honour, in words."""
+    if case.error:
+        return _BENCHMARK_PLAN_STATUS_ERROR
+    status = f"Done (RTF {_format_number(case.avg_rtf)})"
+    note = benchmark_request_note(case)
+    return f"{status}, {note}" if note else status
+
+
 def _benchmark_progress_case_index(text: str) -> int | None:
     """The 1-based case index in a `[Case i/N] ...` progress line, if any.
 
@@ -261,8 +277,9 @@ def _benchmark_progress_case_index(text: str) -> int | None:
 
 
 _BENCHMARK_DEVICE_COLUMN_TOOLTIP = (
-    "The device actually used by the runtime. Older stored "
-    "faster-whisper results may show the configured value 'auto'."
+    "The device the runtime actually used. Where an explicit choice was not "
+    "honoured, the Status tooltip says so. Older stored results show only "
+    "what they stored, which for faster-whisper may be 'auto'."
 )
 
 
@@ -271,8 +288,11 @@ def _benchmark_result_row_values(index: int, case: BenchmarkCase) -> list[str]:
     return [
         str(index + 1),
         case.model,
+        # One value each, never "requested -> used": the columns size to
+        # their headers, and a longer value arriving mid-run took the room
+        # from the model names (`benchmark_request_note` says the rest).
         case.device,
-        case.compute_type,
+        benchmark_compute_type_label(case.requested_compute_type, case.compute_type),
         _format_seconds(case.load_seconds),
         _format_seconds(case.avg_seconds),
         _format_number(case.avg_rtf),
@@ -612,7 +632,9 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         ]
         rows.extend(
             (name, value)
-            for name, value in entry.environment.summary_details().items()
+            for name, value in entry.environment.summary_details(
+                benchmark_run_cpu_clock(entry.cases)
+            ).items()
             if value not in (None, "", [], {})
         )
         self._set_overview_rows(rows)
@@ -707,9 +729,11 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             preview = " ".join(transcript.split())
             if len(preview) > 140:
                 preview = f"{preview[:137].rstrip()}..."
+            note = benchmark_request_note(case)
+            device = f"{case.device} ({note})" if note else case.device
             values = [
                 case.model,
-                case.device,
+                device,
                 str(run.run_index),
                 consistency,
                 str(run.transcript_words),
@@ -720,7 +744,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 item.setToolTip(value)
                 if column == 0:
                     item.setData(QtCore.Qt.UserRole, transcript)
-                    label = f"{case.model} · {case.device} · run {run.run_index}"
+                    label = f"{case.model} · {device} · run {run.run_index}"
                     item.setData(QtCore.Qt.UserRole + 1, label)
                     # The selection key, which the label alone cannot be:
                     # `case.device` is the device the runtime *resolved*, so on
@@ -940,7 +964,18 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
             for column, value in enumerate(_benchmark_result_row_values(index, case)):
                 item = QtWidgets.QTableWidgetItem(value)
                 if column == _BENCHMARK_RESULT_STATUS_COLUMN:
-                    detail = case.error or case.runtime_details
+                    # The cell stays "OK" (the column sizes to its header);
+                    # an explicit choice that was not honoured is said here.
+                    note = benchmark_request_note(case)
+                    detail = "\n".join(
+                        filter(
+                            None,
+                            (
+                                note[:1].upper() + note[1:],
+                                case.error or case.runtime_details,
+                            ),
+                        )
+                    )
                     if detail:
                         item.setToolTip(detail)
                 elif column == _BENCHMARK_RESULT_MODEL_COLUMN:
@@ -1793,7 +1828,9 @@ class _BenchmarkMixin:
                 # The name the model list above shows, not the settings id
                 # ("Cohere Transcribe 03-2026", not "cohere-transcribe-03-2026").
                 local_model_short_label(planned_case.model),
-                planned_case.device_target,
+                # This PC's answer where it is known before the model loads
+                # (`local_runtime_support.expected_device`), else the target.
+                planned_case.expected_device or planned_case.device_target,
                 planned_case.display_compute_type,
                 _BENCHMARK_PLAN_STATUS_PENDING,
             ]
@@ -2676,9 +2713,7 @@ class _BenchmarkMixin:
         # model that was measured read Skipped at the end.
         self._mark_benchmark_plan_case(
             self._benchmark_plan_running_index or finished,
-            _BENCHMARK_PLAN_STATUS_ERROR
-            if payload.error
-            else f"Done (RTF {_format_number(payload.avg_rtf)})",
+            _benchmark_plan_done_status(payload),
         )
         self._stop_benchmark_running_case()
         self._set_benchmark_progress(finished, self.benchmark_plan_table.rowCount())

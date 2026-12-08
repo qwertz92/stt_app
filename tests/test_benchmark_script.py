@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from stt_app import local_benchmark
+from stt_app.benchmark_environment import CpuClockReading
 
 
 def _load_benchmark_module():
@@ -1501,6 +1502,9 @@ def test_a_csv_export_that_fails_leaves_the_previous_file_untouched(tmp_path):
         load_seconds = 0.5
         runtime_details = ""
         error = None
+        requested_device = "auto"
+        requested_compute_type = "int8"
+        cpu_clock = CpuClockReading()
 
         @property
         def runs(self):

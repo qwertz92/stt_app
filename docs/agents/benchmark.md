@@ -231,6 +231,100 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     `os.cpu_count() or 0`); `_BenchmarkDetailsView.set_entry`,
     `format_benchmark_summary`, `benchmark_history._context_rows` drop only
     empty values; `_print_environment` drops 0 itself.
+- **A case records what it was asked for and what really ran it**
+  (2026-12-07). `BenchmarkCase.device` / `compute_type` are the runtime's
+  answer (CTranslate2's `model.model.device` and `.compute_type`, the Node
+  runner's and Nemotron's `runtime_device`, `cpu` for onnx-asr and Granite
+  CTC); `requested_device` / `requested_compute_type` are the plan's target,
+  stamped by `run_benchmark_cases` on every case, error cases included.
+  - The Device and Compute cells show one value, never an arrow (the
+    width rule above): after a case ran, what really ran; before a run, the
+    expected device or `auto`. "auto -> webgpu" and "int8 -> int8_float32"
+    widened both columns as cases arrived and cut the Model column from 228
+    to 195 px at 11.25 pt (2026-12-08 review). `benchmark_compute_type_label`
+    shows the request's name where the runtime only named it more exactly:
+    CTranslate2 4 on this CPU (measured 2026-12-07, Whisper tiny) loads
+    `int8` as `int8_float32` (int8 weights, float32 activations) and
+    `int8_float16` on a GPU, `default` and `float32` as `float32`, and an
+    explicit `float16` refuses to load, so it shows as a failed case.
+  - Only an explicit request that was not honoured is said, in words, by
+    `benchmark_request_note` ("asked for webgpu, ran on cpu", "asked for
+    float16, ran as float32"): in the results Status cell's tooltip (the cell
+    stays "OK", the column sizes to its header), the case list's Status
+    ("Done (RTF 0.050), asked for ..."), the Transcripts tab's Device cell and
+    line, the text summary and the CLI. Resolving `auto` is never a note, nor
+    is a `gpu` request that ran on a GPU, nor `mixed`.
+  - A case stored before has no request and shows what it stored. The case
+    list's device is `PlannedBenchmarkCase.expected_device` from
+    `local_runtime_support.expected_device`, the one place that predicts a
+    device without loading or importing a runtime (Qt thread): CPU-only
+    runtimes are `cpu`; Whisper `auto` is `cpu` without NVIDIA's
+    `nvcuda.dll`; Nemotron `auto` is `cpu` when only the CPU build
+    `onnxruntime-genai` is installed (no package metadata, as in a frozen
+    build, keeps `auto`); the Node runner's `auto` stays `auto` (only loading
+    tells WebGPU from DirectML).
+  - Exports keep every earlier column where it was: `device` and
+    `compute_type` stay the request (`benchmark_export_request`; an old case
+    keeps what it stored). Everything new is appended after `error`, in CSV,
+    XLSX and Markdown alike (`BENCHMARK_APPENDED_EXPORT_HEADERS`):
+    `device_used`, `compute_type_used` (empty for a failed or an old case),
+    the clock columns and the five power columns.
+- **Every case records the CPU clock it ran at** (2026-12-07,
+  `BenchmarkCase.cpu_clock`, a `CpuClockReading` in MHz, 0 = unknown).
+  - Source: PDH `\Processor Information(_Total)\% Processor Performance` times
+    `Processor Frequency` (`_PdhProcessorClock`, English counter names so a
+    German Windows answers too). Measured on the Ryzen 5 7600X (nominal 4701
+    MHz): 102-110 % on a busy desktop, 111.4 % (5237 MHz) under an all-core
+    load. `CallNtPowerInformation(ProcessorInformation).CurrentMhz` read 4701
+    in every phase, so it is not used. WMI `MaxClockSpeed` stays the
+    environment's nominal label.
+  - `CpuClockMonitor`: `begin` collects once (that value covers the time
+    before the case and is dropped), a daemon thread collects every 1 s, `end`
+    collects once more. Average = time-weighted over the whole case (load,
+    warm-up and runs), over all logical processors. No peak (2026-12-08
+    review): the highest one-second mean over all processors read 4.96 GHz
+    under a 4.97 GHz average on a 1.47 s case, a failed 0.34 s case set a
+    run's peak, and with one busy core at 5.34 GHz it was no core's real
+    peak. Opening the query costs 0.3-0.5 s once per run before the first
+    case, on a helper thread bounded at 5 s (`open_cpu_clock_monitor`); a
+    query that opens after that wait is closed by the helper. Anything
+    failing gives an unmeasured reading, never an exception.
+  - The short-case limit: a case shorter than one sampling interval
+    (`_CPU_CLOCK_MIN_SECONDS`, 1 s, in `benchmark_environment.py`) records no
+    clock, and a failed case records none (`run_benchmark_cases`). The run's
+    figure, `local_benchmark.benchmark_run_cpu_clock`, averages the finished
+    cases weighted by length; when none has a clock, Details shows no row.
+  - Overhead: one collection costs 0.1-0.5 ms with the GIL released, once a
+    second; opening the query costs 0.3-0.5 s once per run, before the first
+    case. An A/B of a multi-threaded numpy matrix workload of about 0.1 s
+    (32 repetitions with and 32 without the sampler, in alternating blocks)
+    showed no slowdown: medians 0.098 s with and 0.103 s without, which is
+    noise; the 8 collections in it took 167 microseconds on average.
+  - Shown as "CPU clock during the run: 5.24 GHz average over all cores
+    (nominal 4.70 GHz)" beside the nominal "CPU clock" row in Details, the
+    text summary, the export context and the CLI. No verdict such as "turbo
+    on": the counter cannot say what capped the clock.
+  - Exports: per case `cpu_clock_average_mhz` and `cpu_nominal_mhz` (whole
+    MHz, empty when unmeasured), appended with the other new columns.
+- **The environment records the Windows power settings** (2026-12-07):
+  `power_source` (AC / battery, battery saver), `power_plan`, `power_mode`
+  (the Settings > Power overlay: none is "Balanced", Microsoft's overlay GUIDs
+  for the others; only on a plan of type Balanced, `SUB_NONE PERSONALITY` 2,
+  because Windows offers the mode only on Balanced and plans derived from it
+  while the overlay call answers the all-zero GUID on any plan; read
+  2026-12-08 without switching plans: High performance is type 1, Power saver
+  0, the owner's own quiet plan 2, so it keeps the row), and the plan's
+  `processor_boost_mode` and
+  `maximum_processor_state` for the current power source, read-only through
+  `powrprof.dll` (2.6 ms; checked against `powercfg /qh`). Never a `powercfg`
+  write. They are the plan's stored values: firmware, Ryzen Master or the
+  power mode can still cap the clock, which only the clock row shows. Their
+  five export columns (`POWER_EXPORT_FIELDS` with an `environment_` prefix)
+  are the last ones.
+- **Memory timings are not recorded**: module count, size, type and speed come
+  from `Win32_PhysicalMemory` (entry above); CAS latency and the other timings
+  are in the modules' SPD EEPROM, which Windows exposes only to a kernel
+  driver (the SMBus), so the app does not read them.
 - **The Settings benchmark runs out-of-process** (model loads hold the GIL
   and froze the UI in a thread). `benchmark_process.run_benchmark_cases`
   launches `benchmark_worker` (pure `local_benchmark.run_benchmark_cases`),

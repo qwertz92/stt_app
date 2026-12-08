@@ -3,6 +3,46 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-08: benchmark review follow-up
+
+- A cell that grows with what it explains breaks a table whose columns size
+  to their headers: "auto -> webgpu" and "int8 -> int8_float32" widened
+  Device and Compute mid-run and cut model names. One value per cell; the
+  exception (an explicit request the runtime did not honour) is said in
+  words where there is room, the tooltip and the Status text.
+- A new export column goes at the end, and an existing column keeps its
+  meaning: inserting the power columns moved `row_type` from index 27 to 32.
+- A per-interval peak of an all-processor counter is not a peak: it fell
+  below the average on a 1.47 s case and read one busy core's 5.34 GHz as
+  lower. Only the time-weighted average is kept, and only for finished cases
+  of at least one sampling interval.
+- `PowerGetEffectiveOverlayScheme` answers the all-zero GUID ("Balanced") on
+  any plan; Windows offers the power mode only on plans of type Balanced
+  (`SUB_NONE PERSONALITY` 2), which the plan's own setting tells without
+  switching plans.
+
+## 2026-12-07: benchmark records the resolved device, CPU clock and power settings
+
+- Windows' `CallNtPowerInformation(ProcessorInformation).CurrentMhz` is
+  not a live clock: on the Ryzen 5 7600X it read the nominal 4701 MHz while
+  the cores ran at 5.2 GHz. The PDH counters `% Processor Performance` times
+  `Processor Frequency` move with load: 102-110 % on a busy desktop, 107-109 %
+  with one busy thread, 111-112.5 % (5233-5288 MHz) with all 12 logical CPUs
+  busy. Opening the query takes 0.3-0.5 s; a collection 0.1-0.6 ms.
+- Sampling once a second did not slow a multi-threaded numpy workload:
+  medians 0.098 s with and 0.103 s without the sampler over 32 repetitions
+  each, alternating blocks, within noise.
+- CTranslate2 4.9.1 without NVIDIA's `nvcuda.dll` reports 0 CUDA devices and
+  CPU compute types float32, int8 and int8_float32. `auto` resolves to `cpu`;
+  `int8` loads as `int8_float32`, `default` as `float32`, and an explicit
+  `float16` refuses to load on the CPU. The loaded model's `device` and
+  `compute_type` attributes are the reliable record of what ran.
+- The power settings come from read-only `powrprof` calls (active scheme,
+  overlay, processor boost mode, maximum processor state); this PC reported
+  AC power without a battery, Balanced, power mode Balanced, boost
+  Aggressive, 100 %, matching `powercfg /qh`, in 2.6 ms. (The peak and the
+  power-mode rule were corrected on 2026-12-08, entry above.)
+
 ## 2026-12-07: the model download bar followed the file, not the transfer
 
 - Reported: downloading "Granite 5.0 470M" (553 MB) the bar went 0, 20, 25, 30

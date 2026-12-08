@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from stt_app.benchmark_environment import (
     BenchmarkEnvironment,
     collect_benchmark_environment,
+    cpu_clock_during_run_label,
 )
 from stt_app.config import (
     DEFAULT_FASTER_WHISPER_MODEL_SIZE,
@@ -39,6 +40,9 @@ from stt_app.local_benchmark import (
     _format_number,
     _format_seconds,
     _safe_float,
+    benchmark_compute_type_label,
+    benchmark_request_note,
+    benchmark_run_cpu_clock,
     normalize_benchmark_language,
     normalize_webgpu_benchmark_devices,
 )
@@ -649,8 +653,13 @@ def _print_results(cases: list[BenchmarkCase]) -> None:
         dl_str = (
             _format_seconds(case.download_seconds) if case.download_seconds > 0 else "-"
         )
+        compute_type = benchmark_compute_type_label(
+            case.requested_compute_type, case.compute_type
+        )
+        # `case.device` is what the runtime used (the [Case] line above
+        # printed what was asked for).
         print(
-            f"{case.model:<14} {case.device:<8} {case.compute_type:<10} "
+            f"{case.model:<14} {case.device:<8} {compute_type:<10} "
             f"{dl_str:<10} "
             f"{_format_seconds(case.load_seconds):<9} "
             f"{_format_seconds(case.avg_seconds):<9} "
@@ -658,11 +667,18 @@ def _print_results(cases: list[BenchmarkCase]) -> None:
             f"{_format_number(case.avg_rtf):<8} "
             f"{language:<8} {status:<10}"
         )
+        note = benchmark_request_note(case)
+        if note:
+            print(f"  note: {note}")
         if case.runtime_details:
             print(f"  runtime: {case.runtime_details}")
         if case.error:
             print(f"  error: {case.error}")
 
+    clock = cpu_clock_during_run_label(benchmark_run_cpu_clock(cases))
+    if clock:
+        print("")
+        print(f"CPU clock during the run: {clock}")
     print("")
     print("RTF reference: < 1.0 means faster than real-time.")
     print("Download: time spent downloading (- = already cached, not counted).")

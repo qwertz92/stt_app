@@ -15,7 +15,15 @@ from xml.sax.saxutils import escape
 from .app_paths import benchmark_history_path
 from .benchmark_environment import BenchmarkEnvironment, safe_int, text_or_empty
 from .csv_safety import export_safe_text, spreadsheet_safe_cell
-from .local_benchmark import BenchmarkCase, _case_from_dict, _finite_or_none
+from .local_benchmark import (
+    BENCHMARK_APPENDED_EXPORT_HEADERS,
+    BenchmarkCase,
+    _case_from_dict,
+    _finite_or_none,
+    benchmark_appended_export_values,
+    benchmark_export_request,
+    benchmark_run_cpu_clock,
+)
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
@@ -471,6 +479,7 @@ def _export_headers() -> list[str]:
         "case_status",
         "runtime_details",
         "error",
+        *BENCHMARK_APPENDED_EXPORT_HEADERS,
     ]
 
 
@@ -479,6 +488,8 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
     environment_values = _environment_export_values(entry.environment)
     for case in entry.cases:
         status = "ok" if case.error is None else "error"
+        device, compute_type = benchmark_export_request(case)
+        appended = benchmark_appended_export_values(case, entry.environment)
         runs = case.runs or [None]
         for run in runs:
             # PERF401 wants list.extend here; the row is a 20-field literal
@@ -504,8 +515,8 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
                     *environment_values,
                     "run" if run is not None else "case",
                     case.model,
-                    case.device,
-                    case.compute_type,
+                    device,
+                    compute_type,
                     run.run_index if run is not None else "",
                     run.seconds if run is not None else "",
                     run.audio_duration_seconds if run is not None else "",
@@ -524,6 +535,7 @@ def _export_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
                     status,
                     case.runtime_details,
                     case.error or "",
+                    *appended,
                 ]
             )
     return [[_finite_or_none(value) for value in row] for row in rows]
@@ -549,7 +561,9 @@ def _context_rows(entry: BenchmarkHistoryEntry) -> list[list[Any]]:
     ]
     rows.extend(
         [field_name, value]
-        for field_name, value in entry.environment.summary_details().items()
+        for field_name, value in entry.environment.summary_details(
+            benchmark_run_cpu_clock(entry.cases)
+        ).items()
         if _display_value(value)
     )
     return rows

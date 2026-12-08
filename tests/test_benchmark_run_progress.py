@@ -12,6 +12,7 @@ from test_settings_dialog_connection import (
     _FakeSettingsStore,
 )
 
+from stt_app import local_runtime_support
 from stt_app.benchmark_environment import BenchmarkEnvironment
 from stt_app.benchmark_history import BenchmarkHistoryStore, BenchmarkOptions
 from stt_app.local_benchmark import BenchmarkCancelled, BenchmarkCase, BenchmarkRun
@@ -93,7 +94,11 @@ def _options(models: list[str]) -> BenchmarkOptions:
     )
 
 
-def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path):
+def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path, monkeypatch):
+    # Without NVIDIA's driver CTranslate2 resolves "auto" to the CPU, and the
+    # list says so before the run; pinned so the expected value does not
+    # depend on the machine running the test.
+    monkeypatch.setattr(local_runtime_support, "_cuda_driver_installed", lambda: False)
     dialog, app = _dialog(tmp_path, ["small", "cohere-transcribe-03-2026"])
     table = dialog.benchmark_plan_table
 
@@ -102,7 +107,7 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path):
         for column in range(table.columnCount())
     ] == _PLAN_HEADERS
     assert _plan(dialog) == [
-        ("1", "small", "auto", "int8", "Pending"),
+        ("1", "small", "cpu", "int8", "Pending"),
         ("2", "Cohere Transcribe 03-2026", "auto", "onnx-q4", "Pending"),
     ]
     assert dialog.benchmark_plan_caption_label.text().startswith("2 cases will run")
@@ -115,7 +120,7 @@ def test_the_case_list_shows_what_the_current_selection_will_run(tmp_path):
     # "All explicit targets" is webgpu/dml/cpu, and only the ONNX model runs
     # once per target; faster-whisper keeps the standard device.
     assert [row[1:3] for row in _plan(dialog)] == [
-        ("small", "auto"),
+        ("small", "cpu"),
         ("Cohere Transcribe 03-2026", "webgpu"),
         ("Cohere Transcribe 03-2026", "dml"),
         ("Cohere Transcribe 03-2026", "cpu"),

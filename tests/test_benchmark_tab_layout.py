@@ -109,25 +109,74 @@ def test_the_results_table_shows_long_model_names_whole_at_the_default_width():
     dialog.hide()
 
 
-def test_a_live_case_with_long_numbers_moves_no_results_column():
+def _resolved_case(model, rtf, *, requested, device, requested_compute, compute):
+    case = _measured_case(model, rtf, device=device)
+    case.requested_device = requested
+    case.compute_type = compute
+    case.requested_compute_type = requested_compute
+    return case
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_a_live_case_moves_no_results_column(point_size: float):
     """The short columns size to their header, which is wider than any value
-    they hold, so a case finishing mid-run cannot shift the columns."""
-    dialog, app = _shown_benchmark_tab()
-    table = dialog.benchmark_results_table
-    header = table.horizontalHeader()
-    panel = dialog.benchmark_results_panel
-    first = _measured_case("large-v3-turbo", 0.05)
-    panel.show_cases([first])
-    _settle_table(app, table)
-    before = [header.sectionSize(column) for column in range(table.columnCount())]
+    they hold, so a case finishing mid-run cannot shift the columns. Cases
+    carry what was asked for and what ran: shown as "auto -> webgpu" and
+    "int8 -> int8_float32", the Device and Compute columns widened as each
+    case arrived and the Model column fell from 228 to 195 px at 11.25 pt,
+    cutting a 222 px model name."""
+    with _AppFont(point_size) as app:
+        dialog, _ = _dialog()
+        dialog.setAttribute(QtCore.Qt.WA_ShowWithoutActivating, True)
+        dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
+        dialog.show()
+        QtTest.QTest.qWait(50)
+        app.processEvents()
+        dialog.resize(dialog.minimumWidth(), dialog.height())
+        QtTest.QTest.qWait(50)
+        table = dialog.benchmark_results_table
+        header = table.horizontalHeader()
+        panel = dialog.benchmark_results_panel
 
-    slow = _measured_case("large-v3", 99.0, device="webgpu")
-    slow.compute_type = "onnx-int8"
-    panel.show_cases([first, slow])
-    _settle_table(app, table)
+        def sizes() -> list[int]:
+            return [header.sectionSize(c) for c in range(table.columnCount())]
 
-    assert [header.sectionSize(c) for c in range(table.columnCount())] == before
-    dialog.hide()
+        panel.show_cases([])
+        _settle_table(app, table)
+        empty = sizes()
+        whisper = _resolved_case(
+            "large-v3-turbo",
+            0.05,
+            requested="auto",
+            device="cpu",
+            requested_compute="int8",
+            compute="int8_float32",
+        )
+        panel.show_cases([whisper])
+        _settle_table(app, table)
+        first = sizes()
+        cohere = _resolved_case(
+            "cohere-transcribe-03-2026",
+            99.0,
+            requested="auto",
+            device="webgpu",
+            requested_compute="onnx-q4",
+            compute="onnx-q4",
+        )
+        slow = _resolved_case(
+            "large-v3",
+            99.0,
+            requested="webgpu",
+            device="cpu",
+            requested_compute="float16",
+            compute="float32",
+        )
+        panel.show_cases([whisper, cohere, slow])
+        _settle_table(app, table)
+
+        assert first == empty, (point_size, empty, first)
+        assert sizes() == empty, (point_size, empty, sizes())
+        dialog.hide()
 
 
 def _action_buttons(dialog) -> list[QtWidgets.QPushButton]:
