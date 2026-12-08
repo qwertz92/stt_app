@@ -45,7 +45,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   and the list's rectangles at 0 to 3 ticks in both places). It opens one
   non-modal `TranscriptCompareWindow` per details view, a child of the view
   (destroyed with it); pressing it again raises that window. Default size
-  the smaller of 1100x720 and 85 % of the screen's available area; minimum
+  the smaller of 1520x720 and 85 % of the screen's available area; minimum
   two columns of 30 average characters plus the controls in one row. While
   shown (a minimised window counts) it follows the ticks (below two it
   stays and says what to do); a closed one computes nothing and is brought
@@ -140,9 +140,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `BenchmarkResultsColumnLayout` is a template: a panel copies its widths
   and order once when it is built, and a drag or move updates that panel
   and the template, never another open view, so a view opened later starts
-  with the last arrangement. Session only: the app stores no window or
-  header state anywhere, and the dialog lives as long as the app
+  with the last arrangement
   (`test_a_column_arranged_in_one_view_moves_none_that_is_already_open`).
+  The template persists its widths and visual order after the last header
+  change in a burst, or when the view closes. The saved layout must list
+  exactly the current column identities in their default order. The
+  results header's "Reset columns" menu action clears the saved arrangement
+  and fits the table to its content in the default order. With the results
+  table focused, Shift+F10 opens the same menu (2026-12-09).
   Before (2026-10-03) Model stretched and the rest were
   `ResizeToContents`. The device header reads "Device" (its tooltip says
   resolved): "Resolved Device" took 54 px.
@@ -195,6 +200,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   - One window per entry, keyed by `BenchmarkHistoryEntry.identity_key()` in
     `_benchmark_result_windows`; reopening raises it. `finished` drops the key
     before scheduling deletion; hiding emits no `finished`.
+  - The results, Run Benchmark and Compare windows remember their normal
+    sizes and maximization separately. They check the size against the
+    opening screen before restoring it, and let Qt place the window on
+    each launch. Results first opens at up to 1100x870. The Run Benchmark
+    first-open calculation still fits the case rows when screen space allows
+    (2026-12-09).
   - `_hide_benchmark_window` hides all results windows too.
   - Deleting an entry closes its window, clearing history closes all;
     `_close_benchmark_results_window` forgets the key itself, since

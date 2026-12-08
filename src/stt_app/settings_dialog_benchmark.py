@@ -35,6 +35,7 @@ from .benchmark_transcript_compare import (
     TranscriptCompareWindow,
     compare_button_text,
 )
+from .benchmark_ui_state import BenchmarkUIStateStore, RememberedBenchmarkWindow
 from .clipboard_copy import copy_text
 from .config import (
     LOCAL_WEBGPU_BENCHMARK_DEVICE_GROUPS,
@@ -84,7 +85,7 @@ logger = logging.getLogger(__name__)
 
 _BENCHMARK_WINDOW_DEFAULT_SIZE = QtCore.QSize(860, 880)
 _BENCHMARK_WINDOW_MINIMUM_SIZE = QtCore.QSize(680, 560)
-_BENCHMARK_RESULTS_WINDOW_DEFAULT_SIZE = QtCore.QSize(900, 700)
+_BENCHMARK_RESULTS_WINDOW_DEFAULT_SIZE = QtCore.QSize(1100, 870)
 _BENCHMARK_RESULTS_WINDOW_MINIMUM_SIZE = QtCore.QSize(560, 400)
 _BENCHMARK_COMPACT_BUTTON_WIDTH_PX = 110
 _BENCHMARK_SURFACE_BORDER = "#b8c2d2"
@@ -1473,7 +1474,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             self._compare_owner = owner
         self.compare_window.set_run_title(self._run_title)
         self.compare_window.pane.set_transcripts(*self._ticked_for_comparison())
-        self.compare_window.show()
+        self.compare_window.show_or_restore()
         self.compare_window.raise_()
         self.compare_window.activateWindow()
 
@@ -1516,25 +1517,46 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             self.compare_window.set_run_title(title)
 
 
-class BenchmarkResultsColumnLayout:
+class BenchmarkResultsColumnLayout(QtCore.QObject):
     """The results columns' widths and order as the user last arranged them.
 
     One instance per settings dialog, shared by the tab's panel and every
     results window it opens, as a template: a view copies it once, when it is
-    built, and writes its own whole arrangement back on every drag or move.
+    built, and updates the template when a column is moved or resized.
     So the next window starts like the view arranged last, and no view that
     is already open changes because another was arranged (a width dragged in
     one window reached the others at their next redraw, a sort click or a
-    live case). Kept for the session only: the app has no store for window or
-    header state, and the dialog lives as long as the app does.
+    live case). The shared timer keeps writes off the mouse-move path.
     """
 
     def __init__(self) -> None:
-        # Logical column -> width, only for the columns the user resized; the
-        # others keep following their content.
-        self.widths: dict[int, int] = {}
-        # Logical columns in visual order, once the user moved one.
-        self.order: list[int] = []
+        super().__init__()
+        self._store = BenchmarkUIStateStore()
+        self.widths, self.order = self._store.columns(_BENCHMARK_RESULT_COLUMNS)
+        self._save_timer = QtCore.QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(250)
+        self._save_timer.timeout.connect(self._save)
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self.flush)
+
+    def update(self, widths: dict[int, int], order: list[int]) -> None:
+        self.widths = widths.copy()
+        self.order = order.copy()
+        self._save_timer.start()
+
+    def flush(self) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self._save()
+
+    def _save(self) -> None:
+        self._store.save_columns(_BENCHMARK_RESULT_COLUMNS, self.widths, self.order)
+
+    def reset(self) -> None:
+        self._save_timer.stop()
+        self.widths.clear()
+        self.order.clear()
+        self._store.clear_columns()
 
 
 class BenchmarkResultsPanel(QtWidgets.QWidget):
@@ -1642,6 +1664,17 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         # instead, which paints no arrow at all.
         results_header.setSortIndicatorShown(True)
         results_header.sectionClicked.connect(self._on_header_clicked)
+        self._column_menu = QtWidgets.QMenu(results_header)
+        self._column_menu.addAction("Reset columns", self._reset_columns)
+        results_header.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        results_header.customContextMenuRequested.connect(self._open_column_menu)
+        column_menu_shortcut = QtGui.QShortcut(
+            QtGui.QKeySequence("Shift+F10"), self._results_table
+        )
+        column_menu_shortcut.setContext(QtCore.Qt.WidgetShortcut)
+        column_menu_shortcut.activated.connect(
+            lambda: self._open_column_menu(QtCore.QPoint(0, results_header.height()))
+        )
         self._apply_sort_indicator()
         _keep_vertical_scrollbar_beside_rows(self._results_table)
         self._apply_column_order()
@@ -1713,6 +1746,11 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         super().showEvent(event)
         self._fit_result_columns(grow_only=True)
 
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        if not event.spontaneous():
+            self._column_layout.flush()
+        super().hideEvent(event)
+
     def _fit_result_columns(self, *, grow_only: bool) -> None:
         """Size each column the user has not resized to its content.
 
@@ -1758,10 +1796,8 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         return probe.sizeHintForColumn(0)
 
     def _apply_column_order(self) -> None:
-        order = self._column_order
-        if sorted(order) != list(range(self._results_table.columnCount())):
-            return
         header = self._results_table.horizontalHeader()
+        order = self._column_order or range(header.count())
         self._arranging_columns = True
         try:
             for visual, logical in enumerate(order):
@@ -1785,8 +1821,18 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
 
     def _publish_column_arrangement(self) -> None:
         """This view's arrangement becomes the one the next view starts from."""
-        self._column_layout.widths = dict(self._column_widths)
-        self._column_layout.order = list(self._column_order)
+        self._column_layout.update(self._column_widths, self._column_order)
+
+    def _open_column_menu(self, pos: QtCore.QPoint) -> None:
+        header = self._results_table.horizontalHeader()
+        self._column_menu.popup(header.viewport().mapToGlobal(pos))
+
+    def _reset_columns(self) -> None:
+        self._column_widths.clear()
+        self._column_order.clear()
+        self._apply_column_order()
+        self._fit_result_columns(grow_only=False)
+        self._column_layout.reset()
 
     def set_status_text(self, text: str) -> None:
         """Show an interim line where a complete entry would go."""
@@ -1857,7 +1903,7 @@ def _benchmark_results_window_title(entry: BenchmarkHistoryEntry) -> str:
     return f"Benchmark {created} · {audio} · {models}"
 
 
-class BenchmarkResultsWindow(QtWidgets.QDialog):
+class BenchmarkResultsWindow(RememberedBenchmarkWindow):
     """One stored benchmark run, in a resizable window of its own.
 
     Several of these can be open at once, so runs can be read side by side on
@@ -1876,7 +1922,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         column_layout: BenchmarkResultsColumnLayout | None = None,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__("results_window", parent)
         self._entry = entry
         self._export_entry = export_entry
         self.setWindowTitle(_benchmark_results_window_title(entry))
@@ -1888,6 +1934,9 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowMaximizeButtonHint, True)
         self.setWindowFlag(QtCore.Qt.WindowCloseButtonHint, True)
         target_size = QtCore.QSize(_BENCHMARK_RESULTS_WINDOW_DEFAULT_SIZE)
+        screen = parent.screen() if parent is not None else self.screen()
+        if screen is not None:
+            target_size = target_size.boundedTo(screen.availableSize() * 0.85)
         if available_size is not None and available_size.isValid():
             target_size = target_size.boundedTo(available_size)
         self.resize(target_size)
@@ -1918,6 +1967,7 @@ class BenchmarkResultsWindow(QtWidgets.QDialog):
         actions.addWidget(self.export_button)
         actions.addWidget(self.close_button)
         layout.addLayout(actions)
+        self.restore_remembered_size(available_size)
 
     @property
     def entry(self) -> BenchmarkHistoryEntry:
@@ -2185,7 +2235,7 @@ class _BenchmarkMixin:
         stay in the Benchmark tab so they remain visible while a benchmark
         runs.
         """
-        window = QtWidgets.QDialog(self)
+        window = RememberedBenchmarkWindow("run_window", self)
         self.benchmark_window = window
         window.setWindowTitle("Run Benchmark")
         window.setWindowIcon(load_app_icon())
@@ -3036,11 +3086,9 @@ class _BenchmarkMixin:
         if not self._benchmark_window_fitted:
             # Once: after that the window keeps the size the user gave it.
             self._benchmark_window_fitted = True
-            self._fit_benchmark_window_to_case_rows()
-        if window.isMinimized():
-            window.showNormal()
-        else:
-            window.show()
+            if not window.restore_remembered_size():
+                self._fit_benchmark_window_to_case_rows()
+        window.show_or_restore()
         window.raise_()
         window.activateWindow()
 
@@ -4385,10 +4433,7 @@ class _BenchmarkMixin:
                 lambda _result, key=key: self._forget_benchmark_results_window(key)
             )
             window.run_again_button.setEnabled(self._active_benchmark_thread is None)
-        if window.isMinimized():
-            window.showNormal()
-        else:
-            window.show()
+        window.show_or_restore()
         window.raise_()
         window.activateWindow()
 

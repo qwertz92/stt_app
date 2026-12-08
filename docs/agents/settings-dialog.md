@@ -697,6 +697,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   list differs from the baseline replace the stored ones, so a list another
   instance saved for another engine survives (review of 2026-12-08: the
   whole dict went back and overwrote it).
+- **Benchmark window sizes and result columns are UI state** (2026-12-09).
+  `BenchmarkUIStateStore` writes `benchmark_ui_state.json` independently of
+  Settings. Resizing, closing and arranging columns leave the settings
+  baseline and unsaved indicator alone. A file that cannot be read or
+  validated is kept in place and the benchmark UI uses its defaults.
 - **That baseline is `_populated_settings`, not `_loaded_settings`** (which
   absorbed merged values, so the next save wrote stale widget values).
   Written only by `_populate`, the History tab's programmatic spin-box move,

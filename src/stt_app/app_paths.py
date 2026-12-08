@@ -151,6 +151,10 @@ def benchmark_history_path() -> Path:
     return appdata_root() / "benchmark_history.json"
 
 
+def benchmark_ui_state_path() -> Path:
+    return appdata_root() / "benchmark_ui_state.json"
+
+
 def provider_connection_tests_path() -> Path:
     return appdata_root() / "provider_connection_tests.json"
 

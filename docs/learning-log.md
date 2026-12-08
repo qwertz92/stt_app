@@ -11,6 +11,20 @@ Agents and developers: use this as a knowledge base for past issues and solution
   column. Its header and row shortcuts use the same check states, and a
   batch adds newly checked runs to Compare in table order.
 
+## 2026-12-09: Remember benchmark window sizes and column arrangement
+
+- When the font is enlarged, the results table's content-sized columns
+  need more room. At 13.5 pt the original 900x700 results window clipped
+  150 px of the sample results table horizontally. The 1100x870 default
+  fits it. With six transcripts, the 1100x720 Compare window needed 40 px
+  of horizontal scrolling at 9 pt and 400 px at 13.5 pt. The new
+  1520x720 window needed none. These measurements used the Windows Qt
+  style and the available size of a 1920x1080 display with a 48 px taskbar.
+- Window sizes and the last results-column arrangement now live in their
+  own JSON file. Fit-checking the restored normal size also guards restored
+  maximization when reopening on a smaller screen. Reset removes the
+  arrangement immediately, including any pending save from a header drag.
+
 ## 2026-12-08: An unreachable Hugging Face no longer raises, and a stub hid it
 
 - huggingface_hub 2.6.0 (since the 2026-12-07 dependency refresh) returns a
