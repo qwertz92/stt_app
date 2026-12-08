@@ -399,6 +399,14 @@ def test_an_error_object_in_a_successful_reply_is_named():
         transcript_from_json(b'{"result": "x"}', prefix="Custom endpoint", redact=str)
 
 
+def test_an_error_wrapped_in_a_one_element_list_in_a_200_reply_is_named():
+    """The list Google's Interactions route wraps its error object in is
+    unwrapped for a 200 reply as for an HTTP error, by the same code."""
+    wrapped = [{"error": {"message": "quota exceeded for project"}}]
+    assert _http_utils.reply_error_text(wrapped, str) == "quota exceeded for project"
+    assert _http_utils.reply_error_text([{"error": "a"}, {"error": "b"}], str) == ""
+
+
 def test_a_detail_that_is_a_plain_string_is_kept_as_before():
     assert (
         read_http_error_detail(_http_error(b'{"detail": "Not Found"}')) == "Not Found"

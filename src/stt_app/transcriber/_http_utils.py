@@ -410,6 +410,19 @@ def nested_error_text(value: object) -> str:
     return ""
 
 
+def _single_error_object(parsed: object) -> object:
+    """The object inside a one-element list, else `parsed` unchanged.
+
+    Google's Interactions API wraps its error object in a one-element list
+    (`[{"error": {"code": 400, "message": "API key not valid. ..."}}]`,
+    answered live on 2026-12-08); its other routes send the object bare. A
+    longer list is not one error object and stays as it is.
+    """
+    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
+        return parsed[0]
+    return parsed
+
+
 def reply_error_text(parsed: object, redact: Redactor) -> str:
     """The text of an `error` member of a reply that answered HTTP 200, or "".
 
@@ -419,6 +432,7 @@ def reply_error_text(parsed: object, redact: Redactor) -> str:
     thing the user could act on (review of 2026-10-03). Capped like an HTTP
     error detail.
     """
+    parsed = _single_error_object(parsed)
     if not isinstance(parsed, dict):
         return ""
     error = parsed.get("error")
@@ -471,11 +485,7 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
         parsed = json.loads(raw)
     except Exception:
         return raw.strip()[:300]
-    if isinstance(parsed, list) and len(parsed) == 1 and isinstance(parsed[0], dict):
-        # Google's Interactions API wraps its error object in a one-element
-        # list (`[{"error": {"code": 400, "message": "API key not valid. ..."}}]`,
-        # answered live on 2026-12-08); its other routes send the object bare.
-        parsed = parsed[0]
+    parsed = _single_error_object(parsed)
     if isinstance(parsed, dict):
         # Two nesting levels cover every documented shape: OpenAI's
         # `{"error": {"message"}}`, ElevenLabs' `{"detail": {"message"}}`,

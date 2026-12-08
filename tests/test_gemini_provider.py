@@ -440,6 +440,16 @@ def test_a_proxy_html_error_page_is_named_not_pasted(recorder):
         GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
 
 
+def test_an_error_list_in_a_200_reply_is_quoted(recorder):
+    recorder.answer = json_response(
+        [{"error": {"message": "quota exceeded for project"}}]
+    )
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert "quota exceeded for project" in str(caught.value)
+    assert "it holds: list" not in str(caught.value)
+
+
 def test_a_connection_failure_is_a_transcription_error(recorder):
     recorder.answer = urllib.error.URLError(TimeoutError("timed out"))
     with pytest.raises(

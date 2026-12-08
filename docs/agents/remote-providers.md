@@ -941,7 +941,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     synchronous and Google states no processing time.
   - **Errors**: the documented body is `{"error": {"code", "message"}}`; the
     Interactions route answered a refused key with that object inside a
-    one-element list (live), which `read_http_error_detail` now unwraps. HTTP
+    one-element list (live), which `read_http_error_detail` unwraps, and
+    `reply_error_text` too for an error inside a 200 reply (one helper,
+    `_single_error_object`; a 200 list showed "it holds: list"). HTTP
     400 whose detail names the API key -> "the API key was refused"; 401 ->
     the fixed authentication sentence; 402 -> prepaid credit used up; 403 ->
     the key may not use the model or the project is restricted; 429 -> "rate

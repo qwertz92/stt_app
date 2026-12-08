@@ -54,6 +54,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   query did the same. The phrase now goes through the engine's redaction;
   the refusal names only scheme, host and port, with every header value of
   the request hidden from the host.
+- The same review found that only the HTTP error reader unwrapped Google's
+  one-element error list: an error in a 200 reply showed "no 'steps' field
+  (it holds: list)". Both readers now share one helper.
 
 ## 2026-12-08: Google Gemini 3.5 Transcribe added as the `gemini` engine
 
