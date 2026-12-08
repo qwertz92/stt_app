@@ -578,6 +578,13 @@ def download_webgpu_model_snapshot(
     from .local_faster_whisper import remove_orphaned_hub_partials
 
     remove_orphaned_hub_partials(model_name, model_dir)
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    if pinned is not None:
+        # A ModelScope publication killed midway left old files set aside;
+        # put them back before any request, whichever source serves this run.
+        from . import modelscope_mirror as ms
+
+        ms.restore_interrupted_publication(local_dir, pinned.files)
 
     kwargs: dict[str, object] = {
         "allow_patterns": layout.allow_patterns,
@@ -689,8 +696,9 @@ def _download_onnx_via_modelscope(
 
     if not ms.modelscope_fallback_enabled():
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed: {hf_error}. "
-            f"{ms.SWITCHED_OFF_TEXT} See {DOC_MODELS_PATH}."
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. {ms.SWITCHED_OFF_TEXT} "
+            f"See {DOC_MODELS_PATH}."
         ) from hf_error
     pinned = PINNED_MODEL_FILES.get(model_name)
     if pinned is not None:
@@ -702,8 +710,9 @@ def _download_onnx_via_modelscope(
     copy = ms.find_repo(repo_id, attempts)
     if copy is None:
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed: {hf_error}. "
-            f"{ms.unchecked_miss_text(attempts)} See {DOC_MODELS_PATH}."
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. {ms.unchecked_miss_text(attempts)} "
+            f"See {DOC_MODELS_PATH}."
         ) from hf_error
     logger.warning(
         "Hugging Face download failed for %s (%s); downloading from ModelScope "
@@ -782,16 +791,21 @@ def _install_pinned_from_modelscope(
             if missing.any_reached
             else " No ModelScope host could be checked for a copy."
         )
-        resume = (
-            " What arrived is kept, so downloading again resumes where it stopped."
-            if missing.partials_kept
-            else ""
-        )
+        resume = ""
+        if missing.kept_partials:
+            names = [f"'{name}'" for name in missing.kept_partials]
+            shown = ", ".join(names[:3])
+            if len(names) > 3:
+                shown = f"{shown} and {len(names) - 3} more"
+            resume = (
+                f" What arrived of {shown} is kept, so downloading again "
+                "resumes it where it stopped."
+            )
         raise RuntimeError(
-            f"Model download for '{repo_id}' failed: {hf_error}. On ModelScope, "
-            f"which must hold a copy whose files all match commit "
-            f"{pinned.revision[:7]}: {missing}.{found} Nothing was installed."
-            f"{resume} See {DOC_MODELS_PATH}."
+            f"Model download for '{repo_id}' failed: "
+            f"{ms.without_full_stop(hf_error)}. On ModelScope, which must hold a "
+            f"copy whose files all match commit {pinned.revision[:7]}: "
+            f"{missing}.{found} Nothing was installed.{resume} See {DOC_MODELS_PATH}."
         ) from hf_error
     except ms.PublishBlocked as blocked:
         raise RuntimeError(

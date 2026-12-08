@@ -107,17 +107,25 @@ class ChecksumMismatch(ModelScopeError):
     """A file's locally computed SHA-256 differs from the expected one."""
 
 
+class _ResumeRefused(ModelScopeError):
+    """The host cannot resume this file: it answered a request for a range
+    with a 416, or with a 206 whose Content-Range cannot be read or is not
+    the range asked for. Nothing of the answer was written; `_download_file`
+    fetches the file from byte 0 instead."""
+
+
 class PublishBlocked(ModelScopeError):
     """Every file was verified, but one could not be put in place (on Windows,
     a file a loaded model holds open). No installed file was changed and the
     verified files stay staged, so the next run publishes without fetching."""
 
 
-# The most requests for one file one copy can cost within one attempt: one
-# that resumes what an earlier copy or run left, and, when the finished file
-# fails its hash, one more from byte 0 (`_download_file`). Copies are a finite
-# list (hosts x repository names) walked once, so an attempt costs at most
-# this times the number of copies, and nothing retries in a loop.
+# The most requests for one file one copy can cost within one attempt, and
+# the bound of `_download_file`'s loop: one that resumes what an earlier copy
+# or run left, and, when the host cannot resume it or the finished file fails
+# its hash, one more from byte 0. Copies are a finite list (hosts x repository
+# names) walked once, so an attempt costs at most this times the number of
+# copies, and nothing retries without bound.
 MAX_FETCHES_PER_COPY = 2
 
 
@@ -131,6 +139,12 @@ def _error_text(exc: BaseException) -> str:
     """`BadStatusLine: garbage`: some of these say little without their type."""
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def without_full_stop(text: object) -> str:
+    """`text` without its closing full stop, for a sentence that ends itself:
+    an error's own text often ends in one, and two in a row read as a typo."""
+    return str(text).rstrip().rstrip(".")
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -216,7 +230,13 @@ class MirrorCopy:
 
 def _validated_endpoint(endpoint: str) -> str:
     endpoint = str(endpoint or "").strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(endpoint)
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        _ = parsed.port  # raises for a port that is not a number
+    except ValueError:
+        # "Invalid IPv6 URL", "Port could not be cast...": not a URL (the
+        # empty split below refuses it), and its text would show the value.
+        parsed = urllib.parse.urlsplit("")
     if (
         parsed.scheme.lower() != "https"
         or not parsed.hostname
@@ -227,7 +247,7 @@ def _validated_endpoint(endpoint: str) -> str:
     ):
         raise ModelScopeError(
             "ModelScope endpoint must be an HTTPS URL without credentials, "
-            "a query, or a fragment."
+            "a query, or a fragment, with a numeric port if any."
         )
     return endpoint
 
@@ -375,10 +395,12 @@ class CopyAttempt:
 
     def describe(self) -> str:
         where = f"{self.host} ({self.repo_id})"
+        detail = without_full_stop(self.detail)  # the sentence ends after it
         if self.outcome == "refused":
             return (
                 f"{ENDPOINT_OVERRIDE_ENV} ({self.host}) is not an HTTPS URL "
-                "without credentials, a query or a fragment, so it was not asked"
+                "without credentials, a query or a fragment, with a numeric port "
+                "if any, so it was not asked"
             )
         if self.outcome == "unreachable":
             return f"{self.host} could not be reached ({self.detail})"
@@ -389,8 +411,8 @@ class CopyAttempt:
         if self.outcome == "differs":
             return f"{where} lists other files than the commit ({self.detail})"
         if self.outcome == "interrupted":
-            return f"{where} was interrupted: {self.detail}"
-        return f"{where} failed: {self.detail}"
+            return f"{where} was interrupted: {detail}"
+        return f"{where} failed: {detail}"
 
 
 def describe_attempts(attempts: Iterable[CopyAttempt]) -> str:
@@ -412,15 +434,15 @@ def unchecked_miss_text(attempts: Iterable[CopyAttempt]) -> str:
 class NoVerifiedCopy(ModelScopeError):
     """No host installed a copy that matched; `attempts` says what each did.
 
-    `partials_kept`: some of the model's files wait at their `.ms-part`
-    names (verified, or cut off on the way), so the next run resumes.
+    `kept_partials`: the model's files that wait at their `.ms-part` names
+    (verified, or cut off on the way), so the next run resumes them.
     """
 
     def __init__(
-        self, attempts: Iterable[CopyAttempt], *, partials_kept: bool = False
+        self, attempts: Iterable[CopyAttempt], *, kept_partials: Iterable[str] = ()
     ) -> None:
         self.attempts = tuple(attempts)
-        self.partials_kept = partials_kept
+        self.kept_partials = tuple(kept_partials)
         super().__init__(describe_attempts(self.attempts))
 
     @property
@@ -506,7 +528,7 @@ def install_verified_copy(
                 )
                 continue
             return copy
-    raise NoVerifiedCopy(attempts, partials_kept=_partials_left(dest, expected))
+    raise NoVerifiedCopy(attempts, kept_partials=_partials_left(dest, expected))
 
 
 def _check_listing(
@@ -745,15 +767,21 @@ def _download_file(
             publish,
         )
 
-    try:
-        return fetch(have)
-    except ChecksumMismatch:
-        if have == 0:
-            raise
-        # The partial an earlier run left was not a prefix of this file (the
-        # check deleted it): fetch the file once more from its first byte.
-        logger.warning("modelscope_partial_rejected path=%s", path)
-        return fetch(0)
+    start, fetches = have, 0
+    while True:
+        fetches += 1
+        try:
+            return fetch(start)
+        except (_ResumeRefused, ChecksumMismatch) as exc:
+            # Only a fetch that resumed gets another, from the first byte:
+            # the host cannot resume this file (nothing was written, and the
+            # fetch from 0 replaces the partial), or the partial was not a
+            # prefix of it (the check deleted it).
+            if start == 0 or fetches >= MAX_FETCHES_PER_COPY:
+                raise
+            reason = "resume_refused" if isinstance(exc, _ResumeRefused) else "rejected"
+            logger.warning("modelscope_partial_%s path=%s", reason, path)
+            start = 0
 
 
 def _fetch_and_finish(
@@ -779,21 +807,25 @@ def _fetch_and_finish(
     has the wrong size, is a wrong file (a proxy's error page, another
     object): its partial is deleted, so no later run appends to it. An answer
     without a length cannot be told from a cut one; one that ends short is
-    taken for a wrong file, the side on which nothing is glued together.
+    taken for a wrong file, the side on which nothing is glued together. A
+    resume answered with a 416, or with a 206 whose Content-Range cannot be
+    read or is not the range asked for, writes nothing and raises
+    `_ResumeRefused`: this host cannot resume the file.
     """
     if have == expected_size:
         return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
-    headers = {"Range": f"bytes={have}-"} if have > 0 else {}
+    resuming = have > 0
+    headers = {"Range": f"bytes={have}-"} if resuming else {}
     overflow = False
     announced: int | None = None
     received = 0
     try:
         with _open(url, headers=headers, timeout=120) as response:
-            mode = "ab" if have > 0 else "wb"
+            mode = "ab" if resuming else "wb"
             status = _response_status(response)
-            if have > 0 and status == 206:
-                # Another range than the one asked for: nothing of it is
-                # written, and the partial (ours) stays as it was.
+            if resuming and status == 206:
+                # Another range than the one asked for, or one that cannot be
+                # read: nothing of it is written (`_ResumeRefused`).
                 announced = _validate_content_range(
                     response, start=have, total=expected_size
                 )
@@ -835,6 +867,10 @@ def _fetch_and_finish(
             raise ModelScopeError(
                 f"ModelScope download for '{path}' failed: the file is not there "
                 f"(HTTP 404)."
+            ) from exc
+        if exc.code == 416 and resuming:
+            raise _ResumeRefused(
+                f"ModelScope cannot resume '{path}' at byte {have} (HTTP 416)."
             ) from exc
         raise TransferInterrupted(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
@@ -904,7 +940,7 @@ def _validate_content_range(response, *, start: int, total: int) -> int:
     raw = _response_header(response, "Content-Range")
     match = _CONTENT_RANGE_PATTERN.fullmatch(raw)
     if match is None:
-        raise ModelScopeError("ModelScope resume response has no valid Content-Range.")
+        raise _ResumeRefused("ModelScope resume response has no valid Content-Range.")
     actual_start, actual_end = int(match.group(1)), int(match.group(2))
     actual_total = match.group(3)
     if (
@@ -914,7 +950,7 @@ def _validate_content_range(response, *, start: int, total: int) -> int:
         or actual_total == "*"
         or int(actual_total) != total
     ):
-        raise ModelScopeError(
+        raise _ResumeRefused(
             "ModelScope resume response does not match the requested byte range."
         )
     return actual_end - actual_start + 1
@@ -1022,22 +1058,37 @@ def download_repo_to_dir(
     return str(dest)
 
 
-def _partials_left(dest: Path, expected: Mapping[str, PinnedFile]) -> bool:
-    """Whether any of `expected`'s files waits at its `.ms-part` name."""
-    for path in expected:
+def _partials_left(dest: Path, expected: Mapping[str, PinnedFile]) -> tuple[str, ...]:
+    """`expected`'s files that wait at their `.ms-part` names, those cut off
+    on the way first: they are what a text about resuming must name."""
+    cut, whole = [], []
+    for path, pinned in expected.items():
         target = _contained_destination(dest, path)
-        if target.with_name(f"{target.name}{_PARTIAL_SUFFIX}").exists():
-            return True
-    return False
+        partial = target.with_name(f"{target.name}{_PARTIAL_SUFFIX}")
+        try:
+            size = partial.stat().st_size
+        except OSError:
+            continue
+        (cut if size < pinned.size else whole).append(path)
+    return (*cut, *whole)
 
 
 def _set_aside_name(target: Path) -> Path:
     return target.with_name(f"{target.name}{_SET_ASIDE_SUFFIX}")
 
 
-def _restore_set_aside(dest: Path, expected: Mapping[str, PinnedFile]) -> None:
-    """Undo a publication a crash cut short: a file set aside whose
-    replacement never arrived goes back; one that was replaced is deleted."""
+def restore_interrupted_publication(
+    dest_dir: str | Path, expected: Mapping[str, PinnedFile]
+) -> None:
+    """Undo a publication (`_publish_all`) a crash cut short: a file set
+    aside whose replacement never arrived goes back; one that was replaced
+    is deleted.
+
+    Called first in every download of a pinned model, whatever its source,
+    before any request; only under the download slot, never from the
+    inventory scan, because another process may be publishing right then.
+    """
+    dest = Path(dest_dir)
     for path in expected:
         target = _contained_destination(dest, path)
         aside = _set_aside_name(target)
@@ -1124,7 +1175,6 @@ def _download_verified_files(
     when a transfer failed on the way, or `PublishBlocked` (`_publish_all`).
     """
     dest = Path(dest_dir)
-    _restore_set_aside(dest, expected)
     staged: list[tuple[str, Path, Path, int]] = []
     for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
         if progress is not None:

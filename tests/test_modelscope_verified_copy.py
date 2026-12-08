@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import os
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -110,6 +111,7 @@ class _FakeModelScope:
         self._failing: dict[str, BaseException] = {}
         self._file_failing: dict[tuple[str, str], BaseException] = {}
         self._cuts: dict[tuple[str, str], int] = {}
+        self._misranges: dict[tuple[str, str], str] = {}
         self.requests: list[str] = []
         self.ranges: dict[str, str] = {}
         self.fetches: list[tuple[str, str, str]] = []  # host, file, Range
@@ -128,9 +130,16 @@ class _FakeModelScope:
         of the answer, after announcing all of them."""
         self._cuts[(endpoint, name)] = keep
 
+    def misrange(self, endpoint: str, name: str, how: str) -> None:
+        """Every resume of `name` from `endpoint` is answered wrongly: "from 0"
+        (a 206 with the whole file), "total *" (the same with an unknown
+        total), "unreadable" (a 206 without Content-Range) or "416"."""
+        self._misranges[(endpoint, name)] = how
+
     def heal(self) -> None:
         self._file_failing.clear()
         self._cuts.clear()
+        self._misranges.clear()
 
     def asked_hosts(self) -> set[str]:
         return {urllib.parse.urlsplit(url).netloc for url in self.requests}
@@ -200,6 +209,19 @@ class _FakeModelScope:
             body = self._served[(endpoint, repo_id)].get(name, files[name])
             keep = self._cuts.get((endpoint, name))
             start = int(rng.split("=")[1].split("-")[0]) if rng else 0
+            how = self._misranges.get((endpoint, name))
+            if start and how is not None:
+                if how == "416":
+                    raise urllib.error.HTTPError(
+                        url, 416, "Range Not Satisfiable", {}, None
+                    )
+                ranges = {
+                    "from 0": f"bytes 0-{len(body) - 1}/{len(body)}",
+                    "total *": f"bytes 0-{len(body) - 1}/*",
+                    "unreadable": "",
+                }
+                headers = {"Content-Range": ranges[how]} if ranges[how] else {}
+                return _Response(body, status=206, headers=headers)
             if start:
                 return _Response(
                     body[start:],
@@ -260,6 +282,17 @@ def _installed(destination: Path) -> dict[str, bytes]:
     }
 
 
+def _readable(message: str) -> str:
+    """What every error text here must be: no double full stop, and a sentence
+    that says a partial was deleted or that what arrived is kept names the
+    file it is about, so the two never seem to contradict each other."""
+    assert ".." not in message, message
+    for sentence in re.split(r"(?<=\.)\s+(?=[A-Z])", message):
+        if "partial was deleted" in sentence or "arrived" in sentence:
+            assert re.search(r"'[^']+'", sentence), sentence
+    return message
+
+
 def test_a_pinned_model_installs_from_a_copy_whose_every_file_matches(
     hosts, blocked_hub, fluid, caplog
 ):
@@ -297,7 +330,7 @@ def test_one_altered_byte_fails_naming_the_file_and_installs_nothing(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert weights in message
     assert "SHA-256" in message
     installed = _installed(fluid)
@@ -349,9 +382,11 @@ def test_without_a_matching_copy_nothing_is_fetched_and_the_error_says_so(
 
     assert hosts.downloads() == []
     assert _installed(fluid) == {}
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert "modelscope.cn" in message and "modelscope.ai" in message
     assert "internet connection" not in message
+    # Nothing was fetched, so nothing waits to be resumed.
+    assert "resumes" not in message, message
 
 
 def test_the_mirror_hook_hears_which_host_serves_the_download(
@@ -515,7 +550,7 @@ def test_when_every_copy_fails_the_error_names_each_one(hosts, blocked_hub, flui
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     for host, repo_id in (
         ("modelscope.cn", FLUID_HUB_REPO),
         ("modelscope.ai", FLUID_AI_REPO),
@@ -573,7 +608,7 @@ def test_unreachable_hosts_are_not_reported_as_holding_no_copy(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert "modelscope.cn could not be reached" in message, message
     assert "modelscope.ai could not be reached" in message, message
     assert "none holds" not in message
@@ -587,7 +622,7 @@ def test_an_unusable_listing_is_not_reported_as_a_missing_copy(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert f"modelscope.cn ({FLUID_HUB_REPO}) failed" in message, message
     assert "negative size" in message, message
     assert f"modelscope.cn ({FLUID_HUB_REPO}) does not exist" not in message
@@ -601,7 +636,7 @@ def test_a_refused_override_endpoint_is_not_reported_as_asked(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert hosts.requests == []
     assert "was asked" not in message and "were asked" not in message, message
     assert "STT_APP_MODELSCOPE_ENDPOINT" in message and "HTTPS" in message, message
@@ -618,7 +653,7 @@ def test_a_switched_off_fallback_is_named_not_blamed_on_the_hosts(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(model_name)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert hosts.requests == []
     assert "STT_APP_DISABLE_MODELSCOPE" in message, message
     assert "holds" not in message, message
@@ -814,7 +849,9 @@ def test_a_connection_cut_mid_file_keeps_the_partial_for_the_next_run(
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
     assert (fluid / f"{_WEIGHTS}.ms-part").stat().st_size == 40
-    assert "resumes where it stopped" in str(excinfo.value), excinfo.value
+    message = _readable(str(excinfo.value))
+    assert "resumes it where it stopped" in message, message
+    assert f"'{_WEIGHTS}'" in message.split("What arrived")[1], message
     hosts.heal()
     hosts.fetches.clear()
 
@@ -914,20 +951,95 @@ def test_one_file_is_fetched_at_most_twice_per_copy_in_one_attempt(
     assert not set(_installed(fluid)) & set(_FILES)
 
 
+def test_the_fetch_loop_is_bounded_by_max_fetches_per_copy(monkeypatch, tmp_path):
+    """The bound is the code's, not only the documentation's: allowed one
+    fetch, a resumed file whose hash fails is not fetched a second time."""
+    data = b"0123456789" * 10
+    calls: list[dict] = []
+
+    def fake_open(url, headers=None, timeout=60):
+        calls.append(dict(headers or {}))
+        if headers:
+            return _Response(
+                data[40:], status=206, headers={"Content-Range": "bytes 40-99/100"}
+            )
+        return _Response(data)
+
+    monkeypatch.setattr(ms, "_open", fake_open)
+    monkeypatch.setattr(ms, "MAX_FETCHES_PER_COPY", 1)
+    (tmp_path / "f.bin.ms-part").write_bytes(b"X" * 40)  # not a prefix of the file
+
+    with pytest.raises(ms.ChecksumMismatch):
+        ms._download_file(
+            "o/r", "master", "f.bin", tmp_path / "f.bin", 100, sha256=_sha256(data)
+        )
+
+    assert calls == [{"Range": "bytes=40-"}]
+
+
+@pytest.mark.parametrize("how", ["from 0", "total *", "unreadable", "416"])
+def test_a_resume_no_copy_can_serve_is_fetched_again_from_byte_0(
+    hosts, blocked_hub, fluid, how
+):
+    """A good partial of the weights waits, and both hosts answer its resume
+    with a 206 for another range, one without a readable range, or a 416.
+    Neither copy can resume this file, so the first sends it once from byte
+    0 and the download finishes in this run; keeping the partial would end
+    every later run the same way."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+    for endpoint in (CN, AI):
+        hosts.misrange(endpoint, _WEIGHTS, how)
+    fluid.mkdir(parents=True)
+    (fluid / f"{_WEIGHTS}.ms-part").write_bytes(_FILES[_WEIGHTS][:40])
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    weights = [(host, rng) for host, name, rng in hosts.fetches if name == _WEIGHTS]
+    assert weights == [("www.modelscope.cn", "bytes=40-"), ("www.modelscope.cn", "")]
+
+
+def test_a_deleted_and_a_kept_partial_each_name_their_file(hosts, blocked_hub, fluid):
+    """modelscope.cn sends a page in place of the weights (a wrong file: its
+    partial goes), then modelscope.ai is cut off after 40 bytes (kept). The
+    error says both, each about its file, without a double full stop."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES, served={_WEIGHTS: b"<html>502</html>"})
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+    hosts.cut(AI, _WEIGHTS, 40)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    message = _readable(str(excinfo.value))
+    assert "partial was deleted" in message, message
+    assert "What arrived of" in message, message
+
+
 # --------------------------------------------------------------------------
 # Texts name only what really happened, and never an override's credentials.
 
 
+_SECRET_OVERRIDES = {
+    "https userinfo": "https://user:s3cret-token@mirror.example",
+    "http userinfo": "http://user:s3cret-token@mirror.example",
+    "port": "https://mirror.example:s3cret",
+    "unsplittable": "https://[s3cret",
+}
+
+
 @pytest.mark.parametrize(
-    "model_name", [FLUID_SPEECH_PRO_MODEL_SIZE, NEMOTRON_MODEL_SIZE]
+    "model_name", [FLUID_SPEECH_PRO_MODEL_SIZE, NEMOTRON_MODEL_SIZE, "large-v3-turbo"]
 )
-@pytest.mark.parametrize("scheme", ["https", "http"])
+@pytest.mark.parametrize("override", sorted(_SECRET_OVERRIDES))
 def test_an_override_with_credentials_never_shows_them(
-    hosts, blocked_hub, fluid, monkeypatch, tmp_path, caplog, model_name, scheme
+    hosts, blocked_hub, fluid, monkeypatch, tmp_path, caplog, model_name, override
 ):
-    monkeypatch.setenv(
-        "STT_APP_MODELSCOPE_ENDPOINT", f"{scheme}://user:s3cret-token@mirror.example"
-    )
+    """An override with credentials, a port that is not a number, or one that
+    cannot be split at all is refused before any request, on every model's
+    path, and nothing of its value but the host name reaches a text or log."""
+    endpoint = _SECRET_OVERRIDES[override]
+    monkeypatch.setenv("STT_APP_MODELSCOPE_ENDPOINT", endpoint)
     monkeypatch.setattr(
         local_webgpu_asr,
         "webgpu_download_destination",
@@ -937,10 +1049,13 @@ def test_an_override_with_credentials_never_shows_them(
     with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError) as excinfo:
         local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
 
+    message = _readable(str(excinfo.value))
     assert hosts.requests == []
-    assert "s3cret" not in str(excinfo.value), excinfo.value
+    assert "s3cret" not in message, message
     assert "s3cret" not in caplog.text
-    assert "mirror.example" in str(excinfo.value), excinfo.value
+    assert "not asked" in message, message
+    if "mirror.example" in endpoint:
+        assert "mirror.example" in message, message
 
 
 def test_a_refused_override_for_an_unpinned_model_is_not_reported_as_asked(
@@ -951,7 +1066,7 @@ def test_a_refused_override_for_an_unpinned_model_is_not_reported_as_asked(
     with caplog.at_level(logging.INFO), pytest.raises(RuntimeError) as excinfo:
         _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert hosts.requests == []
     assert "could not be reached" not in message, message
     assert "no copy" not in message, message
@@ -974,7 +1089,7 @@ def test_turboctc_names_the_host_that_was_asked(
     with pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(config.GRANITE_CTC_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert hosts.asked_hosts() == {"mirror.example"}
     assert "modelscope.cn" not in message and "modelscope.ai" not in message, message
     assert "mirror.example" in message, message
@@ -984,22 +1099,31 @@ def test_turboctc_names_the_host_that_was_asked(
 # Publication: a file that cannot be replaced fails cleanly.
 
 
+def _old_install(destination: Path) -> dict[str, bytes]:
+    """An older install of every file at its final name; returns its bytes."""
+    destination.mkdir(parents=True, exist_ok=True)
+    old = {name: b"old " + data for name, data in _FILES.items()}
+    for name, data in old.items():
+        (destination / name).write_bytes(data)
+    return old
+
+
 def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     hosts, blocked_hub, fluid, monkeypatch
 ):
-    """An older copy of the weights sits at the final name and is open (on
-    Windows, a model loaded by a transcription holds it the same way). The
+    """An older install sits at the final names and its weights are open (on
+    Windows, a model loaded by a transcription holds them the same way). The
     run fails naming the file and what to do, changes no installed file, and
-    keeps the verified downloads, so the next run only publishes them."""
+    keeps the verified downloads, so the next run only publishes them. The
+    old files are set aside before any new one moves: replacing the smaller
+    files first would lose their old copies when the weights then fail."""
     hosts.host(AI, FLUID_AI_REPO, _FILES)
-    fluid.mkdir(parents=True)
-    old = _altered(_FILES[_WEIGHTS])
+    old = _old_install(fluid)
     held = fluid / _WEIGHTS
-    held.write_bytes(old)
     real_replace = os.replace
 
     def refusing(src, dst):
-        if Path(src) == held:
+        if held in (Path(src), Path(dst)):
             raise PermissionError(13, "The file is in use", str(src))
         return real_replace(src, dst)
 
@@ -1009,10 +1133,10 @@ def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
     with held.open("rb"), pytest.raises(RuntimeError) as excinfo:
         local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    message = str(excinfo.value)
+    message = _readable(str(excinfo.value))
     assert _WEIGHTS in message and "close" in message.lower(), message
-    assert held.read_bytes() == old
-    assert not set(_installed(fluid)) & (set(_FILES) - {_WEIGHTS})
+    installed = _installed(fluid)
+    assert {name: installed.get(name) for name in _FILES} == old
     monkeypatch.setattr(ms.os, "replace", real_replace)
     hosts.fetches.clear()
 
@@ -1020,3 +1144,97 @@ def test_a_file_in_use_fails_cleanly_and_the_next_run_needs_no_download(
 
     assert _installed(fluid) == _FILES
     assert hosts.fetches == []
+
+
+def test_a_failed_move_puts_back_the_files_already_moved_in(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    """Every old file was set aside, the smaller new files moved in, and then
+    the weights could not. The new files go back to their staged names (not
+    lost under the returning old ones), so the folder is the old install and
+    the next run publishes without fetching."""
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+    old = _old_install(fluid)
+    real_publish = ms._publish_verified
+
+    def refusing(incomplete, dest, size):
+        if dest.name == _WEIGHTS:
+            raise PermissionError(13, "The file is in use", str(dest))
+        return real_publish(incomplete, dest, size)
+
+    monkeypatch.setattr(ms, "_publish_verified", refusing)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    _readable(str(excinfo.value))
+    installed = _installed(fluid)
+    assert {name: installed.get(name) for name in _FILES} == old
+    assert {name: installed.get(f"{name}.ms-part") for name in _FILES} == _FILES
+    monkeypatch.setattr(ms, "_publish_verified", real_publish)
+    hosts.fetches.clear()
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert hosts.fetches == []
+
+
+def test_a_blocked_publication_ends_the_attempt(hosts, blocked_hub, fluid, monkeypatch):
+    """A file in use blocks every copy the same way, so the next copy is not
+    asked: it would cost a listing and end with the same error."""
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+
+    def blocked(_staged):
+        raise ms.PublishBlocked("'vocab.txt' could not be replaced; close it.")
+
+    monkeypatch.setattr(ms, "_publish_all", blocked)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert "'vocab.txt' could not be replaced" in _readable(str(excinfo.value))
+    assert hosts.asked_hosts() == {"www.modelscope.cn"}
+
+
+def test_a_publication_killed_midway_is_undone_before_any_request(
+    hosts, blocked_hub, fluid
+):
+    """A crash inside the publication left `vocab.txt` set aside with nothing
+    at its name, and `config.json` already replaced with its old copy still
+    set aside. The next download repairs both before it asks any host, so a
+    run in which no host answers still leaves the old install whole."""
+    old = _old_install(fluid)
+    os.replace(fluid / "vocab.txt", fluid / f"vocab.txt{ms._SET_ASIDE_SUFFIX}")
+    os.replace(fluid / "config.json", fluid / f"config.json{ms._SET_ASIDE_SUFFIX}")
+    (fluid / "config.json").write_bytes(_FILES["config.json"])
+    hosts.fail(CN, urllib.error.URLError("proxy refused modelscope.cn"))
+    hosts.fail(AI, urllib.error.URLError("proxy refused modelscope.ai"))
+
+    with pytest.raises(RuntimeError):
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    installed = _installed(fluid)
+    assert installed["vocab.txt"] == old["vocab.txt"]
+    assert installed["config.json"] == _FILES["config.json"]
+    assert not [name for name in installed if name.endswith(ms._SET_ASIDE_SUFFIX)]
+
+
+def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypatch):
+    """The repair runs whatever the source: a model that comes from Hugging
+    Face after a killed ModelScope publication keeps no `.ms-old` file."""
+    fluid.mkdir(parents=True)
+    (fluid / f"vocab.txt{ms._SET_ASIDE_SUFFIX}").write_bytes(b"old vocab")
+
+    def from_the_hub(_repo_id, **kwargs):
+        for name, data in _FILES.items():
+            (Path(kwargs["local_dir"]) / name).write_bytes(data)
+        return kwargs["local_dir"]
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", from_the_hub)
+
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert hosts.requests == []

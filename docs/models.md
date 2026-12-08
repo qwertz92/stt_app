@@ -421,8 +421,17 @@ Applications" category rule (see
   what already arrived is kept, because every copy must hold the same bytes
   and the hash decides. When none passes, the error names every copy tried
   and why, nothing is installed, and a new download resumes what was kept.
-  If a file of an older install is in use (the model is loaded), nothing is
-  changed and the error says to close what uses it. The hashes ModelScope itself reports are not taken
+  If a file of an older install cannot be replaced because a program holds
+  it open, no installed file is changed, the error names the file and says to
+  close what uses it, and the next download only puts the verified files in
+  place. Measured on Windows: a file held open blocks the replacement; a file
+  mapped into memory the way a runtime maps weights, with its handle closed,
+  did not, and the new files were installed. A model actually loaded by the
+  app's ONNX runtime was not tried. If a download is killed while it puts
+  files in place, the next download of that model puts the old files back
+  before it asks any host. If a host cannot resume a file (it answers the
+  request for the missing part with another part, or refuses it), the file
+  is fetched again from its start from the same copy. The hashes ModelScope itself reports are not taken
   as proof. On 2026-12-08 the listings of Parakeet v3's copy on modelscope.ai,
   Fluid Speech Pro on both sites and Granite 5.0 2B on modelscope.cn matched
   the table file for file (the check on your machine still runs on every

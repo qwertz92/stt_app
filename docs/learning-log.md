@@ -44,6 +44,30 @@ Agents and developers: use this as a knowledge base for past issues and solution
   about 300 px, which left 3.5 to 4.5 lines per text even with the list
   reduced to three rows, so it moved into a window of its own.
 
+## 2026-12-08: ModelScope third review: a resume a host cannot serve starts over
+
+- Keeping the partial whenever a resume was answered wrongly (a 206 for
+  another range, one without a readable range, a 416) left a download stuck
+  for good when a host always answers that way: every run asked both copies,
+  wrote nothing and promised a resume. Such an answer now means this copy
+  cannot resume the file, and the same copy sends it once from byte 0,
+  inside the existing bound of two fetches per file per copy, which the
+  fetch loop now reads instead of only the docs.
+- Five mechanisms of the second round (the repair of a killed publication,
+  putting back files already moved in, the set-aside step, the "resumes"
+  sentence only when a partial remains, a blocked publication ending the
+  attempt) had no test that failed without them; the reviewer's mutants all
+  passed. Each now has one. Write the test that a mutant of the mechanism
+  fails, not only the one the bug report describes.
+- The repair of a killed publication ran only when a ModelScope copy got as
+  far as fetching; it now runs first in every download of a pinned model,
+  under the download slot and before any request, whatever the source.
+- `urlsplit` raises for `https://[x` and reading `.port` for a port that is
+  not a number; both now refuse the override like any other non-URL instead
+  of leaking a bare `ValueError` or the port into a text. Error texts lose a
+  detail's closing full stop where the sentence goes on, and the resume
+  sentence names the files it keeps.
+
 ## 2026-12-08: ModelScope second review: a cut is a short read, and a failed copy moves on
 
 - The first fix round broke resume for every mirrored model. Python 3.12's

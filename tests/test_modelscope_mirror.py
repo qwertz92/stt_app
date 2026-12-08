@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import urllib.error
 from pathlib import Path
 
 import huggingface_hub
@@ -224,7 +225,17 @@ def test_resume_restarts_when_server_ignores_range(monkeypatch, tmp_path):
     assert seen_headers == [{"Range": "bytes=3-"}]
 
 
-def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "answer",
+    ["bytes 2-4/6", "bytes 0-5/6", "bytes 0-5/*", "", "416"],
+    ids=["another start", "from 0", "total *", "unreadable", "416"],
+)
+def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path, answer):
+    """The host answers the resume of a good partial with another range, one
+    that cannot be read, or a 416: it cannot resume this file. None of that
+    answer is written; the same copy sends the file once from byte 0, which
+    replaces the partial, instead of every later run keeping the partial and
+    ending the same way."""
     destination = tmp_path / "models"
     destination.mkdir()
     incomplete = destination / f"weights.bin{ms._PARTIAL_SUFFIX}"
@@ -234,21 +245,27 @@ def test_resume_rejects_mismatched_content_range(monkeypatch, tmp_path):
         "list_repo_files",
         lambda *_args, **_kwargs: [("weights.bin", 6)],
     )
-    monkeypatch.setattr(
-        ms,
-        "_open",
-        lambda *_args, **_kwargs: _FakeResponse(
-            [b"def"],
+    seen_headers = []
+
+    def fake_open(url, headers=None, **_kwargs):
+        seen_headers.append(dict(headers or {}))
+        if not headers:
+            return _FakeResponse([b"abcdef"], status=200)
+        if answer == "416":
+            raise urllib.error.HTTPError(url, 416, "Range Not Satisfiable", {}, None)
+        return _FakeResponse(
+            [b"XXXdef"],
             status=206,
-            headers={"Content-Range": "bytes 2-4/6"},
-        ),
-    )
+            headers={"Content-Range": answer} if answer else {},
+        )
 
-    with pytest.raises(ms.ModelScopeError, match="requested byte range"):
-        ms.download_repo_to_dir("org/model", destination)
+    monkeypatch.setattr(ms, "_open", fake_open)
 
-    assert incomplete.read_bytes() == b"abc"
-    assert not (destination / "weights.bin").exists()
+    ms.download_repo_to_dir("org/model", destination)
+
+    assert (destination / "weights.bin").read_bytes() == b"abcdef"
+    assert not incomplete.exists()
+    assert seen_headers == [{"Range": "bytes=3-"}, {}]
 
 
 def test_resume_body_shorter_than_its_range_is_kept_for_the_next_resume(
