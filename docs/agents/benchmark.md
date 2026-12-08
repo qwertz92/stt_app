@@ -514,7 +514,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     monitor drops its source (it leaks with the thread, like a query that
     hung on open): that case reads unmeasured, the counter is never
     collected on or closed again, `begin` starts no second sampler, and the
-    later cases read unmeasured too. A failed `PdhCollectQueryData` raises
+    later cases read unmeasured too. A call that returns after the source was
+    dropped (the reviewer's order: it hung in case 1 and returned inside case
+    2) records nothing: `sample()` keeps the source it collected on and drops
+    the result unless that is still the monitor's. A failed `PdhCollectQueryData` raises
     in `_PdhProcessorClock.collect`; only an unusable counter value is
     `None`. The counter averages since its last successful collection, so a
     raised collection leaves `_last_collected` where it was and the next
@@ -551,14 +554,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   `processor_boost_mode` and
   `maximum_processor_state` for the current power source, read-only through
   `powrprof.dll` (2.6 ms; checked against `powercfg /qh`). Never a `powercfg`
-  write. The plan's name (`_power_plan_name`) is read for the length
-  `PowerReadFriendlyName` reports, into a buffer two bytes larger (a
-  terminator the call may not write), and a reported size below 2 bytes
-  is no name: `create_string_buffer(0)` made a 1-byte buffer that
-  `wstring_at` read two-byte characters from (final review of 2026-12-08). They are the plan's stored values: firmware, Ryzen Master or the
+  write. They are the plan's stored values: firmware, Ryzen Master or the
   power mode can still cap the clock, which only the clock row shows. Their
   five export columns (`POWER_EXPORT_FIELDS` with an `environment_` prefix)
   are the last ones.
+  The plan's name (`_power_plan_name`) is read for the length
+  `PowerReadFriendlyName` reports, into a buffer two bytes larger (a
+  terminator the call may not write), and a reported size below 2 bytes is no
+  name: `create_string_buffer(0)` made a 1-byte buffer that `wstring_at` read
+  two-byte characters from (final review of 2026-12-08).
 - **Memory timings are not recorded**: module count, size, type and speed come
   from `Win32_PhysicalMemory` (entry above); CAS latency and the other timings
   are in the modules' SPD EEPROM, which Windows exposes only to a kernel

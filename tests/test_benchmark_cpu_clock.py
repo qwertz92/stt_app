@@ -509,6 +509,34 @@ def _sampler_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name == "stt_app_cpu_clock"]
 
 
+def test_nothing_an_abandoned_counter_returns_late_is_recorded(monkeypatch):
+    """The hung call can return during the next case. What a dropped source
+    answers is never a sample of this monitor: not in the case it hung in,
+    not in a later one."""
+    monkeypatch.setattr(CpuClockMonitor, "_STOP_JOIN_GRACE_S", 0.05)
+    clock = _FakeClock()
+    source = _StuckSource()
+    monitor = CpuClockMonitor(source, interval_s=0.01, clock=clock)
+    try:
+        monitor.begin()
+        deadline = time.monotonic() + 3.0
+        while source.collects < 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert source.collects == 2
+        assert monitor.end() == CpuClockReading()
+
+        monitor.begin()  # the next case
+        clock.now += 5.0
+        source.release.set()  # the hung call returns inside it
+        for thread in _sampler_threads():
+            thread.join(timeout=3.0)
+        assert not _sampler_threads()
+
+        assert monitor.end() == CpuClockReading()
+    finally:
+        source.release.set()
+
+
 def test_a_sampler_stuck_inside_the_counter_is_abandoned_not_raced(monkeypatch):
     """After the join gave up on a sampler still inside `PdhCollectQueryData`,
     `end` collected on the same query from a second thread and `close` closed

@@ -917,9 +917,11 @@ class CpuClockMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def _collect(self) -> tuple[bool, tuple[float, float] | None]:
+    @staticmethod
+    def _collect(
+        source: _ClockSource | None,
+    ) -> tuple[bool, tuple[float, float] | None]:
         """Whether the counter took a sample, and its value (see `_ClockSource`)."""
-        source = self._source
         if source is None:
             return False, None
         try:
@@ -929,9 +931,14 @@ class CpuClockMonitor:
 
     def sample(self) -> None:
         """Record the interval since the previous collection that took a sample."""
-        sampled, value = self._collect()
+        source = self._source
+        sampled, value = self._collect(source)
         now = self._clock()
         with self._lock:
+            if source is None or source is not self._source:
+                # Dropped while the call was in flight (`_stop_sampling`):
+                # whatever it returns is not this monitor's to record.
+                return
             span = now - self._last_collected
             if sampled:
                 self._last_collected = now
@@ -949,7 +956,7 @@ class CpuClockMonitor:
 
     def begin(self) -> None:
         self._stop_sampling()
-        self._collect()
+        self._collect(self._source)
         with self._lock:
             self._samples = []
             self._last_collected = self._clock()
