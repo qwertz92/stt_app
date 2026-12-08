@@ -1,4 +1,5 @@
 import json
+import threading
 
 import stt_app.local_model_download_worker as worker
 from stt_app.model_download_progress import (
@@ -99,6 +100,31 @@ def test_the_reporter_flushes_the_sample_the_throttle_held_back(capsys):
     assert [(event["done"], event["total"]) for event in events] == [
         (552_000_000, 552_000_000)
     ]
+
+
+def test_a_sample_held_back_by_the_throttle_is_published_when_the_interval_ends(
+    monkeypatch,
+):
+    """On plain HTTP hub updates the file bar and then the transfer bar for
+    the same 10 MiB chunk. The first call is published, the second falls inside
+    the throttle, and nothing else follows for a whole chunk (2.6 s at 4 MB/s):
+    the network count would reach the parent one step late."""
+    events: list[dict] = []
+    both = threading.Event()
+
+    def collect(event):
+        events.append(event)
+        if len(events) == 2:
+            both.set()
+
+    monkeypatch.setattr(worker, "_emit", collect)
+    reporter = worker.ProgressReporter(min_interval_s=0.05)
+
+    reporter.report(10_485_760, 553_001_889, 0)
+    reporter.report(10_485_760, 553_001_889, 10_485_760)
+
+    assert both.wait(timeout=5.0)
+    assert [event["transferred"] for event in events] == [0, 10_485_760]
 
 
 def test_the_reported_count_never_goes_backwards(capsys):

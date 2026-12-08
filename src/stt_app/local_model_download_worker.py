@@ -70,6 +70,7 @@ class ProgressReporter:
         self._transferred = 0
         self._emitted_at = 0.0
         self._emitted: tuple[int, int, int] | None = None
+        self._pending: threading.Timer | None = None
 
     def report(self, done: int, total: int, transferred: int) -> None:
         now = time.monotonic()
@@ -98,18 +99,40 @@ class ProgressReporter:
                 and not total_changed
                 and now - self._emitted_at < self._min_interval_s
             ):
+                self._publish_when_the_interval_ends(now)
                 return
             self._emitted = sample
             self._emitted_at = now
         _emit(_bytes_event(sample))
 
+    def _publish_when_the_interval_ends(self, now: float) -> None:
+        """Hold the lock. Make sure a held-back sample is not left waiting.
+
+        Hub updates the file bar and then the transfer bar for the same chunk,
+        and a plain HTTP download makes one such pair per 10 MiB (2.6 s at
+        4 MB/s). The first call is published, the second is inside the
+        throttle, and no third call comes for a whole chunk: without this the
+        network count reached the parent one step late.
+        """
+        if self._pending is not None:
+            return
+        delay = max(0.0, self._emitted_at + self._min_interval_s - now)
+        timer = threading.Timer(delay, self.flush)
+        timer.daemon = True
+        self._pending = timer
+        timer.start()
+
     def flush(self) -> None:
         """Publish the last sample the throttle held back."""
         with self._lock:
+            if self._pending is not None:
+                self._pending.cancel()
+                self._pending = None
             sample = (self._done, self._total, self._transferred)
             if sample == self._emitted or not sample[0]:
                 return
             self._emitted = sample
+            self._emitted_at = time.monotonic()
         _emit(_bytes_event(sample))
 
 
