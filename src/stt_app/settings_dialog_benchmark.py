@@ -2122,9 +2122,9 @@ class _BenchmarkMixin:
         # label's size hint is several lines (66 px against 21 at 9 pt), which
         # made the bar and the caption row that tall.
         caption_height = self.benchmark_plan_caption_label.sizeHint().height()
-        # Wraps rather than widening the page: at 13.5 pt the idle caption
-        # needed 477 px beside the bar's 170 and the window at its 680 px
-        # minimum scrolled sideways by 49 px. Idle, it changes only with the
+        # Wraps rather than widening the page: on one line at 13.5 pt the
+        # idle caption scrolled the window at its 680 px minimum sideways by
+        # 49 px. Idle, it changes only with the
         # reader's own clicks; during a run it never gets shorter (see
         # `_refresh_benchmark_plan_caption`), so the table does not jump.
         self.benchmark_plan_caption_label.setWordWrap(True)
@@ -2850,8 +2850,8 @@ class _BenchmarkMixin:
         The window's label keeps its two reserved lines, so a run's failure
         arriving later moves nothing, and the whole text is on hover. A note
         the reader's own click produced (*asked_for*, Run Again) takes the
-        lines it needs instead: the note of a run with models no longer
-        offered needs 64 px at 13.5 pt, and 42 px cut it.
+        lines it needs instead: the note of a run with fourteen models
+        needed 168 px at 13.5 pt and got 58.
         """
         style = f"color: {color};"
         if hasattr(self, "benchmark_status_label"):

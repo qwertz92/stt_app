@@ -79,8 +79,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   values are selectable and copied by Ctrl+C or the context menu
   (`copy_selected_overview`, through `clipboard_copy.copy_text`: a row's
   cells joined by tabs, rows by lines), and cells carry no tooltip.
-  A value without spaces wraps too (2026-12-08 review: the 98-character
-  Audio path stood 217 px past a 380 px view's cell). Qt wraps only at
+  A value without spaces wraps too (2026-12-08 review: an 88-character
+  Audio path drew one 510 px line in the 218 px a 380 px view's cell has
+  for text, and at 13.5 pt in the minimum-width dialog 782 px in 733).
+  Qt wraps only at
   break opportunities, so the Value column's `_BreakableTextDelegate` draws
   `_breakable_display_text`: a zero-width space (U+200B) after each of
   `\ / _ . - :`, and every 12 characters inside a stretch of more than 24
@@ -235,8 +237,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     number outside a spin box's range is set to its nearest bound (beam size
     99 becomes 10, runs 0 becomes 1). The status note of Run Again is the
     one window status that grows to its whole text (`asked_for=True`; the
-    0.9.0 run's note needs 64 px at 13.5 pt and was cut at the reserved
-    42 px); every other status keeps the reserved two lines, so a long
+    0.9.0 run's note needed 80 / 120 / 168 px at 9 / 11.25 / 13.5 pt and
+    got the reserved 42 / 50 / 58 px); every other status keeps the reserved two lines, so a long
     failure moves nothing, and carries its whole text as a tooltip. A run
     that measured nothing is not in History, so the first open restores the
     run before it.
@@ -284,8 +286,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     beside it, as high as the caption line, mirrors the tab's
     (`benchmark_window_progress_bar`, written by `_set_benchmark_progress`
     with the tab's). The caption wraps (2026-12-08 review: on one line at
-    13.5 pt it asked 477 px and pushed the 680 x 560 window's page 49 px
-    sideways); during a run it never gets shorter, so a caption that
+    13.5 pt it pushed the 680 x 560 window's page 49 px sideways); during a run it never gets shorter, so a caption that
     wrapped once does not move the table on every phase change, and it is
     released when the run ends. No remaining-time estimate: a case takes seconds to many
     minutes depending on model, device and recording (load 0.4 s against
