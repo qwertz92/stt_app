@@ -647,15 +647,22 @@ def _display_url(url: str, request: urllib.request.Request) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "an invalid URL"
-    shown = f"{parts.scheme}://{host}{port}{parts.path}"
-    for name, value in request.header_items():
-        if name.lower() in _PLAIN_HEADERS:
-            continue
-        for secret in {str(value), *str(value).split()}:
-            if len(secret) >= _MIN_SECRET_CHARS:
-                shown = re.sub(
-                    re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE
-                )
+    secrets = {
+        secret
+        for name, value in request.header_items()
+        if name.lower() not in _PLAIN_HEADERS
+        for secret in {str(value), *str(value).split()}
+        if len(secret) >= _MIN_SECRET_CHARS
+    }
+    # A path that writes the key with some letters percent-encoded (`%41` for
+    # `A`) matches only once decoded; the path is then shown decoded.
+    path = parts.path
+    decoded = urllib.parse.unquote(path)
+    if any(secret.lower() in decoded.lower() for secret in secrets):
+        path = decoded
+    shown = f"{parts.scheme}://{host}{port}{path}"
+    for secret in secrets:
+        shown = re.sub(re.escape(secret), KEY_SCRUBBED, shown, flags=re.IGNORECASE)
     return shown[:_DISPLAY_URL_MAX_CHARS]
 
 

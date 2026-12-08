@@ -8,7 +8,10 @@ network.
 
 from __future__ import annotations
 
+import io
 import json
+import traceback
+import urllib.error
 
 import pytest
 from _rest_fakes import fake_response, http_error, json_response
@@ -261,6 +264,33 @@ def test_a_connection_failure_is_a_sentence_without_the_key(monkeypatch):
 
     assert "could not reach Soniox" in str(raised.value)
     assert KEY not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        urllib.error.HTTPError(
+            _URLS["groq"], 400, f"Bad key {KEY}", {}, io.BytesIO(b"")
+        ),
+        urllib.error.HTTPError(
+            _URLS["groq"], 401, f"Bad key {KEY}", {}, io.BytesIO(b"")
+        ),
+        OSError(f"connection reset while sending {KEY}"),
+    ],
+    ids=["http-400", "http-401", "transport"],
+)
+def test_a_logged_traceback_does_not_carry_the_key_of_the_chained_error(
+    monkeypatch, answer
+):
+    """`logger.exception` prints the chain: the redacted error must not point
+    at the raw HTTPError (its reason is the server's status phrase) or at a
+    transport error that holds the key."""
+    _answering(monkeypatch, answer)
+
+    with pytest.raises(TranscriptionError) as raised:
+        list_engine_models("groq", KEY)
+
+    assert KEY not in "".join(traceback.format_exception(raised.value))
 
 
 def test_an_engine_without_a_list_is_a_programming_error():

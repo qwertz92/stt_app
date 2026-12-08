@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+import urllib.parse
+import urllib.request
 from functools import partial
 
 import pytest
@@ -480,6 +482,31 @@ def test_key_redactor_also_hides_the_key_without_its_surrounding_blanks():
     assert redact(f"bad key{key}.") == "bad key[hidden]."
     # What is left once the blanks are gone is still too short to register.
     assert key_redactor("  short  ")("a short word") == "a short word"
+
+
+def test_a_redirect_target_shows_no_percent_encoded_form_of_the_key():
+    """`%41` is `A`: a `Location` may write the key with some of its letters
+    percent-encoded, which the raw path does not match."""
+    key = "AIzaSy-0123456789"
+    request = urllib.request.Request(
+        "https://api.example.com/v1/models", headers={"x-goog-api-key": key}
+    )
+
+    for path in (
+        f"/{key}/models",
+        "/%41IzaSy-0123456789/models",
+        "/AIzaSy%2D0123456789/models",
+        "/AIzaSy-0123456789%2Fmodels",
+    ):
+        shown = _http_utils._display_url(f"https://evil.example{path}", request)
+        assert key not in urllib.parse.unquote(shown), path
+        assert shown.startswith("https://evil.example/"), path
+        assert "[hidden]" in shown, path
+    # A path without the key keeps its encoding.
+    assert (
+        _http_utils._display_url("https://evil.example/my%20models", request)
+        == "https://evil.example/my%20models"
+    )
 
 
 def _user_agent_a_local_server_saw(request_headers: dict[str, str]) -> str:

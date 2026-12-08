@@ -425,6 +425,25 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   sending the key as stored, as the other engines do. Tests:
   `tests/test_rest_key_scrub.py`, every REST engine x a plain and an escaped
   key x a 200 error object, a 4xx body, and the key check, with the log.
+  **A redacted error is not chained to the raw one** (final review of
+  2026-12-08, `gemini_provider._transcribe_request` and
+  `model_listing.list_engine_models`): `raise TranscriptionError(redacted)
+  from exc` makes a traceback written by `logger.exception` print the raw
+  `HTTPError` too, whose reason is the status phrase the server chose
+  (`400 Bad key <key>`), or a transport error that holds the key; both now
+  `raise ... from None`, as `errors_scrubbed` does. What a log loses by it:
+  the original exception's class and the frames below the raise (inside
+  urllib or `http.client`); the message still carries the status, the
+  redacted vendor text and, for a transport failure, the redacted `str(exc)`.
+  The certificate failure keeps its chain (a handshake error holds no
+  server-written text). `__context__` stays set, so `base._chain` still finds
+  the HTTPError for the model-refusal mark. The other REST engines (OpenAI,
+  Mistral, Meta, Soniox, Speechmatics, ElevenLabs, Deepgram, Azure) still
+  chain `from exc`; the finding named only these two, and changing all of
+  them is its own task (the log line then loses the same frames). A redirect
+  target whose path writes the key with percent-encoded letters (`%41` for
+  `A`) is matched after decoding: `_display_url` shows the decoded path, with
+  the key hidden, only when that path holds a credential.
 - **The SDK and WebSocket engines scrub their key too** (2026-11-26, review
   of the key scrubbing): Groq printed an SDK exception's text ("Error code: 400
   - {... 'invalid key <key>' ...}") in a batch and in its key check, and

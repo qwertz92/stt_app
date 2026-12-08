@@ -13,6 +13,7 @@ import io
 import json
 import threading
 import time
+import traceback
 import urllib.error
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -872,6 +873,30 @@ def test_a_status_line_that_echoes_the_key_does_not_show_it(raw_server):
     assert not ok
     assert _KEY not in message
     assert "Bad key [hidden]" in message
+
+
+def test_a_logged_traceback_does_not_carry_the_key_of_a_chained_http_error(
+    raw_server,
+):
+    """`logger.exception` prints the chain: the redacted error must not point
+    at the raw HTTPError, whose reason is the server's status phrase."""
+    raw_server(lambda handler: _send_empty(handler, 400, f"Bad key {_KEY}"))
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+
+    assert "Bad key [hidden]" in str(caught.value)
+    assert _KEY not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_logged_traceback_does_not_carry_the_key_of_a_chained_transport_error(
+    recorder,
+):
+    recorder.answer = OSError(f"connection reset while sending {_KEY}")
+    with pytest.raises(TranscriptionError) as caught:
+        GeminiTranscriber(_KEY).transcribe_batch(wav_seconds(0.2))
+
+    assert "[hidden]" in str(caught.value)
+    assert _KEY not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_redirect_whose_target_holds_the_key_is_refused_without_quoting_it(

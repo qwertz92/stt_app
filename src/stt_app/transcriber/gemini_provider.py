@@ -285,13 +285,15 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raise self._http_failure(exc) from exc
+            # Not chained (`from None`): a traceback in the log would print the
+            # raw HTTPError, whose reason is the server's text, key included.
+            raise self._http_failure(exc) from None
         except TranscriptionError:
             raise
         except Exception as exc:
             raise TranscriptionError(
                 f"{_PROVIDER_NAME} transcription failed: {self._format_error(exc)}"
-            ) from exc
+            ) from None
         parsed = json_from_reply(
             payload,
             prefix=f"{_PROVIDER_NAME} transcription failed",
