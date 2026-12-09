@@ -20,8 +20,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Settings and release reports** (2026-12-09). The Providers worker redacts
   every test result before publishing its summary and per-provider details.
   The shared model-list readers drop IDs containing the credential (including
-  its JSON-escaped form); the custom endpoint also checks tokens used after a
-  key-command retry. A modified ID would no longer identify the model.
+  its JSON-escaped form). The custom endpoint applies both the initial and
+  replacement token to model IDs and errors from a key-command retry. A
+  modified ID would no longer identify the model.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads
@@ -153,8 +154,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   refreshed, so a second instance's list for another engine survives; a
   failed or empty Refresh keeps the list for the same key and region and
   says so in red under the row. Changing the key or region invalidates the
-  previous list and discards a late result. The worker gets plain data and a `GuiThreadReporter`, never the
-  dialog (custom endpoint and OpenRouter alike).
+  previous list and discards a late result. The worker gets plain data and a
+  `GuiThreadReporter`, never the dialog (custom endpoint and OpenRouter alike).
   An engine without a list shows "<vendor> publishes no model list; a new
   model id can be typed." instead of the button. Per vendor:
   - **Groq**: `GET https://api.groq.com/openai/v1/models`, Bearer

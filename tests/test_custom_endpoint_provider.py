@@ -685,6 +685,25 @@ def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
     assert "key [hidden] broke" in str(raised.value)
 
 
+def test_a_connection_test_hides_both_tokens_after_a_key_command_retry(
+    server, monkeypatch
+):
+    old_token, new_token = "synthetic-expired-token", "synthetic-current-token"
+    replies = iter((old_token, new_token))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(replies)
+    )
+    server(
+        _http_error(401, "{}"),
+        _http_error(500, json.dumps({"error": f"{old_token} reissued as {new_token}"})),
+    )
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert "[hidden] reissued as [hidden]" in message
+
+
 def test_a_short_placeholder_key_is_not_scrubbed(server):
     """`none` is a placeholder for a server without authentication, and as a
     word it would be cut out of every message."""

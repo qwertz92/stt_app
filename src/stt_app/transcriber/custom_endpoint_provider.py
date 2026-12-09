@@ -54,6 +54,7 @@ from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     KEY_SCRUBBED,
+    Redactor,
     audio_content_type,
     body_excerpt,
     errors_scrubbed,
@@ -646,17 +647,21 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         )
 
     def _http_error(
-        self, exc: urllib.error.HTTPError, what: str, detail: str | None = None
+        self,
+        exc: urllib.error.HTTPError,
+        what: str,
+        detail: str | None = None,
+        *,
+        redact: Redactor | None = None,
     ) -> TranscriptionError:
+        redact = redact or self._scrub
         if exc.code == 401:
             source = (
                 "the token the key command printed"
                 if self._key_command
                 else "the API key"
             )
-            reason = (
-                read_http_error_detail(exc, self._scrub) if detail is None else detail
-            )
+            reason = read_http_error_detail(exc, redact) if detail is None else detail
             # A gateway's reason ("Key expired on ...") tells what to do, but
             # one that echoes the key it refused is dropped, not masked: a
             # partly masked key is still part of the key. Read through the
@@ -672,7 +677,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 f"{self._name}: rate limit exceeded (HTTP 429). Wait a "
                 "moment and try again."
             )
-        suffix = f": {detail}" if detail else http_error_suffix(exc, self._scrub)
+        suffix = f": {detail}" if detail else http_error_suffix(exc, redact)
         hint = ""
         if exc.code in (404, 405):
             hint = self._wrong_url_hint
@@ -711,7 +716,10 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             request_tokens.append(token)
             return self._request(self._models_path, token, data=None)
 
-        with self._errors_scrubbed():
+        def scrub_reply(text: str) -> str:
+            return key_redactor(self._api_key, *request_tokens)(text)
+
+        with errors_scrubbed(scrub_reply):
             try:
                 payload = self._send(
                     build,
@@ -719,7 +727,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                     max_bytes=_MAX_MODELS_RESPONSE_BYTES,
                 )
             except urllib.error.HTTPError as exc:
-                raise self._http_error(exc, "model list") from exc
+                raise self._http_error(exc, "model list", redact=scrub_reply) from exc
             except TranscriptionError:
                 raise
             except Exception as exc:
