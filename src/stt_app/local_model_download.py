@@ -208,7 +208,9 @@ def download_model_via_worker_process(
         if not download_shutdown_requested() and not coordinator.has_waiting_download(
             model_name, model_dir
         ):
-            _remove_canceled_partials(model_name, model_dir)
+            # A settings change sets the same flag as the user's cancel, so
+            # the finished files stay for the next attempt.
+            _remove_canceled_partials(model_name, model_dir, discard_staging=False)
         raise
     except BaseException:
         terminate_model_download_process(process)
@@ -219,18 +221,20 @@ def download_model_via_worker_process(
         raise ModelDownloadError(detail or f"Model download failed for '{model_name}'.")
 
 
-def _remove_canceled_partials(model_name: str, model_dir: str) -> None:
+def _remove_canceled_partials(
+    model_name: str, model_dir: str, *, discard_staging: bool
+) -> None:
     """Remove a canceled download's partial files; say so when something stays.
 
-    Finished staged files stay: a settings change ends this download through
-    the same flag as the user's cancel, and the next attempt reuses them.
+    `discard_staging` also removes finished, unpublished files: right for the
+    user's own cancel, wrong where the next attempt should reuse them.
     Imported here so loading this module at GUI startup keeps the transcriber
     package lazy.
     """
     from .transcriber.local_faster_whisper import cleanup_incomplete_model_download
 
     left = cleanup_incomplete_model_download(
-        model_name, model_dir, discard_staging=False
+        model_name, model_dir, discard_staging=discard_staging
     ).left_files
     if left:
         _logger.warning(

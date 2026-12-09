@@ -9,7 +9,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
   Hugging Face files too. A load-path download is also ended by a settings change, so saving any
   setting during such a download deleted them and the next attempt started from zero. It now
   removes partial files only; the Models tab's Cancel Downloads, the tray's preload cancel and
-  Ctrl+C in `scripts/download_model.py` still discard everything unpublished.
+  Ctrl+C in `scripts/download_model.py` or `scripts/benchmark_local.py` still discard everything
+  unpublished.
 
 ## 2026-12-09: Follow-up fixes from the Round 42 review
 

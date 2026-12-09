@@ -285,7 +285,7 @@ def _download_confirmed_model(model_name: str) -> float:
             if not download_shutdown_requested() and not (
                 model_download_coordinator().has_waiting_download(model_name, "")
             ):
-                _remove_canceled_partials(model_name, "")
+                _remove_canceled_partials(model_name, "", discard_staging=True)
             raise
         download_seconds = time.perf_counter() - started
 

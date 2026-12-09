@@ -1653,7 +1653,9 @@ def test_a_canceled_download_cleans_up_only_when_it_holds_the_slot(
     monkeypatch.setattr(module, "download_model_snapshot", interrupted)
     monkeypatch.setattr(coordinator, "has_waiting_download", lambda *_args: has_waiter)
 
-    def cleanup(name, directory):
+    def cleanup(name, directory, *, discard_staging):
+        # Ctrl+C is the user's own cancel: finished staged files go too.
+        assert discard_staging is True
         cleaned.append((name, directory, coordinator.active()))
         return SimpleNamespace(left_files=0)
 

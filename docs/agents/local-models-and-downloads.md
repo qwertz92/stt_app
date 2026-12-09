@@ -238,7 +238,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     and their bytes in the same cleanup result. The restart sweep and app
     shutdown keep finished staged files for retry. Ending a preload because
     its model or provider changed also keeps those finished files, and so does
-    a canceled load-path download (`_remove_canceled_partials`): its cancel
+    a canceled load-path download (`download_model_via_worker_process`): its cancel
     flag is also set by a settings change, which would otherwise delete
     gigabytes the next attempt can reuse (2026-12-09). File cleanup
     and removal of empty directories both skip symbolic links and junctions.

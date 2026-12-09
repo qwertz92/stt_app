@@ -697,7 +697,9 @@ def test_a_canceled_load_path_download_keeps_finished_staged_files(tmp_path):
     partial = staging / "network.incomplete"
     partial.write_bytes(b"partial")
 
-    local_model_download._remove_canceled_partials(model, str(tmp_path))
+    local_model_download._remove_canceled_partials(
+        model, str(tmp_path), discard_staging=False
+    )
 
     assert finished.read_bytes() == b"finished"
     assert not partial.exists()
