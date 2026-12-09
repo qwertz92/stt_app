@@ -567,6 +567,40 @@ def test_a_second_401_fails_without_the_token_in_the_message(runs, server):
     assert SECRET_TOKEN not in str(raised.value)
 
 
+@pytest.mark.parametrize("api_mode", ["transcriptions", "chat"])
+@pytest.mark.parametrize("reply", ["http-error", "non-json", "json-error"])
+def test_transcription_retry_redacts_the_old_and_new_tokens(
+    runs, server, api_mode, reply, caplog
+):
+    old_token, new_token = "synthetic-expired-token", "synthetic-current-token"
+    runs(_completed(f"{old_token}\n"), _completed(f"{new_token}\n"))
+    detail = f"Denied {old_token} or {new_token}"
+    if reply == "http-error":
+        answer = _http_error(502, detail)
+        answer.msg = f"Denied {old_token}"
+    elif reply == "json-error":
+        answer = {"error": detail}
+    else:
+        answer = detail
+    fake = server(_http_error(401), answer)
+
+    with caplog.at_level(logging.INFO), pytest.raises(TranscriptionError) as raised:
+        try:
+            _transcriber(key_command="helper", api_mode=api_mode).transcribe_batch(WAV)
+        except TranscriptionError:
+            logging.getLogger(__name__).exception("Transcription failed")
+            raise
+
+    assert [request.get_header("Authorization") for request in fake.requests] == [
+        f"Bearer {old_token}",
+        f"Bearer {new_token}",
+    ]
+    assert old_token not in str(raised.value)
+    assert new_token not in str(raised.value)
+    assert old_token not in caplog.text
+    assert new_token not in caplog.text
+
+
 def test_a_401_shows_the_reason_the_gateway_gave(server):
     server(_http_error(401, '{"error": {"message": "Key expired on 2026-09-01"}}'))
     with pytest.raises(TranscriptionError) as raised:

@@ -12,6 +12,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Save API Keys settles the Custom model list for the saved Base URL. The
   Settings change indicator reads the model choice Save uses, even if the
   combo has a current entry while its edit field is blank.
+- Both Custom transcription styles now redact the first token after a 401
+  refresh. The same token tracking serves model listing and remains scoped
+  to one transcription, including its audio parts.
 
 ## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
 

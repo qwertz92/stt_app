@@ -31,6 +31,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from ..config import (
@@ -575,20 +576,28 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         *,
         timeout: float,
         max_bytes: int,
+        request_tokens: list[str] | None = None,
     ) -> bytes:
         """Send one request, retrying once with a fresh token after a 401.
 
         Only a key command can produce a fresh token; a stored key that is
         refused is refused again, so it fails at once.
         """
+
+        def send_attempt(*, refresh: bool = False) -> bytes:
+            token = self._token(refresh=refresh)
+            if request_tokens is not None and token not in request_tokens:
+                request_tokens.append(token)
+            return self._read(build(token), timeout, max_bytes)
+
         try:
-            return self._read(build(self._token()), timeout, max_bytes)
+            return send_attempt()
         except urllib.error.HTTPError as exc:
             if exc.code != 401 or not self._key_command:
                 raise
             exc.close()
             logger.info("custom_endpoint_token_refresh reason=http_401")
-        return self._read(build(self._token(refresh=True)), timeout, max_bytes)
+        return send_attempt(refresh=True)
 
     def _request(
         self, path: str, token: str, *, data: bytes | None, content_type: str = ""
@@ -609,6 +618,10 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         # A key command issues an actual token, even if it is short.
         tokens = (request_tokens or (self._cached_token,)) if self._key_command else ()
         return key_redactor(self._api_key, short_secrets=tokens)(text)
+
+    def _request_redactor(self, request_tokens: list[str]) -> Redactor:
+        # Read the list at redaction time so it includes tokens added by retries.
+        return lambda text: self._scrub(text, *request_tokens)
 
     def _errors_scrubbed(self):
         """Lets no error raised inside show the token or the stored key (a
@@ -715,21 +728,16 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
 
     def _list_models_with_redactor(self) -> tuple[list[CustomEndpointModel], Redactor]:
         request_tokens: list[str] = []
-
-        def build(token: str) -> urllib.request.Request:
-            request_tokens.append(token)
-            return self._request(self._models_path, token, data=None)
-
-        def scrub_reply(text: str) -> str:
-            return self._scrub(text, *request_tokens)
+        scrub_reply = self._request_redactor(request_tokens)
 
         try:
             with errors_scrubbed(scrub_reply):
                 try:
                     payload = self._send(
-                        build,
+                        partial(self._request, self._models_path, data=None),
                         timeout=_MODELS_TIMEOUT_S,
                         max_bytes=_MAX_MODELS_RESPONSE_BYTES,
+                        request_tokens=request_tokens,
                     )
                 except (urllib.error.HTTPError, TranscriptionError):
                     raise
@@ -807,15 +815,18 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             )
         return transcribe_in_parts(
             audio_source,
-            self._transcribe_request,
+            partial(self._transcribe_request, request_tokens=[]),
             limit=remote_batch_part_limit(self._engine, self._model, self._api_mode),
             progress_text=self._upload_progress,
             raise_if_canceled=self._raise_if_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
-    def _transcribe_request(self, audio_source: AudioInput, progress_text: str) -> str:
-        with self._errors_scrubbed():
+    def _transcribe_request(
+        self, audio_source: AudioInput, progress_text: str, *, request_tokens: list[str]
+    ) -> str:
+        redact = self._request_redactor(request_tokens)
+        with errors_scrubbed(redact):
             try:
                 if isinstance(audio_source, (bytes, bytearray)):
                     audio_bytes = bytes(audio_source)
@@ -826,14 +837,17 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                     filename = path.name or "audio.wav"
                 self._emit_progress(progress_text)
                 if self._api_mode == CUSTOM_API_MODE_CHAT:
-                    return self._chat_transcribe(audio_bytes, filename)
-                return self._transcriptions_transcribe(audio_bytes, filename)
+                    return self._chat_transcribe(audio_bytes, filename, request_tokens)
+                return self._transcriptions_transcribe(
+                    audio_bytes, filename, request_tokens
+                )
             except urllib.error.HTTPError as exc:
-                raise self._http_error(exc, "transcription") from exc
+                # The gateway may put the token in the HTTP error's status text too.
+                raise self._http_error(exc, "transcription", redact=redact) from None
             except TranscriptionError:
                 raise
             except Exception as exc:
-                raise self._other_error(exc, "transcription") from exc
+                raise self._other_error(exc, "transcription") from None
 
     def _transcription_fields(self) -> list[tuple[str, str]]:
         fields: list[tuple[str, str]] = [("model", self._model)]
@@ -844,7 +858,9 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         fields.append(("response_format", "json"))
         return fields
 
-    def _transcriptions_transcribe(self, audio_bytes: bytes, filename: str) -> str:
+    def _transcriptions_transcribe(
+        self, audio_bytes: bytes, filename: str, request_tokens: list[str]
+    ) -> str:
         body, content_type = multipart_form_data(
             fields=self._transcription_fields(),
             file_field=("file", filename, audio_bytes, audio_content_type(filename)),
@@ -855,6 +871,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             ),
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
+            request_tokens=request_tokens,
         )
         # The request asks for `response_format=json`, so a body that is not
         # JSON -- "Internal Server Error" from a proxy -- is an error, not a
@@ -863,7 +880,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             payload,
             prefix=self._name,
             accept_bare_string=True,
-            redact=self._scrub,
+            redact=self._request_redactor(request_tokens),
         )
 
     def _chat_instruction(self) -> str:
@@ -926,7 +943,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             body["reasoning_effort"] = "low"
         return json.dumps(body).encode("utf-8")
 
-    def _post_chat(self, body: bytes) -> bytes:
+    def _post_chat(self, body: bytes, request_tokens: list[str]) -> bytes:
         return self._send(
             lambda token: self._request(
                 "/chat/completions",
@@ -936,28 +953,38 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             ),
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
+            request_tokens=request_tokens,
         )
 
-    def _chat_transcribe(self, audio_bytes: bytes, filename: str) -> str:
+    def _chat_transcribe(
+        self, audio_bytes: bytes, filename: str, request_tokens: list[str]
+    ) -> str:
+        redact = self._request_redactor(request_tokens)
         try:
-            payload = self._post_chat(self._chat_body(audio_bytes, filename))
+            payload = self._post_chat(
+                self._chat_body(audio_bytes, filename), request_tokens
+            )
         except urllib.error.HTTPError as exc:
             if exc.code != 400 or not self._send_reasoning_effort:
                 raise
             # Read once: the body is a stream, and the error below needs it.
-            detail = read_http_error_detail(exc, self._scrub)
+            detail = read_http_error_detail(exc, redact)
             lowered = detail.lower()
             if "reasoning" not in lowered and "thinking" not in lowered:
-                raise self._http_error(exc, "transcription", detail) from exc
+                raise self._http_error(
+                    exc, "transcription", detail, redact=redact
+                ) from None
             self._send_reasoning_effort = False
             logger.info(
                 "custom_endpoint_reasoning_effort_disabled model=%s reason=http_400",
-                self._model,
+                redact(self._model),
             )
-            payload = self._post_chat(self._chat_body(audio_bytes, filename))
-        return self._chat_text(payload)
+            payload = self._post_chat(
+                self._chat_body(audio_bytes, filename), request_tokens
+            )
+        return self._chat_text(payload, redact)
 
-    def _chat_text(self, payload: bytes) -> str:
+    def _chat_text(self, payload: bytes, redact: Redactor) -> str:
         parsed = None
         try:
             parsed = json.loads(payload.decode("utf-8", errors="replace"))
@@ -965,7 +992,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             message = choice["message"]
             content = message.get("content")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-            error_text = reply_error_text(parsed, self._scrub)
+            error_text = reply_error_text(parsed, redact)
             if error_text:
                 raise TranscriptionError(
                     f"{self._name}: the endpoint answered HTTP 200 with an "
@@ -992,8 +1019,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             refusal = message.get("refusal")
             if isinstance(refusal, str) and refusal.strip():
                 raise TranscriptionError(
-                    f"{self._name}: the model refused: "
-                    f"{body_excerpt(refusal, self._scrub)}"
+                    f"{self._name}: the model refused: {body_excerpt(refusal, redact)}"
                 )
             raise TranscriptionError(
                 f"{self._name}: the chat reply has no text "
