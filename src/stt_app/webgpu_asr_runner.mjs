@@ -506,7 +506,10 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
   const accelerated = ["webgpu", "dml"].includes(device);
   const runtimeWebGpuAvailable = webgpuAvailable || device === "webgpu";
 
-  if (options.model === "cohere-transcribe-03-2026") {
+  const legacyCohere = options.model === "cohere-transcribe-03-2026";
+  const cohereV2 = options.model === "cohere-transcribe-2.0-nano" ||
+    options.model === "cohere-transcribe-2.0";
+  if (legacyCohere || cohereV2) {
     const transcriber = await pipeline(
       "automatic-speech-recognition",
       modelPath,
@@ -517,11 +520,13 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
       gpuAvailable: accelerated,
       webgpuAvailable: runtimeWebGpuAvailable,
       async transcribe(request) {
-        const audio = request.audio;
-        const result = await transcriber(audio, {
-          max_new_tokens: request.maxNewTokens || 1024,
-          language: request.language || "en",
-        });
+        // Cohere v2 detects a language in each part when none is given.
+        // It uses the export's generation limit and transcript style.
+        const language = request.language;
+        const options = legacyCohere
+          ? { max_new_tokens: request.maxNewTokens || 1024, language: language || "en" }
+          : language ? { language } : {};
+        const result = await transcriber(request.audio, options);
         return typeof result === "string" ? result : String(result?.text || "");
       },
     };

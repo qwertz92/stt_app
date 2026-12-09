@@ -125,17 +125,65 @@ def test_find_cached_webgpu_models_detects_complete_q4_snapshots(tmp_path):
     assert find_cached_webgpu_models(str(tmp_path)) == ["cohere-transcribe-03-2026"]
 
 
-def test_selectable_webgpu_models_are_cohere_and_granite_5_0_2b():
+def test_selectable_webgpu_models_keep_both_cohere_generations_and_granite():
     """Granite 4.0 and 4.1 were retired on 2026-11-25 for 5.0; every
     selectable ONNX model runs through the one Transformers.js pipeline."""
     assert LOCAL_WEBGPU_MODEL_SIZES == (
         "cohere-transcribe-03-2026",
+        "cohere-transcribe-2.0-nano",
+        "cohere-transcribe-2.0",
         "granite-speech-5.0-2b",
     )
     assert LOCAL_ONNX_MODEL_PRECISION["granite-speech-5.0-2b"] == "q4"
     assert MODEL_REPO_MAP["granite-speech-5.0-2b"] == (
         "ibm-granite/granite-speech-5.0-2b-ONNX"
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "language", "expected"),
+    [
+        ("cohere-transcribe-2.0-nano", "auto", {}),
+        ("cohere-transcribe-2.0", "en", {"language": "en"}),
+    ],
+)
+def test_cohere_v2_request_keeps_the_exports_generation_and_language_defaults(
+    monkeypatch, model, language, expected
+):
+    transcriber = LocalOnnxWebGpuTranscriber(
+        model, language_mode=language, device="cpu"
+    )
+    process = _FakeProcess()
+    state = local_webgpu_asr._NodeProcessState(process, queue.Queue(), deque())
+    monkeypatch.setattr(transcriber, "_process_state", state)
+    monkeypatch.setattr(transcriber, "_ensure_process", lambda: None)
+    monkeypatch.setattr(
+        transcriber,
+        "_read_json_message",
+        lambda *args: {"id": 1, "ok": True, "text": "Test.", "device": "cpu"},
+    )
+
+    assert transcriber.transcribe_batch(b"sample") == "Test."
+    request = json.loads(process.stdin.getvalue())
+    assert {
+        key: value
+        for key, value in request.items()
+        if key in {"language", "maxNewTokens"}
+    } == expected
+
+
+def test_cohere_v2_rejects_an_unsupported_language_before_loading():
+    with pytest.raises(ValueError, match="does not support the language 'ru'"):
+        LocalOnnxWebGpuTranscriber("cohere-transcribe-2.0-nano", language_mode="ru")
+
+
+def test_cohere_v2_2b_inventory_requires_both_encoder_shards(tmp_path):
+    model = "cohere-transcribe-2.0"
+    snapshot = _write_required_snapshot(tmp_path, model)
+
+    assert resolve_cached_webgpu_model_path(model, str(tmp_path)) == snapshot
+    (snapshot / "onnx/encoder_model_q4.onnx_data_1").unlink()
+    assert resolve_cached_webgpu_model_path(model, str(tmp_path)) is None
 
 
 def test_selectable_local_onnx_models_include_nemotron_int4():

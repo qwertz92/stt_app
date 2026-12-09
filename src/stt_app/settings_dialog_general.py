@@ -24,6 +24,7 @@ from .config import (
     ELEVENLABS_STREAMING_MODEL_LABEL,
     FLUID_SPEECH_PRO_MODEL_SIZE,
     LANGUAGE_MODE_LABELS,
+    LOCAL_COHERE_V2_MODEL_SIZES,
     LOCAL_EXPLICIT_LANGUAGE_MODELS,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_NEMOTRON_MODEL_SIZES,
@@ -1018,7 +1019,10 @@ class _GeneralTabMixin:
             )
 
         if engine == "local" and model in LOCAL_EXPLICIT_LANGUAGE_MODELS:
-            # Only Granite 5.0 2B reaches here: Cohere has its own branch above.
+            if model in LOCAL_COHERE_V2_MODEL_SIZES and self._language_fallback:
+                saved = self._language_fallback[1]
+                language = LANGUAGE_MODE_LABELS.get(saved, saved)
+                return f"Auto is used here. {language} stays saved for other models."
             return "This model supports Auto plus the languages documented for it."
 
         if engine == "local" and model in LOCAL_NEMOTRON_MODEL_SIZES:

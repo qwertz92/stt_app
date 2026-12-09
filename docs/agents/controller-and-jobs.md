@@ -399,6 +399,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **A preload must not hide a failed hotkey registration**: the
   `_preload_owns_overlay()` early return in `show_idle_status` sits below
   the four hotkey-error branches (`reload_settings` relies on them).
+- **Cohere Transcribe 2 executes the language shown in the app** (2026-12-09).
+  A saved language that a new model does not offer remains the user's
+  preference. The recording, import, retry and runtime snapshots use Auto,
+  which is the fallback shown by the app. The direct transcriber still rejects
+  an unsupported explicit language before loading. This keeps the saved
+  language available when switching back to a model that supports it.
 - **A language change never reloads a runtime**: `language_mode` is in
   neither the cache key nor the preload key; `ITranscriber.set_language_mode`
   applies it when a job acquires the runtime. Restricting providers override

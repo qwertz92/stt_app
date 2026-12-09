@@ -857,6 +857,16 @@ History layout and native runtime cleanup in its
   model that is set is right. Hypothetical today: it needs a notice from
   November that was never shown. A fix would merge the moves of one engine
   in `retired_model_moves` (about an hour).
+
+- **Cohere Transcribe 2 (2B) can omit repeated speech within a part**
+  (2026-12-09, P3). On WebGPU in Auto, a 318.6-second test alternating
+  German and English yielded 575 of 705 reference words. The model
+  omitted one 26-word German repetition in each of five groups.
+  The first 30.9-second part contained all three German copies
+  byte-for-byte, and 2B still returned only two when the app received that
+  part by itself. The loss is in recognition before the parts are joined.
+  Nano returned all 705 words with the same input and runner. Recheck with
+  the official Transformers.js release or a newer model export.
 - **Going back to 0.16.0 with a mode move still pending shows it as a model
   move** (recorded 2026-12-07, P4). The older build drops the move's
   `"kind": "mode"` key and words it with its model template: "streaming is

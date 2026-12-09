@@ -3,6 +3,37 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
+
+- Both pinned q4 exports use the existing Node.js runner. The 2B inventory
+  requires its second encoder data shard. Auto omits the language argument,
+  and the pipeline uses the export's verbatim style and per-part token limit.
+- Both models ran on WebGPU and CPU through the app and restarted after a
+  canceled request. In the 318.6-second repeated-clip test, Nano preserved
+  all 705 normalized words. 2B omitted five complete German repetitions.
+- The model-switch review found that Settings showed Auto while the runtime
+  received a remembered unsupported language. The controller now runs the
+  displayed Auto choice without overwriting the preference. Direct explicit
+  language arguments still validate before loading.
+- Cohere Transcribe 03-2026 stays selectable with its existing saved choices.
+
+## 2026-12-09: A temporary Transformers.js package for Cohere Transcribe 2
+
+- Backported the new recognition class onto 4.3.2 and kept ONNX Runtime 1.29.0.
+  npm resolves the vendored tarball relative to its staged manifest, so the
+  source updater copies the archive in with the manifest and lock.
+- Eight interleaved WebGPU blocks for Cohere 03-2026 showed warm median
+  differences of +2.39% and -1.66% on the owner and public German clips.
+  Every compared transcript matched. The first-pass timings varied more.
+- The lead's own measurement on natural speech found what the short clips hid:
+  300 s took 37 s with Nano and 165 s with 2B (13 s with 03-2026), and the same
+  60 s clip was four to five times slower afterwards. The v2 decoders return the
+  encoder cache in full at every step and the library dropped those GPU buffers
+  unfreed, 15 to 31 GB for five minutes of speech. A six-line patch in the
+  vendored build frees them: 11 s and 21 s, nothing slower afterwards, all
+  transcripts unchanged. Lesson: a speed check of a new runtime needs one long
+  recording and a repeat of the first clip after it, not only short clips.
+
 ## 2026-12-09: Round 43 fixes recorded defects
 
 - A ModelScope file now has a deadline (300 s plus its remaining bytes at 50 kB/s) and the body

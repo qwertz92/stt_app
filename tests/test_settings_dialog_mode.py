@@ -1869,7 +1869,49 @@ def test_language_options_follow_the_selected_local_model():
 
     assert _combo_offers(dialog.language_combo, "auto") is False
     assert _combo_item_enabled(dialog.language_combo, "de") is True
+
+    for model in ("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"):
+        index = dialog.model_combo.findData(model)
+        assert index >= 0
+        dialog.model_combo.setCurrentIndex(index)
+        assert set(_combo_data(dialog.language_combo)) == {
+            "auto",
+            "ar",
+            "de",
+            "el",
+            "en",
+            "es",
+            "fr",
+            "it",
+            "ja",
+            "ko",
+            "nl",
+            "pl",
+            "pt",
+            "vi",
+            "zh",
+        }
     _ = app
+
+
+def test_cohere_v2_explains_auto_when_the_saved_language_is_unavailable():
+    store = _FakeSettingsStore(
+        AppSettings(engine="local", model_size="large-v3", language_mode="ru")
+    )
+    dialog = _dialog_for(store.load(), store)
+    try:
+        index = dialog.model_combo.findData("cohere-transcribe-2.0-nano")
+        assert index >= 0
+        dialog.model_combo.setCurrentIndex(index)
+
+        assert dialog.language_combo.currentData() == "auto"
+        assert dialog._language_mode_selected() == "ru"
+        assert "Auto is used here." in dialog.language_note_label.text()
+        assert "Russian stays saved" in dialog.language_note_label.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
 def test_deepgram_language_options_follow_selected_model():

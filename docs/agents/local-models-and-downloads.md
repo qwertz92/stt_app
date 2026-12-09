@@ -776,6 +776,95 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - A running source-tree app holds its Node child's native DLLs; a manual
     `npm ci --omit=dev` belongs with the app closed. The app keeps its own
     checkout in step without one (next entry).
+- **Use a temporary Transformers.js 4.3.2 backport** (2026-12-09).
+  [PR #1995](https://github.com/huggingface/transformers.js/pull/1995) adds
+  `cohere_asr_v2` for Cohere Transcribe 2 and Nano. The [vendored npm
+  archive](../../vendor/README.md) keeps the 4.3.2 audio helper and the app's
+  ONNX Runtime 1.29.0 override. Restore a registry dependency when a release
+  supports v2 and passes the existing and new model checks.
+  - App-path WebGPU comparison for Cohere 03-2026 on HomeBase, eight ABBA
+    blocks, 16 first and 48 warm passes per build and clip. Backport versus
+    released 4.3.2 warm medians: 1.197 s versus 1.169 s on the 28.6 s German
+    recording, 0.683 s versus 0.695 s on the 10.02 s public German clip. All
+    256 transcripts matched their respective clip's text.
+  - `npm ci` resolves the archive relative to the manifest. The source updater
+    copies `vendor/` beside the staged manifest. The changed lock integrity
+    detects drift even though both packages report 4.3.2. The real Windows
+    staged install swapped in 23.6 s and the following sync was a no-op.
+  - **The archive carries one correction of this project**
+    (`vendor/cohere-v2-free-unused-cache.patch`, 2026-12-09). The v2
+    decoders return the encoder's cache entries in full at every decoding
+    step; 03-2026 returns them empty once the cache exists.
+    `getPastKeyValues` keeps the first step's entries, and the pull
+    request's code dropped the later GPU buffers without freeing them:
+    808 tensors and 1.24 GB for one 30 s part with Nano, 15.5 GB (Nano)
+    and 30.6 GB (2B) for 300 s of speech. The Node process's dedicated
+    graphics memory went from 0.7 to 6.4 GB within two 60 s calls, then
+    its working set grew by about 3.7 GB a call until the PC had 0.1 GB
+    free, and every later transcription was slower. The patch frees a
+    dropped GPU buffer. App-path seconds on HomeBase, WebGPU, German: a
+    300 s LibriVox reading, and its first 60 s before and after it in
+    the same Node process.
+
+    | Model | 60 s | 300 s | 60 s again | Unpatched: 300 s, 60 s again |
+    | --- | ---: | ---: | ---: | ---: |
+    | 03-2026 | 2.43 | 12.62 | 2.37 | 13.08, 2.32 |
+    | Nano | 2.19 | 11.42 | 1.98 | 37.39, 9.78 |
+    | 2B | 3.67 | 20.64 | 3.85 | 164.63, 26.05 |
+
+    All nine transcripts are the same with and without the patch (635,
+    643 and 638 words for the 300 s). `tests/test_vendored_transformers.py`
+    fails when a rebuilt archive lacks the patch or the lock entry does
+    not match the archive. The times of the 318.6 s test below were
+    measured before the patch and include this slowdown; its word counts
+    are not affected.
+- **Cohere Transcribe 2 and Nano use the pinned q4 exports** (2026-12-09).
+  The pinned file map supplies their inventory layouts. Nano requires
+  547,280,046 bytes and 2B requires 2,289,028,232 bytes, including its second
+  encoder data shard. The public modelscope.cn listings matched all 14 Nano
+  files and all 15 2B files on 2026-12-09. The existing verified download path
+  handles them without a model-specific mirror mapping.
+  Both offer Auto and the 14 explicit languages of 03-2026. The direct
+  transcriber rejects unsupported explicit values before loading. App jobs
+  use the displayed Auto fallback while an unavailable preference stays saved.
+  For Auto, omit `language`. The app uses the export's
+  verbatim style and 512-token generation limit. The pipeline splits at quiet
+  points into parts of at most 35 seconds and can recognize different languages
+  in different parts. A part that reaches the token limit returns the available
+  text and the following part still runs. Keep 03-2026 offered for comparison.
+  - App-path measurements on HomeBase on 2026-12-09, Windows Node 26.14.0
+    and ONNX Runtime 1.29.0, pinned device and Auto language. Load is
+    preload wall time. The clip times include app WAV decode and runner I/O.
+    The public German and English clips are 10.02 s each. The owner's German
+    clip is 28.6 s. Peak figures are the Node process's Windows working set
+    in decimal MB for the three short clips, separate from GPU memory.
+
+    | Model | Device | Load (s) | German (s) | English (s) | Owner (s) | Peak working set (MB) |
+    | --- | --- | ---: | ---: | ---: | ---: | ---: |
+    | Nano | webgpu | 6.19 | 2.83 | 0.47 | 1.01 | 791 |
+    | Nano | cpu | 3.03 | 0.79 | 0.92 | 1.73 | 1404 |
+    | 2B | webgpu | 19.73 | 1.69 | 0.90 | 2.22 | 1276 |
+    | 2B | cpu | 7.25 | 1.98 | 1.65 | 4.88 | 3047 |
+
+  - A 318.6 s public recording alternated five German
+    and five English groups of three copies, with brief gaps between copies
+    and a one-second quiet point between groups. The single-clip Auto
+    transcripts were the reference. On WebGPU, Nano returned all 705
+    normalized words in order in 115.69 s. 2B returned 575
+    words in 173.05 s, omitting one full 26-word repeat in each
+    German group. The first 30.9 s cut held three intact copies. With that
+    single cut as the entire input, 2B again returned two copies, placing
+    the loss before the pipeline joins parts. Both models kept the English
+    and German passage languages.
+  - Cancel during the long request killed each model's Node process. The
+    subsequent owner-clip request started a new process and reproduced
+    its earlier transcript.
+  - In the upstream tiny fixture with the 512-token limit enforced, both
+    parts reached 512 tokens and the pipeline returned its normal text
+    field. The first capped part did not prevent the second from running.
+  - With the same package and Auto language, the separate CPU style probe
+    found that `clean` removed exactly the filler “äh” from the owner's
+    recording. It matched verbatim on both public clips for both models.
 - **A source checkout keeps `node_modules` in step with `package-lock.json`
   by itself; the installed app never runs npm** (2026-10-17, owner
   complaint: after `git pull` brought the 2026-10-10 lock, the work PC's

@@ -9,26 +9,6 @@ Ideas that could be worth building once the current features are finished, but n
 now. Each says what it would give the user and why it waits. Building one means
 taking it out of this list; deleting one needs no ceremony.
 
-- **Cohere Transcribe 2 and 2 Nano as local models** (2026-12-08). Cohere released both
-  on 2026-12-07 under Apache-2.0 for the same 14 languages as
-  `cohere-transcribe-03-2026`, which the app offers today: Transcribe 2 has 2B
-  parameters, Nano 450M. The vendor's own figure for FLEURS over the 14 languages
-  (word error rate, character error rate for Chinese, Japanese and Korean) is 2.99 %
-  for Transcribe 2, 4.51 % for Nano and 5.33 % for 03-2026, so Nano would be more
-  accurate than today's model at about a quarter of its size; both add language
-  detection and a verbatim or clean transcript. None of this is measured here. Gain:
-  a smaller download and, if the figures hold on the owner's German dictation, fewer
-  errors; Nano may also be fast enough on a CPU-only laptop. Why it waits: the app
-  runs Cohere through Transformers.js, which has no class for the model type
-  `cohere_asr_v2` in 4.3.2 or 4.4.0-next.1. huggingface/transformers.js#1995 (opened
-  2026-12-08) adds the class, and its author published the exports the same day
-  (`onnx-community/cohere-transcribe-2.0-ONNX` and `-2.0-nano-ONNX`, read
-  2026-12-09), so no conversion of our own is needed: the one missing piece is a
-  Transformers.js release. The third-party ONNX exports that appeared within hours
-  use their own file layouts and come from accounts nobody here can vouch for, so
-  they are not used. The checks and what to do when support lands are in
-  `docs/agents/upstream-watch.md`, "Upstream support we wait for".
-
 - **A read receipt that works inside Chrome and Edge** (2026-11-25). The receipt
   that tells a paste nobody fetched from one that arrived
   (`docs/agents/text-insertion.md`, "A restoring paste has a read receipt") says
