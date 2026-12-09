@@ -19,6 +19,8 @@ from collections.abc import Iterable
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .settings_store import listed_custom_models
+
 
 class _UnsavedChangesMixin:
     _UNSAVED_CHANGES_DEBOUNCE_MS = 150
@@ -135,12 +137,14 @@ class _UnsavedChangesMixin:
         """The fingerprint: every watched widget, plus pending states
         that no widget shows as a value."""
         values: dict[int | str, object] = {
-            id(widget): self._setting_value(widget) for widget in self._unsaved_widgets
+            id(widget): self._setting_value(widget)
+            for widget in self._unsaved_widgets
+            if widget is not self.remote_model_combo
         }
         # The displayed stand-in is settled until the user actually chooses it.
         values[id(self.language_combo)] = self._language_mode_selected()
-        # A remote model chosen for a provider that is not selected now keeps
-        # its choice in this map only; Save writes every provider's entry.
+        # Save reads the remote model choices from this map. The combo can
+        # have a current item even while its editable field shows no choice.
         values[id(self._remote_model_values)] = tuple(
             sorted(
                 (provider, self._remote_model_value_for_provider(provider))
@@ -180,11 +184,14 @@ class _UnsavedChangesMixin:
             key = id(widget)
             if key in current:
                 self._unsaved_baseline[key] = current[key]
+        # A saved Base URL can hide a settled list from another URL. Compare
+        # against the settled list for this URL so only a new Refresh is dirty.
+        self._unsaved_baseline[self._CUSTOM_MODELS_KEY] = listed_custom_models(
+            self._populated_settings
+        )
         # A key-only save removes incompatible persisted lists. A list
         # freshly fetched with the new key still waits for the main Save.
         if cleared_model_lists:
-            if "custom" in cleared_model_lists:
-                self._unsaved_baseline[self._CUSTOM_MODELS_KEY] = ()
             if "openrouter" in cleared_model_lists:
                 self._unsaved_baseline[self._OPENROUTER_MODELS_KEY] = ()
             self._unsaved_baseline["discovered_models"] = tuple(

@@ -9,6 +9,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   and removes both. The Windows tests measured 230 of 1,230 bytes removed
   before the fix in each layout, then all 1,230 bytes. Quit keeps the files.
   Windows junctions are skipped during both file cleanup and directory pruning.
+- Save API Keys settles the Custom model list for the saved Base URL. The
+  Settings change indicator reads the model choice Save uses, even if the
+  combo has a current entry while its edit field is blank.
 
 ## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
 

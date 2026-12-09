@@ -325,6 +325,82 @@ def test_a_key_only_save_clears_what_it_saved_and_keeps_the_rest(
     assert dialog.has_unsaved_changes() is False
 
 
+@pytest.fixture
+def dialog_with_custom_model_list(dialog):
+    dialog._settings_store.save(
+        AppSettings(
+            engine="custom",
+            custom_endpoint="https://a.example/v1",
+            custom_models=("model-from-a",),
+            custom_models_endpoint="https://a.example/v1",
+        )
+    )
+    dialog.reload_from_store()
+    return dialog
+
+
+def test_saving_a_new_custom_url_keeps_the_list_scoped_to_its_old_url(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    combo = dialog.remote_model_combo
+    assert combo.findData("model-from-a") >= 0
+
+    dialog.custom_endpoint_edit.setText("https://b.example/v1")
+    dialog.save_api_keys_button.click()
+
+    saved = dialog._settings_store.load()
+    assert saved.custom_endpoint == "https://b.example/v1"
+    assert saved.custom_models_endpoint == "https://a.example/v1"
+    assert saved.custom_models == ("model-from-a",)
+    assert combo.findData("model-from-a") == -1
+    dialog.reload_from_store()
+    assert combo.findData("model-from-a") == -1
+    dialog.custom_endpoint_edit.setText("https://a.example/v1")
+    assert combo.findData("model-from-a") >= 0
+
+
+def test_saving_a_new_custom_url_leaves_only_other_edits_unsaved(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    assert not dialog.has_unsaved_changes()
+    dialog.custom_endpoint_edit.setText("https://b.example/v1")
+    dialog.keep_clipboard_checkbox.toggle()
+    dialog.save_api_keys_button.click()
+    _settle(dialog)
+    assert dialog.has_unsaved_changes()
+
+    dialog.keep_clipboard_checkbox.toggle()
+    _settle(dialog)
+
+    assert not dialog.has_unsaved_changes()
+    assert not dialog._save_button.isEnabled()
+    assert dialog._save_status_label.text() == ""
+
+
+def test_saving_a_new_custom_url_keeps_a_fresh_list_pending(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    new_url = "https://b.example/v1"
+    dialog.custom_endpoint_edit.setText(new_url)
+    dialog._models_fetch_endpoint = new_url
+    dialog._on_models_fetched(dialog._models_fetch_id, True, ("model-from-b",))
+    dialog.save_api_keys_button.click()
+
+    assert dialog.has_unsaved_changes()
+    assert dialog._settings_store.load().custom_models == ("model-from-a",)
+    assert dialog.remote_model_combo.findData("model-from-b") >= 0
+
+    dialog._save_button.click()
+
+    assert not dialog.has_unsaved_changes()
+    saved = dialog._settings_store.load()
+    assert saved.custom_models == ("model-from-b",)
+    assert saved.custom_models_endpoint == new_url
+
+
 def test_the_history_import_moving_the_limit_is_not_an_edit(
     dialog: SettingsDialog,
 ) -> None:
