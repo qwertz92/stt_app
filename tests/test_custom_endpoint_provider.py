@@ -1044,6 +1044,15 @@ def test_an_oversized_model_list_is_refused(server, monkeypatch):
         _transcriber().list_models()
 
 
+def test_the_model_list_drops_ids_that_echo_the_request_key(server):
+    key = 'synthetic-request-"key"'
+    server({"data": [{"id": f"speech/{key}"}, {"id": "whisper-1"}]})
+
+    assert _transcriber(api_key=key).list_models() == [
+        CustomEndpointModel("whisper-1", "")
+    ]
+
+
 def test_a_model_list_that_is_not_json_points_at_the_url(server):
     # An HTML page has a message of its own (the HTML tests below).
     server("Service Unavailable")

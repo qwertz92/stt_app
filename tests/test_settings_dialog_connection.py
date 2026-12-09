@@ -160,6 +160,46 @@ def test_test_connection_runs_in_background_worker(monkeypatch):
     _ = app
 
 
+@pytest.mark.parametrize("provider", ["funasr", "openai"])
+@pytest.mark.parametrize("reply_kind", ["return", "raise", "construct"])
+def test_connection_test_redacts_every_result_before_showing_or_saving(
+    monkeypatch, tmp_path, provider, reply_kind
+):
+    from stt_app import settings_dialog_remote
+
+    key = 'synthetic-request-"key"'
+    echoed = key.replace('"', r"\"")
+
+    class EchoingTester:
+        def __init__(self, **_kwargs):
+            if reply_kind == "construct":
+                raise ValueError(f"Vendor rejected {echoed}")
+
+        def test_connection(self):
+            if reply_kind == "raise":
+                raise ValueError(f"Vendor rejected {echoed}")
+            return True, f"Vendor echoed {echoed}"
+
+    monkeypatch.setitem(
+        settings_dialog_remote._CONNECTION_TESTER_FACTORIES,
+        provider,
+        (EchoingTester, ()),
+    )
+    monkeypatch.setattr(settings_dialog_module.threading, "Thread", _ImmediateThread)
+    test_store = ProviderConnectionTestStore(tmp_path / "provider-tests.json")
+    dialog, _, _ = _make_dialog(AppSettings(), {provider: key}, test_store)
+
+    dialog._provider_test_buttons[provider].click()
+
+    for message in (
+        dialog.test_conn_result.text(),
+        dialog._provider_test_history[provider][1],
+        test_store.load_all()[provider].message,
+    ):
+        assert echoed not in message and key not in message
+        assert "[hidden]" in message
+
+
 def test_openai_connection_runs_in_background_worker(monkeypatch):
     import stt_app.transcriber.openai_provider as openai_provider_module
 

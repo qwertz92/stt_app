@@ -139,7 +139,11 @@ KEY_SCRUBBED = "[hidden]"
 _MIN_SECRET_CHARS = 8
 
 
-def key_redactor(*secrets: str) -> Redactor:
+def key_redactor(
+    *secrets: str,
+    min_secret_chars: int = _MIN_SECRET_CHARS,
+    replacement: str = KEY_SCRUBBED,
+) -> Redactor:
     """A redactor that replaces each secret, also as a JSON body writes it.
 
     A gateway may echo the credential it refused ("quota exceeded for <key>")
@@ -156,7 +160,7 @@ def key_redactor(*secrets: str) -> Redactor:
             form
             for secret in secrets
             for variant in (secret, secret.strip())
-            if len(variant) >= _MIN_SECRET_CHARS
+            if variant and len(variant) >= min_secret_chars
             for form in (variant, json.dumps(variant)[1:-1])
         },
         key=len,
@@ -165,7 +169,7 @@ def key_redactor(*secrets: str) -> Redactor:
 
     def redact(text: str) -> str:
         for form in forms:
-            text = text.replace(form, KEY_SCRUBBED)
+            text = text.replace(form, replacement)
         return text
 
     return redact

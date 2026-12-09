@@ -705,10 +705,16 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         (embeddings, image generation, rerankers) are left out; an entry
         without a `mode` is kept, since most servers do not send one.
         """
+        request_tokens: list[str] = []
+
+        def build(token: str) -> urllib.request.Request:
+            request_tokens.append(token)
+            return self._request(self._models_path, token, data=None)
+
         with self._errors_scrubbed():
             try:
                 payload = self._send(
-                    lambda token: self._request(self._models_path, token, data=None),
+                    build,
                     timeout=_MODELS_TIMEOUT_S,
                     max_bytes=_MAX_MODELS_RESPONSE_BYTES,
                 )
@@ -730,11 +736,18 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 f"{self._name}: the model list has no 'data' array."
             )
         models: dict[str, CustomEndpointModel] = {}
+        redact_id = key_redactor(
+            self._api_key, *request_tokens, min_secret_chars=1, replacement=""
+        )
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             model_id = entry.get("id")
-            if not isinstance(model_id, str) or not model_id.strip():
+            if (
+                not isinstance(model_id, str)
+                or not model_id.strip()
+                or redact_id(model_id) != model_id
+            ):
                 continue
             mode = entry.get("mode")
             mode = mode.strip().lower() if isinstance(mode, str) else ""
@@ -764,7 +777,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 "on the Transcription tab."
             )
         if self._model and self._model not in {model.id for model in models}:
-            return False, (
+            return False, self._scrub(
                 f"Connected, but the endpoint does not offer the model "
                 f"'{self._model}'. Fetch the model list and pick one it offers."
             )

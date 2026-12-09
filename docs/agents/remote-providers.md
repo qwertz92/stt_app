@@ -16,6 +16,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Fun-ASR, Deepgram, ElevenLabs and Soniox refuse WebSocket redirects.
   AssemblyAI verifies the connected origin before audio is sent or text
   delivered.
+- **Connection-test results and model lists must keep credentials out of
+  Settings and release reports** (2026-12-09). The Providers worker redacts
+  every test result before publishing its summary and per-provider details.
+  The shared model-list readers drop IDs containing the credential (including
+  its JSON-escaped form); the custom endpoint also checks tokens used after a
+  key-command retry. A modified ID would no longer identify the model.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads

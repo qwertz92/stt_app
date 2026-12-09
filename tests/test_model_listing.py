@@ -177,6 +177,22 @@ def test_mistrals_bare_array_example_is_read_too(monkeypatch):
     assert list_engine_models("mistral", KEY) == _EXPECTED["mistral"]
 
 
+def test_model_list_drops_ids_that_echo_the_request_key(monkeypatch):
+    _answering(
+        monkeypatch,
+        json_response(
+            {
+                "data": [
+                    {"id": f"transcribe-{KEY}-new"},
+                    {"id": "safe-transcribe"},
+                ],
+            }
+        ),
+    )
+
+    assert list_engine_models("openai", KEY) == ("safe-transcribe",)
+
+
 def test_soniox_lists_from_the_selected_regions_host(monkeypatch):
     sent = _answering(monkeypatch, json_response(_BODIES["soniox"]))
 

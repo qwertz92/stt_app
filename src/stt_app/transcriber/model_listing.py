@@ -238,4 +238,9 @@ def list_engine_models(
             body, prefix=prefix, field=listing.member, redact=redact
         )
     ids = (listing.pick(entry) for entry in entries if isinstance(entry, dict))
-    return tuple(dict.fromkeys(model_id for model_id in ids if model_id))
+    redact_id = key_redactor(key, min_secret_chars=1, replacement="")
+    return tuple(
+        dict.fromkeys(
+            model_id for model_id in ids if model_id and redact_id(model_id) == model_id
+        )
+    )

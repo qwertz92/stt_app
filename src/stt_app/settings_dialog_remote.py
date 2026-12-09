@@ -34,6 +34,7 @@ from .settings_dialog_helpers import (
     exception_reason,
 )
 from .settings_store import _REMOTE_REGION_FIELDS, AppSettings
+from .transcriber._http_utils import key_redactor
 
 # The key field's minimum on the Providers tab. Every other column is sized
 # by its caption, so this decides the page's minimum width with them.
@@ -1207,21 +1208,17 @@ class _RemoteProvidersMixin:
     ) -> None:
         results: dict[str, tuple[bool, str]] = {}
         for provider, snapshot in snapshots.items():
+            redact = key_redactor(snapshot.api_key)
             tester, error_text = _build_connection_tester(provider, snapshot)
             if tester is None:
-                if error_text:
-                    results[provider] = (False, error_text)
-                else:
-                    results[provider] = (
-                        False,
-                        f"Connection test not implemented for {provider}.",
-                    )
-                continue
-            try:
-                ok, msg = tester()
-            except Exception as exc:
-                ok, msg = False, f"Test failed: {exc}"
-            results[provider] = (bool(ok), str(msg))
+                ok = False
+                msg = error_text or f"Connection test not implemented for {provider}."
+            else:
+                try:
+                    ok, msg = tester()
+                except Exception as exc:
+                    ok, msg = False, f"Test failed: {exc}"
+            results[provider] = (bool(ok), redact(str(msg)))
 
         self._connection_test_details[test_id] = results
         success_count = sum(1 for provider_ok, _ in results.values() if provider_ok)
@@ -1393,9 +1390,10 @@ class _RemoteProvidersMixin:
             results = {}
         self._provider_test_history.clear()
         for provider, result in results.items():
+            redact = key_redactor(self._stored_api_key(provider))
             self._provider_test_history[provider] = (
                 result.ok,
-                result.message,
+                redact(result.message),
                 result.checked_at,
             )
         for provider in self._provider_test_marks:
