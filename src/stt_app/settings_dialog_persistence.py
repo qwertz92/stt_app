@@ -240,18 +240,23 @@ class _PersistenceMixin:
                 **remote_model_values(settings),
             }
         )
+        # A previous save may have replaced a key but failed to update
+        # settings.json. Keep its old list hidden even if Settings reloads.
+        model_lists = _with_model_lists(
+            settings, None, self._pending_model_list_key_changes
+        )
         self._custom_models_by_endpoint = (
             {
-                custom_endpoint_identity(settings.custom_models_endpoint): tuple(
-                    settings.custom_models
+                custom_endpoint_identity(model_lists.custom_models_endpoint): tuple(
+                    model_lists.custom_models
                 )
             }
-            if settings.custom_models
+            if model_lists.custom_models
             else {}
         )
-        self._custom_fetched_models = listed_custom_models(settings)
-        self._openrouter_fetched_models = listed_models(settings, "openrouter")
-        self._discovered_models = dict(settings.discovered_models)
+        self._custom_fetched_models = listed_custom_models(model_lists)
+        self._openrouter_fetched_models = listed_models(model_lists, "openrouter")
+        self._discovered_models = dict(model_lists.discovered_models)
         if hasattr(self, "azure_endpoint_edit"):
             blocker = QtCore.QSignalBlocker(self.azure_endpoint_edit)
             self.azure_endpoint_edit.setText(
@@ -508,6 +513,9 @@ class _PersistenceMixin:
                 except Exception as exc:
                     errors.append(f"{label} delete: {exc}")
 
+        self._pending_model_list_key_changes.update(
+            set(changed).intersection(LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES)
+        )
         states = self._stored_provider_key_states()
         for provider in tuple(self._model_list_auth):
             self._invalidate_model_list_if_auth_changed(provider)
@@ -571,31 +579,48 @@ class _PersistenceMixin:
                     != updated.allow_insecure_key_storage
                     and getattr(stored_settings, key_flag) != getattr(updated, key_flag)
                 )
-                if (
-                    engine in key_changes
-                    or fallback_changed_key
-                    or any(
-                        getattr(stored_settings, field) != getattr(updated, field)
-                        for field in routing_fields
+                list_uses_committed_routing = all(
+                    getattr(widget_settings, field) == getattr(updated, field)
+                    for field in routing_fields
+                ) and (
+                    engine != "custom"
+                    or custom_endpoint_identity(widget_settings.custom_endpoint)
+                    == custom_endpoint_identity(updated.custom_endpoint)
+                )
+                auth_routing_changed = any(
+                    getattr(stored_settings, field) != getattr(updated, field)
+                    for field in routing_fields
+                )
+                if not list_uses_committed_routing:
+                    endpoint_changed = engine == "custom" and (
+                        custom_endpoint_identity(updated.custom_endpoint)
+                        != custom_endpoint_identity(stored_settings.custom_endpoint)
                     )
-                ):
-                    source = widget_settings
-                    if keys_only or any(
-                        getattr(widget_settings, field) != getattr(updated, field)
-                        for field in routing_fields
+                    # Preserve a newer route's list only if this save still
+                    # commits that same route without a new credential write.
+                    if (
+                        auth_routing_changed
+                        or endpoint_changed
+                        or engine in key_changes
+                        or fallback_changed_key
                     ):
-                        source = None
+                        updated = _with_model_lists(updated, None, {engine})
+                        changed_list_engines.add(engine)
+                    else:
+                        updated = _with_model_lists(updated, stored_settings, {engine})
+                    continue
+                if (
+                    engine in self._pending_model_list_key_changes
+                    or fallback_changed_key
+                    or auth_routing_changed
+                ):
+                    source = None if keys_only else widget_settings
                     updated = _with_model_lists(updated, source, {engine})
                     changed_list_engines.add(engine)
-                elif region and (
-                    getattr(updated, region) != getattr(widget_settings, region)
-                ):
-                    # A different writer chose a new region while this dialog
-                    # was open. A Refresh of the old region cannot replace its list.
-                    updated = _with_model_lists(updated, stored_settings, {engine})
             changed = not self._settings_match_stored_values(updated, stored_settings)
             if changed:
                 self._settings_store.save(updated)
+        self._pending_model_list_key_changes.clear()
         return stored_settings, updated, changed, changed_list_engines
 
     def _save_api_keys_only(self) -> None:

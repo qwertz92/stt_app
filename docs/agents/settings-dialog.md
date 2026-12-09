@@ -635,6 +635,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     the previous list from settings. A new list fetched with the new key
     remains available in the dialog and is written by the main Save.
     For a custom endpoint the key command is also part of this comparison.
+    A key already saved before a settings write fails still invalidates
+    its old list on reopening Settings and on retry. Saving a late Custom
+    Refresh preserves a newer URL or key command and its saved list if
+    the merge keeps that route and credential. A merge that combines
+    routing edits from two writers clears the list for the resulting route.
   - **A typed retired id is named at once**: "'whisper-1' was retired;
     gpt-transcribe will be used instead." replaces the description, because
     Save writes the successor (review of 2026-12-08: it saved silently). The
