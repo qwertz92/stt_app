@@ -545,6 +545,8 @@ git lfs install           # one-time setup (skip if already done)
 git clone https://huggingface.co/Systran/faster-whisper-large-v3
 git clone https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo
 git clone https://huggingface.co/onnx-community/cohere-transcribe-03-2026-ONNX
+git clone https://huggingface.co/onnx-community/cohere-transcribe-2.0-nano-ONNX
+git clone https://huggingface.co/onnx-community/cohere-transcribe-2.0-ONNX
 git clone https://huggingface.co/ibm-granite/granite-speech-5.0-2b-ONNX
 git clone https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
 git clone https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx

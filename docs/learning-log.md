@@ -29,10 +29,17 @@ Agents and developers: use this as a knowledge base for past issues and solution
   300 s took 37 s with Nano and 165 s with 2B (13 s with 03-2026), and the same
   60 s clip was four to five times slower afterwards. The v2 decoders return the
   encoder cache in full at every step and the library dropped those GPU buffers
-  unfreed, 15 to 31 GB for five minutes of speech. A six-line patch in the
+  unfreed, 15 to 31 GB for five minutes of speech. A small patch in the
   vendored build frees them: 11 s and 21 s, nothing slower afterwards, all
   transcripts unchanged. Lesson: a speed check of a new runtime needs one long
   recording and a repeat of the first clip after it, not only short clips.
+- The full suite on merged `main` found two places the branch's focused runs had
+  not reached: `docs/models.md`'s offline clone list lacked both repositories, and
+  the Run Benchmark layout test counted eight local models (at ten, the model list
+  asks for 822 px before the case table grows, so the test now measures at 900 and
+  1100 px). The second Gemini 4 Neon review found no P1 or P2; a benchmark run from
+  the command line with a language Cohere 2 lacks reports that case as failed with
+  the reason, which is intended (the window offers only Auto, German and English).
 
 ## 2026-12-09: Round 43 fixes recorded defects
 

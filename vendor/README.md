@@ -21,8 +21,9 @@ path to a fresh build directory.
 timeout 480 bash scripts/build_cohere_transformers.sh ./stt-app-transformers-build
 ```
 
-A fresh build on Windows-mounted storage under WSL reproduced this archive
-byte for byte. Compare the printed SHA-256 with the value above after rebuilding.
+A second fresh build on Windows-mounted storage under WSL reproduced this
+archive byte for byte (2026-12-09). Compare the printed SHA-256 with the value
+above after rebuilding.
 
 The archive carries the upstream license and a modification notice in the
 package README. Both files also travel with the installed package in the
