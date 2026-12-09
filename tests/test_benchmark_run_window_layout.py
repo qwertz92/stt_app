@@ -165,8 +165,8 @@ def test_a_quoted_path_from_explorer_is_accepted_and_used_unquoted(
 
 
 # The whole local roster, one case each at the default ONNX device.
-_EIGHT_MODELS = list(VALID_MODEL_SIZES)
-assert len(_EIGHT_MODELS) == 8
+_WHOLE_ROSTER = list(VALID_MODEL_SIZES)
+assert len(_WHOLE_ROSTER) == 10
 
 
 def _whole_rows_in_view(table: QtWidgets.QTableWidget) -> int:
@@ -191,7 +191,7 @@ def test_a_first_window_shows_ten_case_rows_when_the_screen_has_the_room(
     """Owner's screenshot: eight cases in a table fixed at six rows, two of
     them behind a scroll bar in a window with height to spare."""
     with _AppFont(point_size):
-        dialog, app, window = _first_open(tmp_path, _EIGHT_MODELS)
+        dialog, app, window = _first_open(tmp_path, _WHOLE_ROSTER)
         table = dialog.benchmark_plan_table
         available = dialog._available_dialog_size().height()
         rows = _whole_rows_in_view(table)
@@ -205,15 +205,18 @@ def test_a_first_window_shows_ten_case_rows_when_the_screen_has_the_room(
 
 
 def test_the_case_table_takes_the_height_the_window_is_given(tmp_path):
-    dialog, app, window = _shown_window(tmp_path, _EIGHT_MODELS)
+    dialog, app, window = _shown_window(tmp_path, _WHOLE_ROSTER)
     table = dialog.benchmark_plan_table
     available = dialog._available_dialog_size().height()
-    if available < 1000:
+    if available < 1100:
         pytest.skip(f"the screen allows {available} px of window height")
-    window.resize(860, 800)
+    # Both heights are above what the setup area asks for with the whole
+    # roster (822 px at ten models and 9 pt); below it the list of models
+    # is served first and the table keeps its four rows.
+    window.resize(860, 900)
     _settle(app)
     shorter = table.height()
-    window.resize(860, 1000)
+    window.resize(860, 1100)
     _settle(app)
 
     assert table.height() == shorter + 200
@@ -232,7 +235,7 @@ def test_the_case_table_scrolls_by_whole_rows_only_when_they_do_not_fit(tmp_path
     assert bar.isVisible() is False
     assert table.verticalScrollMode() == QtWidgets.QAbstractItemView.ScrollPerItem
 
-    dialog._refresh_benchmark_model_list(cached=_EIGHT_MODELS * 3)
+    dialog._refresh_benchmark_model_list(cached=_WHOLE_ROSTER * 3)
     window.resize(window.minimumSize())
     _settle(app)
 
