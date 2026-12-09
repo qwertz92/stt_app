@@ -75,3 +75,9 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
     "The archive carries one correction of this project"). A release that
     lacks an equivalent brings the slowdown back: transcribe 300 s, then
     60 s, and compare with that table before switching.
+  - The leak, its counts, the timings and the patch were reported on the
+    pull request on 2026-12-09 from Thomas's account
+    ([comment](https://github.com/huggingface/transformers.js/pull/1995#issuecomment-7561906152)),
+    with the suggestion to return empty tensors from the export instead.
+    At each check, read the replies: a changed export or a fix in the pull
+    request changes what the patch must do.
