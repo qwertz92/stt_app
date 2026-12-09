@@ -122,9 +122,12 @@ class BenchmarkHistoryEntry:
             options_payload if isinstance(options_payload, dict) else {}
         )
         environment_payload = raw.get("environment", {})
+        status = text_or_empty(raw.get("status"))
+        if status == "completed" and any(case.error is not None for case in cases):
+            status = "completed_with_errors"
         return cls(
             created_at=text_or_empty(raw.get("created_at")),
-            status=text_or_empty(raw.get("status")),
+            status=status,
             summary=text_or_empty(raw.get("summary")),
             options=options,
             cases=cases,

@@ -11,7 +11,12 @@ from typing import Any
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_paths import benchmark_ui_state_path
-from .persistence import atomic_write_json, lock_for_path, note_unreadable_store
+from .persistence import (
+    atomic_write_json,
+    lock_for_path,
+    note_unreadable_store,
+    quarantine_corrupt_file,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _COLUMNS_KEY = "result_columns"
@@ -76,7 +81,7 @@ class BenchmarkUIStateStore:
         self._lock = lock_for_path(self.path)
 
     def _read(self) -> dict[str, Any] | None:
-        """Missing means first use. Unreadable or corrupt means leave it alone."""
+        """Under the store lock, quarantine only verified damage."""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -94,14 +99,16 @@ class BenchmarkUIStateStore:
             or (_COLUMNS_KEY in data and _column_layout(data[_COLUMNS_KEY]) is None)
         ):
             _LOGGER.warning("benchmark_ui_state_invalid path=%s", self.path.name)
-            return None
+            return {} if quarantine_corrupt_file(self.path) is not None else None
         return data
 
-    def _write(self, key: str, value: dict[str, Any] | None) -> None:
+    def _write(self, key: str, value: dict[str, Any] | None) -> bool:
         with self._lock:
             data = self._read()
-            if data is None or value == data.get(key):
-                return
+            if data is None:
+                return False
+            if value == data.get(key):
+                return True
             if value is None:
                 data.pop(key, None)
             else:
@@ -112,23 +119,27 @@ class BenchmarkUIStateStore:
                 _LOGGER.warning(
                     "benchmark_ui_state_write_failed path=%s", self.path.name
                 )
+                return False
+            return True
 
     def window_size(self, key: str) -> WindowSize | None:
-        return _window_size((self._read() or {}).get(key))
+        with self._lock:
+            return _window_size((self._read() or {}).get(key))
 
     def save_window_size(self, key: str, size: WindowSize) -> None:
         self._write(key, asdict(size))
 
     def columns(self, identities: tuple[str, ...]) -> tuple[dict[int, int], list[int]]:
-        saved = _column_layout((self._read() or {}).get(_COLUMNS_KEY))
+        with self._lock:
+            saved = _column_layout((self._read() or {}).get(_COLUMNS_KEY))
         if saved is not None and saved[0] == list(identities):
             return saved[1], saved[2]
         return {}, []
 
     def save_columns(
         self, identities: tuple[str, ...], widths: dict[int, int], order: list[int]
-    ) -> None:
-        self._write(
+    ) -> bool:
+        return self._write(
             _COLUMNS_KEY,
             {
                 "identities": list(identities),
@@ -137,8 +148,8 @@ class BenchmarkUIStateStore:
             },
         )
 
-    def clear_columns(self) -> None:
-        self._write(_COLUMNS_KEY, None)
+    def clear_columns(self) -> bool:
+        return self._write(_COLUMNS_KEY, None)
 
 
 class RememberedBenchmarkWindow(QtWidgets.QDialog):

@@ -19,7 +19,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from .local_benchmark import BenchmarkCancelled, run_benchmark_cases
+from .local_benchmark import BenchmarkCancelled, exception_reason, run_benchmark_cases
 from .persistence import parse_json_bool
 
 # Prefix that frames a benchmark event line on stdout. Library noise printed to
@@ -71,7 +71,7 @@ def run_from_options(options: dict) -> int:
         _emit({"event": "canceled"})
         return 0
     except Exception as exc:
-        _emit({"event": "error", "message": str(exc)})
+        _emit({"event": "error", "message": exception_reason(exc)})
         return 1
     _emit({"event": "done"})
     return 0

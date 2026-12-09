@@ -722,6 +722,7 @@ def test_comparison_status_does_not_move_the_transcript_views(
         try:
             pane.set_transcripts(runs, column_count)
             window.show()
+            opening = [_geometry(column.view, window) for column in pane.columns]
             QtTest.QTest.qWait(20)
             assert pane.columns[1].status == ""
             before = [_geometry(column.view, window) for column in pane.columns]
@@ -734,7 +735,7 @@ def test_comparison_status_does_not_move_the_transcript_views(
             _wait_for_comparisons(pane)
             QtTest.QTest.qWait(20)
             finished = [_geometry(column.view, window) for column in pane.columns]
-            assert before == pending == finished
+            assert opening == before == pending == finished
         finally:
             release.set()
             window.close()
@@ -914,6 +915,8 @@ def test_the_columns_scroll_together():
         ]
     )
     _tick(view, *range(8))
+    window = view.compare_window = TranscriptCompareWindow(view)
+    window.resize(1100, 720)
     pane = _compare(view)
     QtTest.QTest.qWait(20)
     first, *others = (column.view for column in pane.columns)
@@ -927,15 +930,16 @@ def test_the_columns_scroll_together():
     first.verticalScrollBar().setValue(first.verticalScrollBar().maximum() // 2)
 
     def assert_scroll_shares(expected):
-        for editor in (first, *others):
-            bar = editor.verticalScrollBar()
-            assert abs(bar.value() / bar.maximum() - expected) < 0.02
+        bars = [editor.verticalScrollBar() for editor in (first, *others)]
+        _wait_for(
+            lambda: all(
+                abs(bar.value() / bar.maximum() - expected) < 0.02 for bar in bars
+            )
+        )
 
-    QtTest.QTest.qWait(20)
     assert_scroll_shares(0.5)
-    window = view.compare_window
     window.resize(window.minimumSize())
-    QtTest.QTest.qWait(20)
+    _wait_for(lambda: len(pane._row_sizes) > 2)
     assert_scroll_shares(0.5)
     source = others[-1].verticalScrollBar()
     # A range update can still be queued when the reader moves the slider.
@@ -983,6 +987,7 @@ def test_columns_wrap_in_balanced_rows_and_reflow_with_the_window():
         _tick(view, 0, 1)
         pane = _compare(view)
         window = view.compare_window
+        window.resize(1100, 720)
         app.processEvents()
         assert _column_rows(pane) == [2]
 

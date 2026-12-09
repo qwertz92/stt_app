@@ -97,6 +97,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **JSON read-modify-write is path-serialized** through
   `persistence.lock_for_path`, the single in-process lock registry every store
   reuses. Keep writes atomic.
+- **Benchmark UI state recovers from damaged JSON** (2026-12-09).
+  Quarantine invalid content under the path lock and allow a fresh write
+  only after the move succeeds. A read error leaves the file intact and
+  refuses writes until it can be read again.
 - **Non-UTF-8 must reach recovery**: it raises `UnicodeDecodeError`, not
   `JSONDecodeError`, and killed the app at startup. `persistence` and
   `local_model_scan` catch `(OSError, ValueError)`;

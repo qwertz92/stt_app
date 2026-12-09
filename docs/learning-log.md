@@ -3,6 +3,24 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Settle the Compare grid before the window opens
+
+- The hidden 636 px viewport selected three or four rows even when the
+  1080 px viewport shown to the reader needed two. In the loaded Windows
+  test sequence, the timer that corrected the layout ran 62–63 ms after
+  the show event. The pane now lays out the final rows during that event.
+- At 1520x860 the tested 2, 4, 6 and 8 transcripts always filled equal
+  rows, and all 12 font and transcript-count combinations showed more
+  full lines than at either 1100x720 or 1520x720. Wrapping and synchronized
+  scrolling tests now set their own 1100x720 geometry.
+- A benchmark exception with no message became a success when its empty
+  text crossed the worker boundary. Cases now preserve the exception
+  type and keep effective values empty when no run was recorded. A
+  stalled CPU counter is also bounded at the first and last collection.
+- Corrupt benchmark UI preferences used to disable all future saves.
+  They are quarantined. A failed column write stays pending through the
+  next save or window close.
+
 ## 2026-12-09: Cohere Transcribe 2 runs on the owner's GPU before Transformers.js supports it
 
 - The official `onnx-community` exports of Cohere Transcribe 2 and 2 Nano were run with the head of

@@ -762,19 +762,28 @@ def test_every_run_field_has_a_declared_empty_value():
 def test_a_case_error_that_is_not_text_is_read_as_text(tmp_path):
     """The results table hands `error` to a tooltip, which takes a string
     only: a hand-edited number raised TypeError while the stored run was
-    being shown. A non-text value keeps the case failed, as its text; an
-    empty value is no error."""
+    being shown. A non-text value keeps the case failed, as its text. An
+    empty error string in a case without runs was a message-less failure."""
     payload = _one_entry_payload()
     failed = payload[0]["cases"][0]
     failed["error"] = 42
     payload[0]["cases"].append({**failed, "model": "distil-large-v3.5", "error": ""})
+    payload[0]["cases"].append({**failed, "runs": [], "error": ""})
     path = tmp_path / "benchmark_history.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
 
-    cases = BenchmarkHistoryStore(path=path).recent_entries(1)[0].cases
+    (entry,) = BenchmarkHistoryStore(path=path).recent_entries(1)
+    cases = entry.cases
 
     assert cases[0].error == "42"
     assert cases[1].error is None
+    assert cases[2].error == "Benchmark case failed."
+    assert (cases[2].device, cases[2].compute_type) == ("", "")
+    assert (cases[2].requested_device, cases[2].requested_compute_type) == (
+        "cpu",
+        "int8",
+    )
+    assert entry.status == "completed_with_errors"
 
 
 def test_a_count_a_spreadsheet_cannot_hold_is_exported_as_text(tmp_path):

@@ -16,6 +16,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   cannot choose the automatic device for later dictation. Exports keep
   unavailable values empty (JSON `null`) and confirm an existing path
   when the selected format changes the filename.
+  A case that fails before recording a run keeps the request and leaves
+  the effective device and compute type empty. An exception without a
+  message carries its type. Old case records with a blank error string
+  and zero runs read as failed, with a generic reason.
 
 - **Transcripts are compared side by side in a Compare window**
   (2026-12-07, window 2026-12-08). The Transcripts table has a dedicated
@@ -45,7 +49,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   and the list's rectangles at 0 to 3 ticks in both places). It opens one
   non-modal `TranscriptCompareWindow` per details view, a child of the view
   (destroyed with it); pressing it again raises that window. Default size
-  the smaller of 1520x720 and 85 % of the screen's available area; minimum
+  the smaller of 1520x860 and 85 % of the screen's available area; minimum
   two columns of 30 average characters plus the controls in one row. While
   shown (a minimised window counts) it follows the ticks (below two it
   stays and says what to do); a closed one starts no new comparisons and is
@@ -60,7 +64,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   three share a row when it is wide enough, else two). The columns area
   takes the remaining height. It fits as many 30-average-character columns
   as the viewport allows and distributes the ticked runs evenly over the
-  resulting rows, in tick order. Resizing reflows the same text views.
+  resulting rows, in tick order. At show time it lays out the rows
+  synchronously at the allocated viewport width, since a hidden viewport
+  still reports a placeholder width. Resizing reflows the same text views.
   Rows share a height, including enough room for the tallest heading and
   six lines of text. The figures and status share one line where they fit
   and stack at narrower widths. Width alone chooses the arrangement, so a
@@ -159,7 +165,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   with the last arrangement
   (`test_a_column_arranged_in_one_view_moves_none_that_is_already_open`).
   The template persists its widths and visual order after the last header
-  change in a burst, or when the view closes. The saved layout must list
+  change in a burst, or when the view closes. A refused write stays pending
+  for the next save or close, including a reset. The saved layout must list
   exactly the current column identities in their default order. The
   results header's "Reset columns" menu action clears the saved arrangement
   and fits the table to its content in the default order. With the results
@@ -568,10 +575,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     load. `CallNtPowerInformation(ProcessorInformation).CurrentMhz` read 4701
     in every phase, so it is not used. WMI `MaxClockSpeed` stays the
     environment's nominal label.
-  - `CpuClockMonitor`: `begin` collects once (that value covers the time
-    before the case and is dropped), a daemon thread collects every 1 s, `end`
-    collects once more. Average = time-weighted over the whole case (load,
-    warm-up and runs), over all logical processors. No peak (2026-12-08
+  - `CpuClockMonitor`: one daemon thread primes the counter (that value
+    covers the time before the case and is dropped), collects every 1 s
+    and takes the final sample when `end` signals it. The average is
+    weighted by time over the whole case (load, warm-up and runs), over
+    all logical processors. No peak (2026-12-08
     review): the highest one-second mean over all processors read 4.96 GHz
     under a 4.97 GHz average on a 1.47 s case, a failed 0.34 s case set a
     run's peak, and with one busy core at 5.34 GHz it was no core's real
@@ -579,13 +587,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     case, on a helper thread bounded at 5 s (`open_cpu_clock_monitor`); a
     query that opens after that wait is closed by the helper. Anything
     failing gives an unmeasured reading, never an exception.
-  - A sampler stuck inside Windows is abandoned, not raced (final review of
-    2026-12-08): `_stop_sampling` joins the thread for one interval plus
-    `_STOP_JOIN_GRACE_S` (2 s); a thread still alive after that is inside
-    `PdhCollectQueryData` on the one query, and `end` then collected on it
-    from a second thread while `close` closed it under the first. Now the
-    monitor drops its source (it leaks with the thread, like a query that
-    hung on open): that case reads unmeasured, the counter is never
+  - The case runner waits up to one interval plus `_STOP_JOIN_GRACE_S`
+    (2 s) for the initial collection and for the sampler to finish. A
+    counter still busy after that is abandoned, like a query that hung on
+    open. The case reads unmeasured, the counter is never
     collected on or closed again, `begin` starts no second sampler, and the
     later cases read unmeasured too. A call that returns after the source was
     dropped (it hung in the first case, `end` abandoned the source, and the call

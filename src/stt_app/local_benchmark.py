@@ -49,6 +49,12 @@ class BenchmarkCancelled(RuntimeError):
 _LOGGER = logging.getLogger(__name__)
 
 
+def exception_reason(exc: BaseException) -> str:
+    """Keep the exception type when there is no readable message."""
+    message = str(exc)
+    return message if message.strip() else type(exc).__name__
+
+
 def _raise_if_canceled(cancel_check: Callable[[], bool] | None) -> None:
     if cancel_check is not None and cancel_check():
         raise BenchmarkCancelled("Benchmark canceled.")
@@ -243,16 +249,18 @@ def _coerce_run_field(annotation: object, value: Any) -> Any:
     return value
 
 
-def _error_text(value: Any) -> str | None:
+def _error_text(value: Any, *, has_runs: bool) -> str | None:
     """A case's error is text or nothing.
 
     The results table hands it to a tooltip, which takes a string only, so
     a hand-edited number raised TypeError while the stored run was being
-    shown. A non-text value keeps the case failed, as its text; an empty
-    value is no error.
+    shown. Old workers also serialized a message-less exception as an
+    empty string with zero runs. The exception type cannot be recovered.
     """
-    if value is None or value is False or value == "":
+    if value is None or value is False:
         return None
+    if isinstance(value, str) and not value.strip():
+        return None if has_runs else "Benchmark case failed."
     return value if isinstance(value, str) else str(value)
 
 
@@ -263,17 +271,27 @@ def _case_from_dict(data: dict[str, Any]) -> BenchmarkCase:
         for entry in (raw_runs if isinstance(raw_runs, list) else [])
         if isinstance(entry, dict)
     ]
+    error = _error_text(data.get("error"), has_runs=bool(runs))
+    device = text_or_empty(data.get("device"))
+    compute_type = text_or_empty(data.get("compute_type"))
+    requested_device = text_or_empty(data.get("requested_device"))
+    requested_compute_type = text_or_empty(data.get("requested_compute_type"))
+    if error is not None and not runs:
+        # Older failed cases stored their request in the effective fields.
+        requested_device = requested_device or device
+        requested_compute_type = requested_compute_type or compute_type
+        device = compute_type = ""
     return BenchmarkCase(
         model=text_or_empty(data.get("model")),
-        device=text_or_empty(data.get("device")),
-        compute_type=text_or_empty(data.get("compute_type")),
+        device=device,
+        compute_type=compute_type,
         download_seconds=_safe_float(data.get("download_seconds"), default=0.0),
         load_seconds=_safe_float(data.get("load_seconds"), default=math.nan),
         runs=runs,
-        error=_error_text(data.get("error")),
+        error=error,
         runtime_details=text_or_empty(data.get("runtime_details")),
-        requested_device=text_or_empty(data.get("requested_device")),
-        requested_compute_type=text_or_empty(data.get("requested_compute_type")),
+        requested_device=requested_device,
+        requested_compute_type=requested_compute_type,
         cpu_clock=CpuClockReading.from_dict(data.get("cpu_clock")),
     )
 
@@ -1025,12 +1043,12 @@ def run_benchmark_cases(
             except Exception as exc:
                 case = BenchmarkCase(
                     model=model_name,
-                    device=device_target,
-                    compute_type=display_compute_type,
+                    device="",
+                    compute_type="",
                     download_seconds=0.0,
                     load_seconds=math.nan,
                     runs=[],
-                    error=str(exc),
+                    error=exception_reason(exc),
                 )
             # Stamped here, so every runtime and every error case carries
             # the request it answered. The clock only for a finished case: a
@@ -1107,11 +1125,16 @@ def format_benchmark_summary(
             status = f"{status}; {note}"
         if case.runtime_details:
             status = f"{status}; runtime: {case.runtime_details}"
-        compute_type = benchmark_compute_type_label(
-            case.requested_compute_type, case.compute_type
-        )
+        if case.error is not None and not case.runs:
+            device, compute_type = benchmark_export_request(case)
+            runtime = f"requested {device}/{compute_type}"
+        else:
+            compute_type = benchmark_compute_type_label(
+                case.requested_compute_type, case.compute_type
+            )
+            runtime = f"{case.device}/{compute_type}"
         lines.append(
-            f"- {case.model} ({case.device}/{compute_type}): "
+            f"- {case.model} ({runtime}): "
             f"load={_format_seconds(case.load_seconds)}, "
             f"avg={_format_seconds(case.avg_seconds)}, "
             f"rtf={_format_number(case.avg_rtf)} [{status}]"

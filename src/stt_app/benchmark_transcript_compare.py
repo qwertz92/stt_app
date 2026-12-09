@@ -67,7 +67,7 @@ COMPARE_READY_HINT = "Shows the ticked transcripts side by side in a window."
 COMPARE_WINDOW_HINT = (
     "Tick two or more rows in the Transcripts list to compare their transcripts here."
 )
-COMPARE_WINDOW_DEFAULT_SIZE = QtCore.QSize(1520, 720)
+COMPARE_WINDOW_DEFAULT_SIZE = QtCore.QSize(1520, 860)
 # The default size never exceeds this share of the screen's available area.
 COMPARE_WINDOW_SCREEN_SHARE = 0.85
 LEGEND_TEXT = (
@@ -514,6 +514,22 @@ class TranscriptComparePane(QtWidgets.QWidget):
 
     def showEvent(self, event: QtGui.QShowEvent) -> None:
         super().showEvent(event)
+        # A hidden scroll area still has its placeholder viewport size when
+        # transcripts are set. Qt has assigned the real size by this event,
+        # but a queued reflow can run after the window is already on screen.
+        viewport = self.columns_area.viewport()
+        for _ in range(2):
+            width = viewport.width()
+            self._layout_timer.stop()
+            self._arrange_columns()
+            self._column_rows.activate()
+            # Re-evaluate the content size against the rows' minimum height.
+            # If that adds or removes the scrollbar, reflow at the new width.
+            self.columns_area.setWidgetResizable(True)
+            if viewport.width() == width:
+                break
+        for index in range(self._column_rows.count()):
+            self._column_rows.itemAt(index).widget().layout().activate()
         if self._paused:
             self._paused = False
             self._update_comparisons()
@@ -618,6 +634,7 @@ class TranscriptComparePane(QtWidgets.QWidget):
                     grid.addWidget(widget, line, index)
                     widget.show()
                 grid.setColumnStretch(index, 1)
+            row.show()
 
     def _sync_scroll(
         self, source: QtWidgets.QScrollBar, *, action: bool = False
