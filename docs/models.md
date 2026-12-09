@@ -432,8 +432,8 @@ Public ModelScope listings compared with the pinned table on 2026-12-09:
 | Whisper large-v3 | Matches, 5 files | No copy |
 | Whisper large-v3-turbo | Matches, 5 files | No copy |
 | Cohere Transcribe 03-2026 | Matches, 10 files | No copy |
-| Cohere Transcribe 2 Nano | No copy | No copy |
-| Cohere Transcribe 2 | No copy | No copy |
+| Cohere Transcribe 2 Nano | Matches, 14 files | No copy |
+| Cohere Transcribe 2 | Matches, 15 files | No copy |
 | Nemotron 3.5 INT4 | Matches, 12 files | No copy |
 | Parakeet v3 | No copy | `qwertz92/parakeet-tdt-0.6b-v3-onnx` matches, 4 files |
 | Fluid Speech Pro | Matches, 8 files | `qwertz92/fluid-speech-pro-onnx` matches, 8 files |
