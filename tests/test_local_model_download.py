@@ -117,40 +117,6 @@ def test_start_model_download_process_pipes_and_drains_the_worker(monkeypatch):
     process._stt_progress_reader.join(timeout=5)
 
 
-def test_the_orphan_of_a_killed_download_is_gone_before_the_child_starts(
-    monkeypatch, tmp_path
-):
-    """huggingface_hub 1.32.0 never reads a partial back, and the parent
-    measures directory growth until the child's first event.
-
-    So an orphan still on the disk at `Popen` time is read as progress that
-    the download then has to catch up with before the line moves again:
-    measured against a local Hub stand-in, a kill at 33.7 MB left "34 of
-    78 MB (approx. 43%), measuring speed" on screen for four seconds, while
-    the child re-requested the whole file with no `Range` header. For a
-    1.5 GB model killed at 80% that is minutes of a frozen line -- the very
-    symptom this rework was for.
-    """
-    blobs = tmp_path / "models--Systran--faster-whisper-large-v3" / "blobs"
-    blobs.mkdir(parents=True)
-    orphan = blobs / "aaa.1a2b3c4d.incomplete"
-    orphan.write_bytes(b"x" * 1_000)
-    seen: list[bool] = []
-
-    def fake_popen(command, **kwargs):
-        seen.append(orphan.exists())
-        return SimpleNamespace(stdout=_worker_stdout())
-
-    monkeypatch.setattr(local_model_download.subprocess, "Popen", fake_popen)
-
-    process = local_model_download.start_model_download_process(
-        "large-v3", str(tmp_path)
-    )
-
-    assert seen == [False], "the child was started with the orphan still there"
-    process._stt_progress_reader.join(timeout=5)
-
-
 def test_the_reader_publishes_the_latest_byte_sample():
     state = _drain(
         _worker_stdout(
@@ -677,17 +643,20 @@ def test_a_load_path_download_stops_its_worker_when_canceled(monkeypatch):
     assert processes[0].poll() is not None, "the worker was left running"
 
 
-def test_a_load_path_download_reports_the_workers_last_error_line(monkeypatch):
+def test_a_load_path_download_reads_all_source_reasons_from_a_child(monkeypatch):
+    detail = "Hugging Face: metadata failed.\nmodelscope.cn: missing. modelscope.ai: timeout."
+    frame = local_model_download.DOWNLOAD_ERROR_PREFIX + json.dumps(detail)
     _stub_worker(
         monkeypatch,
-        r"import sys; sys.stderr.write('first\nthe mirror is unreachable\n'); "
-        "sys.exit(1)",
+        f"import sys; print({frame!r}, file=sys.stderr); "
+        "print('Late SDK message', file=sys.stderr); sys.exit(1)",
     )
 
-    with pytest.raises(RuntimeError, match="the mirror is unreachable"):
+    with pytest.raises(local_model_download.ModelDownloadError) as error:
         local_model_download.download_model_via_worker_process(
             "no-such-model", "", cancel_check=lambda: False
         )
+    assert str(error.value) == " ".join(detail.splitlines())
 
 
 def test_a_load_path_download_returns_when_its_worker_succeeds(monkeypatch):

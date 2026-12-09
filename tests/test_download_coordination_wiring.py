@@ -525,7 +525,7 @@ class _BarStub:
         pass
 
 
-def _progress_dialog(measured):
+def _progress_dialog():
     from stt_app.model_download_progress import ModelDownloadSpeedTracker
     from stt_app.settings_dialog_local import _LocalModelsMixin
 
@@ -544,31 +544,20 @@ def _progress_dialog(measured):
 
 
 def test_the_progress_bar_never_measures_a_merely_queued_model(monkeypatch):
-    """A claimed entry is folded into the snapshot for the list and the
-    duplicate check. Measuring it reports another model's directory growth as
-    its progress and invents a percentage for a download that has not started."""
-    measured: list[str] = []
+    """A claimed entry is visible to the list and duplicate check while it
+    waits for the slot. Until it has a worker it has no progress bar."""
     monkeypatch.setattr(
-        "stt_app.settings_dialog_local._facade",
-        lambda: type(
-            "F",
-            (),
-            {
-                "estimate_cached_model_bytes": staticmethod(
-                    lambda name, model_dir: measured.append(name) or 0
-                )
-            },
-        ),
+        "stt_app.settings_dialog_local.model_download_process_progress",
+        lambda _: pytest.fail("A queued download has no worker to sample"),
     )
     from stt_app.settings_dialog_local import _LocalModelsMixin
 
-    dialog = _progress_dialog(measured)
+    dialog = _progress_dialog()
     dialog._local_model_download_active = None
     dialog._local_model_download_claimed = ("queued-model", "")
 
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
 
-    assert measured == [], "measured a model that is only waiting for the slot"
     assert dialog.local_model_download_progress_bar.visible is False
 
 
@@ -578,7 +567,7 @@ def test_the_progress_bar_hides_even_while_settings_is_closed():
     ending while Settings was closed never cleared its bar."""
     from stt_app.settings_dialog_local import _LocalModelsMixin
 
-    dialog = _progress_dialog([])
+    dialog = _progress_dialog()
     dialog._local_model_download_active = None
     dialog._local_model_download_claimed = None
     dialog._local_model_download_bar_shown = True
@@ -904,6 +893,7 @@ def _draining_dialog(monkeypatch):
     from stt_app.settings_dialog_local import _LocalModelsMixin
 
     dialog = _LocalModelsMixin.__new__(_LocalModelsMixin)
+    dialog._shutdown_started = False
     dialog._local_model_download_lock = threading.RLock()
     dialog._local_model_download_queue = []
     dialog._local_model_download_active = None

@@ -4,6 +4,7 @@ model preloading, and API validation."""
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import stat
@@ -15,7 +16,6 @@ import pytest
 from _rest_fakes import json_response
 
 from stt_app.config import (
-    MODEL_REPO_MAP,
     PINNED_MODEL_FILES,
     PinnedFile,
     PinnedModelFiles,
@@ -36,7 +36,6 @@ from stt_app.transcriber.local_faster_whisper import (
     delete_cached_model,
     download_destination_dir,
     download_model_snapshot,
-    estimate_cached_model_bytes,
     find_cached_models,
     remove_orphaned_hub_partials,
 )
@@ -566,174 +565,6 @@ class TestFindCachedModels:
         assert result == ["large-v3"]
 
 
-class TestEstimateCachedModelBytes:
-    def _make_hf_cache(self, root: Path, repo_id: str) -> Path:
-        folder_name = f"models--{repo_id.replace('/', '--')}"
-        snapshot_dir = root / folder_name / "snapshots" / "abc123"
-        snapshot_dir.mkdir(parents=True)
-        (snapshot_dir / "config.json").write_text("{}")
-        (snapshot_dir / "model.bin").write_bytes(b"\x00" * 10)
-        return snapshot_dir
-
-    def test_returns_zero_for_unknown_model(self, tmp_path):
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(tmp_path),
-        ):
-            assert estimate_cached_model_bytes("unknown") == 0
-
-    def test_estimates_hf_cache_size(self, tmp_path):
-        self._make_hf_cache(tmp_path, "Systran/faster-whisper-large-v3")
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(tmp_path),
-        ):
-            size = estimate_cached_model_bytes("large-v3")
-        assert size >= 10
-
-    def test_measures_the_configured_model_dir_not_the_default_cache(self, tmp_path):
-        """A configured model dir is where the download lands, so progress must
-        come from there even when a bigger copy sits in the default cache."""
-        hf_dir = tmp_path / "hf_cache"
-        hf_dir.mkdir()
-        custom_dir = tmp_path / "custom"
-        custom_dir.mkdir()
-        self._make_hf_cache(hf_dir, "Systran/faster-whisper-large-v3")
-        self._make_hf_cache(custom_dir, "Systran/faster-whisper-large-v3")
-        # Make the *default* cache much larger than the download destination.
-        big_blob = (
-            hf_dir / "models--Systran--faster-whisper-large-v3" / "blobs" / "big.bin"
-        )
-        big_blob.parent.mkdir(parents=True, exist_ok=True)
-        big_blob.write_bytes(b"\x00" * 10_000)
-
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(hf_dir),
-        ):
-            size = estimate_cached_model_bytes("large-v3", str(custom_dir))
-        assert size < 10_000
-
-    def test_ignores_foreign_hf_cache_copy_of_a_local_onnx_model(self, tmp_path):
-        """A local ONNX download writes into the flat `local_dir`, never the
-        sibling `models--<repo>` folder. An unrelated full-repo copy left there
-        (e.g. fp32 weights pulled by a conversion experiment) must not be
-        reported as this download's progress."""
-        model_name = "granite-speech-5.0-2b"
-        repo_id = MODEL_REPO_MAP[model_name]
-        repo_basename = repo_id.rsplit("/", 1)[-1]
-
-        foreign = (
-            tmp_path
-            / f"models--{repo_id.replace('/', '--')}"
-            / "snapshots"
-            / "abc123"
-            / "fp32"
-        )
-        foreign.mkdir(parents=True)
-        (foreign / "audio_encoder.onnx_data").write_bytes(b"\x00" * 5_000)
-
-        destination = tmp_path / repo_basename / "onnx"
-        destination.mkdir(parents=True)
-        (destination / "audio_encoder_q4.onnx_data").write_bytes(b"\x00" * 700)
-
-        with patch(
-            "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir",
-            return_value=str(tmp_path),
-        ):
-            size = estimate_cached_model_bytes(model_name)
-        assert size == 700
-
-    def test_falls_back_to_a_legacy_layout_when_the_destination_is_absent(
-        self, tmp_path
-    ):
-        """A local ONNX model cached in the old `models--<repo>` layout is still
-        resolved and loaded from there. Measuring only the flat destination
-        reported 0 bytes and showed a 0% "Downloading" bar for a model that is
-        fully present."""
-        from stt_app.transcriber import local_webgpu_asr
-
-        model_name = "cohere-transcribe-03-2026"
-        repo_id = MODEL_REPO_MAP[model_name]
-        legacy = (
-            tmp_path / f"models--{repo_id.replace('/', '--')}" / "snapshots" / "abc123"
-        )
-        # A *complete* snapshot: an incomplete one must not count, because the
-        # model would not load from it either.
-        for relative in local_webgpu_asr._REQUIRED_FILES[model_name]:
-            path = legacy / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"\x00" * 512)
-        assert not (tmp_path / repo_id.rsplit("/", 1)[-1]).exists()
-
-        with (
-            patch(
-                "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir",
-                return_value=str(tmp_path),
-            ),
-            patch(
-                "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-                return_value=str(tmp_path),
-            ),
-        ):
-            measured = estimate_cached_model_bytes(model_name)
-        assert measured == 512 * len(local_webgpu_asr._REQUIRED_FILES[model_name])
-
-    def test_foreign_copy_is_ignored_even_before_the_destination_exists(self, tmp_path):
-        """The combination that matters: destination absent *and* a foreign copy
-        of the same repo present. Falling back to the largest candidate here
-        reported a repo's fp32 conversion weights as this download's progress,
-        which is the original 10078/2490 MB bug (found on the since-retired NAR
-        variant)."""
-        model_name = "granite-speech-5.0-2b"
-        repo_id = MODEL_REPO_MAP[model_name]
-
-        foreign = (
-            tmp_path
-            / f"models--{repo_id.replace('/', '--')}"
-            / "snapshots"
-            / "abc123"
-            / "fp32"
-        )
-        foreign.mkdir(parents=True)
-        (foreign / "audio_encoder.onnx_data").write_bytes(b"\x00" * 9_000)
-        assert not (tmp_path / repo_id.rsplit("/", 1)[-1]).exists()
-
-        with (
-            patch(
-                "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir",
-                return_value=str(tmp_path),
-            ),
-            patch(
-                "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-                return_value=str(tmp_path),
-            ),
-        ):
-            assert estimate_cached_model_bytes(model_name) == 0
-
-    def test_does_not_double_count_snapshot_symlinks(self, tmp_path):
-        repo_id = MODEL_REPO_MAP["large-v3"]
-        root = tmp_path / f"models--{repo_id.replace('/', '--')}"
-        blobs = root / "blobs"
-        blobs.mkdir(parents=True)
-        blob = blobs / "deadbeef"
-        blob.write_bytes(b"\x00" * 1_000)
-
-        snapshot = root / "snapshots" / "abc123"
-        snapshot.mkdir(parents=True)
-        try:
-            (snapshot / "model.bin").symlink_to(blob)
-        except (OSError, NotImplementedError):
-            pytest.skip("creating symlinks requires privileges on this platform")
-
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(tmp_path),
-        ):
-            size = estimate_cached_model_bytes("large-v3")
-        assert size == 1_000
-
-
 def _short_path_name(path):
     """The 8.3 spelling Windows keeps for `path`, or the path itself."""
     import ctypes
@@ -1083,6 +914,37 @@ class TestPreloadModel:
         assert call_count == 1
 
 
+def test_whisper_keeps_all_worker_reasons_when_transcribing(
+    monkeypatch, real_model_prefetch
+):
+    from stt_app import local_model_download
+
+    reason = (
+        "Hugging Face Hub snapshot: internet unavailable. "
+        "modelscope.cn: missing. modelscope.ai: SSL certificate verify failed."
+    )
+    process = types.SimpleNamespace(
+        wait=lambda **_kwargs: 1,
+        returncode=1,
+        _stt_error_log=io.StringIO(reason),
+    )
+    monkeypatch.setattr(
+        local_model_download, "start_model_download_process", lambda *_: process
+    )
+    transcriber = LocalFasterWhisperTranscriber(model_size="large-v3")
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_faster_whisper.resolve_cached_whisper_snapshot",
+        lambda *_: None,
+    )
+    monkeypatch.setattr(
+        "stt_app.local_runtime_support.unavailable_reason", lambda *_: None
+    )
+
+    with pytest.raises(TranscriptionError) as error:
+        transcriber.transcribe_batch("unused.wav")
+    assert str(error.value) == reason
+
+
 # ---------------------------------------------------------------------------
 # AssemblyAI SSL error detection
 # ---------------------------------------------------------------------------
@@ -1200,63 +1062,6 @@ class TestDownloadScriptSSLDetection:
         assert _is_ssl_error(exc2) is False
 
 
-class TestDownloadProgressMeasuresTheDestination:
-    def _make_hf_cache(self, root: Path, repo_id: str, payload: bytes) -> Path:
-        folder = f"models--{repo_id.replace('/', '--')}"
-        snapshot = root / folder / "snapshots" / "abc123"
-        snapshot.mkdir(parents=True)
-        (snapshot / "config.json").write_text("{}")
-        (snapshot / "model.bin").write_bytes(payload)
-        return snapshot
-
-    def test_a_copy_in_the_default_cache_is_not_this_download_s_progress(
-        self, tmp_path
-    ):
-        """`WhisperModel(download_root=...)` reads one cache root.
-
-        So with a Model Dir configured, a complete copy in the default Hugging
-        Face cache is a different file set that this download will not use --
-        and sizing it made the bar report a download that had not started as
-        finished. This became reachable when the inventory stopped calling
-        such a model installed, because until then its Download button was
-        disabled.
-        """
-        default_cache = tmp_path / "hf"
-        default_cache.mkdir()
-        model_dir = tmp_path / "models"
-        model_dir.mkdir()
-        self._make_hf_cache(
-            default_cache, "mobiuslabsgmbh/faster-whisper-large-v3-turbo", b"0" * 4096
-        )
-
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(default_cache),
-        ):
-            assert estimate_cached_model_bytes("large-v3-turbo", str(model_dir)) == 0
-            # And the same copy is measured when it *is* the destination.
-            # 4096 of weights plus the two bytes of config.json.
-            assert estimate_cached_model_bytes("large-v3-turbo", "") == 4098
-
-    def test_the_destination_is_measured_once_it_exists(self, tmp_path):
-        model_dir = tmp_path / "models"
-        model_dir.mkdir()
-        self._make_hf_cache(
-            model_dir, "mobiuslabsgmbh/faster-whisper-large-v3-turbo", b"0" * 2048
-        )
-
-        with patch(
-            "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
-            return_value=str(tmp_path / "nowhere"),
-        ):
-            assert estimate_cached_model_bytes("large-v3-turbo", str(model_dir)) == 2050
-
-
-# ---------------------------------------------------------------------------
-# Housekeeping before a download starts
-# ---------------------------------------------------------------------------
-
-
 class TestOrphanedHubPartials:
     """huggingface_hub 1.32.0 never resumes a partial, so one left behind is
     dead weight that only freezes the percentage (see
@@ -1273,7 +1078,7 @@ class TestOrphanedHubPartials:
         (blobs / "aaa.incomplete").write_bytes(b"x" * 1_000)
         (blobs / "aaa.1a2b3c4d.incomplete").write_bytes(b"y" * 500)
 
-        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
+        outcome = remove_orphaned_hub_partials("large-v3", blobs.parent)
 
         assert tuple(outcome) == (2, 1_500, 0)
         assert list(blobs.iterdir()) == []
@@ -1303,7 +1108,7 @@ class TestOrphanedHubPartials:
         if made.returncode != 0 or not link.exists():
             pytest.skip("mklink /J is not available here")
 
-        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path / "cache"))
+        outcome = remove_orphaned_hub_partials("large-v3", destination)
 
         assert foreign.exists()
         assert not own.exists()
@@ -1319,7 +1124,7 @@ class TestOrphanedHubPartials:
         orphan.parent.mkdir()
         orphan.write_bytes(b"x" * 2_000)
 
-        outcome = remove_orphaned_hub_partials("granite-speech-5.0-2b", str(tmp_path))
+        outcome = remove_orphaned_hub_partials("granite-speech-5.0-2b", destination)
 
         assert tuple(outcome) == (1, 2_000, 0)
         assert not orphan.exists()
@@ -1335,7 +1140,7 @@ class TestOrphanedHubPartials:
         complete = blobs / "ccc"
         complete.write_bytes(b"y" * 700)
 
-        outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
+        outcome = remove_orphaned_hub_partials("large-v3", blobs.parent)
 
         assert tuple(outcome) == (0, 0, 0)
         assert mirror_partial.exists()
@@ -1356,19 +1161,20 @@ class TestOrphanedHubPartials:
             "stt_app.transcriber.local_faster_whisper.default_hf_cache_dir",
             return_value=str(default_cache),
         ):
-            outcome = remove_orphaned_hub_partials("large-v3", str(model_dir))
+            outcome = remove_orphaned_hub_partials("large-v3", model_dir / folder)
 
         assert tuple(outcome) == (1, 10, 0)
         assert not (model_dir / folder / "blobs" / "aaa.incomplete").exists()
         assert (default_cache / folder / "blobs" / "aaa.incomplete").exists()
 
     def test_a_destination_that_is_not_there_yet_is_not_an_error(self, tmp_path):
-        assert tuple(remove_orphaned_hub_partials("large-v3", str(tmp_path))) == (
+        assert tuple(
+            remove_orphaned_hub_partials("large-v3", tmp_path / "missing")
+        ) == (
             0,
             0,
             0,
         )
-        assert tuple(remove_orphaned_hub_partials("no-such-model", "")) == (0, 0, 0)
 
     @pytest.mark.skipif(
         os.name != "nt", reason="an open handle blocks unlink on Windows"
@@ -1382,7 +1188,7 @@ class TestOrphanedHubPartials:
         held.write_bytes(b"x" * 400)
 
         with held.open("rb"):
-            outcome = remove_orphaned_hub_partials("large-v3", str(tmp_path))
+            outcome = remove_orphaned_hub_partials("large-v3", blobs.parent)
 
         assert tuple(outcome) == (0, 0, 1)
         assert held.exists()
@@ -1419,6 +1225,26 @@ class TestDownloadStartHousekeeping:
         monkeypatch.setattr(
             huggingface_hub, "snapshot_download", fake_snapshot_download
         )
+
+    def test_the_shared_download_sweeps_only_the_requested_layout(
+        self, monkeypatch, tmp_path
+    ):
+        from stt_app.transcriber.pinned_model_download import download_pinned_snapshot
+
+        destination = tmp_path / "model"
+        destination.mkdir()
+        orphan = destination / "weight.12345678.incomplete"
+        mirror_partial = destination / "weight.ms-part"
+        other_orphan = tmp_path / orphan.name
+        for path in (orphan, mirror_partial, other_orphan):
+            path.write_bytes(b"partial")
+        calls = []
+        self._fake_hub(monkeypatch, calls, orphan)
+
+        download_pinned_snapshot("large-v3", destination)
+
+        assert calls == ["download", "orphan-on-disk:False"]
+        assert mirror_partial.read_bytes() == other_orphan.read_bytes() == b"partial"
 
     def test_the_orphan_is_gone_before_the_first_byte_is_asked_for(
         self, monkeypatch, tmp_path

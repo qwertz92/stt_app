@@ -24,6 +24,7 @@ from .model_download_progress import (
 from .process_tree import no_window_flags
 
 LOCAL_MODEL_DOWNLOAD_WORKER_ARG = "--local-model-download-worker"
+DOWNLOAD_ERROR_PREFIX = "STT_MODEL_DOWNLOAD_ERROR "
 
 _logger = logging.getLogger(__name__)
 
@@ -41,6 +42,10 @@ _DRAIN_TIMEOUT_S = 5.0
 _READER_JOIN_TIMEOUT_S = 2.0
 # How often `download_model_via_worker_process` looks at its cancel check.
 _CANCEL_POLL_S = 0.1
+
+
+class ModelDownloadError(RuntimeError):
+    """The download worker's failure, ready to show to the user."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,19 +110,17 @@ def start_model_download_process(
 ) -> subprocess.Popen[str]:
     env = dict(os.environ)
     env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
-    # The child's last stderr line is what a failed download shows as its
-    # reason, and hub's once-per-process "this machine cannot create
-    # symlinks" warning ends in the source line `warnings.warn(message)`.
+    # Avoid a warning from older Hub versions on Windows where users cannot
+    # create symlinks. Pinned downloads use a flat staging directory.
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
     command = model_download_command(model_name, model_dir, env)
-    _clear_orphaned_partials(model_name, model_dir)
     cwd = None if getattr(sys, "frozen", False) else str(_repo_root())
     # The worker can run for minutes and third-party download libraries may
     # write enough diagnostics to fill an unread pipe. A seekable temporary
     # file keeps the polling callers non-blocking while preserving the final
     # error message for display.
     error_log = tempfile.TemporaryFile(  # noqa: SIM115 (outlives this call)
-        mode="w+t", encoding="utf-8"
+        mode="w+t", encoding="utf-8", errors="replace"
     )
     try:
         process = subprocess.Popen(
@@ -172,7 +175,7 @@ def download_model_via_worker_process(
     Raises `ModelDownloadCanceled` when `cancel_check` or the app shutdown
     fires (on a shutdown the partials stay: the next download's orphan sweep
     clears `*.incomplete` and the mirror resumes `*.ms-part`), and
-    `RuntimeError` carrying the worker's last stderr line when it fails.
+    `ModelDownloadError` carrying the worker's failure message.
     """
     coordinator = model_download_coordinator()
 
@@ -213,14 +216,14 @@ def download_model_via_worker_process(
         raise
     detail = model_download_process_error(process)
     if process.returncode != 0:
-        raise RuntimeError(detail or f"Model download failed for '{model_name}'.")
+        raise ModelDownloadError(detail or f"Model download failed for '{model_name}'.")
 
 
 def _remove_canceled_partials(model_name: str, model_dir: str) -> None:
     """Remove what a canceled download left; say so when something stays.
 
-    Imported here for the reason `_clear_orphaned_partials` is: this module is
-    loaded by the GUI at start-up and must not pull the transcriber package in.
+    Imported here so loading this module at GUI startup keeps the transcriber
+    package lazy.
     """
     from .transcriber.local_faster_whisper import cleanup_incomplete_model_download
 
@@ -246,26 +249,6 @@ def _error_log_lock(process) -> threading.Lock:
     return lock if lock is not None else threading.Lock()
 
 
-def _clear_orphaned_partials(model_name: str, model_dir: str) -> None:
-    """Remove a killed download's leftovers before this one is measured.
-
-    The child does the same thing before its own `snapshot_download`, and that
-    is too late for the parent: it measures the destination directory's growth
-    from the moment the child is created until the child's first byte event,
-    which is a Python start-up and a metadata round trip away. An orphan seen
-    in that window becomes the high-water mark, and the percentage stands
-    still until the restarted transfer catches up with it -- measured at "34
-    of 78 MB (approx. 43%)" for four seconds after a kill at 33.7 MB. See
-    `remove_orphaned_hub_partials`, which never raises.
-
-    Imported here rather than at the top: this module is loaded by the GUI at
-    start-up and must not pull the transcriber package in with it.
-    """
-    from .transcriber.local_faster_whisper import remove_orphaned_hub_partials
-
-    remove_orphaned_hub_partials(model_name, model_dir)
-
-
 def _attach_progress_reader(process: subprocess.Popen[str], model_name: str) -> None:
     state = _ProgressState()
     process._stt_progress = state  # type: ignore[attr-defined]
@@ -284,8 +267,7 @@ def _attach_progress_reader(process: subprocess.Popen[str], model_name: str) -> 
     except (RuntimeError, MemoryError):
         # The interpreter could not create another thread. Close our read end
         # rather than leave a pipe filling up behind the child: the worker's
-        # own emit swallows the resulting write error, and the caller falls
-        # back to measuring the destination directory.
+        # own emit swallows the resulting write error.
         _logger.warning(
             "model_download_progress_reader_unavailable model=%s", model_name
         )
@@ -312,12 +294,12 @@ def _pump_progress(stream, state: _ProgressState, model_name: str) -> None:
             state.set(sample)  # type: ignore[arg-type]
     except Exception:
         # A read that fails is the child going away, or our own end being
-        # closed. Either way the caller falls back to directory growth.
+        # closed. The caller keeps the last reported count.
         _logger.debug("model_download_progress_reader_stopped", exc_info=True)
     finally:
         if not state.ever_reported:
             # Names the case where an upgraded huggingface_hub stopped
-            # feeding the hook: the app still works, on the old estimate.
+            # feeding the hook: the app still works without progress.
             _logger.info("model_download_progress_absent model=%s", model_name)
         try:
             stream.close()
@@ -486,8 +468,27 @@ def model_download_process_error(process: subprocess.Popen[str]) -> str:
         pass
     _close_progress_reader(process)
     stderr = _read_and_release_error_log(process)
-    lines = [line.strip() for line in str(stderr or "").splitlines() if line.strip()]
-    return lines[-1] if lines else ""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if not line.startswith(DOWNLOAD_ERROR_PREFIX):
+            continue
+        try:
+            detail = json.loads(line[len(DOWNLOAD_ERROR_PREFIX) :])
+        except ValueError:
+            continue
+        if isinstance(detail, str) and detail.strip():
+            return " ".join(
+                part.strip() for part in detail.splitlines() if part.strip()
+            )
+    # Startup failures can arrive before the worker can write the record.
+    return next(
+        (
+            line
+            for line in reversed(lines)
+            if not line.startswith(DOWNLOAD_ERROR_PREFIX)
+        ),
+        "",
+    )
 
 
 def _read_and_release_error_log(process) -> str:
@@ -519,11 +520,7 @@ def release_model_download_process(process: subprocess.Popen[str] | None) -> Non
     """Give back the pipe and the spooled log of a child nobody will read.
 
     The cancel paths terminate the child and drop it. Its reader thread, its
-    stdout pipe and its stderr `TemporaryFile` outlive that drop otherwise:
-    the Models tab only avoids it because its own cancel goes on to call
-    `model_download_process_error`, which reaps all three as a side effect of
-    reading the message. The preload's cancel reads no message and left them
-    behind.
+    stdout pipe and its stderr `TemporaryFile` outlive that drop otherwise.
 
     Nothing here waits. Six of the seven call sites of
     `DictationController._terminate_preload_download_process` run on the Qt

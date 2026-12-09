@@ -303,13 +303,11 @@ The model guide lists the latest checked mirror copies. If none matches, use a
 machine that can reach Hugging Face to download an offline copy.
 
 **If ModelScope is *also* blocked.** ModelScope worked in our environment, but
-another proxy may block it too. Other public sources that host the same weights
+another proxy may block both domains. Other public sources that host the same weights
 and are often in a different category than Hugging Face (verify what your proxy
 actually allows — `curl -I <url>` should return a normal `200`/`302`, not a
 `307` to a corporate block page):
 
-- **ModelScope** (`modelscope.cn`; `modelscope.ai` for the hash-checked
-  models) — automatic fallback, tried first.
 - **gitee.com** — a Chinese Git host that serves LFS from its own domain; some
   models are mirrored there and can be `git clone`d.
 - **Kaggle Models / Datasets** (`kaggle.com`) — hosts many model mirrors behind

@@ -51,10 +51,13 @@ def download_pinned_snapshot(
     model_name: str,
     destination: Path,
     *,
+    cleanup_root: Path | None = None,
     progress_hook: ProgressHook | None = None,
     mirror_hook: MirrorHook | None = None,
 ) -> str:
     """Try Hugging Face, then each ModelScope copy. Publish only verified files."""
+    from .local_faster_whisper import remove_orphaned_hub_partials
+
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:
@@ -64,6 +67,7 @@ def download_pinned_snapshot(
 
     repo_id = MODEL_REPO_MAP[model_name]
     pinned = PINNED_MODEL_FILES[model_name]
+    remove_orphaned_hub_partials(model_name, cleanup_root or destination)
     total = pinned.total_bytes
     ms.restore_before_download(destination, pinned.files)
     hub_dir = destination / ".cache" / "stt-pinned"

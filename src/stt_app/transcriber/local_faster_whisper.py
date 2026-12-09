@@ -29,6 +29,7 @@ from ..config import (
     language_modes_for_selection,
     parse_custom_vocabulary,
 )
+from ..local_model_download import ModelDownloadError
 from ..model_download_coordinator import cache_directory_key
 from ..model_download_progress import MirrorHook, ProgressHook
 from ..ssl_utils import is_ssl_error as _is_ssl_error
@@ -93,16 +94,7 @@ def _model_cache_dirs(model_name: str, model_dir: str = "") -> list[Path]:
 
 
 def download_destination_dir(model_name: str, model_dir: str = "") -> Path | None:
-    """Return the one directory a download for this model writes into.
-
-    Download progress is derived from cache growth, so it must watch exactly the
-    directory the downloader targets — never merely a *candidate* location for an
-    existing copy. Local ONNX models download into a flat `local_dir`;
-    faster-whisper models download into the HuggingFace blob/snapshot cache under
-    the configured `cache_dir`. Measuring any other layout or cache root reports a
-    foreign directory's size as this download's progress, which is how a stale
-    full-repo copy could show 100% while the real download had barely started.
-    """
+    """Return the download's cache root for the flat ONNX or Whisper layout."""
     if model_name in LOCAL_ONNX_MODEL_SIZES:
         from .local_webgpu_asr import webgpu_download_destination
 
@@ -116,67 +108,6 @@ def download_destination_dir(model_name: str, model_dir: str = "") -> Path | Non
         model_dir.strip() if model_dir and model_dir.strip() else default_hf_cache_dir()
     )
     return Path(base_dir) / f"models--{repo_id.replace('/', '--')}"
-
-
-def estimate_cached_model_bytes(model_name: str, model_dir: str = "") -> int:
-    """Estimate the current on-disk bytes of a model's download destination.
-
-    Until that destination exists, fall back to a cache root holding a
-    *complete, loadable* snapshot. A local ONNX model cached in the legacy
-    `models--<repo>` layout is still resolved and loaded from there, so
-    measuring only the flat destination reported 0 bytes and a 0% "Downloading"
-    bar for a model that is fully present.
-
-    The fallback deliberately requires a valid snapshot rather than taking the
-    largest candidate directory. Sizing any candidate is what let the NAR
-    repo's 9.4 GB fp32 conversion copy pose as this model's download progress;
-    it carries none of the required `int8/*` files, so it can never qualify.
-    An in-flight download has no valid snapshot anywhere either, so it starts
-    at 0% and is measured only at its destination.
-
-    It is also ONNX-only, for the reason the first paragraph gives: those
-    models really are loaded from the other root. A faster-whisper model is
-    not -- `WhisperModel(download_root=...)` reads one cache root -- so a copy
-    in the default cache while a Model Dir is configured is a *different*
-    file set, and sizing it reported a download that had not started as
-    complete. Measured before this: 7 of 78 MB from a synthetic copy, i.e.
-    100% for a real one, on the first tick.
-    """
-    root = download_destination_dir(model_name, model_dir)
-    if root is not None and root.is_dir():
-        return _directory_size_bytes(root)
-    cached_root = _complete_cached_model_root(model_name, model_dir)
-    return 0 if cached_root is None else _directory_size_bytes(cached_root)
-
-
-def _complete_cached_model_root(model_name: str, model_dir: str = "") -> Path | None:
-    if model_name not in LOCAL_ONNX_MODEL_SIZES:
-        # Faster-whisper has no second root to fall back to: the loader reads
-        # exactly `download_destination_dir`, which the caller already sized.
-        return None
-    from .local_webgpu_asr import resolve_cached_webgpu_model_root
-
-    return resolve_cached_webgpu_model_root(model_name, model_dir)
-
-
-def _directory_size_bytes(root: Path) -> int:
-    if not root.is_dir():
-        return 0
-    total = 0
-    try:
-        for path in root.rglob("*"):
-            # A HuggingFace snapshot entry can be a symlink to a blob that is
-            # already counted; stat() follows it, so counting both doubles the
-            # measured size and reports 100% at half a download.
-            if path.is_symlink() or not path.is_file():
-                continue
-            try:
-                total += path.stat().st_size
-            except OSError:
-                continue
-    except OSError:
-        return total
-    return total
 
 
 def cached_model_paths(model_name: str, model_dir: str = "") -> list[Path]:
@@ -418,7 +349,7 @@ def cleanup_incomplete_model_download(
 
 def remove_orphaned_hub_partials(
     model_name: str,
-    model_dir: str = "",
+    destination: Path,
 ) -> IncompleteCleanup:
     """Clear `*.incomplete` out of the directory a download is about to write.
 
@@ -438,21 +369,17 @@ def remove_orphaned_hub_partials(
     for. Nothing else removed the file either, short of the user pressing
     Cancel on that model later.
 
-    Narrow on purpose. Only `*.incomplete`: the ModelScope mirror does resume
-    its `*.ms-part` files. Only `download_destination_dir`, never the
-    candidate roots of `_model_cache_dirs`: another root may hold a partial of
-    a download this one does not touch. No directory pruning: the download is
-    about to need those directories.
+    Sweep only `*.incomplete` in the selected download root. The ModelScope
+    mirror resumes its `*.ms-part` files. Keep the directories for the retry.
 
     Never raises, and never counts what it did not do. A partial that cannot
     be removed -- a foreign tool really is fetching the same model into the
     same directory -- is left and counted, and the download starts anyway.
     """
     try:
-        destination = download_destination_dir(model_name, model_dir)
         cleanup = (
             IncompleteCleanup()
-            if destination is None
+            if destination.is_symlink() or os.path.isjunction(destination)
             else _remove_partials_under(destination, _HUB_PARTIAL_PATTERNS)
         )
     except Exception:
@@ -493,10 +420,10 @@ def download_model_snapshot(
     destination = download_destination_dir(model_name, model_dir)
     if destination is None:
         raise ValueError(f"Unknown model '{model_name}'.")
-    remove_orphaned_hub_partials(model_name, model_dir)
     return download_pinned_snapshot(
         model_name,
         _pinned_snapshot_path(destination, model_name),
+        cleanup_root=destination,
         progress_hook=progress_hook,
         mirror_hook=mirror_hook,
     )
@@ -525,10 +452,13 @@ _SNAPSHOT_VOCABULARY_PREFIX = "vocabulary."
 # own because a future size may not need the file.
 # `scripts/import_model.py` validates an import against the same set.
 PREPROCESSOR_CONFIG_MODELS = frozenset({"large-v3", "large-v3-turbo"})
+IMPORT_STAGING_PREFIX = ".import-incomplete-"
 
 
 def _snapshot_is_complete(directory: Path, model_name: str) -> bool:
-    return not _snapshot_missing(directory, model_name)
+    return not directory.name.startswith(
+        IMPORT_STAGING_PREFIX
+    ) and not _snapshot_missing(directory, model_name)
 
 
 def _snapshot_missing(directory: Path, model_name: str) -> list[str]:
@@ -611,8 +541,8 @@ def find_cached_models(model_dir: str = "") -> list[str]:
 
     The ONNX models are delegated to `find_cached_webgpu_models`, which
     validates each model's own required file list and deliberately does accept
-    the other roots and the legacy layout: `resolve_cached_webgpu_model_root`
-    loads from them, so a copy there really does mean nothing is downloaded.
+    the other roots and the legacy layout that
+    `resolve_cached_webgpu_model_path` also searches.
     """
     found: set[str] = set()
 
@@ -885,6 +815,8 @@ class LocalFasterWhisperTranscriber(ITranscriber):
 
             return " ".join(parts).strip()
 
+        except ModelDownloadError as exc:
+            raise TranscriptionError(str(exc)) from exc
         except (ModelNotCachedError, TranscriptionCanceled):
             raise
         except Exception as exc:

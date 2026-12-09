@@ -1,7 +1,9 @@
 import dataclasses
+import io
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -2549,6 +2551,35 @@ def test_local_tab_names_the_modelscope_host_that_served_a_download(monkeypatch)
     _ = app
 
 
+def test_local_tab_keeps_all_source_reasons_in_the_tooltip_and_log(monkeypatch, caplog):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    message = (
+        "Hugging Face: metadata request failed.\n"
+        "modelscope.cn: no matching files. modelscope.ai: timed out."
+    )
+    process = _CompletedDownloadProcess()
+    process.returncode = 1
+    process._stt_error_log = io.StringIO(
+        local_model_download.DOWNLOAD_ERROR_PREFIX + json.dumps(message) + "\n"
+    )
+    monkeypatch.setattr(
+        settings_dialog_module, "start_model_download_process", lambda *_: process
+    )
+    monkeypatch.setattr(settings_dialog_module.threading, "Thread", _ImmediateThread)
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog._start_local_model_download(["large-v3"])
+    app.processEvents()
+
+    text = " ".join(message.splitlines())
+    assert text in dialog.local_models_action_label.toolTip()
+    assert text in caplog.text
+    dialog.close()
+
+
 def test_local_tab_queues_another_download_while_one_is_active(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     first_started = threading.Event()
@@ -2618,7 +2649,14 @@ def test_local_tab_can_cancel_active_and_queued_downloads(monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     started = threading.Event()
     release = threading.Event()
-    process = _BlockingDownloadProcess(release)
+    waits = []
+
+    class Process(_BlockingDownloadProcess):
+        def wait(self, timeout=None):
+            waits.append(threading.current_thread())
+            return super().wait(timeout)
+
+    process = Process(release)
 
     monkeypatch.setattr(
         "stt_app.settings_dialog.start_model_download_process",
@@ -2643,6 +2681,7 @@ def test_local_tab_can_cancel_active_and_queued_downloads(monkeypatch):
 
         assert dialog.cancel_model_downloads_button.isEnabled() is True
         dialog._cancel_local_model_downloads()
+        assert dialog.local_models_action_label.text().startswith("Canceling")
         worker.join(timeout=15.0)
         assert not worker.is_alive()
     finally:
@@ -2655,6 +2694,7 @@ def test_local_tab_can_cancel_active_and_queued_downloads(monkeypatch):
     )
 
     assert process.terminated is True
+    assert waits and all(thread is worker for thread in waits)
     assert dialog.cancel_model_downloads_button.isEnabled() is False
     assert "Download canceled" in dialog.local_models_action_label.text()
     assert "1 incomplete file" in dialog.local_models_action_label.text()
@@ -3560,10 +3600,37 @@ def test_history_cleanup_failure_keeps_saved_settings_and_reports_error():
     _ = app
 
 
-def test_settings_shutdown_cancels_child_process_work(monkeypatch):
+@pytest.mark.parametrize("clicked_cancel", [False, True])
+def test_settings_shutdown_reaps_child_and_only_cancel_erases_partials(
+    monkeypatch, tmp_path, clicked_cancel
+):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    model = "large-v3"
+    partial = (
+        tmp_path / "models--Systran--faster-whisper-large-v3" / "model.bin.ms-part"
+    )
+    partial.parent.mkdir()
+    partial.write_bytes(b"saved prefix")
+    started = threading.Event()
+    processes = []
+
+    monkeypatch.setattr(
+        local_model_download,
+        "model_download_command",
+        lambda *_: [sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+
+    def start_worker(*args):
+        process = local_model_download.start_model_download_process(*args)
+        processes.append(process)
+        started.set()
+        return process
+
+    monkeypatch.setattr(
+        settings_dialog_module, "start_model_download_process", start_worker
+    )
     dialog = SettingsDialog(
-        settings_store=_FakeSettingsStore(AppSettings()),
+        settings_store=_FakeSettingsStore(AppSettings(model_dir=str(tmp_path))),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
     )
@@ -3575,30 +3642,35 @@ def test_settings_shutdown_cancels_child_process_work(monkeypatch):
         def join(self, timeout=None):
             self.join_timeouts.append(timeout)
 
-    terminated = []
-    monkeypatch.setattr(
-        "stt_app.settings_dialog_local.terminate_model_download_process",
-        lambda process: terminated.append(process),
-    )
-    download_thread = _JoinableThread()
     benchmark_thread = _JoinableThread()
-    download_process = object()
     benchmark_cancel_event = threading.Event()
-    with dialog._local_model_download_lock:
-        dialog._local_model_download_worker_running = True
-        dialog._local_model_download_process = download_process
-    dialog._active_local_model_download_thread = download_thread
     dialog._active_benchmark_thread = benchmark_thread
     dialog._benchmark_cancel_event = benchmark_cancel_event
 
-    dialog.shutdown()
-    dialog.shutdown()
+    dialog._start_local_model_download([model])
+    download_thread = dialog._active_local_model_download_thread
+    assert download_thread is not None
+    try:
+        assert started.wait(timeout=15.0)
+        if clicked_cancel:
+            dialog._cancel_local_model_downloads()
+        dialog.shutdown()
+        dialog.shutdown()
+        assert not download_thread.is_alive()
+        assert processes[0].poll() is not None
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+        download_thread.join(timeout=15.0)
 
-    assert dialog._local_model_download_cancel_event.is_set()
     assert benchmark_cancel_event.is_set()
-    assert terminated == [download_process]
-    assert download_thread.join_timeouts == [2.5]
     assert benchmark_thread.join_timeouts == [2.5]
+    if clicked_cancel:
+        assert not partial.exists()
+    else:
+        assert partial.read_bytes() == b"saved prefix"
     _ = app
 
 
@@ -4715,6 +4787,47 @@ def _models_tab_dialog(monkeypatch):
 def _settle(app) -> None:
     for _ in range(4):
         app.processEvents()
+
+
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+@pytest.mark.parametrize("maximized", [False, True])
+def test_bulk_download_success_fits_the_terminal_label(
+    monkeypatch, point_size, maximized
+):
+    from test_settings_dialog_general_ux import _AppFont
+
+    with _AppFont(point_size):
+        app, dialog = _models_tab_dialog(monkeypatch)
+        try:
+            if maximized:
+                dialog.showMaximized()
+            else:
+                dialog.resize(dialog.minimumSize())
+            _settle(app)
+            buttons = (
+                dialog.refresh_local_models_button,
+                dialog.download_selected_models_button,
+                dialog.cancel_model_downloads_button,
+                dialog.delete_selected_model_button,
+            )
+            before = [button.mapTo(dialog, QtCore.QPoint(0, 0)) for button in buttons]
+            summary = "Downloaded: " + ", ".join(
+                f"{model} (from modelscope.ai)" for model in VALID_MODEL_SIZES
+            )
+            dialog._on_local_model_download_finished(
+                dialog._local_model_download_worker_token, True, summary
+            )
+            _settle(app)
+            label = dialog.local_models_action_label
+            needed = label.heightForWidth(label.width())
+            assert label.height() >= needed, (dialog.width(), label.height(), needed)
+            assert label.toolTip() == summary
+            assert [
+                button.mapTo(dialog, QtCore.QPoint(0, 0)) for button in buttons
+            ] == before
+        finally:
+            dialog.close()
+            app.processEvents()
 
 
 def test_local_models_box_is_no_taller_than_its_content(monkeypatch):

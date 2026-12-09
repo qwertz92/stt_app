@@ -699,6 +699,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   bakes in; reset only when it differs, preload
   (`_local_model_preload_needed`) only when the cache lacks it (a failed
   preload retries every save).
+  - The preload overlay starts at zero and takes download progress from the
+    worker. A finished worker's error keeps every attempted source's reason.
+    During quit the worker stops without removing its staged files, even as
+    the Settings download queue gives up its interest in them.
   - It lists every constructor argument and only those, per engine and for
     `local` per runtime, mirroring `_create_local_transcriber` (e.g.
     `silence_gate_threshold` is an argument only of a remote engine that

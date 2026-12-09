@@ -196,9 +196,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   `_PersistenceMixin` plus `settings_dialog_helpers.py`. Qt `Signal`s stay on
   `SettingsDialog`; mixins use `self` for everything. Public names stay
   patchable as `stt_app.settings_dialog.<name>` (re-exported under
-  `__all__`). The six patched externals (`run_benchmark_cases`,
+  `__all__`). The five patched externals (`run_benchmark_cases`,
   `_scan_cached_models`, `start_model_download_process`,
-  `delete_cached_model`, `estimate_cached_model_bytes`,
+  `delete_cached_model`,
   `cleanup_incomplete_model_download`) are called as `_facade().<name>(...)`;
   `_facade()` imports lazily to avoid a cycle.
 - **The Transcription tab holds only daily-use settings** (it scrolled at
@@ -399,6 +399,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   delivery must start and show nothing: `_request_local_model_scan` and
   `_start_local_model_download` refuse after `_shutdown_started`, and
   `_on_update_check_finished` shows no modal then.
+  - **Cancel Downloads** signals the worker and changes the status immediately.
+    The worker terminates and reaps the child. It removes staged bytes after
+    an explicit cancel unless another download waits to resume them. App
+    quit discards the queue and joins the worker with a bounded wait, keeping
+    staged bytes unless the user already pressed Cancel.
+  - The terminal Models status can grow to fit a bulk success or failure.
+    While progress is active the caption keeps its bounded height.
   - It is built ahead, `main._SETTINGS_PREBUILD_DELAY_MS` (2.5 s) after the
     tray, on the Qt thread: `build_ui` took 2.4-3.3 s in the owner's log
     (0.9 s once), during which a hotkey press, a finished transcription and

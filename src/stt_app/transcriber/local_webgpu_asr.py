@@ -452,25 +452,6 @@ def _valid_snapshot_path(model_name: str, cache_dir: Path) -> Path | None:
     return None
 
 
-def resolve_cached_webgpu_model_root(
-    model_name: str, model_dir: str = ""
-) -> Path | None:
-    """Cache root holding a *complete* snapshot of this model, for sizing.
-
-    Returns the root rather than the snapshot directory because a HuggingFace
-    snapshot entry may be a symlink into `blobs/`, which a size sum has to skip.
-    Requiring a valid snapshot is what keeps an unrelated copy of the same repo
-    out of the measurement. The case that proved it: `convert_granite_nar_q4.py`
-    pulled the (now retired) NAR repo's fp32 weights with `cache_dir=`, 9.4 GB
-    under `models--<repo>` carrying none of the required files, and sizing that
-    made the real download report 100% while it was half done.
-    """
-    for root in _model_cache_dirs(model_name, model_dir):
-        if _valid_snapshot_path(model_name, root) is not None:
-            return root
-    return None
-
-
 def resolve_cached_webgpu_model_path(
     model_name: str, model_dir: str = ""
 ) -> Path | None:
@@ -497,13 +478,11 @@ def download_webgpu_model_snapshot(
     mirror_hook: MirrorHook | None = None,
 ) -> str:
     """Fetch and verify a local ONNX model in its flat cache folder."""
-    from .local_faster_whisper import remove_orphaned_hub_partials
     from .pinned_model_download import download_pinned_snapshot
 
     destination = webgpu_download_destination(model_name, model_dir)
     if destination is None:
         raise ValueError(f"Unknown local ONNX model '{model_name}'.")
-    remove_orphaned_hub_partials(model_name, model_dir)
     return download_pinned_snapshot(
         model_name, destination, progress_hook=progress_hook, mirror_hook=mirror_hook
     )

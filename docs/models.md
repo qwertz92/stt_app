@@ -348,20 +348,20 @@ The Settings **Models** tab downloads models one at a time. You can select and
 queue more models while the current download continues; the row for a queued
 model shows its place in line, and a "Next: ..." line under the active
 download names what starts after it. The active download shows the
-downloader's own byte count and total — for example "212 of 552 MB (38%),
-11.8 MB/s (94.4 Mbit/s), about 25 s left" — with a progress bar. Percentage
-and speed fall back to estimating from on-disk cache growth only when there
-is no worker to ask (a model a transcriber downloads directly from its own
-load path outside the queue, or the brief window before a queued download's
-first progress event); that fallback is what the "approx." wording, when it
-appears, refers to. The speed uses a short rolling window so bursty cache
-writes do not immediately display `0.0`, but short pauses or jumps can still
-occur while Hugging Face finalizes files.
+downloader's own byte count and total, for example "212 of 552 MB (38%),
+11.8 MB/s (94.4 Mbit/s), about 25 s left", with a progress bar. The Models
+tab and the overlay that prepares the selected model start at 0% and use
+the worker's reports. They can reach 100% once all verified files are in
+place. The speed uses a short rolling window of bytes transferred over
+the network.
 
-**Cancel Downloads** stops the active worker and clears the remaining queue.
-The app removes unusable `*.incomplete` files left by the interrupted transfer
-but preserves files that finished downloading so a later retry can reuse them.
-The command-line download script applies the same cleanup after `Ctrl+C`.
+**Cancel Downloads** clears the remaining queue and signals the active worker
+to stop. It removes staged files once the worker stops, unless another download
+is waiting to resume the same model. Installed files stay in place. Quitting
+keeps staged bytes. Start the download again to reuse verified files and resume
+interrupted ModelScope transfers. Hugging Face's own `*.incomplete` files cannot
+be resumed and are swept at the next attempt. The command-line download script
+applies cancellation cleanup after `Ctrl+C`.
 
 For Cohere and Granite, source checkouts use the system Node.js executable.
 Before the first Cohere/Granite start of a session, the app compares
@@ -389,7 +389,10 @@ for you. See
 
 Every new download uses the files of a fixed Hugging Face commit. The app and
 `scripts/download_model.py` verify the size and SHA-256 of every file before
-putting the model in the cache. Existing complete model folders remain usable.
+putting the model in the cache. Existing complete folders for models still
+offered remain usable. A saved choice of `small` or `distil-large-v3.5` moves
+to `large-v3-turbo`. If you use the app offline, download or import the
+`large-v3-turbo` files before switching to the new version.
 
 If Hugging Face fails, both download paths ask [modelscope.cn](https://www.modelscope.cn),
 then [modelscope.ai](https://www.modelscope.ai). Each site is asked for the
@@ -400,6 +403,9 @@ on 2026-12-08 and adds no source.
 - No setup is required. The Models tab names the mirror serving the download.
   Set `STT_APP_DISABLE_MODELSCOPE=1` to disable fallback, or
   `STT_APP_MODELSCOPE_ENDPOINT=https://<host>` to use one explicit mirror.
+- The app enforces HTTPS on ModelScope requests and redirects. For Hugging
+  Face, the Hub client handles the endpoint and redirects, including a custom
+  `HF_ENDPOINT` if you set one. The same size and SHA-256 checks apply.
 - A mirror's listing can rule out a copy with missing or different files.
   Verification always hashes the bytes on disk against the app's pinned table.
   Good files and interrupted mirror transfers can be reused on the next attempt.
