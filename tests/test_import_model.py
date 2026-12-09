@@ -187,6 +187,26 @@ def test_import_publishes_complete_snapshot_and_ref(tmp_path):
     assert not list(snapshot.parent.glob(".import-incomplete-*"))
 
 
+@pytest.mark.parametrize("with_ref", [False, True])
+def test_model_discovery_ignores_a_complete_looking_import_in_progress(
+    tmp_path, with_ref
+):
+    from stt_app.transcriber.local_faster_whisper import resolve_cached_whisper_snapshot
+
+    cache = tmp_path / "cache"
+    model = cache / "models--Systran--faster-whisper-large-v3"
+    staged = _create_small_import_source(
+        model / "snapshots" / ".import-incomplete-fixture"
+    )
+    (staged / "preprocessor_config.json").write_text("{}", encoding="utf-8")
+    if with_ref:
+        ref = model / "refs" / "main"
+        ref.parent.mkdir()
+        ref.write_text(staged.name, encoding="utf-8")
+
+    assert resolve_cached_whisper_snapshot("large-v3", str(cache)) is None
+
+
 def test_import_repairs_stale_snapshot_at_matching_content_hash(tmp_path):
     module = _load_import_module()
     source = _create_small_import_source(tmp_path / "source")

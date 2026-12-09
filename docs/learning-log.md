@@ -3,6 +3,21 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Preserve local model download reasons and resumable files
+
+- The parent reads a tagged worker error message, preserving each source's
+  reason in the Models tooltip, log, preload overlay and Whisper batch failure.
+  The preload reads cancellation state separately from error text. If Hugging
+  Face reports a transport error and leaves a wrong file, both reasons appear.
+- Cancel Downloads signals the worker and leaves process termination to that
+  thread. Normal quit retains staged bytes for retry, including when a preload
+  owns the download. The overlay and Models tab both use the same reported
+  byte counts and reserve 100% for publication.
+- Shared download preparation sweeps only the selected layout's orphaned Hub
+  partials. Whisper discovery skips the manual import's staging directories.
+  At 13.5 pt and 1,026 px dialog width, bulk success uses the 96 px it needs
+  instead of the previous 58 px. The row of buttons stays in place.
+
 ## 2026-12-09: Settle the Compare grid before the window opens
 
 - The hidden 636 px viewport selected three or four rows even when the

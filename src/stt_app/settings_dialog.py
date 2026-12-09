@@ -85,7 +85,6 @@ from .settings_store import SettingsStore, listed_custom_models, listed_models
 from .transcriber.local_faster_whisper import (
     cleanup_incomplete_model_download,
     delete_cached_model,
-    estimate_cached_model_bytes,
 )
 from .transcript_edit_dialog import TranscriptEditDialog
 from .transcript_history import (
@@ -115,7 +114,6 @@ __all__ = [
     "_scan_cached_models",
     "cleanup_incomplete_model_download",
     "delete_cached_model",
-    "estimate_cached_model_bytes",
     "run_benchmark_cases",
     "start_model_download_process",
     "threading",
@@ -1042,28 +1040,26 @@ class SettingsDialog(
         for timer in self.findChildren(QtCore.QTimer):
             timer.stop()
 
-        if self._local_model_download_is_running():
-            self._cancel_local_model_downloads()
+        with self._local_model_download_lock:
+            self._discard_queued_downloads_locked()
         if self._benchmark_cancel_event is not None:
             self._benchmark_cancel_event.set()
 
         self._hide_benchmark_window()
         self._close_import_file_dialog()
 
-        # The cancellation paths above terminate the model-download process
-        # directly and make the benchmark runner terminate its process tree on
-        # its next short poll. Give those daemon threads a bounded opportunity
-        # to finish their cleanup before Python tears the process down.
+        # Each worker stops its own child. Allow the download worker both of
+        # its two-second termination waits, plus time to see the stop request.
         current_thread = threading.current_thread()
-        for thread in (
-            self._active_local_model_download_thread,
-            self._active_benchmark_thread,
+        for thread, timeout in (
+            (self._active_local_model_download_thread, 5.0),
+            (self._active_benchmark_thread, 2.5),
         ):
             if thread is None or thread is current_thread:
                 continue
             join = getattr(thread, "join", None)
             if callable(join):
-                join(timeout=2.5)
+                join(timeout=timeout)
 
         # A benchmark the join above ended handed its cases and its outcome
         # to queued signals. This runs from `aboutToQuit`, after `exec()`

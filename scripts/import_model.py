@@ -44,7 +44,10 @@ from stt_app.config import (
 )
 from stt_app.persistence import atomic_write_text
 from stt_app.transcriber import local_webgpu_asr
-from stt_app.transcriber.local_faster_whisper import PREPROCESSOR_CONFIG_MODELS
+from stt_app.transcriber.local_faster_whisper import (
+    IMPORT_STAGING_PREFIX,
+    PREPROCESSOR_CONFIG_MODELS,
+)
 
 IMPORTABLE_MODEL_REPO_MAP = {
     name: MODEL_REPO_MAP[name] for name in FASTER_WHISPER_MODEL_SIZES
@@ -344,7 +347,7 @@ def import_model(
     refs_dir.mkdir(parents=True, exist_ok=True)
 
     staging_dir = Path(
-        tempfile.mkdtemp(prefix=".import-incomplete-", dir=snapshots_dir)
+        tempfile.mkdtemp(prefix=IMPORT_STAGING_PREFIX, dir=snapshots_dir)
     )
     try:
         all_relevant = REQUIRED_FILES | VOCABULARY_FILES | OPTIONAL_FILES

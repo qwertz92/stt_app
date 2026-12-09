@@ -75,11 +75,9 @@ class _Widget:
 
 def _mixin_dialog(
     *,
-    directory_bytes: int,
     process=None,
     preload_sample=None,
     queued=(),
-    monkeypatch=None,
 ):
     dialog = _LocalModelsMixin.__new__(_LocalModelsMixin)
     dialog._local_model_download_lock = threading.RLock()
@@ -98,12 +96,6 @@ def _mixin_dialog(
     dialog._controller = SimpleNamespace(
         preload_download_progress=lambda: preload_sample
     )
-    monkeypatch.setattr(
-        "stt_app.settings_dialog_local._facade",
-        lambda: SimpleNamespace(
-            estimate_cached_model_bytes=lambda _name, _dir: directory_bytes
-        ),
-    )
     return dialog
 
 
@@ -119,9 +111,7 @@ def test_the_percentage_comes_from_the_workers_own_byte_counts(monkeypatch):
         "stt_app.settings_dialog_local.model_download_process_progress",
         lambda _process: DownloadBytesSample(100_000_000, 552_442_697, 1.0),
     )
-    dialog = _mixin_dialog(
-        directory_bytes=200_000_000, process=process, monkeypatch=monkeypatch
-    )
+    dialog = _mixin_dialog(process=process)
 
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
 
@@ -136,11 +126,7 @@ def test_a_pinned_download_waits_for_verified_progress(monkeypatch):
         "stt_app.settings_dialog_local.model_download_process_progress",
         lambda _process: None,
     )
-    dialog = _mixin_dialog(
-        directory_bytes=276_000_000,
-        process=SimpleNamespace(),
-        monkeypatch=monkeypatch,
-    )
+    dialog = _mixin_dialog(process=SimpleNamespace())
 
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
 
@@ -157,9 +143,7 @@ def test_a_controller_download_uses_the_controllers_own_sample(monkeypatch):
         lambda _process: pytest.fail("asked this tab's own worker"),
     )
     dialog = _mixin_dialog(
-        directory_bytes=0,
-        preload_sample=DownloadBytesSample(276_000_000, 552_442_697, 1.0),
-        monkeypatch=monkeypatch,
+        preload_sample=DownloadBytesSample(276_000_000, 552_442_697, 1.0)
     )
     dialog._local_model_download_active = None
     dialog._local_model_download_worker_running = False
@@ -176,9 +160,7 @@ def test_a_download_to_another_folder_does_not_inherit_the_preload_progress(
     model = "granite-5.0-470m-turboctc-multi"
     total = 553_000_000
     dialog = _mixin_dialog(
-        directory_bytes=0,
         preload_sample=DownloadBytesSample(548_000_000, total, 1.0, 548_000_000),
-        monkeypatch=monkeypatch,
     )
     dialog._local_model_download_active = None
     dialog._local_model_download_worker_running = False
@@ -205,10 +187,8 @@ def test_the_queue_line_names_what_starts_next(monkeypatch):
         lambda _process: DownloadBytesSample(1_000, 552_442_697, 1.0),
     )
     dialog = _mixin_dialog(
-        directory_bytes=0,
         process=SimpleNamespace(),
         queued=(("parakeet-tdt-0.6b-v3", ""), ("fluid-speech-pro", "")),
-        monkeypatch=monkeypatch,
     )
 
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
@@ -230,10 +210,8 @@ def test_ending_a_download_clears_the_queue_line(monkeypatch):
         lambda _process: DownloadBytesSample(1_000, 552_442_697, 1.0),
     )
     dialog = _mixin_dialog(
-        directory_bytes=0,
         process=SimpleNamespace(),
         queued=(("parakeet-tdt-0.6b-v3", ""),),
-        monkeypatch=monkeypatch,
     )
     _LocalModelsMixin._refresh_local_model_download_progress(dialog)
 

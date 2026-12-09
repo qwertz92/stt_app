@@ -7,8 +7,7 @@ instead of guessing them from how fast the destination directory grows. The
 parent side is `local_model_download`; what the numbers mean, and why the
 directory was not good enough, is in `model_download_progress`.
 
-A worker that reports nothing is a supported case: the parent simply keeps
-measuring the directory, which is what every build before this one did.
+A worker that reports nothing leaves the display at its last reported count.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ import sys
 import threading
 import time
 
+from .local_model_download import DOWNLOAD_ERROR_PREFIX
 from .model_download_progress import (
     DOWNLOAD_EVENT_PREFIX,
     DOWNLOAD_PROGRESS_UNKNOWN,
@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:
         if sys.stderr is not None:
-            sys.stderr.write(f"{exc}\n")
+            sys.stderr.write(f"\n{DOWNLOAD_ERROR_PREFIX}{json.dumps(str(exc))}\n")
         return 1
     reporter.flush()
     return 0

@@ -119,6 +119,7 @@ from .hotkey import (
 from .last_recording_store import SELECTED_RECORDING_UNAVAILABLE, LastRecordingStore
 from .local_model_download import (
     DownloadBytesSample,
+    ModelDownloadError,
     model_download_process_error,
     model_download_process_mirror_host,
     model_download_process_progress,
@@ -129,6 +130,7 @@ from .local_model_download import (
 from .model_download_coordinator import (
     ACQUIRE_JOINED,
     ModelDownloadCanceled,
+    download_shutdown_requested,
     model_download_coordinator,
 )
 from .model_download_progress import (
@@ -290,17 +292,18 @@ def _preload_failure_text(
 ) -> str:
     """What the overlay shows when the selected local model could not be loaded.
 
-    A model that is not on this PC is a problem the user can act on, and the
-    library's text about it ("outgoing traffic has been disabled ...
-    local_files_only=False", `HF_HUB_OFFLINE=0`) means nothing to a user of this
-    app. Two cases, both naming the model as the pickers do and its size: the
-    preload's download failed (no network), or "Never download models" is on, so none was
-    tried. The raw detail is in the log. A first dictation in this state is
-    refused with this text and records nothing; audio recorded while the
-    download was still running goes to the Retry slot like any failed job.
+    A failed download worker supplies its source reasons. Other download
+    failures and offline-mode refusals get a message naming the model and
+    its size. A first dictation in this state repeats the same message before
+    recording. Audio recorded during a failed download goes to the Retry slot.
     """
     from .transcriber.local_faster_whisper import find_cached_models
 
+    worker_error = (
+        download_error if isinstance(download_error, ModelDownloadError) else exc
+    )
+    if isinstance(worker_error, ModelDownloadError):
+        return f"{str(worker_error).rstrip('.')}. No fallback model was used."
     if download_error is not None:
         name, size = _local_model_name_and_size(settings.model_size)
         return (
@@ -965,7 +968,9 @@ class DictationController(QtCore.QObject):
         self._preload_generation = 0
         self._preload_target_key: tuple[object, ...] | None = None
         self._preload_result_lock = threading.Lock()
-        self._preload_canceled_generations: set[int] = set()
+        # A request stops the worker. True means the worker confirmed it
+        # finished as a cancellation, which determines the terminal feedback.
+        self._preload_canceled_generations: dict[int, bool] = {}
         # Generations whose download is kept (the successor of a retired model is
         # still wanted) but whose load is not: `_stop_running_preload`.
         self._preload_load_skipped_generations: set[int] = set()
@@ -6754,11 +6759,22 @@ class DictationController(QtCore.QObject):
 
     def _cancel_preload_generation(self, generation: int) -> None:
         with self._preload_result_lock:
-            self._preload_canceled_generations.add(generation)
+            self._preload_canceled_generations.setdefault(generation, False)
 
     def _preload_generation_was_canceled(self, generation: int) -> bool:
         with self._preload_result_lock:
             return generation in self._preload_canceled_generations
+
+    def _finish_canceled_preload(
+        self,
+        key: tuple[object, ...],
+        generation: int,
+        message: str = "Model preload canceled.",
+    ) -> None:
+        with self._preload_result_lock:
+            self._preload_canceled_generations[generation] = True
+        self._record_model_preload_result(key, generation, None)
+        self.model_preload_done.emit(generation, False, message)
 
     def _wait_for_selected_model_preload(
         self,
@@ -6939,7 +6955,7 @@ class DictationController(QtCore.QObject):
         with self._preload_result_lock:
             self._preload_generation += 1
             generation = self._preload_generation
-            self._preload_canceled_generations.discard(generation)
+            self._preload_canceled_generations.pop(generation, None)
             self._preload_target_key = key
             self._preload_results[key] = (generation, None)
             # Not DOWNLOAD yet: `_preload_executor` runs one worker at a time,
@@ -6952,19 +6968,7 @@ class DictationController(QtCore.QObject):
         if not after_resume or self._preload_line_may_paint():
             self._paint_status_keeping_offer("Processing", "Loading selected model...")
         self._preload_target_model = settings.model_size
-        try:
-            from .transcriber.local_faster_whisper import estimate_cached_model_bytes
-
-            preload_cached_bytes = estimate_cached_model_bytes(
-                self._preload_target_model,
-                getattr(self._settings, "model_dir", ""),
-            )
-        except Exception:
-            preload_cached_bytes = 0
-        self._preload_speed_tracker.reset(
-            self._preload_target_model,
-            preload_cached_bytes,
-        )
+        self._preload_speed_tracker.reset()
         try:
             # The keyword only when it differs from the default, so the
             # ordinary preload's call is the one it always was.
@@ -7127,8 +7131,6 @@ class DictationController(QtCore.QObject):
         return model_download_process_mirror_host(process)
 
     def _preload_progress_detail(self) -> str:
-        from .transcriber.local_faster_whisper import estimate_cached_model_bytes
-
         model_name = self._preload_target_model or self._settings.model_size
         model_dir = str(getattr(self._settings, "model_dir", "") or "")
         if self._preload_waits_for_another_model(model_name, model_dir):
@@ -7144,9 +7146,7 @@ class DictationController(QtCore.QObject):
                 f"{self._preload_abort_hint('abort')}"
             )
         if model_download_coordinator().waiting_for_other_process():
-            # Progress is directory growth, and another process owns the
-            # directory -- so the bar would sit at a frozen 0% and claim to
-            # be downloading. Say what is actually happening instead.
+            # There is no worker progress while another process owns the slot.
             return (
                 f"Waiting for another program to finish using the model "
                 f"cache before downloading '{model_name}'. You can start "
@@ -7175,36 +7175,17 @@ class DictationController(QtCore.QObject):
                 "transcription waits for this model."
             )
         if phase == _PRELOAD_PHASE_LOAD:
-            # Nothing is being fetched any more. The progress bar measures
-            # directory growth, so during the load it printed a frozen
-            # "approx. 100%" next to the word "Downloading" for a model that
-            # was already complete on disk.
+            # Nothing is being fetched while the runtime loads into memory.
             return (
                 f"Loading '{model_name}' into memory. You can start recording "
                 "now; transcription waits for this model."
                 f"{self._preload_abort_hint('abort loading')}"
             )
-        # The worker's own byte counters when it reports them, the size of
-        # the download destination otherwise -- see
-        # `model_download_progress` for why the directory alone was not good
-        # enough once the Hub moved its repos onto Xet storage.
         sample = self.preload_download_progress()
-        if sample is not None:
-            downloaded_bytes, reported_total = (
-                sample.downloaded_bytes,
-                sample.total_bytes,
-            )
-        else:
-            downloaded_bytes = estimate_cached_model_bytes(
-                model_name,
-                getattr(self._settings, "model_dir", ""),
-            )
-            reported_total = 0
-
         progress = self._preload_speed_tracker.measure(
             model_name,
-            downloaded_bytes,
-            reported_total_bytes=reported_total,
+            0 if sample is None else sample.downloaded_bytes,
+            reported_total_bytes=0 if sample is None else sample.total_bytes,
             display_name=_local_model_display_name(model_name),
             from_downloader=sample is not None,
             rate_bytes=None if sample is None else sample.transferred_bytes,
@@ -7293,9 +7274,12 @@ class DictationController(QtCore.QObject):
         try:
             self._download_model_for_preload(settings, generation)
         except RuntimeError as exc:
-            if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(generation, False, str(exc))
+            if isinstance(
+                exc, ModelDownloadCanceled
+            ) or self._preload_generation_was_canceled(generation):
+                self._finish_canceled_preload(
+                    key, generation, "Model download canceled."
+                )
                 return
             # Download failed but cached models may still be usable. If the
             # load then fails too, the user is told about the download (what
@@ -7306,8 +7290,7 @@ class DictationController(QtCore.QObject):
         with self._preload_result_lock:
             load_skipped = generation in self._preload_load_skipped_generations
         if load_skipped or self._preload_generation_was_canceled(generation):
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
 
         self._set_preload_phase(generation, _PRELOAD_PHASE_LOAD)
@@ -7318,12 +7301,7 @@ class DictationController(QtCore.QObject):
                 allow_isolated=False,
             )
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             transcriber = runtime_lease.transcriber
             # A transcriber that finds its model missing downloads it from its
@@ -7368,8 +7346,7 @@ class DictationController(QtCore.QObject):
             if runtime_lease is not None:
                 with self._transcriber_runtime_state_lock:
                     self._pending_transcriber_cache_reset = True
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
         except Exception as exc:
             # Condemn first, then decide what to report. The cancel branch
@@ -7393,12 +7370,7 @@ class DictationController(QtCore.QObject):
                 with self._transcriber_runtime_state_lock:
                     self._pending_transcriber_cache_reset = True
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             self._logger.warning(
                 "Model preload failed for %s: %s", settings.model_size, exc
@@ -7427,12 +7399,7 @@ class DictationController(QtCore.QObject):
             # retry, which is exactly what the `TranscriptionCanceled` arm
             # above documents and avoids.
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             failure = _preload_failure_text(settings, exc, download_error)
             self._record_model_preload_result(
@@ -7470,8 +7437,7 @@ class DictationController(QtCore.QObject):
                     runtime_lease.release()
 
         if self._preload_generation_was_canceled(generation):
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
         self._record_model_preload_result(key, generation, None)
         self.model_preload_done.emit(
@@ -7490,7 +7456,7 @@ class DictationController(QtCore.QObject):
         if self._shutdown_started:
             return
         with self._preload_result_lock:
-            self._preload_canceled_generations.discard(generation)
+            canceled = self._preload_canceled_generations.pop(generation, False)
             self._preload_load_skipped_generations.discard(generation)
             cleanup_note = self._preload_cleanup_notes.pop(generation, "")
             if generation != self._preload_generation:
@@ -7534,7 +7500,7 @@ class DictationController(QtCore.QObject):
                 QtCore.QTimer.singleShot(1200, self.show_idle_status)
             return
 
-        if after_resume and not success and "canceled" not in message.lower():
+        if after_resume and not success and not canceled:
             self._on_resume_preload_failed(message, session_active=session_active)
             return
 
@@ -7559,7 +7525,7 @@ class DictationController(QtCore.QObject):
                 )
         else:
             self._logger.warning("Model preload failed: %s", message)
-            if "canceled" in message.lower():
+            if canceled:
                 # A Settings save that leaves the local engine cancels the
                 # running generation without bumping it and without
                 # `_preload_cancel_requested`, so the worker's "Model
@@ -12432,12 +12398,7 @@ class DictationController(QtCore.QObject):
         if process is None:
             return
         terminate_model_download_process(process)
-        # Nobody reads a canceled download's error message, so the reaping the
-        # Models tab gets for free out of `model_download_process_error` never
-        # happened here: the reader thread, the stdout pipe and the spooled
-        # stderr file stayed with this process until the `Popen` was
-        # collected. This releases them and waits for nothing -- five of the
-        # six callers of this method are on the Qt thread.
+        # Release the canceled child's reader and log without waiting on I/O.
         release_model_download_process(process)
 
     def _download_model_for_preload(
@@ -12459,6 +12420,8 @@ class DictationController(QtCore.QObject):
         generation = self._preload_generation if generation is None else generation
 
         def _canceled() -> bool:
+            if self._shutdown_started or download_shutdown_requested():
+                return True
             if retirement:
                 return not self._retirement_download_wanted()
             return self._preload_generation_was_canceled(generation) or (
@@ -12466,7 +12429,7 @@ class DictationController(QtCore.QObject):
             )
 
         if _canceled():
-            raise RuntimeError("Model download canceled.")
+            raise ModelDownloadCanceled("Model download canceled.")
         # Before any download: on Windows ARM64 (no CTranslate2) the preload
         # fetched a whole Whisper model only to fail loading it afterwards.
         reason = local_runtime_support.unavailable_reason(settings.model_size)
@@ -12494,7 +12457,7 @@ class DictationController(QtCore.QObject):
                 cancel_check=_canceled,
             )
         except ModelDownloadCanceled as exc:
-            raise RuntimeError("Model download canceled.") from exc
+            raise ModelDownloadCanceled("Model download canceled.") from exc
         if outcome == ACQUIRE_JOINED:
             # The Local tab (or an earlier preload) just finished this exact
             # model while we waited; nothing left to fetch.
@@ -12516,7 +12479,13 @@ class DictationController(QtCore.QObject):
                         # for this model in the Local tab: that request is
                         # waiting to resume from them, and wiping them made a
                         # multi-gigabyte download restart from zero.
-                        if not coordinator.has_explicit_interest(model_name, model_dir):
+                        if (
+                            not self._shutdown_started
+                            and not download_shutdown_requested()
+                            and not coordinator.has_explicit_interest(
+                                model_name, model_dir
+                            )
+                        ):
                             from .transcriber.local_faster_whisper import (
                                 cleanup_incomplete_model_download,
                             )
@@ -12526,14 +12495,13 @@ class DictationController(QtCore.QObject):
                             ).left_files
                             if left:
                                 self._note_preload_cleanup(generation, left)
-                        raise RuntimeError("Model download canceled.")
+                        raise ModelDownloadCanceled("Model download canceled.")
                     returncode = process.poll()
                     if returncode is not None:
                         if returncode != 0:
                             detail = model_download_process_error(process)
-                            suffix = f": {detail}" if detail else "."
-                            raise RuntimeError(
-                                f"Model download failed for '{model_name}'{suffix}"
+                            raise ModelDownloadError(
+                                detail or f"Model download failed for '{model_name}'."
                             )
                         model_download_process_error(process)
                         succeeded = True

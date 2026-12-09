@@ -107,9 +107,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     the local engine (no `_preload_cancel_requested`; failure arm).
   - The crash arm clears `_local_model_download_removed_by_cancel` too.
 - **Download progress is the downloader's own byte count, not directory
-  growth** (2026-09-20). `estimate_cached_model_bytes` sums `st_size`, the
-  highest offset, and Xet writes up to 60 ranges out of order (36.4% claimed,
-  12.1% present). The worker (`local_model_download_worker.py`) installs
+  growth** (2026-09-20). A directory's summed `st_size` counts the highest
+  offset, and Xet writes up to 60 ranges out of order (36.4% claimed, 12.1%
+  present). The worker (`local_model_download_worker.py`) installs
   `snapshot_download(tqdm_class=hub_progress_tqdm_class(...))` and streams
   `@@STTDL@@{"event":"bytes",...}`; a daemon reader
   (`local_model_download._pump_progress`) must drain it or the child blocks in
@@ -168,8 +168,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     `PINNED_MODEL_FILES[model].total_bytes` sums the exact downloaded sizes.
     The worker verifies the already-complete files against that table before
     crediting them. Outdated or damaged files earn progress from zero when
-    fetched again. The Models tab waits for this worker report and does not
-    count files in the download directory itself.
+    fetched again. The Models tab and preload overlay start at 0% and wait
+    for the worker report. Neither reads the download directory to measure
+    progress.
     A queued download and a controller preload have separate progress even
     for the same model. Starting a queued download in another folder clears
     the previous attempt's percentage.
@@ -223,10 +224,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     `snapshot_download` re-fetched the whole 75.5 MB file in 8.4 s and left
     that partial behind, exactly as 1.33.0 did in 9.5 s). `remove_orphaned_hub_partials` clears
     `*.incomplete` (never `*.ms-part`, which the mirror resumes) under
-    `download_destination_dir` only, not following junctions or symlinks
-    (`_partials_below`), never raising; it runs in
-    `start_model_download_process` before the child starts and in both
-    snapshot functions (`scripts/download_model.py` bypasses the launcher).
+    the selected model's download root only, skipping junctions and symlinks
+    (`_partials_below`), never raising. The shared pinned downloader runs
+    it once before fetching anything, for the app and `scripts/download_model.py`.
+    Whisper passes the entire model cache root to include its legacy blobs.
+    The flat ONNX layout uses its final directory.
     A cancelled large file restarts from zero; stay on
     the newest hub anyway (Xet repos never resumed).
   - All Hugging Face downloads use a flat staging directory. This avoids
@@ -247,9 +249,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     from zero), and an honored one calls `cleanup_incomplete_model_download`
     unless `has_waiting_download` (leftovers are logged as
     `model_download_canceled_partials_left`; the controller's tray note is not
-    reachable from here). A shutdown keeps the partials for the orphan sweep.
-    Progress is not displayed there; the failure text is the child's last
-    stderr line.
+    reachable from here). Shutdown preserves resumable data for both the
+    load path and the controller's preload. Progress is not displayed on
+    the load path.
     `WhisperModel(...)` downloads in its constructor, so `_ensure_model`
     fetches via the slot first, gated on `download_destination_dir` +
     `_has_valid_model_snapshot`; `find_cached_models` is too broad.
@@ -286,18 +288,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     re-raises; `CrossProcessLock.release()` is idempotent, swallows `OSError`.
   - The app's own download subprocess takes no lock (the parent holds the slot
     for `_run_download_worker`); `scripts/download_model.py` takes it.
-- **Progress measures the download destination, never a candidate copy**:
-  `local_faster_whisper.download_destination_dir` is the single source (ONNX:
-  `local_webgpu_asr.webgpu_download_destination`, the flat `local_dir` of
-  `download_webgpu_model_snapshot`; faster-whisper: `models--<repo>` under
-  `cache_dir`). No `max()` over `_model_cache_dirs`, which exists for
-  detection/delete/cleanup (a foreign 9.4 GB fp32 copy pinned a download at
-  100%). A parametrized test pins `webgpu_download_destination` to the real
-  `local_dir`; symlinked snapshot entries are skipped. One fallback: while the
-  destination is absent, `_complete_cached_model_root` may size a root with a
-  complete, loadable snapshot (`resolve_cached_webgpu_model_root`,
-  `_has_valid_model_snapshot`), so a legacy copy the loader uses (Cohere here)
-  is not shown at 0%.
+- **A worker's failure includes all attempted sources** (2026-12-09).
+  It writes the exception message as a JSON string on a tagged stderr line.
+  The parent extracts that record, folds line breaks into spaces for display,
+  and falls back to the last stderr line if the child dies before writing
+  the record. The Models tab keeps the full tooltip and logs the failure.
+  Preload and Whisper batch preserve the worker's reasons, even when one
+  source reports a connection or certificate error.
 - **Every model download uses the pinned file table** (2026-12-09).
   `pinned_model_download.download_pinned_snapshot` asks Hugging Face for the
   specified commit and exact file names in `config.PINNED_MODEL_FILES`. Hugging
@@ -309,7 +306,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   A file that fails verification is removed. No fetched file gets a runtime
   filename until every required table entry matches. Hugging Face may return a
   non-empty folder when offline, so its return value alone proves nothing.
-  An older complete folder remains usable through the usual inventory checks.
+  An older complete folder for a model still offered remains usable through
+  the usual inventory checks.
   Whisper writes verified downloads to `snapshots/stt-<commit>`, alongside
   native Hugging Face snapshots that can use links into `blobs/`.
 - **ModelScope fallback asks both hosts in order** (2026-12-09).
@@ -1310,9 +1308,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   `tokenizer.json`, a `vocabulary.*` file, and `preprocessor_config.json` for
   `PREPROCESSOR_CONFIG_MODELS` (large-v3, large-v3-turbo),
   else the constructor fetches past the slot or keeps 80 mel bins where 128
-  are needed. `scripts/import_model.py` validates the same set. ONNX stays in
-  `find_cached_webgpu_models`, which accepts other roots and the legacy layout
-  because `resolve_cached_webgpu_model_root` loads from them.
+  are needed. `scripts/import_model.py` validates the same set. Discovery
+  skips its `.import-incomplete-*` directories even if they contain all the
+  expected filenames. ONNX stays in `find_cached_webgpu_models`, which
+  searches the same roots and legacy layouts as `resolve_cached_webgpu_model_path`.
 - **The default Hugging Face cache is the library's answer, in one place**
   (F13): `local_webgpu_asr.default_hf_cache_dir()` returns
   `huggingface_hub.constants.HF_HUB_CACHE` (imported inside the function).

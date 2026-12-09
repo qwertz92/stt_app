@@ -44,13 +44,13 @@ def test_mixin_module_imports_cold(module):
 
 
 def test_facade_reexports_patched_names_cold():
-    # The six externally-patched functions must resolve on the facade so test
+    # The five externally-patched functions must resolve on the facade so test
     # monkeypatches of stt_app.settings_dialog.<name> keep working.
     code = (
         "import stt_app.settings_dialog as sd;"
         "names=['run_benchmark_cases','_scan_cached_models',"
         "'start_model_download_process','delete_cached_model',"
-        "'estimate_cached_model_bytes','cleanup_incomplete_model_download',"
+        "'cleanup_incomplete_model_download',"
         "'TranscriptEditDialog','SettingsDialog'];"
         "assert all(hasattr(sd,n) for n in names), "
         "[n for n in names if not hasattr(sd,n)]"

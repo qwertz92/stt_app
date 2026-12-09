@@ -1,7 +1,10 @@
+import io
 import json
 import threading
+from types import SimpleNamespace
 
 import stt_app.local_model_download_worker as worker
+from stt_app.local_model_download import model_download_process_error
 from stt_app.model_download_progress import (
     DOWNLOAD_EVENT_PREFIX,
     DOWNLOAD_PROGRESS_UNKNOWN,
@@ -306,7 +309,30 @@ def test_download_worker_reports_failure(monkeypatch, capsys):
     result = worker.main(["--model", "small"])
 
     assert result == 1
-    assert capsys.readouterr().err == "failed\n"
+    assert capsys.readouterr().err.strip() == f'{worker.DOWNLOAD_ERROR_PREFIX}"failed"'
+
+
+def test_parent_reads_every_source_reason_without_stderr_noise(monkeypatch, capsys):
+    reason = (
+        "Hugging Face Hub metadata was unavailable.\n"
+        "Check your internet connection. modelscope.cn: missing. "
+        "modelscope.ai: timed out."
+    )
+
+    def fail(*args, **kwargs):
+        worker.sys.stderr.write("Unrelated SDK warning")
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(worker, "download_model_snapshot", fail)
+    monkeypatch.setattr(worker, "inject_system_trust_store", lambda: None)
+    monkeypatch.setattr(worker, "sync_ca_bundle_env_vars", lambda: None)
+
+    assert worker.main(["--model", "large-v3"]) == 1
+    process = SimpleNamespace(
+        wait=lambda **_kwargs: 1,
+        _stt_error_log=io.StringIO(capsys.readouterr().err + "Late SDK warning\n"),
+    )
+    assert model_download_process_error(process) == " ".join(reason.splitlines())
 
 
 def test_download_worker_names_the_modelscope_host(monkeypatch, capsys):

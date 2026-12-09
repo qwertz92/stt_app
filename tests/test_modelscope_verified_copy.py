@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import stat
 import urllib.error
 import urllib.parse
@@ -653,6 +654,40 @@ def test_when_every_copy_fails_the_error_names_each_one(hosts, blocked_hub, flui
     assert not set(_installed(fluid)) & set(_FILES)
     # The weights that failed their hash are gone; what matched stays staged.
     assert f"{_WEIGHTS}.ms-part" not in _installed(fluid)
+
+
+@pytest.mark.parametrize(
+    ("hub_error", "detail", "ssl_hint"),
+    [
+        (ConnectionError("network disconnected mid-transfer"), "disconnected", False),
+        (TimeoutError(), "TimeoutError", False),
+        (
+            ssl.SSLCertVerificationError(
+                "The root was not trusted by the trust provider"
+            ),
+            "not trusted by the trust provider",
+            True,
+        ),
+    ],
+)
+def test_hub_failure_after_a_wrong_file_keeps_both_reasons(
+    hosts, fluid, monkeypatch, hub_error, detail, ssl_hint
+):
+    def snapshot(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        (stage / _WEIGHTS).write_bytes(_altered(_FILES[_WEIGHTS]))
+        raise hub_error
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    with pytest.raises(RuntimeError) as error:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    message = str(error.value)
+    assert detail in message
+    assert (config.DOC_SSL_PROXY_PATH in message) is ssl_hint
+    assert f"SHA-256 mismatch for {_WEIGHTS}" in message
+    assert "modelscope.cn" in message and "modelscope.ai" in message
 
 
 @pytest.mark.parametrize(

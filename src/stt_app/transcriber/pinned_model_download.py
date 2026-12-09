@@ -25,6 +25,10 @@ from . import modelscope_mirror as ms
 logger = logging.getLogger(__name__)
 
 
+def _hub_error_text(error: Exception) -> str:
+    return ms.without_full_stop(error) or type(error).__name__
+
+
 def _stage_hub_files(
     hub_dir: Path,
     pending: dict[str, tuple[Path, Path, PinnedFile]],
@@ -51,10 +55,13 @@ def download_pinned_snapshot(
     model_name: str,
     destination: Path,
     *,
+    cleanup_root: Path | None = None,
     progress_hook: ProgressHook | None = None,
     mirror_hook: MirrorHook | None = None,
 ) -> str:
     """Try Hugging Face, then each ModelScope copy. Publish only verified files."""
+    from .local_faster_whisper import remove_orphaned_hub_partials
+
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:
@@ -64,6 +71,7 @@ def download_pinned_snapshot(
 
     repo_id = MODEL_REPO_MAP[model_name]
     pinned = PINNED_MODEL_FILES[model_name]
+    remove_orphaned_hub_partials(model_name, cleanup_root or destination)
     total = pinned.total_bytes
     ms.restore_before_download(destination, pinned.files)
     hub_dir = destination / ".cache" / "stt-pinned"
@@ -135,8 +143,12 @@ def download_pinned_snapshot(
             hf_error = exc
         differing = _stage_hub_files(hub_dir, pending, staged)
         if differing:
-            detail = ", ".join(differing)
-            hf_error = RuntimeError(f"Pinned size or SHA-256 mismatch for {detail}")
+            mismatch = f"Pinned size or SHA-256 mismatch for {', '.join(differing)}"
+            if hf_error is not None:
+                mismatch = f"{_hub_error_text(hf_error)}. {mismatch}"
+            verification_error = RuntimeError(mismatch)
+            verification_error.__cause__ = hf_error
+            hf_error = verification_error
     if pending:
         if hf_error is None:
             hf_error = RuntimeError(
@@ -167,7 +179,7 @@ def _download_from_mirrors(
 ) -> None:
     repo_id = MODEL_REPO_MAP[model_name]
     pinned = PINNED_MODEL_FILES[model_name]
-    failed = f"Model download for '{repo_id}' failed on Hugging Face: {ms.without_full_stop(hf_error)}."
+    failed = f"Model download for '{repo_id}' failed on Hugging Face: {_hub_error_text(hf_error)}."
     ssl_hint = (
         f" For a certificate error, see {DOC_SSL_PROXY_PATH}."
         if is_ssl_error(hf_error)

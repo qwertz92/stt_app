@@ -1,35 +1,11 @@
 """Model download progress: where the bytes come from, and how they read.
 
-Two sources feed this module.
-
-**Reported bytes.** Where the app owns the download process
-(`local_model_download_worker`, used by the Local tab's queue and by the
-controller's preload) the worker installs a `tqdm_class` into
-`snapshot_download` and streams huggingface_hub's own byte counters back to
-the parent. Those are the real numbers: bytes fetched and bytes expected.
-
-**Directory growth**, the fallback, for every path with no worker to ask: a
-transcriber downloading from its own load path, a worker from an older build
-that reports nothing, and the window between a worker starting and its first
-event. `estimate_cached_model_bytes` sizes the download destination.
-
-The fallback used to be the only source, and it is a faithful proxy only
-while the downloader writes sequentially. hf_xet does not: it reconstructs a
-file from chunk ranges fetched in parallel (measured on the user's own
-2026-09-20 download of `granite-speech-5.0-470m-turboctc`, 552 MB in 43 s,
-with the concurrency controller ramping to 60 parallel range requests), and
-for a writer that seeks, `st_size` is the highest offset written, not the
-bytes present. Measured with 64 MB blocks completing out of order: 36.4%
-claimed with 12.1% present, then flat while the gaps behind it filled. That
-is the "0%, then a jump to about 30%" the field report describes, and the
-"measuring speed, briefly a wrong speed, measuring speed again" with it --
-a jump divided by the window gives a rate nobody transferred, and the flat
-stretch after it gave no rate at all.
-
-Windows is *not* part of that story: a `stat()` of a file another process is
-appending to tracks it exactly, measured at 1 MiB every 50 ms, buffered and
-flushed alike, through `Path.stat`, `os.scandir` and the app's own
-`rglob`-based sizer.
+The Models tab and preload overlay use byte counts reported by the pinned
+downloader. They start at zero and reach the total after verified files are
+published. The worker installs a `tqdm_class` into `snapshot_download` for
+Hugging Face and receives byte counts directly from the ModelScope transfer.
+Sizing the download directory used to overstate progress because Xet writes
+chunk ranges out of order. `st_size` records the highest offset written.
 
 **The downloader's own count is block-wise too** (measured 2026-12-07, the real
 `granite-speech-5.0-470m-turboctc-multilingual-onnx`, 553 MB at 14 MB/s,
@@ -79,12 +55,8 @@ _MAX_STEP_GAP_SECONDS = 105.0
 _ETA_MIN_SECONDS = 5.0
 _ETA_STEP_SECONDS = 5
 
-# What a progress hook is handed when the reporter stops being authoritative:
-# the Hugging Face download failed and the ModelScope mirror took over, which
-# has no hook of its own. Reporting nothing would have frozen the last number
-# on screen for the whole mirror transfer; the parent drops the sample and
-# falls back to directory growth, which for the mirror's sequential writes is
-# exact.
+# A worker can retire its sample when it no longer has authoritative counts.
+# Current pinned transfers report bytes on both sources.
 DOWNLOAD_PROGRESS_UNKNOWN = -1
 
 # Frames a worker progress line on the download child's stdout. It lives in

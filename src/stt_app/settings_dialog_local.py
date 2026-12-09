@@ -22,7 +22,6 @@ from .config import (
     MODEL_ESTIMATED_SIZE_MB,
     MODEL_FOLDER_LABEL,
     NEVER_DOWNLOAD_LABEL,
-    PINNED_MODEL_FILES,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     supports_streaming,
@@ -33,6 +32,7 @@ from .local_model_download import (
     model_download_process_error,
     model_download_process_mirror_host,
     model_download_process_progress,
+    release_model_download_process,
     terminate_model_download_process,
 )
 from .model_download_coordinator import (
@@ -1201,9 +1201,8 @@ class _LocalModelsMixin:
         with self._local_model_download_lock:
             # `claimed` (popped, waiting for the slot) is deliberately folded
             # in for the list, the pending set and the duplicate check, which
-            # all need to see it. The progress bar must NOT use this: it
-            # measures directory growth, and a merely-claimed model is not
-            # being written to. It reads `_local_model_download_active`.
+            # all need to see it. The progress bar uses
+            # `_local_model_download_active`, which has a worker.
             return (
                 self._local_model_download_active
                 # getattr: this mixin's attributes live on the composed dialog,
@@ -1517,7 +1516,9 @@ class _LocalModelsMixin:
 
     def _cancel_local_model_downloads(self) -> None:
         with self._local_model_download_lock:
-            if not self._local_model_download_worker_running:
+            if not self._local_model_download_worker_running or getattr(
+                self, "_shutdown_started", False
+            ):
                 return
             self._local_model_download_cancel_event.set()
             queued_count = len(self._local_model_download_queue)
@@ -1531,10 +1532,7 @@ class _LocalModelsMixin:
                 name for name, _model_dir in self._local_model_download_queue
             )
             self._discard_queued_downloads_locked()
-            self._local_model_download_queue.clear()
-            process = self._local_model_download_process
 
-        terminate_model_download_process(process)
         self.local_models_action_label.setStyleSheet("color: #b26a00;")
         suffix = (
             f" Removed {queued_count} queued model{'s' if queued_count != 1 else ''}."
@@ -1575,7 +1573,10 @@ class _LocalModelsMixin:
                     model_name,
                     model_dir,
                     explicit=True,
-                    cancel_check=self._local_model_download_cancel_event.is_set,
+                    cancel_check=lambda: (
+                        self._local_model_download_cancel_event.is_set()
+                        or getattr(self, "_shutdown_started", False)
+                    ),
                     # The enqueue already claimed it. Releasing and re-taking
                     # would leave a window at zero interest in which the preload
                     # cancel path could delete the partials this resumes from.
@@ -1651,6 +1652,9 @@ class _LocalModelsMixin:
         model_name: str,
         model_dir: str,
     ) -> tuple[str, str, _CleanupOutcome]:
+        cancel = self._local_model_download_cancel_event
+        if self._shutdown_started or cancel.is_set():
+            return "canceled", "", _CleanupOutcome(_CLEANUP_SKIPPED)
         try:
             process = _facade().start_model_download_process(model_name, model_dir)
         except Exception as exc:
@@ -1660,33 +1664,37 @@ class _LocalModelsMixin:
             self._local_model_download_process = process
         try:
             while process.poll() is None:
-                if self._local_model_download_cancel_event.wait(timeout=0.1):
+                if self._shutdown_started or cancel.wait(timeout=0.1):
                     terminate_model_download_process(process)
-                    model_download_process_error(process)
+                    release_model_download_process(process)
+                    if process.poll() is None:
+                        return (
+                            "failed",
+                            "The download worker could not be stopped.",
+                            _CleanupOutcome(),
+                        )
+                    break
+            else:
+                detail = model_download_process_error(process)
+                if (
+                    not (self._shutdown_started or cancel.is_set())
+                    and process.returncode != 0
+                ):
                     return (
-                        "canceled",
-                        "",
-                        self._cleanup_unless_awaited(
-                            model_name,
-                            model_dir,
-                        ),
+                        "failed",
+                        detail or "Download worker failed.",
+                        _CleanupOutcome(),
                     )
-
-            detail = model_download_process_error(process)
             if process.returncode == 0:
                 # A success's detail is the ModelScope host that served it.
                 mirror_host = model_download_process_mirror_host(process)
                 return "success", mirror_host, _CleanupOutcome()
-            if self._local_model_download_cancel_event.is_set():
-                return (
-                    "canceled",
-                    "",
-                    self._cleanup_unless_awaited(
-                        model_name,
-                        model_dir,
-                    ),
-                )
-            return "failed", detail or "Download worker failed.", _CleanupOutcome()
+            cleanup = (
+                self._cleanup_unless_awaited(model_name, model_dir)
+                if cancel.is_set()
+                else _CleanupOutcome()
+            )
+            return "canceled", "", cleanup
         finally:
             with self._local_model_download_lock:
                 if self._local_model_download_process is process:
@@ -1831,6 +1839,7 @@ class _LocalModelsMixin:
                     "queued afterwards.",
                 )
             else:
+                _logger.warning("Model download failed for %s: %s", model_name, detail)
                 failures.append(f"{model_name}: {detail}")
                 events.append(("failed", f"{model_name}: {detail}"))
 
@@ -1991,10 +2000,12 @@ class _LocalModelsMixin:
         return " ".join(parts)
 
     def _on_local_model_download_progress(self, worker_token: int, text: str) -> None:
-        if worker_token != self._local_model_download_worker_token:
+        if (
+            worker_token != self._local_model_download_worker_token
+            or self._local_model_download_cancel_event.is_set()
+        ):
             return
-        self.local_models_action_label.setStyleSheet("color: #555;")
-        self.local_models_action_label.setText(text)
+        self._set_local_models_action_text(text, "#555")
         self._refresh_local_models_list()
         # Only let the progress refresh speak when this tab's worker actually
         # holds the slot. While it is queued, the message just set above is the
@@ -2009,6 +2020,9 @@ class _LocalModelsMixin:
         if not hasattr(self, "local_model_download_progress_bar"):
             return
         _snapshot_active, queued, running = self._local_model_download_snapshot()
+        cancel = getattr(self, "_local_model_download_cancel_event", None)
+        if running and cancel is not None and cancel.is_set():
+            return
         if model_download_coordinator().waiting_for_other_process():
             # Blocked on a *different process* holding the cache directory.
             # `coordinator.active()` is None in that case, so without this
@@ -2025,9 +2039,8 @@ class _LocalModelsMixin:
             self._local_model_download_bar_shown = False
             return
         # Deliberately not the snapshot's first element: that folds in a merely
-        # *claimed* entry (popped, still waiting for the slot). Measuring one of
-        # those reports another model's directory growth as its progress and
-        # invents a percentage for a download that has not started.
+        # *claimed* entry (popped, still waiting for the slot). A claimed entry
+        # has no worker or percentage yet.
         downloading = self._local_model_download_active
         if not running or downloading is None:
             # A download the *controller* started (the user selected an
@@ -2054,18 +2067,9 @@ class _LocalModelsMixin:
             tracker.reset()
         self._local_model_download_progress_target = progress_target
         sample = self._download_sample(from_preload=from_preload)
-        if sample is not None:
-            downloaded_bytes = sample.downloaded_bytes
-        elif model_name in PINNED_MODEL_FILES:
-            # Only the worker can tell which files match the pinned revision.
-            downloaded_bytes = 0
-        else:
-            downloaded_bytes = _facade().estimate_cached_model_bytes(
-                model_name, model_dir
-            )
         progress = tracker.measure(
             model_name,
-            downloaded_bytes,
+            0 if sample is None else sample.downloaded_bytes,
             reported_total_bytes=0 if sample is None else sample.total_bytes,
             display_name=local_model_short_label(model_name),
             from_downloader=sample is not None,
@@ -2167,11 +2171,8 @@ class _LocalModelsMixin:
     ) -> None:
         """Show a status line, without silently swallowing long messages.
 
-        The label is deliberately fixed at two lines so a status update during a
-        scan cannot resize the model list underneath the pointer. A download
-        error is longer than that and used to be clipped mid-sentence, which is
-        the one case where the text matters most, so terminal messages are
-        allowed to grow and the full string is always available as a tooltip.
+        Live status uses two lines to keep the layout stable. Terminal messages
+        can wrap to fit and the full string is available as a tooltip.
         """
         label = self.local_models_action_label
         if allow_growth:
@@ -2211,9 +2212,7 @@ class _LocalModelsMixin:
             color = "#b26a00"
         else:
             color = "#b71c1c"
-        # A finished download is a terminal message: nothing is about to move
-        # underneath the pointer, so let a long failure explain itself.
-        self._set_local_models_action_text(text, color, allow_growth=not success)
+        self._set_local_models_action_text(text, color, allow_growth=True)
         self._refresh_local_model_views(force=True)
 
     def _on_cached_model_selection_changed(self) -> None:

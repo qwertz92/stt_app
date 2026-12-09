@@ -4,6 +4,7 @@ transcription_worker error branches, streaming abort, focus poll."""
 from __future__ import annotations
 
 import concurrent.futures
+import io
 import logging
 import os
 import threading
@@ -866,23 +867,39 @@ def test_a_preload_that_is_only_loading_never_claims_to_be_downloading(monkeypat
     _ = app
 
 
-def test_the_download_phase_still_reports_measured_progress(monkeypatch):
+def test_preload_progress_uses_worker_bytes_and_never_goes_backwards(
+    monkeypatch, tmp_path
+):
+    from stt_app.config import PINNED_MODEL_FILES, PinnedFile, PinnedModelFiles
+    from stt_app.local_model_download import DownloadBytesSample
+    from stt_app.transcriber.local_faster_whisper import download_destination_dir
+
     controller, app, _overlay, _settings = _preloading_controller(monkeypatch)
-    controller._preload_target_model = "large-v3-turbo"
+    model = "large-v3-turbo"
+    controller._preload_target_model = model
+    controller._settings.model_dir = str(tmp_path)
     controller._preload_phase = (
         controller._preload_generation,
         controller_module._PRELOAD_PHASE_DOWNLOAD,
     )
-    monkeypatch.setattr(
-        "stt_app.transcriber.local_faster_whisper.estimate_cached_model_bytes",
-        lambda *_args, **_kwargs: 100 * 1024 * 1024,
+    destination = download_destination_dir(model, str(tmp_path))
+    destination.mkdir(parents=True)
+    (destination / "stale.ms-part").write_bytes(b"x" * 16)
+    monkeypatch.setitem(
+        PINNED_MODEL_FILES,
+        model,
+        PinnedModelFiles("test", {"weight": PinnedFile(16, "")}),
     )
-
-    detail = controller._preload_progress_detail()
-
-    assert "ownload" in detail
-    controller.shutdown()
-    _ = app
+    sample = None
+    monkeypatch.setattr(controller, "preload_download_progress", lambda: sample)
+    try:
+        assert "(0%)" in controller._preload_progress_detail()
+        for done, expected in ((0, 0), (12, 75), (4, 75), (15, 94), (16, 100)):
+            sample = DownloadBytesSample(done, 16, time.monotonic(), done)
+            assert f"({expected}%)" in controller._preload_progress_detail()
+    finally:
+        controller.shutdown()
+        _ = app
 
 
 def test_a_stale_phase_from_an_earlier_preload_is_ignored(monkeypatch):
@@ -1216,6 +1233,115 @@ def _a_preload_whose_download_and_load_both_fail(monkeypatch):
 
     controller._preload_model_worker(settings, generation, key)
     return controller, app, overlay, settings, done
+
+
+def test_a_failed_preload_shows_the_download_workers_source_reasons(monkeypatch):
+    reason = "Hugging Face: offline. modelscope.cn: missing. modelscope.ai: timed out."
+    # Exercise the actual subprocess failure path before the preload reports it.
+    process = SimpleNamespace(
+        poll=lambda: 1,
+        wait=lambda **_kwargs: 1,
+        _stt_error_log=io.StringIO(reason),
+    )
+    monkeypatch.setattr(
+        controller_module, "start_model_download_process", lambda *_: process
+    )
+    controller, app, _overlay, settings = _preloading_controller(monkeypatch)
+    monkeypatch.setattr(
+        "stt_app.local_runtime_support.unavailable_reason", lambda *_: None
+    )
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_faster_whisper.find_cached_models", lambda *_: []
+    )
+
+    def failing_load(*_args, **_kwargs):
+        raise OSError("no snapshot")
+
+    monkeypatch.setattr(controller, "_acquire_transcriber_runtime", failing_load)
+    done = []
+    controller.model_preload_done.connect(lambda *args: done.append(args))
+    generation = controller._preload_generation
+    try:
+        controller._preload_model_worker(
+            settings, generation, controller._model_preload_key(settings)
+        )
+        assert done[-1][1] is False
+        assert reason in done[-1][2]
+    finally:
+        controller.shutdown()
+        _ = app
+
+
+@pytest.mark.parametrize("after_resume", [False, True])
+@pytest.mark.parametrize("cancel_requested_before_delivery", [False, True])
+def test_a_source_canceling_its_request_is_still_a_preload_failure(
+    monkeypatch, after_resume, cancel_requested_before_delivery
+):
+    controller, app, overlay, _settings = _preloading_controller(monkeypatch)
+    generation = controller._preload_generation
+    message = (
+        "Hugging Face: request canceled by the gateway. "
+        "modelscope.cn: timed out. modelscope.ai: timed out."
+    )
+    resume_failures = []
+    monkeypatch.setattr(
+        controller,
+        "_on_resume_preload_failed",
+        lambda text, *, session_active: resume_failures.append((text, session_active)),
+    )
+    if after_resume:
+        controller._resume_preload_generation = generation
+    if cancel_requested_before_delivery:
+        controller._cancel_preload_generation(generation)
+
+    try:
+        controller._on_model_preload_done(generation, False, message)
+        if after_resume:
+            assert resume_failures == [(message, False)]
+        else:
+            assert overlay.states[-1] == ("Error", message)
+    finally:
+        controller.shutdown()
+        _ = app
+
+
+def test_quit_keeps_resumable_preload_bytes(monkeypatch, tmp_path):
+    from stt_app.model_download_coordinator import (
+        request_download_shutdown,
+        reset_download_shutdown_for_tests,
+    )
+    from stt_app.transcriber.local_faster_whisper import download_destination_dir
+
+    controller, app, _overlay, settings = _preloading_controller(monkeypatch)
+    settings.model_dir = str(tmp_path)
+    destination = download_destination_dir(settings.model_size, settings.model_dir)
+    destination.mkdir(parents=True)
+    partial = destination / "model.bin.ms-part"
+    partial.write_bytes(b"resumable")
+
+    def start(*_args):
+        request_download_shutdown()
+        controller._cancel_preload_generation(controller._preload_generation)
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(controller_module, "start_model_download_process", start)
+    monkeypatch.setattr(
+        controller_module, "terminate_model_download_process", lambda _: None
+    )
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_faster_whisper.find_cached_models", lambda *_: []
+    )
+    monkeypatch.setattr(
+        "stt_app.local_runtime_support.unavailable_reason", lambda *_: None
+    )
+    try:
+        with pytest.raises(RuntimeError, match="Model download canceled"):
+            controller._download_model_for_preload(settings)
+        assert partial.read_bytes() == b"resumable"
+    finally:
+        reset_download_shutdown_for_tests()
+        controller.shutdown()
+        _ = app
 
 
 def test_a_failed_preload_download_names_the_model_its_size_and_what_to_do(
@@ -9890,8 +10016,10 @@ def test_a_status_repaint_keeps_the_pending_insert_offer(repaint, monkeypatch):
     elif repaint == "preload_failed_canceled":
         with controller._preload_result_lock:
             generation = controller._preload_generation
-        controller._on_model_preload_done(
-            generation, False, "Model download canceled before it finished."
+        controller._finish_canceled_preload(
+            controller._model_preload_key(controller._settings),
+            generation,
+            "Model download canceled before it finished.",
         )
     elif repaint == "preload_failed":
         with controller._preload_result_lock:
@@ -10761,7 +10889,11 @@ def test_a_settings_save_that_leaves_local_names_the_partials_a_scanner_holds(
     )
     assert controller._preload_cancel_requested is False
 
-    controller._on_model_preload_done(generation, False, "Model download canceled.")
+    controller._finish_canceled_preload(
+        controller._model_preload_key(controller._settings),
+        generation,
+        "Model download canceled.",
+    )
 
     assert overlay.states[-1] == (
         "Done",
