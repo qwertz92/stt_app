@@ -19,7 +19,7 @@ for upstream, the command that checks each item and the figures measured so far:
   microsoft/onnxruntime#33855 and #33856, same pin in the sibling repository
   meeting-notes-recorder);
 - a Transformers.js release that loads Cohere Transcribe 2 and 2 Nano
-  (huggingface/transformers.js#1995; the `onnx-community` exports exist since 2026-12-08).
+  (huggingface/transformers.js#1995); until then the app installs its own build (`vendor/`).
 
 When a date below is more than 7 days old, run that file's checks before other work, update
 the date here and the findings there, and tell Thomas in one or two sentences what changed.
@@ -27,7 +27,18 @@ When a fix or the support is released, do what that file says for the item (re-m
 upgrade or add the models) and delete its entry; delete this section and that file once no
 entry is left.
 
-Last checked: 2026-12-07 (onnxruntime regressions), 2026-12-09 (Cohere Transcribe 2).
+While the onnxruntime-node pin exists, every final report to Thomas says in one line
+whether it still holds and why (asked for on 2026-12-09).
+
+Last checked: 2026-12-09 (onnxruntime regressions), 2026-12-09 (Cohere Transcribe 2).
+
+## Sibling project
+
+`../meeting-notes-recorder` (read-only from here) shares cloud providers, local runtimes
+and both runtime pins with this app. Before changing a provider, a model roster or a
+runtime version, read the wiki page `guides/sprachprojekte-gemeinsamer-stand.md`
+(`personal-wiki` skill: newest model per vendor, what each project adopted, open items),
+and update it in the same task when such a change lands here.
 
 ## Quality principle
 

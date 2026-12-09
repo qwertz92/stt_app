@@ -16,7 +16,10 @@ the date and tell Thomas in one or two sentences what changed. When a fix is rel
 upgrade if it is at least as fast as 1.29.0, and delete that entry. Delete the whole section once
 no entry is left, in this repository and in meeting-notes-recorder (same pin).
 
-Last checked: 2026-12-07 (all of it read that day; `microsoft/onnxruntime` answers again, the 404
+Last checked: 2026-12-09 (`gh` and `npm view`: nothing changed since 2026-12-07. Both issues are
+open and labelled `stale` with no maintainer comment, PR #34074 still waits for a review with no
+activity since 2026-11-11, PR #33913 is still a draft, npm still has latest 1.31.1 and dev
+1.33.0-dev.20261112, so the pin stays). 2026-12-07 (all of it read that day; `microsoft/onnxruntime` answers again, the 404
 of 2026-11-24 to 2026-11-26 is gone). `npm view onnxruntime-node dist-tags` still says latest 1.31.1
 and dev 1.33.0-dev.20261112-74f861c52, last published 2026-11-12: no build newer than the one
 measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONNX Runtime 1.32.0
@@ -68,7 +71,7 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
     Remove the archive, vendor README and rebuild script once the release
     passes. Remove the updater's vendor copy if no local tarballs remain.
   - The archive carries this project's patch that frees the encoder cache
-    outputs of every decoding step (`docs/agents/local-models-and-downloads.md`,
+    outputs of every decoding step after the first (`docs/agents/local-models-and-downloads.md`,
     "The archive carries one correction of this project"). A release that
     lacks an equivalent brings the slowdown back: transcribe 300 s, then
     60 s, and compare with that table before switching.
