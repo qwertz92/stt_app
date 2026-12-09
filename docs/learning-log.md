@@ -8,6 +8,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Both pinned q4 exports use the existing Node.js runner. The 2B inventory
   requires its second encoder data shard. Auto omits the language argument,
   and the pipeline uses the export's verbatim style and per-part token limit.
+- Both models ran on WebGPU and CPU through the app and restarted after a
+  canceled request. In the 318.6-second repeated-clip test, Nano preserved
+  all 705 normalized words. 2B omitted five complete German repetitions.
 - Cohere Transcribe 03-2026 stays selectable with its existing saved choices.
 
 ## 2026-12-09: A temporary Transformers.js package for Cohere Transcribe 2

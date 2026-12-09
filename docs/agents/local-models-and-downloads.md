@@ -778,6 +778,36 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   points into parts of at most 35 seconds and can recognize different languages
   in different parts. A part that reaches the token limit returns the available
   text and the following part still runs. Keep 03-2026 offered for comparison.
+  - App-path measurements on HomeBase on 2026-12-09, Windows Node 26.14.0
+    and ONNX Runtime 1.29.0, pinned device and Auto language. Load is
+    preload wall time. The clip times include app WAV decode and runner I/O.
+    The public German and English clips are 10.02 s each. The owner's German
+    clip is 28.6 s. Peak figures are the Node process's Windows working set
+    in decimal MB for the three short clips, separate from GPU memory.
+
+    | Model | Device | Load (s) | German (s) | English (s) | Owner (s) | Peak working set (MB) |
+    | --- | --- | ---: | ---: | ---: | ---: | ---: |
+    | Nano | webgpu | 6.19 | 2.83 | 0.47 | 1.01 | 791 |
+    | Nano | cpu | 3.03 | 0.79 | 0.92 | 1.73 | 1404 |
+    | 2B | webgpu | 19.73 | 1.69 | 0.90 | 2.22 | 1276 |
+    | 2B | cpu | 7.25 | 1.98 | 1.65 | 4.88 | 3047 |
+
+  - A 318.6 s public recording alternated five German
+    and five English groups of three copies, with brief gaps between copies
+    and a one-second quiet point between groups. The single-clip Auto
+    transcripts were the reference. On WebGPU, Nano returned all 705
+    normalized words in order in 115.69 s. 2B returned 575
+    words in 173.05 s, omitting one full 26-word repeat in each
+    German group. Both models kept the English and German passage languages.
+  - Cancel during the long request killed each model's Node process. The
+    subsequent owner-clip request started a new process and reproduced
+    its earlier transcript.
+  - In the upstream tiny fixture with the 512-token limit enforced, both
+    parts reached 512 tokens and the pipeline returned its normal text
+    field. The first capped part did not prevent the second from running.
+  - With the same package and Auto language, the separate CPU style probe
+    found that `clean` removed exactly the filler “äh” from the owner's
+    recording. It matched verbatim on both public clips for both models.
 - **A source checkout keeps `node_modules` in step with `package-lock.json`
   by itself; the installed app never runs npm** (2026-10-17, owner
   complaint: after `git pull` brought the 2026-10-10 lock, the work PC's
