@@ -38,6 +38,7 @@ from .config import (
     streaming_is_experimental,
 )
 from .local_benchmark import _format_seconds
+from .local_benchmark import exception_reason as exception_reason
 from .settings_store import (
     _REMOTE_MODEL_FIELDS,
     LISTED_MODEL_ENGINES,
@@ -50,15 +51,6 @@ from .settings_store import (
 # bookkeeping (`MemoryError`). Every worker start in the dialog guards both,
 # or its busy marker stays set for the life of the dialog.
 _THREAD_START_ERRORS = (RuntimeError, MemoryError)
-
-
-def exception_reason(exc: BaseException) -> str:
-    """An exception's text, or its type name when it has none.
-
-    `str(MemoryError())` is empty, so "Could not start ...: {exc}" ended in a
-    bare colon exactly in the case the guards above exist for.
-    """
-    return str(exc) or type(exc).__name__
 
 
 def _emit_background_signal(

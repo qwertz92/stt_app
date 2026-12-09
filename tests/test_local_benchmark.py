@@ -436,7 +436,8 @@ def test_every_case_records_what_was_asked_for_and_the_cpu_clock(monkeypatch, tm
     )
     assert whisper.cpu_clock == CpuClockReading(5200.0, 4701.0, 3.0)
     assert cohere.error == "WebGPU session failed"
-    assert (cohere.requested_device, cohere.device) == ("webgpu", "webgpu")
+    assert (cohere.requested_device, cohere.device) == ("webgpu", "")
+    assert cohere.compute_type == ""
     assert cohere.cpu_clock == CpuClockReading()
     assert monitor.begun == 2
     assert monitor.closed

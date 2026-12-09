@@ -341,8 +341,13 @@ def _benchmark_plan_done_status(case: BenchmarkCase) -> str:
     any explicit choice the runtime did not honour, in words; a failed case
     says why on one line (the cell's tooltip and the Results table's Status
     column hold the reason whole)."""
-    if case.error:
-        return f"{_BENCHMARK_PLAN_STATUS_FAILED}: {' '.join(case.error.split())}"
+    if case.error is not None:
+        reason = " ".join(case.error.split())
+        return (
+            f"{_BENCHMARK_PLAN_STATUS_FAILED}: {reason}"
+            if reason
+            else _BENCHMARK_PLAN_STATUS_FAILED
+        )
     status = f"Done (RTF {_format_number(case.avg_rtf)})"
     note = benchmark_request_note(case)
     return f"{status}, {note}" if note else status
@@ -374,7 +379,9 @@ def _benchmark_result_row_values(index: int, case: BenchmarkCase) -> list[str]:
         # their headers, and a longer value arriving mid-run took the room
         # from the model names (`benchmark_request_note` says the rest).
         case.device,
-        benchmark_compute_type_label(case.requested_compute_type, case.compute_type),
+        benchmark_compute_type_label(case.requested_compute_type, case.compute_type)
+        if case.error is None or case.compute_type
+        else "",
         _format_seconds(case.load_seconds),
         _format_seconds(case.avg_seconds),
         _format_number(case.avg_rtf),
@@ -3791,7 +3798,7 @@ class _BenchmarkMixin:
                     ),
                     "failed",
                     completed_cases,
-                    error=str(exc),
+                    error=exception_reason(exc),
                 )
                 return
             else:
@@ -3801,7 +3808,7 @@ class _BenchmarkMixin:
                 # result would have arrived second, on every successful run.
                 status = (
                     "completed_with_errors"
-                    if any(case.error for case in cases)
+                    if any(case.error is not None for case in cases)
                     else "completed"
                 )
                 _finish(
@@ -3980,7 +3987,7 @@ class _BenchmarkMixin:
         if not success:
             # A failure decides the status whatever the payload claims.
             status = "failed"
-        if status == "completed" and any(case.error for case in cases):
+        if status == "completed" and any(case.error is not None for case in cases):
             status = "completed_with_errors"
         self._current_benchmark_cases = cases
         self._current_benchmark_options = options
@@ -4064,7 +4071,7 @@ class _BenchmarkMixin:
                     "Benchmark canceled before producing results.",
                     "#b26a00",
                 )
-        elif any(case.error for case in cases):
+        elif any(case.error is not None for case in cases):
             self._set_benchmark_status(
                 " ".join(
                     part

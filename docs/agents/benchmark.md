@@ -16,6 +16,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   cannot choose the automatic device for later dictation. Exports keep
   unavailable values empty (JSON `null`) and confirm an existing path
   when the selected format changes the filename.
+  A case that fails before recording a run keeps the request and leaves
+  the effective device and compute type empty. An exception without a
+  message carries its type. Old case records with a blank error string
+  and zero runs read as failed, with a generic reason.
 
 - **Transcripts are compared side by side in a Compare window**
   (2026-12-07, window 2026-12-08). The Transcripts table has a dedicated

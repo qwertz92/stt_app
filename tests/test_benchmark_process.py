@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import json
 import queue
@@ -10,8 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from stt_app import benchmark_process, benchmark_worker
+from stt_app import benchmark_process, benchmark_worker, local_benchmark
+from stt_app.benchmark_environment import CpuClockMonitor
+from stt_app.benchmark_history import (
+    BenchmarkHistoryEntry,
+    BenchmarkHistoryStore,
+    BenchmarkOptions,
+    export_benchmark_entry,
+)
 from stt_app.local_benchmark import BenchmarkCancelled, BenchmarkCase, BenchmarkRun
+from stt_app.settings_dialog_benchmark import (
+    _benchmark_plan_done_status,
+    _benchmark_result_row_values,
+)
 
 
 def _sample_audio() -> str:
@@ -74,9 +86,10 @@ def test_worker_emits_progress_case_and_done(monkeypatch, capsys):
     assert events[1]["case"]["runs"][0]["run_index"] == 1
 
 
-def test_worker_emits_error_event_on_failure(monkeypatch, capsys):
+@pytest.mark.parametrize("detail", ["worker blew up", ""])
+def test_worker_emits_error_event_on_failure(monkeypatch, capsys, detail):
     def boom(**_kwargs):
-        raise RuntimeError("worker blew up")
+        raise RuntimeError(detail)
 
     monkeypatch.setattr(benchmark_worker, "run_benchmark_cases", boom)
 
@@ -93,7 +106,56 @@ def test_worker_emits_error_event_on_failure(monkeypatch, capsys):
         json.loads(line[len(benchmark_worker.BENCHMARK_EVENT_PREFIX) :])
         for line in lines
     ]
-    assert events == [{"event": "error", "message": "worker blew up"}]
+    assert events == [{"event": "error", "message": detail or "RuntimeError"}]
+
+
+@pytest.mark.parametrize("detail", ["model load failed", "", "  "])
+def test_runtime_failure_stays_failed_through_worker_history_and_export(
+    monkeypatch, capsys, tmp_path, detail
+):
+    def fail(**_kwargs):
+        raise RuntimeError(detail)
+
+    monkeypatch.setattr(local_benchmark, "_run_case", fail)
+    monkeypatch.setattr(
+        local_benchmark, "open_cpu_clock_monitor", lambda: CpuClockMonitor(None)
+    )
+    options = {"audio_path": "x.wav", "model_names": ["large-v3-turbo"]}
+    assert benchmark_worker.run_from_options(options) == 0
+    events = [
+        json.loads(line.removeprefix(benchmark_worker.BENCHMARK_EVENT_PREFIX))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(benchmark_worker.BENCHMARK_EVENT_PREFIX)
+    ]
+    case = benchmark_process._case_from_event(
+        next(event for event in events if event["event"] == "case")
+    )
+    expected_error = detail.strip() or "RuntimeError"
+    assert case.error == expected_error
+    assert (case.device, case.compute_type) == ("", "")
+    assert (case.requested_device, case.requested_compute_type) == ("auto", "int8")
+
+    path = tmp_path / "benchmark_history.json"
+    BenchmarkHistoryStore(path).add_entry(
+        BenchmarkHistoryEntry.new(
+            status="completed_with_errors",
+            summary="Failed case",
+            options=BenchmarkOptions.from_dict(options),
+            cases=[case],
+        )
+    )
+    (entry,) = BenchmarkHistoryStore(path).recent_entries()
+    (case,) = entry.cases
+    assert case.error == expected_error
+    row = _benchmark_result_row_values(0, case)
+    assert (row[2], row[3], row[-1]) == ("", "", "Error")
+    assert _benchmark_plan_done_status(case) == f"Failed: {expected_error}"
+
+    export = tmp_path / "benchmark.csv"
+    export_benchmark_entry(export, entry)
+    (row,) = csv.DictReader(export.read_text(encoding="utf-8").splitlines())
+    assert (row["case_status"], row["error"]) == ("error", expected_error)
+    assert (row["device_used"], row["compute_type_used"]) == ("", "")
 
 
 def test_worker_parses_explicit_string_booleans(monkeypatch, capsys):
