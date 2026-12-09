@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: A temporary Transformers.js package for Cohere Transcribe 2
+
+- Backported the new recognition class onto 4.3.2 and kept ONNX Runtime 1.29.0.
+  npm resolves the vendored tarball relative to its staged manifest, so the
+  source updater copies the archive in with the manifest and lock.
+- Eight interleaved WebGPU blocks for Cohere 03-2026 showed warm median
+  differences of +2.39% and -1.66% on the owner and public German clips.
+  Every compared transcript matched. The first-pass timings varied more.
+
 ## 2026-12-09: A canceled load-path download keeps its finished staged files
 
 - The re-read of the cancel fix found that `_remove_canceled_partials` discarded finished

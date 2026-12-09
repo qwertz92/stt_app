@@ -751,6 +751,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - A running source-tree app holds its Node child's native DLLs; a manual
     `npm ci --omit=dev` belongs with the app closed. The app keeps its own
     checkout in step without one (next entry).
+- **Use a temporary Transformers.js 4.3.2 backport** (2026-12-09).
+  [PR #1995](https://github.com/huggingface/transformers.js/pull/1995) adds
+  `cohere_asr_v2` for Cohere Transcribe 2 and Nano. The [vendored npm
+  archive](../../vendor/README.md) keeps the 4.3.2 audio helper and the app's
+  ONNX Runtime 1.29.0 override. Restore a registry dependency when a release
+  supports v2 and passes the existing and new model checks.
+  - App-path WebGPU comparison for Cohere 03-2026 on HomeBase, eight ABBA
+    blocks, 16 first and 48 warm passes per build and clip. Backport versus
+    released 4.3.2 warm medians: 1.197 s versus 1.169 s on the 28.6 s German
+    recording, 0.683 s versus 0.695 s on the 10.02 s public German clip. All
+    256 transcripts matched their respective clip's text.
+  - `npm ci` resolves the archive relative to the manifest. The source updater
+    copies `vendor/` beside the staged manifest. The changed lock integrity
+    detects drift even though both packages report 4.3.2. The real Windows
+    staged install swapped in 23.6 s and the following sync was a no-op.
 - **A source checkout keeps `node_modules` in step with `package-lock.json`
   by itself; the installed app never runs npm** (2026-10-17, owner
   complaint: after `git pull` brought the 2026-10-10 lock, the work PC's

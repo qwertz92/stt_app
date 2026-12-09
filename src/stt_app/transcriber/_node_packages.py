@@ -446,6 +446,10 @@ def _install_and_swap(
         for name in ("package.json", "package-lock.json", ".npmrc"):
             if (root / name).is_file():
                 shutil.copy2(root / name, staging / name)
+        # npm resolves file:vendor/ dependencies relative to the copied manifest.
+        vendor = root / "vendor"
+        if vendor.is_dir():
+            shutil.copytree(vendor, staging / vendor.name)
     except OSError as exc:
         raise _UpdateFailed(
             "the update folder could not be prepared", str(exc)
