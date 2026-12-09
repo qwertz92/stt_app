@@ -25,6 +25,10 @@ from . import modelscope_mirror as ms
 logger = logging.getLogger(__name__)
 
 
+def _hub_error_text(error: Exception) -> str:
+    return ms.without_full_stop(error) or type(error).__name__
+
+
 def _stage_hub_files(
     hub_dir: Path,
     pending: dict[str, tuple[Path, Path, PinnedFile]],
@@ -141,8 +145,10 @@ def download_pinned_snapshot(
         if differing:
             mismatch = f"Pinned size or SHA-256 mismatch for {', '.join(differing)}"
             if hf_error is not None:
-                mismatch = f"{ms.without_full_stop(hf_error)}. {mismatch}"
-            hf_error = RuntimeError(mismatch)
+                mismatch = f"{_hub_error_text(hf_error)}. {mismatch}"
+            verification_error = RuntimeError(mismatch)
+            verification_error.__cause__ = hf_error
+            hf_error = verification_error
     if pending:
         if hf_error is None:
             hf_error = RuntimeError(
@@ -173,7 +179,7 @@ def _download_from_mirrors(
 ) -> None:
     repo_id = MODEL_REPO_MAP[model_name]
     pinned = PINNED_MODEL_FILES[model_name]
-    failed = f"Model download for '{repo_id}' failed on Hugging Face: {ms.without_full_stop(hf_error)}."
+    failed = f"Model download for '{repo_id}' failed on Hugging Face: {_hub_error_text(hf_error)}."
     ssl_hint = (
         f" For a certificate error, see {DOC_SSL_PROXY_PATH}."
         if is_ssl_error(hf_error)

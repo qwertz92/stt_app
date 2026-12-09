@@ -1273,8 +1273,9 @@ def test_a_failed_preload_shows_the_download_workers_source_reasons(monkeypatch)
 
 
 @pytest.mark.parametrize("after_resume", [False, True])
+@pytest.mark.parametrize("cancel_requested_before_delivery", [False, True])
 def test_a_source_canceling_its_request_is_still_a_preload_failure(
-    monkeypatch, after_resume
+    monkeypatch, after_resume, cancel_requested_before_delivery
 ):
     controller, app, overlay, _settings = _preloading_controller(monkeypatch)
     generation = controller._preload_generation
@@ -1290,6 +1291,8 @@ def test_a_source_canceling_its_request_is_still_a_preload_failure(
     )
     if after_resume:
         controller._resume_preload_generation = generation
+    if cancel_requested_before_delivery:
+        controller._cancel_preload_generation(generation)
 
     try:
         controller._on_model_preload_done(generation, False, message)
@@ -10013,9 +10016,10 @@ def test_a_status_repaint_keeps_the_pending_insert_offer(repaint, monkeypatch):
     elif repaint == "preload_failed_canceled":
         with controller._preload_result_lock:
             generation = controller._preload_generation
-        controller._cancel_preload_generation(generation)
-        controller._on_model_preload_done(
-            generation, False, "Model download canceled before it finished."
+        controller._finish_canceled_preload(
+            controller._model_preload_key(controller._settings),
+            generation,
+            "Model download canceled before it finished.",
         )
     elif repaint == "preload_failed":
         with controller._preload_result_lock:
@@ -10885,7 +10889,11 @@ def test_a_settings_save_that_leaves_local_names_the_partials_a_scanner_holds(
     )
     assert controller._preload_cancel_requested is False
 
-    controller._on_model_preload_done(generation, False, "Model download canceled.")
+    controller._finish_canceled_preload(
+        controller._model_preload_key(controller._settings),
+        generation,
+        "Model download canceled.",
+    )
 
     assert overlay.states[-1] == (
         "Done",

@@ -968,7 +968,9 @@ class DictationController(QtCore.QObject):
         self._preload_generation = 0
         self._preload_target_key: tuple[object, ...] | None = None
         self._preload_result_lock = threading.Lock()
-        self._preload_canceled_generations: set[int] = set()
+        # A request stops the worker. True means the worker confirmed it
+        # finished as a cancellation, which determines the terminal feedback.
+        self._preload_canceled_generations: dict[int, bool] = {}
         # Generations whose download is kept (the successor of a retired model is
         # still wanted) but whose load is not: `_stop_running_preload`.
         self._preload_load_skipped_generations: set[int] = set()
@@ -6757,7 +6759,7 @@ class DictationController(QtCore.QObject):
 
     def _cancel_preload_generation(self, generation: int) -> None:
         with self._preload_result_lock:
-            self._preload_canceled_generations.add(generation)
+            self._preload_canceled_generations.setdefault(generation, False)
 
     def _preload_generation_was_canceled(self, generation: int) -> bool:
         with self._preload_result_lock:
@@ -6769,7 +6771,8 @@ class DictationController(QtCore.QObject):
         generation: int,
         message: str = "Model preload canceled.",
     ) -> None:
-        self._cancel_preload_generation(generation)
+        with self._preload_result_lock:
+            self._preload_canceled_generations[generation] = True
         self._record_model_preload_result(key, generation, None)
         self.model_preload_done.emit(generation, False, message)
 
@@ -6952,7 +6955,7 @@ class DictationController(QtCore.QObject):
         with self._preload_result_lock:
             self._preload_generation += 1
             generation = self._preload_generation
-            self._preload_canceled_generations.discard(generation)
+            self._preload_canceled_generations.pop(generation, None)
             self._preload_target_key = key
             self._preload_results[key] = (generation, None)
             # Not DOWNLOAD yet: `_preload_executor` runs one worker at a time,
@@ -7453,8 +7456,7 @@ class DictationController(QtCore.QObject):
         if self._shutdown_started:
             return
         with self._preload_result_lock:
-            canceled = generation in self._preload_canceled_generations
-            self._preload_canceled_generations.discard(generation)
+            canceled = self._preload_canceled_generations.pop(generation, False)
             self._preload_load_skipped_generations.discard(generation)
             cleanup_note = self._preload_cleanup_notes.pop(generation, "")
             if generation != self._preload_generation:
