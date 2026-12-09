@@ -3,6 +3,24 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Compare transcripts wraps columns and computes missing pairs off the Qt thread
+
+- The word format at the editor cursor survived a render and could color all
+  the plain text in a later render. Reset the format before inserting plain
+  text, and explain dotted baseline marks in the legend.
+- The Compare window distributes ticked runs evenly across rows at the
+  viewport's width. Pending pairs show plain text while a daemon thread
+  computes the differences. The view checks the text pair and mode before
+  painting a result.
+- Review caught three behaviors while reading or copying. A completed
+  comparison now preserves selected text, changes to the status leave the
+  view in place, and reflow keeps the last scroll share even if Qt adjusts
+  the scrollbar range later. A refused worker start shows a failure in
+  its column.
+- A PageDown in a plain text editor can change its scrollbar range before
+  reporting the new value. The editor reports scroll movement from a key
+  press directly, so the pending range restore uses the newer position.
+
 ## 2026-12-09: Timing checks under Windows load
 
 - The Models delete-feedback test supplied a synchronous inventory fake but

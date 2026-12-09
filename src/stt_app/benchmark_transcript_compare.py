@@ -17,6 +17,8 @@ leaves them out.
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import chain
@@ -24,7 +26,12 @@ from itertools import chain
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .dialog_style import DIALOG_TEXT_COLOR, make_label_selectable
-from .settings_dialog_helpers import configure_button_row
+from .gui_thread import GuiThreadReporter
+from .settings_dialog_helpers import (
+    _THREAD_START_ERRORS,
+    ElidingLabel,
+    configure_button_row,
+)
 from .transcript_diff import (
     MissingWords,
     TranscriptComparison,
@@ -42,6 +49,11 @@ BASELINE_DIFFERENCE_BACKGROUND = "#fff4cc"
 DIFFERENCE_UNDERLINE = "#92400e"
 COLUMN_MINIMUM_CHARACTERS = 30
 _COLUMN_SPACING_PX = 8
+_MINIMUM_TEXT_LINES = 6
+_PENDING_DELAY_MS = 100
+_PENDING_STATUS = "Comparing..."
+_ComparisonKey = tuple[str, str, bool]
+logger = logging.getLogger(__name__)
 # Comparisons a window keeps, the least recently used dropped first: every
 # baseline of six columns in one mode is 30 pairs. A pair keeps about one
 # span per differing word, so the bound keeps a long session's memory flat.
@@ -58,7 +70,8 @@ COMPARE_WINDOW_DEFAULT_SIZE = QtCore.QSize(1100, 720)
 # The default size never exceeds this share of the screen's available area.
 COMPARE_WINDOW_SCREEN_SHARE = 0.85
 LEGEND_TEXT = (
-    "Marked words differ from the baseline; [\u2212N]: N baseline words missing here."
+    "Solid underline: changed or added. Dotted in baseline: changed or missing elsewhere. "
+    "[\u2212N]: N baseline words missing here."
 )
 LEGEND_OFF_TEXT = (
     "Highlighting is off; each column still counts the words that differ "
@@ -109,6 +122,16 @@ def _format(background: str, underline: QtGui.QTextCharFormat.UnderlineStyle):
     return text_format
 
 
+def _compare_pair(key: _ComparisonKey, reporter: GuiThreadReporter) -> None:
+    baseline, other, exact = key
+    try:
+        result = compare_to_baseline(baseline, other, exact=exact)
+    except Exception:
+        logger.exception("Could not compare benchmark transcripts")
+        result = None
+    reporter.post("_comparison_finished", key, result)
+
+
 class TranscriptTextView(QtWidgets.QPlainTextEdit):
     """A read-only transcript that can show marks; a copy omits the markers.
 
@@ -116,6 +139,8 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
     place in the line, which makes them part of the text Qt would copy.
     Their document ranges are kept, and the copy removes them again.
     """
+
+    keyboard_scrolled = QtCore.Signal()
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
@@ -134,9 +159,22 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
             hint.setHeight(self.minimumHeight())
         return hint
 
+    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        # Editor keys can move the scrollbar without a slider action.
+        bar = self.verticalScrollBar()
+        previous = bar.value()
+        super().keyPressEvent(event)
+        if bar.value() != previous:
+            self.keyboard_scrolled.emit()
+
     def setPlainText(self, text: str) -> None:
         self._marker_ranges = []
-        super().setPlainText(text)
+        # Qt inserts plain text using the current cursor's character format.
+        # The previous render may have put that cursor on a marked first word.
+        super().setPlainText("")
+        self.setCurrentCharFormat(QtGui.QTextCharFormat())
+        if text:
+            super().setPlainText(text)
 
     def show_marked(
         self,
@@ -146,10 +184,53 @@ class TranscriptTextView(QtWidgets.QPlainTextEdit):
         missing: tuple[MissingWords, ...] = (),
     ) -> None:
         """Show ``text`` with ``spans`` in ``span_format`` and the markers."""
-        self.setPlainText("")
-        if not spans and not missing:
+        cursor = self.textCursor()
+        selection = (
+            (
+                self._transcript_position(cursor.anchor()),
+                self._transcript_position(cursor.position()),
+            )
+            if cursor.hasSelection()
+            else None
+        )
+        if spans or missing:
+            self._insert_marked_text(text, spans, span_format, missing)
+        else:
             self.setPlainText(text)
-            return
+        if selection is not None:
+            anchor, position = selection
+            cursor = self.textCursor()
+            cursor.setPosition(self._document_position(anchor))
+            cursor.setPosition(
+                self._document_position(position), QtGui.QTextCursor.KeepAnchor
+            )
+            self.setTextCursor(cursor)
+
+    def _transcript_position(self, position: int) -> int:
+        """Translate a document position to a UTF-16 offset without markers."""
+        inserted = 0
+        for start, end in self._marker_ranges:
+            if position <= start:
+                break
+            inserted += min(position, end) - start
+        return position - inserted
+
+    def _document_position(self, position: int) -> int:
+        """Translate a UTF-16 transcript offset after markers have changed."""
+        for start, end in self._marker_ranges:
+            if position <= start:
+                break
+            position += end - start
+        return position
+
+    def _insert_marked_text(
+        self,
+        text: str,
+        spans: tuple[tuple[int, int], ...],
+        span_format: QtGui.QTextCharFormat,
+        missing: tuple[MissingWords, ...],
+    ) -> None:
+        self.setPlainText("")
         marker_format = _format(
             DIFFERENCE_BACKGROUND, QtGui.QTextCharFormat.SingleUnderline
         )
@@ -235,12 +316,25 @@ class TranscriptComparePane(QtWidgets.QWidget):
         self._transcripts: list[ComparedTranscript] = []
         self._baseline_key = ""
         self._columns: list[_CompareColumn] = []
-        # (baseline text, other text, exact) -> its comparison, least
-        # recently used first (`_comparison`).
-        self._comparisons: OrderedDict[tuple[str, str, bool], TranscriptComparison] = (
+        self._comparisons: OrderedDict[_ComparisonKey, TranscriptComparison] = (
             OrderedDict()
         )
+        self._pairs: dict[str, _ComparisonKey] = {}
+        # Keep every displayed result even if the bounded cache evicts it.
+        self._results: dict[_ComparisonKey, TranscriptComparison | None] = {}
+        self._worker_running = False
+        self._paused = False
+        self._show_pending = False
+        self._pending_timer = QtCore.QTimer(self)
+        self._pending_timer.setSingleShot(True)
+        self._pending_timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self._pending_timer.setInterval(_PENDING_DELAY_MS)
+        self._pending_timer.timeout.connect(self._show_pending_status)
         self._syncing_scroll = False
+        self._scroll_share = 0.0
+        self._scroll_restore = QtCore.QTimer(self)
+        self._scroll_restore.setSingleShot(True)
+        self._scroll_restore.timeout.connect(self._restore_scroll)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -301,15 +395,25 @@ class TranscriptComparePane(QtWidgets.QWidget):
         self.columns_area.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.columns_area.setWidgetResizable(True)
         # Each transcript scrolls itself; this bar appears only when the window
-        # is too short for the headings and three lines of text.
+        # is too short for all rows, which wrap to the available width.
         self.columns_area.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
-        self.columns_area.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self.columns_area.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        content = QtWidgets.QWidget()
+        self._column_rows = QtWidgets.QVBoxLayout(content)
+        self._column_rows.setContentsMargins(0, 0, 0, 0)
+        self._column_rows.setSpacing(_COLUMN_SPACING_PX)
+        self.columns_area.setWidget(content)
+        self._row_sizes: tuple[int, ...] = ()
+        self._layout_timer = QtCore.QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._arrange_columns)
+        self.columns_area.viewport().installEventFilter(self)
         self.columns_area.hide()
         layout.addWidget(self.columns_area, 1)
 
         self.baseline_combo.currentIndexChanged.connect(self._on_baseline_changed)
         self.highlight_checkbox.toggled.connect(self._render)
-        self.ignore_case_checkbox.toggled.connect(self._render)
+        self.ignore_case_checkbox.toggled.connect(self._update_comparisons)
 
     @property
     def comparing(self) -> bool:
@@ -340,6 +444,7 @@ class TranscriptComparePane(QtWidgets.QWidget):
         if not self.comparing:
             self._baseline_key = ""
             self._set_columns([])
+            self._update_comparisons()
             self.controls.hide()
             self.columns_area.hide()
             self.hint_label.show()
@@ -363,17 +468,18 @@ class TranscriptComparePane(QtWidgets.QWidget):
         self.hint_label.hide()
         self.controls.show()
         self.columns_area.show()
-        self._render()
+        self._update_comparisons()
 
     def column_minimum_width(self) -> int:
-        """A column's narrowest width: `COLUMN_MINIMUM_CHARACTERS` average
-        characters; past that the columns scroll sideways."""
+        """The width a column needs to share a row with another column."""
         return self.fontMetrics().averageCharWidth() * COLUMN_MINIMUM_CHARACTERS
 
     def two_columns_width(self) -> int:
         """The width that shows two whole columns and the options in one row."""
         return max(
-            2 * self.column_minimum_width() + _COLUMN_SPACING_PX,
+            2 * self.column_minimum_width()
+            + _COLUMN_SPACING_PX
+            + self.columns_area.verticalScrollBar().sizeHint().width(),
             self._options_width(),
         )
 
@@ -389,6 +495,28 @@ class TranscriptComparePane(QtWidgets.QWidget):
         super().resizeEvent(event)
         self._arrange_option_row(event.size().width())
 
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if (
+            watched is self.columns_area.viewport()
+            and event.type() == QtCore.QEvent.Resize
+        ):
+            # The viewport also resizes when the vertical bar appears.
+            self._layout_timer.start()
+            self._scroll_restore.start()
+        return super().eventFilter(watched, event)
+
+    def hideEvent(self, event: QtGui.QHideEvent) -> None:
+        super().hideEvent(event)
+        if not event.spontaneous():
+            self._paused = True
+            self._pending_timer.stop()
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        if self._paused:
+            self._paused = False
+            self._update_comparisons()
+
     def _arrange_option_row(self, width: int) -> None:
         direction = (
             QtWidgets.QBoxLayout.LeftToRight
@@ -402,92 +530,212 @@ class TranscriptComparePane(QtWidgets.QWidget):
         key = self.baseline_combo.itemData(index)
         if isinstance(key, str) and key:
             self._baseline_key = key
-            self._render()
+            self._update_comparisons()
 
     def _set_columns(self, ticked: list[ComparedTranscript]) -> None:
         for column in self._columns:
-            column.view.verticalScrollBar().valueChanged.disconnect()
-        self._columns = []
-        old = self.columns_area.takeWidget()
-        if old is not None:
-            old.deleteLater()
-        if not ticked:
+            bar = column.view.verticalScrollBar()
+            column.view.keyboard_scrolled.disconnect()
+            bar.valueChanged.disconnect()
+            bar.actionTriggered.disconnect()
+            bar.rangeChanged.disconnect(self._schedule_scroll_restore)
+        self._columns = [_CompareColumn(transcript) for transcript in ticked]
+        self._row_sizes = ()
+        self._scroll_share = 0.0
+        if not self._columns:
+            self._delete_column_rows()
             return
-        content = QtWidgets.QWidget()
-        grid = QtWidgets.QGridLayout(content)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(_COLUMN_SPACING_PX)
-        grid.setVerticalSpacing(2)
-        minimum = self.column_minimum_width()
-        for index, transcript in enumerate(ticked):
-            column = _CompareColumn(transcript)
-            grid.addWidget(column.title_label, 0, index)
-            grid.addWidget(column.summary_label, 1, index)
-            grid.addWidget(column.view, 2, index)
-            grid.setColumnStretch(index, 1)
-            grid.setColumnMinimumWidth(index, minimum)
-            column.view.verticalScrollBar().valueChanged.connect(
-                lambda _value, source=column.view: self._sync_scroll(source)
+        for column in self._columns:
+            bar = column.view.verticalScrollBar()
+            bar.valueChanged.connect(
+                lambda _value, source=bar: self._sync_scroll(source)
             )
-            self._columns.append(column)
-        grid.setRowStretch(2, 1)
-        self.columns_area.setWidget(content)
+            bar.actionTriggered.connect(
+                lambda _action, source=bar: self._sync_scroll(source, action=True)
+            )
+            column.view.keyboard_scrolled.connect(
+                lambda source=bar: self._sync_scroll(source, action=True)
+            )
+            bar.rangeChanged.connect(self._schedule_scroll_restore)
+        self._arrange_columns()
 
-    def _sync_scroll(self, source: TranscriptTextView) -> None:
+    def _delete_column_rows(self) -> None:
+        while self._column_rows.count():
+            row = self._column_rows.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+
+    def _arrange_columns(self) -> None:
+        if not self._columns:
+            return
+        width = self.columns_area.viewport().width()
+        capacity = max(
+            1,
+            (width + _COLUMN_SPACING_PX)
+            // (self.column_minimum_width() + _COLUMN_SPACING_PX),
+        )
+        row_count = (len(self._columns) + capacity - 1) // capacity
+        per_row, extra = divmod(len(self._columns), row_count)
+        row_sizes = (per_row + 1,) * extra + (per_row,) * (row_count - extra)
+        if row_sizes != self._row_sizes:
+            self._scroll_restore.start()
+            self._place_columns(row_sizes)
+
+        columns = iter(self._columns)
+        for count in row_sizes:
+            column_width = (width - (count - 1) * _COLUMN_SPACING_PX) // count
+            for _ in range(count):
+                next(columns).arrange_summary(column_width)
+        rows = [self._column_rows.itemAt(index).widget() for index in range(row_count)]
+        minimum_height = max(
+            max(
+                row.layout().minimumHeightForWidth(width),
+                row.layout().minimumSize().height(),
+            )
+            for row in rows
+        )
+        for row in rows:
+            row.setMinimumHeight(minimum_height)
+
+    def _place_columns(self, row_sizes: tuple[int, ...]) -> None:
+        self._delete_column_rows()
+        self._row_sizes = row_sizes
+        columns = iter(self._columns)
+        for count in row_sizes:
+            row = QtWidgets.QWidget()
+            grid = QtWidgets.QGridLayout(row)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(_COLUMN_SPACING_PX)
+            grid.setVerticalSpacing(2)
+            grid.setRowStretch(2, 1)
+            self._column_rows.addWidget(row, 1)
+            for index in range(count):
+                column = next(columns)
+                for line, widget in enumerate(
+                    (column.title_label, column.summary, column.view)
+                ):
+                    grid.addWidget(widget, line, index)
+                    widget.show()
+                grid.setColumnStretch(index, 1)
+
+    def _sync_scroll(
+        self, source: QtWidgets.QScrollBar, *, action: bool = False
+    ) -> None:
         """Keep every column at the same place, as a share of its length.
 
         A share, not a line number: the texts differ in length, and the same
         sentence sits at about the same share of each transcript.
         """
-        if self._syncing_scroll:
+        if self._syncing_scroll or (self._scroll_restore.isActive() and not action):
             return
-        bar = source.verticalScrollBar()
-        share = bar.value() / bar.maximum() if bar.maximum() > 0 else 0.0
+        if source.maximum() > 0:
+            self._scroll_share = source.sliderPosition() / source.maximum()
+            if action:
+                # Qt emits actionTriggered before applying the new value.
+                self._scroll_restore.start()
+            else:
+                self._restore_scroll()
+
+    def _schedule_scroll_restore(self, _minimum: int, _maximum: int) -> None:
+        # Qt can clamp a value or discover more wrapped lines when the range
+        # changes. Keep the last reading position and apply it to the new range.
+        self._scroll_restore.start()
+
+    def _restore_scroll(self) -> None:
         self._syncing_scroll = True
         try:
             for column in self._columns:
-                if column.view is source:
-                    continue
-                other = column.view.verticalScrollBar()
-                other.setValue(round(share * other.maximum()))
+                bar = column.view.verticalScrollBar()
+                bar.setValue(round(self._scroll_share * bar.maximum()))
         finally:
             self._syncing_scroll = False
 
-    def _comparison(
-        self, baseline: str, other: str, exact: bool
-    ) -> TranscriptComparison:
-        """``other`` compared with ``baseline``, each pair and mode once.
+    def _update_comparisons(self) -> None:
+        self._pairs = {}
+        if self.comparing:
+            baseline = next(
+                row.text for row in self._transcripts if row.key == self._baseline_key
+            )
+            exact = not self.ignore_case_checkbox.isChecked()
+            self._pairs = {
+                row.key: (baseline, row.text, exact)
+                for row in self._transcripts
+                if row.key != self._baseline_key
+            }
+        previous = self._results
+        self._results = {}
+        for key in dict.fromkeys(self._pairs.values()):
+            if key in self._comparisons:
+                self._results[key] = self._comparisons[key]
+                self._comparisons.move_to_end(key)
+            elif key in previous:
+                self._results[key] = previous[key]
 
-        Keyed by the texts, not by the runs: a tick, a baseline change or a
-        switch back and forth then compares only a pair not seen before.
-        """
-        key = (baseline, other, exact)
-        result = self._comparisons.get(key)
+        self._show_pending = False
+        self._pending_timer.stop()
+        if not self._paused:
+            self._render()
+            self._start_next_comparison()
+
+    def _start_next_comparison(self) -> None:
+        pending = [key for key in self._pairs.values() if key not in self._results]
+        if not pending or self._paused:
+            self._pending_timer.stop()
+            return
+        if not self._show_pending and not self._pending_timer.isActive():
+            self._pending_timer.start()
+        if self._worker_running:
+            return
+
+        # Do one pair at a time. If the selection changes during a slow pair,
+        # its successors come from the current view instead of the old one.
+        self._worker_running = True
+        try:
+            threading.Thread(
+                target=_compare_pair,
+                args=(pending[0], GuiThreadReporter(self)),
+                name="benchmark_transcript_compare",
+                daemon=True,
+            ).start()
+        except _THREAD_START_ERRORS:
+            logger.exception("Could not start the benchmark comparison thread")
+            self._worker_running = False
+            self._results.update(dict.fromkeys(pending))
+            self._pending_timer.stop()
+            self._render()
+
+    def _comparison_finished(
+        self, key: _ComparisonKey, result: TranscriptComparison | None
+    ) -> None:
+        self._worker_running = False
         if result is not None:
-            self._comparisons.move_to_end(key)
-            return result
-        result = compare_to_baseline(baseline, other, exact=exact)
-        self._comparisons[key] = result
-        if len(self._comparisons) > COMPARISON_CACHE_LIMIT:
-            self._comparisons.popitem(last=False)
-        return result
+            self._comparisons[key] = result
+            if len(self._comparisons) > COMPARISON_CACHE_LIMIT:
+                self._comparisons.popitem(last=False)
+        if key in self._pairs.values():
+            self._results[key] = result
+            if not self._paused:
+                self._render()
+        self._start_next_comparison()
+
+    def _show_pending_status(self) -> None:
+        self._show_pending = True
+        self._render()
 
     def _render(self) -> None:
-        if not self.comparing:
+        if not self.comparing or self._paused:
             return
-        exact = not self.ignore_case_checkbox.isChecked()
         highlight = self.highlight_checkbox.isChecked()
         self.legend_label.setText(LEGEND_TEXT if highlight else LEGEND_OFF_TEXT)
-        baseline = next(
-            column for column in self._columns if column.key == self._baseline_key
-        )
-        comparisons = {
-            column.key: self._comparison(
-                baseline.transcript.text, column.transcript.text, exact
-            )
-            for column in self._columns
-            if column is not baseline
-        }
+        self._syncing_scroll = True
+        try:
+            self._paint_columns(highlight)
+        finally:
+            self._syncing_scroll = False
+        self._layout_timer.start()
+        self._restore_scroll()
+
+    def _paint_columns(self, highlight: bool) -> None:
         changed_format = _format(
             DIFFERENCE_BACKGROUND, QtGui.QTextCharFormat.SingleUnderline
         )
@@ -495,16 +743,30 @@ class TranscriptComparePane(QtWidgets.QWidget):
             BASELINE_DIFFERENCE_BACKGROUND, QtGui.QTextCharFormat.DotLine
         )
         for column in self._columns:
-            if column is baseline:
+            if column.key == self._baseline_key:
                 column.set_status("Baseline")
-                spans = merge_spans(
-                    chain.from_iterable(
-                        result.baseline_spans for result in comparisons.values()
+                spans = (
+                    merge_spans(
+                        chain.from_iterable(
+                            result.baseline_spans
+                            for result in self._results.values()
+                            if result is not None
+                        )
                     )
+                    if highlight
+                    else ()
                 )
-                column.show(spans if highlight else (), baseline_format)
+                column.show(spans, baseline_format)
                 continue
-            result = comparisons[column.key]
+            key = self._pairs[column.key]
+            result = self._results.get(key)
+            if result is None:
+                if key in self._results:
+                    column.set_status("Comparison failed")
+                else:
+                    column.set_status(_PENDING_STATUS if self._show_pending else "")
+                column.show((), changed_format)
+                continue
             column.set_status(difference_count_text(result.differing_words))
             column.show(
                 result.changed_spans if highlight else (),
@@ -523,21 +785,38 @@ class _CompareColumn:
         title_font = self.title_label.font()
         title_font.setBold(True)
         self.title_label.setFont(title_font)
-        # The key figures and how this column relates to the baseline share
-        # one line, which wraps only in a narrow column: in the results
-        # window's 400 px minimum the pane under the list is about 130 px.
-        self.summary_label = QtWidgets.QLabel(transcript.figures)
-        self.summary_label.setWordWrap(True)
-        for label in (self.title_label, self.summary_label):
-            label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+        self.title_label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+        self.title_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        make_label_selectable(self.title_label)
+        self.summary = QtWidgets.QWidget()
+        self.summary.setSizePolicy(
+            QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred
+        )
+        self._summary_layout = QtWidgets.QBoxLayout(
+            QtWidgets.QBoxLayout.LeftToRight, self.summary
+        )
+        self._summary_layout.setContentsMargins(0, 0, 0, 0)
+        self.figures_label = ElidingLabel(transcript.figures)
+        self.figures_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed
+        )
+        # Size the one-line status while it has text, then start with it blank.
+        self.status_label = ElidingLabel(_PENDING_STATUS)
+        for label in (self.figures_label, self.status_label):
             make_label_selectable(label)
+            label.setFixedHeight(label.sizeHint().height())
+        self.status_label.setText("")
+        self._summary_layout.addWidget(self.figures_label)
+        self._summary_layout.addWidget(self.status_label, 1)
         self.status = ""
+        self._shown: tuple[object, ...] | None = None
         self.view = TranscriptTextView()
         self.view.setAccessibleName(f"Transcript of {transcript.title}")
-        # Three lines, not the 192 px a scroll area asks for by default: below
-        # what fits, the columns area scrolls instead of cutting text off.
+        # The outer area scrolls once there is no room for six lines per row.
         self.view.setMinimumHeight(
-            3 * self.view.fontMetrics().lineSpacing()
+            _MINIMUM_TEXT_LINES * self.view.fontMetrics().lineSpacing()
             + 2 * self.view.frameWidth()
             + round(2 * self.view.document().documentMargin())
         )
@@ -546,10 +825,24 @@ class _CompareColumn:
     def key(self) -> str:
         return self.transcript.key
 
+    def arrange_summary(self, width: int) -> None:
+        metrics = self.figures_label.fontMetrics()
+        figures_width = metrics.horizontalAdvance(self.transcript.figures)
+        status_width = metrics.horizontalAdvance(difference_count_text(0))
+        inline = width >= figures_width + _COLUMN_SPACING_PX + status_width
+        self._summary_layout.setDirection(
+            QtWidgets.QBoxLayout.LeftToRight
+            if inline
+            else QtWidgets.QBoxLayout.TopToBottom
+        )
+        self._summary_layout.setSpacing(_COLUMN_SPACING_PX if inline else 0)
+        self.figures_label.setFixedWidth(min(width, figures_width))
+
     def set_status(self, status: str) -> None:
-        """Say "Baseline", or how many words differ from it."""
+        if self.status == status:
+            return
         self.status = status
-        self.summary_label.setText(f"{self.transcript.figures} · {status}")
+        self.status_label.setText(status)
 
     def show(
         self,
@@ -557,11 +850,11 @@ class _CompareColumn:
         span_format: QtGui.QTextCharFormat,
         missing: tuple[MissingWords, ...] = (),
     ) -> None:
-        bar = self.view.verticalScrollBar()
-        share = bar.value() / bar.maximum() if bar.maximum() > 0 else 0.0
+        shown = (spans, missing, span_format if spans else None)
+        if self._shown == shown:
+            return
+        self._shown = shown
         self.view.show_marked(self.transcript.text, spans, span_format, missing)
-        # An option switched on or off keeps the reader where they were.
-        bar.setValue(round(share * bar.maximum()))
 
 
 class TranscriptCompareWindow(QtWidgets.QDialog):
@@ -611,7 +904,7 @@ class TranscriptCompareWindow(QtWidgets.QDialog):
 
     def _minimum_size(self) -> QtCore.QSize:
         """Two whole columns and the options in one row; in height the
-        controls, headings of up to five lines and three lines of text."""
+        controls, headings of up to five lines and six lines of text."""
         margins = self.layout().contentsMargins()
         width = self.pane.two_columns_width()
         line = self.fontMetrics().lineSpacing()
@@ -621,7 +914,7 @@ class TranscriptCompareWindow(QtWidgets.QDialog):
         height = (
             controls
             + self.pane.layout().spacing()
-            + 8 * line
+            + (5 + _MINIMUM_TEXT_LINES) * line
             + 2 * self.layout().spacing()
             + self.close_button.sizeHint().height()
         )

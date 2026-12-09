@@ -105,7 +105,7 @@ def compare_to_baseline(
     Measured 2026-12-08: a natural 5,000-word text against "und dann"
     repeated 2,500 times (a transcript stuck in a loop) takes 9.5 s, 12.0 s
     the other way round and 6.6 / 8.8 s exact, since each of a repeated
-    word's positions is a match candidate (docs/agents/known-limitations.md).
+    word's positions is a match candidate (docs/agents/benchmark.md).
     """
     base_words = _words(str(baseline or ""), exact=exact)
     other_words = _words(str(other or ""), exact=exact)

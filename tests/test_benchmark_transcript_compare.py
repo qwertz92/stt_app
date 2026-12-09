@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
+from time import monotonic
+
 import pytest
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_benchmark_results_ux import _dialog
@@ -105,7 +109,9 @@ def _compare(view: _BenchmarkDetailsView) -> TranscriptComparePane:
     """Press Compare and return the window's pane."""
     view.compare_button.click()
     assert view.compare_window is not None
-    return view.compare_window.pane
+    pane = view.compare_window.pane
+    _wait_for_comparisons(pane)
+    return pane
 
 
 def _background_at(view: QtWidgets.QPlainTextEdit, index: int) -> str:
@@ -119,6 +125,33 @@ def _underline_at(view: QtWidgets.QPlainTextEdit, index: int):
     cursor = QtGui.QTextCursor(view.document())
     cursor.setPosition(index + 1)
     return cursor.charFormat().underlineStyle()
+
+
+def _wait_for(predicate: Callable[[], bool]) -> None:
+    deadline = monotonic() + 3
+    while not predicate() and monotonic() < deadline:
+        QtTest.QTest.qWait(5)
+    assert predicate()
+
+
+def _wait_for_comparisons(pane: TranscriptComparePane) -> None:
+    _wait_for(
+        lambda: all(
+            column.status not in ("", "Comparing...") for column in pane.columns
+        )
+    )
+
+
+def _assert_unmarked(view: QtWidgets.QPlainTextEdit) -> None:
+    block = view.document().firstBlock()
+    while block.isValid():
+        fragments = block.begin()
+        while not fragments.atEnd():
+            char_format = fragments.fragment().charFormat()
+            assert char_format.background().style() == QtCore.Qt.NoBrush
+            assert char_format.underlineStyle() == QtGui.QTextCharFormat.NoUnderline
+            fragments += 1
+        block = block.next()
 
 
 _BASE = "Heute testen wir die Spracherkennung mit einem langen Satz."
@@ -213,13 +246,16 @@ def test_two_ticked_runs_show_side_by_side_in_tick_order_with_their_figures():
         "parakeet-tdt-0.6b-v3 · cpu · run 1",
         "large-v3-turbo · cpu · run 1",
     ]
-    assert (
-        pane.columns[0].summary_label.text() == "RTF 0.031 · 1.25s · 8 words · Baseline"
+    baseline, other = pane.columns
+    assert baseline.figures_label.text() == "RTF 0.031 · 1.25s · 8 words"
+    assert baseline.status_label.text() == "Baseline"
+    assert not baseline.figures_label.geometry().intersects(
+        baseline.status_label.geometry()
     )
     # The first ticked run is the baseline.
-    assert pane.baseline_key == pane.columns[0].key
-    assert pane.columns[0].status == "Baseline"
-    assert pane.columns[1].view.toPlainText().startswith("Heute")
+    assert pane.baseline_key == baseline.key
+    assert baseline.status == "Baseline"
+    assert other.view.toPlainText().startswith("Heute")
     view.close_transcript_comparison()
 
 
@@ -432,13 +468,18 @@ def test_each_pair_is_compared_once(monkeypatch):
     runs = _compared(_BASE, _OTHER, _THIRD)
 
     pane.set_transcripts(runs, 3)
+    _wait_for_comparisons(pane)
     assert len(calls) == 2
     pane.baseline_combo.setCurrentIndex(1)
+    _wait_for_comparisons(pane)
     assert len(calls) == 4
     pane.baseline_combo.setCurrentIndex(0)
     pane.ignore_case_checkbox.setChecked(False)
+    _wait_for_comparisons(pane)
     assert len(calls) == 6
     pane.ignore_case_checkbox.setChecked(True)
+    # A cached pair takes effect before Qt delivers another event.
+    assert pane.columns[1].status == "4 words differ from the baseline"
     pane.highlight_checkbox.setChecked(False)
     pane.highlight_checkbox.setChecked(True)
     # Unticking and ticking a run again compares nothing either.
@@ -455,12 +496,14 @@ def test_the_comparison_cache_is_bounded(monkeypatch):
     limit = compare_module.COMPARISON_CACHE_LIMIT
     for index in range(limit + 5):
         pane.set_transcripts(_compared(_BASE, f"{_OTHER} {index}"), 2)
+        _wait_for_comparisons(pane)
 
     assert len(pane._comparisons) == limit
     # A recent pair is kept, the oldest was dropped.
     pane.set_transcripts(_compared(_BASE, f"{_OTHER} {limit + 3}"), 2)
     assert len(calls) == limit + 5
     pane.set_transcripts(_compared(_BASE, f"{_OTHER} 0"), 2)
+    _wait_for_comparisons(pane)
     assert len(calls) == limit + 6
 
 
@@ -551,6 +594,166 @@ def test_highlighting_can_be_switched_off_and_the_counts_stay():
     view.close_transcript_comparison()
 
 
+def test_switching_highlights_off_clears_the_format_after_marking_the_first_word():
+    pane = TranscriptComparePane()
+    pane.set_transcripts(
+        _compared("first line\nmore text", "changed line\nmore text"), 2
+    )
+    _wait_for(lambda: pane.columns[1].status == "1 word differs from the baseline")
+    assert _background_at(pane.columns[0].view, 0) == BASELINE_DIFFERENCE_BACKGROUND
+    assert _background_at(pane.columns[1].view, 0) == DIFFERENCE_BACKGROUND
+
+    pane.highlight_checkbox.setChecked(False)
+
+    for column in pane.columns:
+        assert column.view.toPlainText() == column.transcript.text
+        _assert_unmarked(column.view)
+
+
+def test_the_previous_baseline_loses_all_marks_when_it_equals_the_new_baseline():
+    pane = TranscriptComparePane()
+    pane.set_transcripts(_compared("first line", "changed line", "first line"), 3)
+    _wait_for(lambda: pane.columns[1].status == "1 word differs from the baseline")
+    previous = pane.columns[0]
+    assert _underline_at(previous.view, 0) == QtGui.QTextCharFormat.DotLine
+
+    pane.baseline_combo.setCurrentIndex(2)
+    _wait_for(lambda: previous.status == "No words differ from the baseline")
+
+    _assert_unmarked(previous.view)
+
+
+def test_slow_comparison_leaves_qt_responsive_and_drops_an_outdated_result(monkeypatch):
+    original = compare_module.compare_to_baseline
+    gui_thread = threading.current_thread()
+    started = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+
+    def blocked(baseline, other, *, exact=False):
+        assert threading.current_thread() is not gui_thread
+        assert threading.current_thread().daemon
+        pair = int(baseline == "changed line")
+        started[pair].set()
+        assert release[pair].wait(4)
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", blocked)
+    owner = QtWidgets.QWidget()
+    window = TranscriptCompareWindow(owner)
+    window.show()
+    pane = window.pane
+    try:
+        pane.set_transcripts(_compared("first line", "changed line"), 2)
+        _wait_for(started[0].is_set)
+        heartbeat = []
+        QtCore.QTimer.singleShot(0, lambda: heartbeat.append(True))
+        _wait_for(lambda: pane.columns[1].status == "Comparing...")
+        assert heartbeat == [True]
+        _assert_unmarked(pane.columns[1].view)
+
+        pane.baseline_combo.setCurrentIndex(1)
+        release[0].set()
+        _wait_for(started[1].is_set)
+        _wait_for(lambda: pane.columns[0].status == "Comparing...")
+        assert pane.columns[1].status == "Baseline"
+        for column in pane.columns:
+            assert column.view.toPlainText() == column.transcript.text
+            _assert_unmarked(column.view)
+
+        assert window.close()
+        assert not window.isVisible()
+        window.show()
+        _wait_for(lambda: pane.columns[0].status == "Comparing...")
+        release[1].set()
+        _wait_for(lambda: pane.columns[0].status == "1 word differs from the baseline")
+        assert _background_at(pane.columns[0].view, 0) == DIFFERENCE_BACKGROUND
+        assert _background_at(pane.columns[1].view, 0) == BASELINE_DIFFERENCE_BACKGROUND
+    finally:
+        for event in release:
+            event.set()
+        window.close()
+
+
+def test_a_fast_comparison_does_not_flash_the_pending_status(monkeypatch):
+    statuses = []
+    set_status = compare_module._CompareColumn.set_status
+
+    def record_status(column, status):
+        statuses.append(status)
+        set_status(column, status)
+
+    monkeypatch.setattr(compare_module._CompareColumn, "set_status", record_status)
+    pane = TranscriptComparePane()
+    pane.set_transcripts(_compared("first line", "changed line"), 2)
+    _wait_for_comparisons(pane)
+    assert "1 word differs from the baseline" in statuses
+    assert "Comparing..." not in statuses
+
+
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+@pytest.mark.parametrize("column_count", [2, 8])
+def test_comparison_status_does_not_move_the_transcript_views(
+    monkeypatch, point_size, column_count
+):
+    original = compare_module.compare_to_baseline
+    release = threading.Event()
+
+    def blocked(baseline, other, *, exact=False):
+        assert release.wait(5)
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", blocked)
+    monkeypatch.setattr(compare_module, "_PENDING_DELAY_MS", 250)
+    with _AppFont(point_size):
+        owner = QtWidgets.QWidget()
+        window = TranscriptCompareWindow(owner)
+        window.resize(window.minimumWidth() if column_count == 2 else 1100, 720)
+        pane = window.pane
+        runs = [
+            ComparedTranscript(
+                str(index),
+                f"Model {index} · run 2",
+                "RTF 0.050 · 1.25s · 691 words",
+                "first line" if index == 0 else "changed line",
+            )
+            for index in range(column_count)
+        ]
+        try:
+            pane.set_transcripts(runs, column_count)
+            window.show()
+            QtTest.QTest.qWait(20)
+            assert pane.columns[1].status == ""
+            before = [_geometry(column.view, window) for column in pane.columns]
+
+            _wait_for(lambda: pane.columns[1].status == "Comparing...")
+            QtTest.QTest.qWait(20)
+            pending = [_geometry(column.view, window) for column in pane.columns]
+
+            release.set()
+            _wait_for_comparisons(pane)
+            QtTest.QTest.qWait(20)
+            finished = [_geometry(column.view, window) for column in pane.columns]
+            assert before == pending == finished
+        finally:
+            release.set()
+            window.close()
+
+
+def test_a_refused_comparison_thread_leaves_plain_text_and_an_error(monkeypatch):
+    def refused(_thread):
+        raise MemoryError("no room for a comparison thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    pane = TranscriptComparePane()
+    pane.set_transcripts(_compared("first line", "changed line"), 2)
+
+    other = pane.columns[1]
+    assert other.status == "Comparison failed"
+    assert other.view.toPlainText() == "changed line"
+    _assert_unmarked(other.view)
+
+
 def test_case_and_punctuation_are_ignored_until_the_comparison_is_made_exact():
     view = _view([_case("large-v3-turbo", _BASE), _case("fluid-speech-pro", _THIRD)])
     _tick(view, 0, 1)
@@ -561,6 +764,7 @@ def test_case_and_punctuation_are_ignored_until_the_comparison_is_made_exact():
     assert other.status == "No words differ from the baseline"
 
     pane.ignore_case_checkbox.setChecked(False)
+    _wait_for_comparisons(pane)
 
     # "heute", "spracherkennung" and "satz" against "Heute",
     # "Spracherkennung" and "Satz.".
@@ -581,6 +785,7 @@ def test_the_baseline_can_be_changed():
     assert pane.baseline_combo.count() == 3
 
     pane.baseline_combo.setCurrentIndex(1)
+    _wait_for_comparisons(pane)
 
     assert pane.baseline_key == pane.columns[1].key
     assert pane.columns[1].status == "Baseline"
@@ -617,6 +822,36 @@ _EMOJI = chr(0x1F600)
 _CJK_EXTENSION_B = chr(0x20000)
 
 
+def test_a_finished_comparison_keeps_text_selected_while_it_was_pending(monkeypatch):
+    original = compare_module.compare_to_baseline
+    release = threading.Event()
+
+    def blocked(baseline, other, *, exact=False):
+        assert release.wait(5)
+        return original(baseline, other, exact=exact)
+
+    monkeypatch.setattr(compare_module, "compare_to_baseline", blocked)
+    pane = TranscriptComparePane()
+    text = f"eins drei {_EMOJI} vier"
+    try:
+        pane.set_transcripts(_compared(f"eins zwei drei {_EMOJI} vier", text), 2)
+        other = pane.columns[1]
+        assert (
+            _select(other.view, text.index("drei"), len(text)) == f"drei {_EMOJI} vier"
+        )
+
+        release.set()
+        _wait_for_comparisons(pane)
+
+        assert missing_marker_text(1) in other.view.toPlainText()
+        assert other.view.createMimeDataFromSelection().text() == f"drei {_EMOJI} vier"
+        pane.highlight_checkbox.setChecked(False)
+        assert other.view.toPlainText() == text
+        assert other.view.createMimeDataFromSelection().text() == f"drei {_EMOJI} vier"
+    finally:
+        release.set()
+
+
 def _select(view: QtWidgets.QPlainTextEdit, start: int, end: int) -> str:
     """Copy the shown text's characters ``start`` to ``end``."""
     shown = view.toPlainText()
@@ -641,6 +876,7 @@ def test_a_copy_counts_wide_characters_before_and_after_a_marker(wide: str):
         _compared(f"{wide} eins zwei drei vier", before),
         2,
     )
+    _wait_for_comparisons(pane)
     view = pane.columns[1].view
     shown = view.toPlainText()
     assert shown == f"{wide} eins {missing_marker_text(1)} drei vier"
@@ -653,6 +889,7 @@ def test_a_copy_counts_wide_characters_before_and_after_a_marker(wide: str):
     assert _select(view, 0, 1) == wide
 
     pane.set_transcripts(_compared(f"eins zwei drei {wide} vier", after), 2)
+    _wait_for_comparisons(pane)
     view = pane.columns[1].view
     shown = view.toPlainText()
     assert shown == f"eins {missing_marker_text(1)} drei {wide} vier"
@@ -664,43 +901,104 @@ def test_a_copy_counts_wide_characters_before_and_after_a_marker(wide: str):
 
 
 def test_the_columns_scroll_together():
-    long_base = "\n".join(f"Zeile {index} der Grundlage." for index in range(300))
-    long_other = "\n".join(f"Zeile {index} der Abschrift." for index in range(300))
-    view = _view(
-        [_case("large-v3-turbo", long_base), _case("parakeet-tdt-0.6b-v3", long_other)]
+    long_base = "\n".join(f"Line-{index} baseline-{index}." for index in range(300))
+    long_other = "\n".join(f"Line-{index} alternative-{index}." for index in range(400))
+    wrapped = "\n".join(
+        f"Line-{index} alternative-{index} continuation-{index}-long-enough-to-wrap."
+        for index in range(350)
     )
-    _tick(view, 0, 1)
+    view = _view(
+        [
+            _case(f"model-{index}", text)
+            for index, text in enumerate([long_base, wrapped] + [long_other] * 6)
+        ]
+    )
+    _tick(view, *range(8))
     pane = _compare(view)
-    _app().processEvents()
-    first, second = (column.view for column in pane.columns)
+    QtTest.QTest.qWait(20)
+    first, *others = (column.view for column in pane.columns)
     assert first.verticalScrollBar().maximum() > 0
+    viewport = pane.columns_area.viewport()
+    assert (
+        others[-1].mapTo(viewport, QtCore.QPoint()).y()
+        > first.mapTo(viewport, QtCore.QPoint()).y()
+    )
 
     first.verticalScrollBar().setValue(first.verticalScrollBar().maximum() // 2)
 
-    share = second.verticalScrollBar().value() / second.verticalScrollBar().maximum()
-    assert abs(share - 0.5) < 0.05
-    view.close_transcript_comparison()
+    def assert_scroll_shares(expected):
+        for editor in (first, *others):
+            bar = editor.verticalScrollBar()
+            assert abs(bar.value() / bar.maximum() - expected) < 0.02
 
-
-def test_columns_share_the_width_and_scroll_sideways_when_too_many():
-    view = _view([_case(f"model-{index}", _BASE) for index in range(5)])
-    _tick(view, 0, 1)
-    pane = _compare(view)
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.5)
     window = view.compare_window
-    _app().processEvents()
-    widths = [column.view.width() for column in pane.columns]
-    assert abs(widths[0] - widths[1]) <= 1
-    assert pane.columns_area.horizontalScrollBar().maximum() == 0
-
-    _tick(view, 2, 3, 4)
     window.resize(window.minimumSize())
-    _app().processEvents()
-
-    minimum = pane.column_minimum_width()
-    assert minimum == pane.fontMetrics().averageCharWidth() * 30
-    assert all(column.view.width() >= minimum for column in pane.columns)
-    assert pane.columns_area.horizontalScrollBar().maximum() > 0
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.5)
+    source = others[-1].verticalScrollBar()
+    # A range update can still be queued when the reader moves the slider.
+    pane._scroll_restore.start()
+    source.setSliderPosition(round(0.6 * source.maximum()))
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(0.6)
+    pane._scroll_restore.start()
+    before_key_press = source.value()
+    QtTest.QTest.keyClick(others[-1], QtCore.Qt.Key_PageDown)
+    assert source.value() != before_key_press
+    keyboard_share = source.value() / source.maximum()
+    QtTest.QTest.qWait(20)
+    assert_scroll_shares(keyboard_share)
     view.close_transcript_comparison()
+
+
+def _column_rows(pane: TranscriptComparePane) -> list[int]:
+    viewport = pane.columns_area.viewport()
+    rows: dict[int, list[int]] = {}
+    heights = []
+    for column in pane.columns:
+        heading = column.title_label.mapTo(viewport, QtCore.QPoint())
+        rows.setdefault(heading.y(), []).append(heading.x())
+        top_left = column.view.mapTo(viewport, QtCore.QPoint())
+        assert 0 <= top_left.x() <= viewport.width() - column.view.width()
+        assert column.view.width() >= pane.column_minimum_width()
+        lines = column.view.fontMetrics().lineSpacing()
+        assert column.view.viewport().height() >= 6 * lines
+        heights.append(top_left.y() + column.view.height() - heading.y())
+    assert max(heights) - min(heights) <= 1
+    assert list(rows) == sorted(rows)
+    assert all(xs == sorted(set(xs)) for xs in rows.values())
+    assert pane.columns_area.horizontalScrollBar().maximum() == 0
+    assert not pane.columns_area.horizontalScrollBar().isVisible()
+    return [len(row) for row in rows.values()]
+
+
+@pytest.mark.pixel_exact
+def test_columns_wrap_in_balanced_rows_and_reflow_with_the_window():
+    with _AppFont(9.0) as app:
+        cases = [_case(f"model-{index}", _BASE) for index in range(7)]
+        cases.append(_case("Custom model with a longer descriptive name", _BASE))
+        view = _view(cases)
+        _tick(view, 0, 1)
+        pane = _compare(view)
+        window = view.compare_window
+        app.processEvents()
+        assert _column_rows(pane) == [2]
+
+        _tick(view, *range(2, 8))
+        _wait_for_comparisons(pane)
+        app.processEvents()
+        assert _column_rows(pane) == [4, 4]
+
+        window.resize(window.minimumSize())
+        QtTest.QTest.qWait(20)
+        app.processEvents()
+        narrow_rows = _column_rows(pane)
+        assert len(narrow_rows) > 2
+        assert max(narrow_rows) - min(narrow_rows) <= 1
+        assert pane.columns_area.verticalScrollBar().maximum() > 0
+        view.close_transcript_comparison()
 
 
 def test_ticks_survive_a_live_case_and_the_runs_finish():
@@ -797,8 +1095,8 @@ def _expected_default_size(window: TranscriptCompareWindow) -> QtCore.QSize:
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 def test_the_compare_window_gives_each_text_room(point_size: float):
     """At its default size two columns show at least 15 lines each, and three
-    are still 30 characters wide or scroll sideways; at its minimum size two
-    whole columns, the controls and three lines of text fit."""
+    stay 30 characters wide. At its minimum size two whole columns, the
+    controls and six lines of text fit."""
     with _AppFont(point_size) as app:
         view = _view(_four_cases())
         _tick(view, 0, 1)
@@ -810,6 +1108,13 @@ def test_the_compare_window_gives_each_text_room(point_size: float):
         assert window.size() == _expected_default_size(window)
         area = pane.columns_area
         assert area.verticalScrollBar().maximum() == 0
+        if window.width() >= COMPARE_WINDOW_DEFAULT_SIZE.width():
+            assert (
+                pane.legend_label.fontMetrics().horizontalAdvance(
+                    pane.legend_label.text()
+                )
+                <= pane.legend_label.contentsRect().width()
+            )
         for column in pane.columns:
             line = column.view.fontMetrics().lineSpacing()
             assert column.view.viewport().height() >= 15 * line, (
@@ -826,12 +1131,11 @@ def test_the_compare_window_gives_each_text_room(point_size: float):
             assert _inside(control, window), control
 
         _tick(view, 2)
-        app.processEvents()
+        _wait_for_comparisons(pane)
         minimum = pane.column_minimum_width()
         assert len(pane.columns) == 3
-        assert all(column.view.width() >= minimum for column in pane.columns) or (
-            area.horizontalScrollBar().maximum() > 0
-        )
+        assert all(column.view.width() >= minimum for column in pane.columns)
+        assert area.horizontalScrollBar().maximum() == 0
 
         _untick(view, 2)
         window.resize(window.minimumSize())
@@ -844,7 +1148,7 @@ def test_the_compare_window_gives_each_text_room(point_size: float):
         line = pane.columns[0].view.fontMetrics().lineSpacing()
         for column in pane.columns:
             assert column.view.width() >= minimum
-            assert column.view.viewport().height() >= 3 * line
+            assert column.view.viewport().height() >= 6 * line
         view.close_transcript_comparison()
 
 
