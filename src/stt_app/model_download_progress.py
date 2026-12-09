@@ -50,12 +50,11 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import Counter, deque
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
-from .config import MODEL_ESTIMATED_SIZE_MB
+from .config import MODEL_ESTIMATED_SIZE_MB, PINNED_MODEL_FILES
 
 _DEFAULT_SPEED_WINDOW_SECONDS = 5.0
 # A rate is only published once the samples it is computed from span at least
@@ -113,17 +112,6 @@ HUB_SNAPSHOT_TRANSFER_BAR_NAME = f"{HUB_SNAPSHOT_PROGRESS_BAR_NAME}.transfer"
 # can pass the file's size (framing, a retried range) before the last block is
 # written, so it stops short of 100% and the last point is the file's.
 _NETWORK_PROGRESS_CAP = 0.99
-
-# What marks a file as still being fetched, in the two layouts the app
-# downloads into: huggingface_hub's own suffix, and the ModelScope mirror's.
-_PARTIAL_DOWNLOAD_SUFFIXES = (".incomplete", ".ms-part")
-# huggingface_hub's bookkeeping folder inside a flat `local_dir`: metadata
-# files and the partials of that layout, none of it model content.
-_HUB_BOOKKEEPING_DIR = ".cache"
-# The two halves of the blob cache layout. Without symlink support the second
-# holds copies of files in the first -- see `completed_download_bytes`.
-_BLOB_DIR = "blobs"
-_SNAPSHOT_DIR = "snapshots"
 
 # `(done, total, transferred)`: file bytes counted as progress, the file bytes
 # expected, and the bytes that crossed the network (what the rate is measured
@@ -197,9 +185,9 @@ class ModelDownloadSpeedTracker:
     network (`rate_bytes`), because the two disagree by design: the file
     fills in blocks and past the network count (Xet deduplicates inside a
     file), and a rate taken from it reads 23 MB/s for a 14 MB/s line in the
-    window where the file catches up. A source that has no network figure
-    (directory growth, the ModelScope mirror, a worker of an older build)
-    leaves `rate_bytes` out and the rate is measured on the file bytes.
+    window where the file catches up. Both download sources report network
+    counts. A legacy sample without a network figure uses the file bytes
+    for its rate.
 
     A count that moves in steps (huggingface_hub's plain HTTP path adds one
     10 MiB chunk at a time) is timed by the moment each step happened, not by
@@ -210,13 +198,9 @@ class ModelDownloadSpeedTracker:
     between one chunk and the next (a 4 MB/s local server, 2026-12-08). A count that does not change for longer than a step lasts
     pulls the rate down as before.
 
-    When the downloader's figures disappear and the destination is behind
-    them (the Hugging Face download failed midway and the ModelScope mirror
-    starts over) the high-water mark would hold the old percentage, and a rate
-    of 0.0 B/s, until the mirror had passed it: 28 s in a simulation at
-    10 MB/s, minutes for a 3 GB model. The tracker then
-    starts again from the destination's size, forgets the rate, and says so
-    (`ModelDownloadProgress.restarted`).
+    A pinned download keeps its last percentage when the worker is released.
+    For a legacy unpinned reading, losing the downloader can still use
+    the directory's lower byte count and report a restart.
     """
 
     def __init__(self, *, window_seconds: float = _DEFAULT_SPEED_WINDOW_SECONDS):
@@ -297,10 +281,8 @@ class ModelDownloadSpeedTracker:
 
         # A switch between the two sources keeps the high-water mark and
         # discards the sample history. Both halves are measured. The two now
-        # count the same bytes -- the reported ones carry the baseline of
-        # files already complete (`completed_download_bytes`) -- so dropping
-        # the peak was a visible fall: a resumed download read 100% from
-        # directory growth and 0% at the worker's first event. The history is
+        # can report bytes at different times. Dropping the peak on the first
+        # worker sample would create a visible fall. The history is
         # dropped because the two are read at different moments by different
         # code, and the first pair spanning the switch would time a
         # difference neither of them measured. The rate itself stands until
@@ -320,7 +302,11 @@ class ModelDownloadSpeedTracker:
             lost_the_downloader = self._from_downloader and not from_downloader
             self._from_downloader = bool(from_downloader)
             self._rate_in_network_bytes = in_network_bytes
-            if lost_the_downloader and reading < self._peak_bytes:
+            if (
+                lost_the_downloader
+                and reading < self._peak_bytes
+                and model_name not in PINNED_MODEL_FILES
+            ):
                 self._peak_bytes = reading
                 self._rate = None
                 self._saw_growth = False
@@ -425,7 +411,10 @@ def measure_model_download_progress(
     estimated_mb = MODEL_ESTIMATED_SIZE_MB.get(model_name, 0)
     table_total = max(0, int(estimated_mb * 1_000_000))
     reported_total = max(0, int(reported_total_bytes))
-    total = max(reported_total, table_total)
+    pinned = PINNED_MODEL_FILES.get(model_name)
+    total = (
+        pinned.total_bytes if pinned is not None else max(reported_total, table_total)
+    )
     done = max(0, int(downloaded_bytes))
 
     eta: float | None = None
@@ -439,147 +428,11 @@ def measure_model_download_progress(
         estimated_total_bytes=total,
         speed_bytes_per_second=speed,
         display_name=str(display_name or ""),
-        total_is_reported=reported_total > 0 and reported_total >= table_total,
+        total_is_reported=pinned is not None
+        or (reported_total > 0 and reported_total >= table_total),
         eta_seconds=eta,
         restarted=restarted,
     )
-
-
-def completed_download_bytes(model_name: str, destination: Path | None) -> int:
-    """Bytes in `destination` that a resumed download will not fetch again.
-
-    huggingface_hub returns a file that is already complete *before* it builds
-    any progress bar -- `file_download.py` resolves the existing pointer or
-    blob and returns it, and the `tqdm_class` is only ever reached by a file
-    that really goes to the network. Those bytes therefore appear in neither
-    the reported `done` nor the reported `total`, so resuming a download that
-    is nearly finished read "551 of 552 MB (approx. 100%)" from directory
-    growth and then "0 of 552 MB (approx. 0%)" the moment the worker's first
-    event landed. Reproduced end to end with
-    `granite-speech-5.0-470m-turboctc`, its 551,294,349-byte weight file
-    complete and only the 1,148-byte config missing. Adding this baseline to
-    both reported numbers is what makes the two sources describe the same
-    thing, which is also what lets the high-water mark carry across the
-    switch between them.
-
-    Each exclusion is there for a reason:
-
-    * A partial (`*.incomplete`, and the ModelScope mirror's `*.ms-part`) is
-      not counted. Within one `snapshot_download` its bytes reach the
-      percentage through the per-file bar's `initial=`, so counting them here
-      would count them twice. Across processes they are not read at all --
-      huggingface_hub 1.32.0 downloads to a process-unique
-      `<etag>.<8 hex>.incomplete` and never resumes one, which is why
-      `remove_orphaned_hub_partials` deletes them on the way into a download.
-    * A symlink is not counted. The blob layout's snapshot entries point at
-      blobs in the same tree and `stat()` follows them.
-    * hub's bookkeeping folder is not counted: in the flat `local_dir` layout
-      the ONNX models use, `<local_dir>/.cache/huggingface/download` holds
-      that layout's partials and their metadata. The check is on the path
-      *below* the destination, because the default cache root is itself
-      `~/.cache/huggingface/hub` and matching the absolute path would exclude
-      every file of every model.
-    * A file under `snapshots/` whose size equals a blob's is that blob's
-      *copy* and is counted once. Without the symlink privilege
-      `_create_symlink(..., new_blob=False)` copies rather than links a blob
-      it did not just fetch -- the state a download killed between writing
-      the blob and creating its pointer leaves behind, and the one a resume
-      then finds -- so both files are real: measured 3,000,000 bytes on disk
-      and 6,000,000 returned. Each blob absorbs at most one snapshot file, so
-      two blobs of one size beside one copy still count twice. Two unrelated
-      files of exactly the same size under-count one of them, which is the
-      safe direction, and nothing is hashed to tell them apart.
-
-    The result is capped at the model's own size in `MODEL_ESTIMATED_SIZE_MB`.
-    A blob cache keeps the blobs of every revision it ever fetched, so a repo
-    re-uploaded upstream leaves a full model's worth of bytes that the next
-    download neither fetches again nor uses; uncapped, that is a download
-    starting above 100%.
-    """
-    if destination is None:
-        return 0
-    total = 0
-    blob_sizes: Counter[int] = Counter()
-    snapshot_sizes: list[int] = []
-    try:
-        if not destination.is_dir():
-            return 0
-        for path in destination.rglob("*"):
-            if path.is_symlink() or not path.is_file():
-                continue
-            if path.name.endswith(_PARTIAL_DOWNLOAD_SUFFIXES):
-                continue
-            parts = path.relative_to(destination).parts
-            if _HUB_BOOKKEEPING_DIR in parts:
-                continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if parts[0] == _BLOB_DIR:
-                blob_sizes[size] += 1
-                total += size
-            elif parts[0] == _SNAPSHOT_DIR:
-                # Resolved after the walk: `rglob` does not promise to reach
-                # the blob before the copy that points at it.
-                snapshot_sizes.append(size)
-            else:
-                total += size
-    except OSError:
-        pass
-    for size in snapshot_sizes:
-        if blob_sizes[size]:
-            blob_sizes[size] -= 1
-            continue
-        total += size
-    table_total = max(0, int(MODEL_ESTIMATED_SIZE_MB.get(model_name, 0) * 1_000_000))
-    return min(total, table_total) if table_total else total
-
-
-def offset_progress_hook(
-    hook: ProgressHook | None,
-    baseline_bytes: int,
-) -> ProgressHook | None:
-    """Add bytes that are already on disk to everything a hook is told.
-
-    See `completed_download_bytes` for what the baseline is and why the
-    downloader does not know about it. The sentinel passes through unshifted:
-    it means "stop believing me", not a byte count.
-    """
-    if hook is None or baseline_bytes <= 0:
-        return hook
-    baseline = int(baseline_bytes)
-
-    def report(done: int, total: int, transferred: int) -> None:
-        if done == DOWNLOAD_PROGRESS_UNKNOWN:
-            hook(
-                DOWNLOAD_PROGRESS_UNKNOWN,
-                DOWNLOAD_PROGRESS_UNKNOWN,
-                DOWNLOAD_PROGRESS_UNKNOWN,
-            )
-            return
-        # Not shifted: the baseline was never fetched, so it is not throughput.
-        hook(done + baseline, total + baseline, transferred)
-
-    return report
-
-
-def report_unknown_download_progress(hook: ProgressHook | None) -> None:
-    """Tell a progress hook that no further reports are coming.
-
-    Used where a download changes hands to a path with no hook of its own.
-    Never raises: it sits on a download's error road.
-    """
-    if hook is None:
-        return
-    try:
-        hook(
-            DOWNLOAD_PROGRESS_UNKNOWN,
-            DOWNLOAD_PROGRESS_UNKNOWN,
-            DOWNLOAD_PROGRESS_UNKNOWN,
-        )
-    except Exception:
-        pass
 
 
 def format_transfer_rate(bytes_per_second: float) -> str:

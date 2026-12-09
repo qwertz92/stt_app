@@ -29,25 +29,12 @@ app runs itself on ONNX Runtime's CPU provider (seven languages, detected by
 the model). Nemotron 3.5
 uses the INT4 ONNX Runtime GenAI streaming export.
 
-If Hugging Face is unreachable (e.g. a corporate proxy such as Zscaler that
-blocks the whole "Generative AI and ML Applications" category), most models
-fall back automatically to ModelScope, which serves the same weights from its
-own CDN. A model pinned to one commit is taken from ModelScope only when the
-SHA-256 of every downloaded file equals config.PINNED_MODEL_FILES; it asks
-modelscope.cn first, then modelscope.ai. Every other model asks modelscope.cn
-only, because nothing but that host's own listing checks its files. Set the
-environment variable STT_APP_DISABLE_MODELSCOPE=1 to turn that fallback off,
-or STT_APP_MODELSCOPE_ENDPOINT=https://<host> to ask that one host only, for
-every model.
+Each model is downloaded at a fixed Hugging Face commit and every file is
+checked against its pinned SHA-256. If Hugging Face fails, the script tries
+modelscope.cn and then modelscope.ai, with the same verification on both.
+Set STT_APP_DISABLE_MODELSCOPE=1 to disable fallback or
+STT_APP_MODELSCOPE_ENDPOINT=https://<host> to try only that mirror host.
 
-One model has no ModelScope copy yet, so Hugging Face is its only working
-source: the default granite-5.0-470m-turboctc-multi (see
-MODELS_WITHOUT_MODELSCOPE_MIRROR in config.py). On a network that blocks Hugging
-Face, clone from a machine that
-can reach it (`git lfs install` first, or the clone yields 130-byte pointer
-files; the repository list is in docs/models.md), copy the folder over, and
-set "Model Folder" in the app to the folder that contains it. --output-dir is an
-argument of this script and does not apply to a clone you already have.
 """
 
 from __future__ import annotations
@@ -70,7 +57,6 @@ from stt_app.config import (
     LOCAL_ONNX_MODEL_SIZES,
     MODEL_FOLDER_LABEL,
     MODEL_REPO_MAP,
-    MODELS_WITHOUT_MODELSCOPE_MIRROR,
     NEVER_DOWNLOAD_LABEL,
 )
 from stt_app.model_download_coordinator import (
@@ -114,18 +100,10 @@ def _print_ssl_help(model_name: str) -> None:
         "Your network intercepts HTTPS connections, which breaks the\n"
         "SSL certificate chain that Python / huggingface_hub expects.\n"
         "\n"
-        + (
-            "NOTE: This model has no ModelScope copy yet: ModelScope was\n"
-            "asked and could not stand in for Hugging Face. Every\n"
-            "workaround below targets Hugging Face.\n"
-            if model_name in MODELS_WITHOUT_MODELSCOPE_MIRROR
-            else "NOTE: The download already tries ModelScope automatically when\n"
-            "Hugging Face fails (modelscope.cn; modelscope.ai too for a model\n"
-            "whose files the app hash-checks). If you see this message,\n"
-            "ModelScope could not stand in either. The workarounds below\n"
-            "target Hugging Face directly; ModelScope needs no extra setup.\n"
-        )
-        + "\n"
+        "When enabled, the fallback tries modelscope.cn and then modelscope.ai,\n"
+        "unless you set a specific mirror. The failure printed above lists\n"
+        "the sources attempted. The workarounds below target Hugging Face.\n"
+        "\n"
         "Workarounds (pick one):\n"
         "\n"
         "  1. SET YOUR CORPORATE CA BUNDLE (best fix):\n"
@@ -225,16 +203,9 @@ def download_model(name: str, output_dir: str | None = None) -> str:
         )
         raise SystemExit(130) from None
     except Exception as exc:
-        # Ask the exception chain, not the wording. Several messages describe
-        # the same failure -- `format_model_download_error` has a mirrored and
-        # an unmirrored branch, and the ONNX path adds two more shapes -- so
-        # matching wordings meant a mirrored ONNX model got a bare "Download
-        # failed" and exit 1 where `--model small` got the CA-bundle guidance
-        # and exit 2, for one and the same corporate proxy. Every raise on the
-        # way here uses `from`, so `is_ssl_error` reaches the original
-        # `SSLCertVerificationError`. The two wordings stay as a fallback:
-        # they are our own prose and carry no raw SSL marker.
+        # Check the exception chain so a combined error still shows the SSL help.
         message = str(exc)
+        print(f"ERROR: Download failed: {message}", file=sys.stderr)
         if (
             is_ssl_error(exc)
             or "SSL certificate verification failed" in message
@@ -242,7 +213,6 @@ def download_model(name: str, output_dir: str | None = None) -> str:
         ):
             _print_ssl_help(name)
             sys.exit(2)
-        print(f"ERROR: Download failed: {exc}", file=sys.stderr)
         sys.exit(1)
 
     print(f"  -> {path}")

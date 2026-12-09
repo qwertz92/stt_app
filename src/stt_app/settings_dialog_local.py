@@ -22,6 +22,7 @@ from .config import (
     MODEL_ESTIMATED_SIZE_MB,
     MODEL_FOLDER_LABEL,
     NEVER_DOWNLOAD_LABEL,
+    PINNED_MODEL_FILES,
     RETIRED_LOCAL_MODEL_REPOS,
     VALID_MODEL_SIZES,
     supports_streaming,
@@ -2042,14 +2043,29 @@ class _LocalModelsMixin:
         else:
             model_name, model_dir = downloading
             from_preload = False
+        # A queued download can replace the preload shown on the previous
+        # poll, including when both use the same model in different folders.
+        progress_target = (model_name, None if from_preload else model_dir)
+        tracker = self._local_model_download_speed_tracker
+        if (
+            getattr(self, "_local_model_download_progress_target", progress_target)
+            != progress_target
+        ):
+            tracker.reset()
+        self._local_model_download_progress_target = progress_target
         sample = self._download_sample(from_preload=from_preload)
-        progress = self._local_model_download_speed_tracker.measure(
+        if sample is not None:
+            downloaded_bytes = sample.downloaded_bytes
+        elif model_name in PINNED_MODEL_FILES:
+            # Only the worker can tell which files match the pinned revision.
+            downloaded_bytes = 0
+        else:
+            downloaded_bytes = _facade().estimate_cached_model_bytes(
+                model_name, model_dir
+            )
+        progress = tracker.measure(
             model_name,
-            (
-                _facade().estimate_cached_model_bytes(model_name, model_dir)
-                if sample is None
-                else sample.downloaded_bytes
-            ),
+            downloaded_bytes,
             reported_total_bytes=0 if sample is None else sample.total_bytes,
             display_name=local_model_short_label(model_name),
             from_downloader=sample is not None,
@@ -2079,11 +2095,8 @@ class _LocalModelsMixin:
     def _download_sample(self, *, from_preload: bool):
         """The worker's own byte counters, or None when it has none.
 
-        None means an older worker, a transcriber downloading from its own
-        load path, or the moment before the first event; the caller then
-        sizes the download destination instead. The estimate in
-        `MODEL_ESTIMATED_SIZE_MB` stands in for a total the downloader did
-        not report.
+        For a pinned model the caller waits for the worker's verified
+        baseline before it credits any bytes on disk.
 
         The two sources are never mixed: which download is being shown was
         decided by the caller, and the other one's sample is about a different

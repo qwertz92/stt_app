@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -13,7 +14,6 @@ import sysconfig
 import time
 import wave
 from collections import deque
-from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +29,8 @@ from stt_app.config import (
     MODEL_REPO_MAP,
     PARAKEET_MODEL_SIZE,
     PINNED_MODEL_FILES,
+    PinnedFile,
+    PinnedModelFiles,
 )
 from stt_app.transcriber import local_webgpu_asr
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
@@ -66,11 +68,7 @@ def _materialise_required_files(
     if not required:
         return
     root = Path(local_dir)
-    for relative in required:
-        if allow_patterns and not any(
-            fnmatchcase(relative, pattern) for pattern in allow_patterns
-        ):
-            continue
+    for relative in required if allow_patterns is None else allow_patterns:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
@@ -157,10 +155,24 @@ def test_nemotron_snapshot_is_discovered_by_shared_onnx_inventory(tmp_path):
     assert find_cached_webgpu_models(str(tmp_path)) == [model_name]
 
 
+def _pin_fake_hub_files(monkeypatch):
+    digest = hashlib.sha256(b"x").hexdigest()
+    for name in LOCAL_ONNX_MODEL_SIZES:
+        pin = PINNED_MODEL_FILES[name]
+        monkeypatch.setitem(
+            PINNED_MODEL_FILES,
+            name,
+            PinnedModelFiles(
+                pin.revision, {path: PinnedFile(1, digest) for path in pin.files}
+            ),
+        )
+
+
 def test_download_nemotron_snapshot_uses_root_int4_graph_patterns(
     monkeypatch,
     tmp_path,
 ):
+    _pin_fake_hub_files(monkeypatch)
     calls = []
 
     def fake_snapshot_download(repo_id, **kwargs):
@@ -182,12 +194,13 @@ def test_download_nemotron_snapshot_uses_root_int4_graph_patterns(
     )
 
     _repo_id, kwargs = calls[0]
-    assert "*.onnx" in kwargs["allow_patterns"]
-    assert "*.onnx.data" in kwargs["allow_patterns"]
-    assert "*.json" in kwargs["allow_patterns"]
+    assert {"encoder.onnx", "encoder.onnx.data", "genai_config.json"} <= set(
+        kwargs["allow_patterns"]
+    )
 
 
 def test_download_webgpu_model_snapshot_uses_q4_allow_patterns(monkeypatch, tmp_path):
+    _pin_fake_hub_files(monkeypatch)
     calls = []
 
     def fake_snapshot_download(repo_id, **kwargs):
@@ -208,10 +221,10 @@ def test_download_webgpu_model_snapshot_uses_q4_allow_patterns(monkeypatch, tmp_
         str(tmp_path),
     )
 
-    assert result == str(tmp_path / "snapshot")
+    assert result == str(tmp_path / "granite-speech-5.0-2b-ONNX")
     repo_id, kwargs = calls[0]
     assert repo_id == MODEL_REPO_MAP["granite-speech-5.0-2b"]
-    assert kwargs["local_dir"] == str(tmp_path / "granite-speech-5.0-2b-ONNX")
+    assert Path(result) in Path(kwargs["local_dir"]).parents
     assert kwargs["max_workers"] == 2
     assert "onnx/audio_encoder_q4.onnx_data" in kwargs["allow_patterns"]
     assert "onnx/decoder_model_merged_q4f16.onnx_data" in kwargs["allow_patterns"]
@@ -230,6 +243,7 @@ def test_download_destination_matches_the_local_dir_actually_downloaded_into(
     """Download progress is derived from growth of the destination directory, so
     the advertised destination and the directory `snapshot_download` writes into
     must never drift apart."""
+    _pin_fake_hub_files(monkeypatch)
     calls = []
 
     def fake_snapshot_download(repo_id, **kwargs):
@@ -252,7 +266,8 @@ def test_download_destination_matches_the_local_dir_actually_downloaded_into(
         model_name, str(tmp_path)
     )
     assert destination is not None
-    assert kwargs["local_dir"] == str(destination)
+    assert destination in Path(kwargs["local_dir"]).parents
+    assert local_webgpu_asr._valid_snapshot_path(model_name, destination) == destination
 
 
 def test_download_destination_is_unknown_for_an_unmapped_model():
@@ -275,6 +290,7 @@ def test_an_orphaned_partial_is_gone_before_the_onnx_download_starts(
     orphan = downloads / "model_q4.onnx.1a2b3c4d.incomplete"
     orphan.write_bytes(b"x" * 1_000)
     seen: list[bool] = []
+    _pin_fake_hub_files(monkeypatch)
 
     def fake_snapshot_download(repo_id, **kwargs):
         seen.append(orphan.exists())
@@ -321,7 +337,7 @@ def test_required_file_validation_rejects_incomplete_granite_5_0_snapshot(tmp_pa
     "content",
     [b"", b"version https://git-lfs.github.com/spec/v1\noid sha256:0000\nsize 100\n"],
 )
-def test_corrupt_onnx_files_are_rejected_in_inventory_and_download(tmp_path, content):
+def test_corrupt_onnx_files_are_rejected_in_inventory(tmp_path, content):
     model = "granite-speech-5.0-2b"
     repo = MODEL_REPO_MAP[model]
     root = local_webgpu_asr.webgpu_download_destination(model, str(tmp_path))
@@ -331,10 +347,6 @@ def test_corrupt_onnx_files_are_rejected_in_inventory_and_download(tmp_path, con
     bad_file = "onnx/decoder_model_merged_q4f16.onnx_data"
     (root / bad_file).write_bytes(content)
     assert resolve_cached_webgpu_model_path(model, str(tmp_path)) is None
-    with pytest.raises(RuntimeError, match=bad_file):
-        local_webgpu_asr._verify_downloaded_layout(
-            model, repo, root, local_webgpu_asr._MODEL_LAYOUTS[model]
-        )
 
 
 def test_webgpu_transcriber_defaults_auto_language_to_german():
@@ -379,9 +391,7 @@ def test_every_required_file_is_covered_by_the_download_allow_patterns(model_nam
     layout = local_webgpu_asr._MODEL_LAYOUTS[model_name]
 
     for relative in layout.required_files:
-        assert any(
-            fnmatchcase(relative, pattern) for pattern in layout.allow_patterns
-        ), f"{model_name}: '{relative}' is required but no allow-pattern fetches it"
+        assert relative in PINNED_MODEL_FILES[model_name].files
 
 
 # Every file of the Granite Speech 5.0 TurboCTC repository, as the Hugging
@@ -426,12 +436,8 @@ def test_granite_ctc_fetches_the_int8_graph_and_neither_of_the_other_two():
     downloads, and nothing would have reported the waste -- the model loads
     either way.
     """
-    layout = local_webgpu_asr._MODEL_LAYOUTS[GRANITE_CTC_MODEL_SIZE]
-    fetched = {
-        relative
-        for relative in _GRANITE_CTC_REPOSITORY_FILES
-        if any(fnmatchcase(relative, pattern) for pattern in layout.allow_patterns)
-    }
+    fetched = set(PINNED_MODEL_FILES[GRANITE_CTC_MODEL_SIZE].files)
+    assert fetched <= set(_GRANITE_CTC_REPOSITORY_FILES)
 
     assert "onnx/model_int8.onnx" in fetched
     assert "onnx/model.onnx" not in fetched
@@ -440,7 +446,6 @@ def test_granite_ctc_fetches_the_int8_graph_and_neither_of_the_other_two():
     assert not {
         name for name in fetched if name.startswith(("conversion/", "reports/"))
     }
-    assert set(layout.required_files) <= fetched
 
 
 # --------------------------------------------------------------------------
@@ -513,6 +518,8 @@ def _record_hub_downloads(monkeypatch, calls: list) -> None:
     module in `sys.modules` would not have."""
     import huggingface_hub
 
+    _pin_fake_hub_files(monkeypatch)
+
     def fake_snapshot_download(repo_id, **kwargs):
         calls.append((repo_id, kwargs))
         _materialise_required_files(
@@ -549,7 +556,7 @@ def test_fluid_speech_pro_is_fetched_at_its_pinned_revision(
     repo_id, kwargs = calls[0]
     assert repo_id == "FluidVoice-Labs/fluid-speech-pro-onnx"
     assert kwargs["revision"] == _FLUID_REVISION
-    assert kwargs["local_dir"] == str(tmp_path / "fluid-speech-pro-onnx")
+    assert tmp_path / "fluid-speech-pro-onnx" in Path(kwargs["local_dir"]).parents
     assert ("tqdm_class" in kwargs) is with_progress_hook
 
 
@@ -584,38 +591,15 @@ def test_the_multilingual_turboctc_is_fetched_at_its_pinned_revision(
     assert kwargs["revision"] == "208430c2b4f47a7211e6984fbee9f790fac92e60"
 
 
-@pytest.mark.parametrize(
-    "model_name",
-    [name for name in LOCAL_ONNX_MODEL_SIZES if name not in PINNED_MODEL_FILES],
-)
-def test_a_model_without_a_pin_sends_no_revision(monkeypatch, tmp_path, model_name):
-    """Absent rather than `None`: every other model's call stays exactly the
-    one it was before revisions existed, so hub keeps resolving its own
-    default branch for them."""
-    calls: list = []
-    _record_hub_downloads(monkeypatch, calls)
-
-    download_webgpu_model_snapshot(model_name, str(tmp_path))
-
-    _, kwargs = calls[0]
-    assert "revision" not in kwargs
-
-
 def test_fluid_speech_pro_fetches_only_the_int8_pair_onnx_asr_runs():
     """The repository also carries fp32 copies (2.67 GB), clean-mode graphs and
     sherpa-onnx's decoder and joiner; about 801 MB of its 3.6 GB are what
     onnx-asr loads. The names are exact, so a file added to the repository
     later cannot widen the download."""
     layout = local_webgpu_asr._MODEL_LAYOUTS[FLUID_SPEECH_PRO_MODEL_SIZE]
-    fetched = {
-        relative
-        for relative in _FLUID_REPOSITORY_FILES
-        if any(fnmatchcase(relative, pattern) for pattern in layout.allow_patterns)
-    }
+    fetched = set(PINNED_MODEL_FILES[FLUID_SPEECH_PRO_MODEL_SIZE].files)
+    assert fetched <= set(_FLUID_REPOSITORY_FILES)
 
-    assert not [
-        pattern for pattern in layout.allow_patterns if set(pattern) & set("*?[")
-    ]
     # README.md and `.gitattributes` are not fetched: a ModelScope copy
     # replaces the one and rewrites the other, so neither can be checked
     # against the pinned commit's hash table.
@@ -623,7 +607,7 @@ def test_fluid_speech_pro_fetches_only_the_int8_pair_onnx_asr_runs():
     assert set(layout.required_files) == set(_FLUID_FILES)
 
 
-@pytest.mark.parametrize("model_name", sorted(PINNED_MODEL_FILES))
+@pytest.mark.parametrize("model_name", LOCAL_ONNX_MODEL_SIZES)
 def test_a_pinned_model_fetches_exactly_the_files_its_hash_table_names(model_name):
     """The Hub path and the mirror path must install the same file set: the
     mirror can only install files whose SHA-256 the table holds, so a file
@@ -631,7 +615,9 @@ def test_a_pinned_model_fetches_exactly_the_files_its_hash_table_names(model_nam
     download, and a table entry the Hub skipped would never be checked."""
     layout = local_webgpu_asr._MODEL_LAYOUTS[model_name]
 
-    assert set(layout.allow_patterns) == set(PINNED_MODEL_FILES[model_name].files)
+    assert all(
+        not set(path) & set("*?[") for path in PINNED_MODEL_FILES[model_name].files
+    )
     assert set(layout.required_files) <= set(PINNED_MODEL_FILES[model_name].files)
     assert local_webgpu_asr.pinned_revision(model_name) == (
         PINNED_MODEL_FILES[model_name].revision

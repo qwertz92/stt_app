@@ -22,8 +22,8 @@ Where the figures come from: a file stored in Git LFS carries its SHA-256 in
 the Hub's tree listing (`lfs.oid`). A plain git file carries only its git blob
 SHA-1, so the script downloads it at the pinned commit (they are a few KB),
 checks the git blob SHA-1 against the listing, and hashes the same bytes with
-SHA-256. To add a model or move a pin, edit the revision and the file names in
-config.py first; this script fills in sizes and hashes for those names.
+SHA-256. To add a model, pass `--generate MODEL COMMIT FILE [FILE ...]`.
+To move an existing pin, change the revision in config.py and regenerate.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -46,7 +47,7 @@ from stt_app.config import (
 )
 
 _HUB = "https://huggingface.co"
-_HEADERS = {"User-Agent": "stt_app pinned-model-files script"}
+_HEADERS = {"User-Agent": "stt_app research script"}
 _TIMEOUT_S = 60
 
 
@@ -89,35 +90,25 @@ def hub_file_digests(
     return digests
 
 
-def _mirror_listing(endpoint: str, repo_id: str) -> dict[str, tuple[int, str]] | None:
-    query = urllib.parse.urlencode({"Revision": "master", "Recursive": "true"})
-    try:
-        data = json.loads(
-            _get(f"{endpoint}/api/v1/models/{repo_id}/repo/files?{query}")
-        )
-    except Exception:
-        return None
-    if not isinstance(data, dict) or not data.get("Success"):
-        return None
-    files = data.get("Data", {}).get("Files", [])
-    return {
-        entry["Path"]: (int(entry.get("Size", 0) or 0), str(entry.get("Sha256") or ""))
-        for entry in files
-        if entry.get("Type") == "blob"
-    }
-
-
 def _report_mirrors(model_name: str, expected: dict[str, PinnedFile]) -> bool:
-    from stt_app.transcriber.modelscope_mirror import host_label, modelscope_endpoints
+    from stt_app.transcriber import modelscope_mirror as ms
 
     usable = False
-    for endpoint in modelscope_endpoints(hash_checked=True):
+    for endpoint in (ms.UPSTREAM_MIRROR_ENDPOINT, ms.OWNER_COPIES_ENDPOINT):
         for repo_id in modelscope_mirror_repos(model_name):
-            listing = _mirror_listing(endpoint, repo_id)
-            # The host only: an override may carry credentials.
-            where = f"  {host_label(endpoint)} {repo_id}"
-            if listing is None:
-                print(f"{where}: not hosted")
+            where = f"  {ms.host_label(endpoint)} {repo_id}"
+            try:
+                listing = {
+                    path: (size, digest)
+                    for path, size, digest in ms.list_repo_files(
+                        repo_id, endpoint=endpoint
+                    )
+                }
+            except ms.RepoMissing:
+                print(f"{where}: no copy")
+                continue
+            except ms.ModelScopeError as exc:
+                print(f"{where}: listing could not be checked ({exc})")
                 continue
             mismatched = [
                 path
@@ -158,9 +149,30 @@ def main() -> int:
     parser.add_argument(
         "--mirrors", action="store_true", help="Also compare the ModelScope listings."
     )
+    parser.add_argument(
+        "--generate",
+        nargs="+",
+        metavar="VALUE",
+        help="Print one new table entry from MODEL COMMIT FILE [FILE ...].",
+    )
     args = parser.parse_args()
 
-    differs = False
+    if args.generate:
+        if len(args.generate) < 3 or args.check or args.mirrors:
+            parser.error("--generate needs MODEL COMMIT FILE [FILE ...] and runs alone")
+        model_name, revision, *paths = args.generate
+        if model_name not in MODEL_REPO_MAP:
+            parser.error(f"unknown model: {model_name}")
+        if not re.fullmatch(r"[a-f0-9]{40}", revision):
+            parser.error("--generate requires the full Hugging Face commit SHA")
+        hub = hub_file_digests(MODEL_REPO_MAP[model_name], revision, paths)
+        print(_format_entry(model_name, revision, hub))
+        return 0
+
+    missing_pins = MODEL_REPO_MAP.keys() - PINNED_MODEL_FILES.keys()
+    if missing_pins:
+        print(f"# Missing pins: {', '.join(sorted(missing_pins))}")
+    differs = bool(missing_pins)
     for model_name, pinned in PINNED_MODEL_FILES.items():
         repo_id = MODEL_REPO_MAP[model_name]
         hub = hub_file_digests(repo_id, pinned.revision, list(pinned.files))

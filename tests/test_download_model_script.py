@@ -250,29 +250,13 @@ def test_a_certificate_failure_reaches_the_help_box_whatever_the_wording(
     assert "SSL CERTIFICATE ERROR" in capsys.readouterr().err
 
 
-def test_the_help_box_does_not_claim_a_mirror_was_tried_when_there_is_none(capsys):
-    """The note must match what the download did for the model.
-
-    For a model in `MODELS_WITHOUT_MODELSCOPE_MIRROR` ModelScope is asked
-    (a pinned model's hash-checked lookup runs whether or not a copy is known
-    to exist) and has none, so neither "Hugging Face was the only source
-    tried" nor "both sources were unreachable" is true. modelscope.ai is
-    asked only for a hash-checked model, so the note for the others must not
-    say every model asks both hosts.
-    """
+def test_ssl_help_uses_the_same_mirror_order_for_each_model(capsys):
     module = _load_download_model()
-
-    module._print_ssl_help("granite-5.0-470m-turboctc-multi")
-    unmirrored = capsys.readouterr().err
-    assert "no ModelScope copy" in unmirrored
-    assert "only source tried" not in unmirrored
-    assert "unreachable" not in unmirrored
-
-    module._print_ssl_help("large-v3")
-    mirrored = capsys.readouterr().err
-    assert "ModelScope could not stand in either" in mirrored
-    assert "then modelscope.ai" not in mirrored
-    assert "modelscope.ai too for a model" in mirrored
+    for model in ("granite-5.0-470m-turboctc-multi", "large-v3"):
+        module._print_ssl_help(model)
+        help_text = capsys.readouterr().err
+        assert "modelscope.cn and then modelscope.ai" in help_text
+        assert "lists" in help_text and "sources attempted" in help_text
 
 
 def test_the_manual_download_step_does_not_send_onnx_models_to_the_wrong_guide(
@@ -300,8 +284,7 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     """Fluid Speech Pro is downloaded at one commit, and the app's size estimate
     and measurements describe that commit. A clone or a browser download of
     the default branch can be other files under the same name, so the two
-    manual workarounds must name the commit; an unpinned model keeps `main`
-    and gets no checkout step."""
+    manual workarounds must name the commit."""
     module = _load_download_model()
     revision = "fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581"
 
@@ -314,11 +297,12 @@ def test_the_manual_steps_fetch_the_commit_a_pinned_model_is_pinned_to(capsys):
     )
     assert "/tree/main" not in pinned
 
-    # Parakeet v3 is pinned too since 2026-12-08; Cohere is not.
-    module._print_ssl_help("cohere-transcribe-03-2026")
-    unpinned = capsys.readouterr().err
-    assert "checkout" not in unpinned
-    assert "onnx-community/cohere-transcribe-03-2026-ONNX/tree/main" in unpinned
+    cohere = "cohere-transcribe-03-2026"
+    module._print_ssl_help(cohere)
+    help_text = capsys.readouterr().err
+    revision = module.pinned_revision(cohere)
+    assert f"checkout {revision}" in help_text
+    assert f"/tree/{revision}" in help_text
 
 
 def test_the_model_list_names_each_model_s_runtime_and_mode(capsys, monkeypatch):

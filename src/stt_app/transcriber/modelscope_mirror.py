@@ -1,38 +1,11 @@
-"""ModelScope mirror fallback for model downloads.
+"""Download and publish pinned model files from ModelScope over HTTPS.
 
-Some corporate proxies (e.g. Zscaler) block Hugging Face wholesale under a
-"Generative AI and ML Applications" category rule. When that happens every
-Hugging Face download fails before a single byte arrives, and the app cannot
-fetch local transcription models at all.
-
-Alibaba's ModelScope mirrors the same `onnx-community/…`, `Systran/…` and
-related repositories under identical repo IDs and serves the large LFS weights
-from its own CDN instead of redirecting back to Hugging Face. It is a separate
-domain that is typically not caught by the same category block, so it works as
-a fallback source. It runs two sites with separate accounts and catalogues,
-`modelscope.cn` and `modelscope.ai` (`modelscope.com` redirects to `.cn`).
-Which a model may use is decided in one place, `modelscope_endpoints`: a model
-whose files are hash-checked asks `.cn`, then `.ai`; any other asks `.cn` only.
-
-This module implements a minimal, dependency-free downloader (stdlib only) that:
-
-* finds the host that holds an unchecked model's repository (`find_repo`),
-* lists a repo's files through the ModelScope API,
-* filters them with the same ``allow_patterns`` the Hugging Face paths use,
-* downloads them (resumable, size- and checksum-verified) into either
-  - a flat repo folder (ONNX / Nemotron models, which the app loads from a
-    plain directory), or
-  - the Hugging Face hub cache ``models--<repo>/snapshots/<rev>`` layout
-    (faster-whisper models, which are loaded through ``huggingface_hub``),
-* or, for a pinned model, tries one copy after another until one whose files
-  all match is installed (`install_verified_copy`): exactly the expected files
-  are fetched, the SHA-256 of each one's bytes on disk is compared with the
-  expected table, and none is published until all of them matched.
+Every file is checked against the pinned size and SHA-256 before the model
+is published. ModelScope's listing only rules out incompatible copies.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import http.client
 import json
@@ -84,8 +57,6 @@ _FOREIGN_PARTIAL_SUFFIXES = (".incomplete",)
 # An installed file waits under this name while its verified replacement
 # moves in (`_publish_all`).
 _SET_ASIDE_SUFFIX = ".ms-old"
-
-ProgressCallback = Callable[[str], None]
 
 
 class ModelScopeError(RuntimeError):
@@ -202,23 +173,12 @@ def override_endpoint() -> str:
     return os.environ.get(ENDPOINT_OVERRIDE_ENV, "").strip().rstrip("/")
 
 
-def modelscope_endpoints(*, hash_checked: bool) -> tuple[str, ...]:
-    """The hosts a model may be fetched from, in the order they are asked.
-
-    The one place that decides it. A model whose files are checked against
-    `config.PINNED_MODEL_FILES` (`hash_checked`) may use any host, because
-    the hash decides what is installed, not the host: modelscope.cn, then
-    modelscope.ai. Any other model is trusted on the host's own listing, so it
-    asks modelscope.cn only, where its upstream name is mirrored; on .ai those
-    names were free for anyone to register (2026-12-08). The override is the
-    user's own choice and is the only host asked, for every model.
-    """
+def modelscope_endpoints() -> tuple[str, ...]:
+    """The ModelScope hosts in order, or the user's explicit override alone."""
     override = override_endpoint()
     if override:
         return (override,)
-    if hash_checked:
-        return (UPSTREAM_MIRROR_ENDPOINT, OWNER_COPIES_ENDPOINT)
-    return (UPSTREAM_MIRROR_ENDPOINT,)
+    return (UPSTREAM_MIRROR_ENDPOINT, OWNER_COPIES_ENDPOINT)
 
 
 def host_label(endpoint: str) -> str:
@@ -313,10 +273,10 @@ def _validated_repo_path(path: str) -> PurePosixPath:
 def _contained_destination(root: Path, repo_path: str) -> Path:
     relative = _validated_repo_path(repo_path)
     resolved_root = root.resolve(strict=False)
-    candidate = resolved_root.joinpath(*relative.parts).resolve(strict=False)
-    if not candidate.is_relative_to(resolved_root):
+    candidate = resolved_root.joinpath(*relative.parts)
+    if candidate.resolve(strict=False) != candidate:
         raise ModelScopeError(
-            f"ModelScope repository path escapes the destination: '{repo_path}'."
+            f"Model file path is redirected inside the download folder: '{repo_path}'."
         )
     return candidate
 
@@ -329,12 +289,6 @@ def _api_files_url(repo_id: str, revision: str, endpoint: str) -> str:
         quote_via=urllib.parse.quote,
     )
     return f"{endpoint}/api/v1/models/{encoded_repo}/repo/files?{query}"
-
-
-def _revisions_url(repo_id: str, endpoint: str) -> str:
-    endpoint = _validated_endpoint(endpoint)
-    encoded_repo = urllib.parse.quote(repo_id, safe="/")
-    return f"{endpoint}/api/v1/models/{encoded_repo}/revisions"
 
 
 def _resolve_url(repo_id: str, revision: str, path: str, endpoint: str) -> str:
@@ -351,61 +305,14 @@ def _resolve_url(repo_id: str, revision: str, path: str, endpoint: str) -> str:
 def _open(url: str, headers: dict[str, str] | None = None, timeout: float = 60):
     if urllib.parse.urlsplit(url).scheme.lower() != "https":
         raise ModelScopeError("ModelScope requests require HTTPS.")
-    request = urllib.request.Request(url, headers=headers or {})
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "stt_app research script", **(headers or {})}
+    )
     return _HTTPS_OPENER.open(request, timeout=timeout)
 
 
 def _endpoint_or_upstream(endpoint: str | None) -> str:
-    # Without an explicit host, a request goes where an unchecked model may go.
-    return endpoint if endpoint else modelscope_endpoints(hash_checked=False)[0]
-
-
-def repo_available(
-    repo_id: str,
-    revision: str = DEFAULT_REVISION,
-    timeout: float = 15,
-    *,
-    endpoint: str | None = None,
-) -> bool:
-    """Best-effort check whether one ModelScope host has ``repo_id``.
-
-    Never raises; returns False on any network or parsing error so callers can
-    use it as a cheap guard before attempting a fallback download.
-    """
-    try:
-        url = _revisions_url(repo_id, _endpoint_or_upstream(endpoint))
-        with _open(url, timeout=timeout) as response:
-            data = json.load(response)
-    except (ModelScopeError, ValueError, *_NETWORK_ERRORS):
-        return False
-    return isinstance(data, dict) and bool(data.get("Success"))
-
-
-def find_repo(
-    repo_id: str, attempts: list[CopyAttempt] | None = None
-) -> MirrorCopy | None:
-    """The host that has `repo_id`, for a model nothing hash-checks.
-
-    Asks only `modelscope_endpoints(hash_checked=False)`: modelscope.cn, or
-    the override. None when it does not have it or cannot be reached; what
-    each host did is appended to `attempts`, so a text can name exactly the
-    hosts that were asked.
-    """
-    for endpoint in modelscope_endpoints(hash_checked=False):
-        try:
-            _validated_endpoint(endpoint)
-        except ModelScopeError:
-            refused = _refused_override(repo_id)
-            if attempts is not None:
-                attempts.append(refused)
-            continue
-        host = host_label(endpoint)
-        if repo_available(repo_id, endpoint=endpoint):
-            return MirrorCopy(endpoint, repo_id)
-        logger.info("modelscope_repo_missing host=%s repo=%s", host, repo_id)
-        if attempts is not None:
-            attempts.append(CopyAttempt(host, repo_id, "absent", ""))
-    return None
+    return endpoint if endpoint else modelscope_endpoints()[0]
 
 
 @dataclass(frozen=True)
@@ -416,8 +323,7 @@ class CopyAttempt:
     # variable's name (`_refused_override`), nothing of its value
     host: str
     repo_id: str
-    # "refused", "unreachable", "missing", "absent" (no copy, or no answer:
-    # the unchecked lookup cannot tell), "differs", "interrupted" or "failed"
+    # "refused", "unreachable", "missing", "differs", "interrupted" or "failed"
     outcome: str
     detail: str
 
@@ -429,11 +335,11 @@ class CopyAttempt:
                 f"{ENDPOINT_OVERRIDE_ENV} is not {_ENDPOINT_RULE}, so it was not asked"
             )
         if self.outcome == "unreachable":
-            return f"{self.host} could not be reached ({self.detail})"
+            return (
+                f"{self.host} could not be reached for {self.repo_id} ({self.detail})"
+            )
         if self.outcome == "missing":
             return f"{where} does not exist"
-        if self.outcome == "absent":
-            return f"{where} has no copy or could not be reached"
         if self.outcome == "differs":
             return f"{where} lists other files than the commit ({self.detail})"
         if self.outcome == "interrupted":
@@ -453,16 +359,6 @@ def describe_attempts(attempts: Iterable[CopyAttempt]) -> str:
     """What each host did, in order; "no ModelScope host was asked" if none."""
     text = "; ".join(attempt.describe() for attempt in attempts)
     return text or "no ModelScope host was asked"
-
-
-def unchecked_miss_text(attempts: Iterable[CopyAttempt]) -> str:
-    """What `find_repo` found for a model nothing hash-checks: a sentence
-    naming only the hosts that were really asked."""
-    note = ""
-    if not override_endpoint():
-        host = host_label(UPSTREAM_MIRROR_ENDPOINT)
-        note = f" (only {host} is asked for a model the app does not hash-check)"
-    return f"On ModelScope: {describe_attempts(attempts)}{note}."
 
 
 class NoVerifiedCopy(ModelScopeError):
@@ -494,14 +390,15 @@ def install_verified_copy(
     expected: Mapping[str, PinnedFile],
     *,
     on_copy: Callable[[MirrorCopy], None] | None = None,
+    on_bytes: Callable[[int, int], None] | None = None,
 ) -> MirrorCopy:
     """Install a pinned model from the first copy whose bytes all match.
 
-    Asks `modelscope_endpoints(hash_checked=True)` host by host, each for
+    Asks `modelscope_endpoints()` host by host, each for
     every name in `repo_ids`. A copy whose listing lacks a file or reports
     another size, or another hash where it reports one, is passed over before
     a byte is fetched: the reported hash cannot vouch for a copy, only rule
-    one out. A host that cannot be reached is skipped with all its names.
+    one out. Every repository name is tried before moving to the next host.
 
     A copy whose transfer fails moves on to the next copy, whatever the
     failure. What arrived stays at the `.ms-part` names: every copy must hold
@@ -519,7 +416,7 @@ def install_verified_copy(
     candidates = tuple(repo_ids)
     dest = Path(dest_dir)
     attempts: list[CopyAttempt] = []
-    for endpoint in modelscope_endpoints(hash_checked=True):
+    for endpoint in modelscope_endpoints():
         try:
             _validated_endpoint(endpoint)
         except ModelScopeError:
@@ -537,16 +434,16 @@ def install_verified_copy(
                     repo_id,
                     attempt.detail,
                 )
-                if attempt.outcome == "unreachable":
-                    break  # the host failed, not the name: its other names would too
                 continue
             copy = MirrorCopy(endpoint, repo_id)
             if on_copy is not None:
                 on_copy(copy)
             try:
-                _download_verified_files(copy, dest, expected)
-            except PublishBlocked:
-                raise  # not this copy's fault: the next would end the same way
+                _download_verified_files(copy, dest, expected, on_bytes=on_bytes)
+            except PublishBlocked as exc:
+                # Another copy cannot resolve a local publication failure.
+                attempts.append(CopyAttempt(host, repo_id, "failed", str(exc)))
+                raise PublishBlocked(describe_attempts(attempts)) from exc
             except ModelScopeError as exc:
                 outcome = (
                     "interrupted" if isinstance(exc, TransferInterrupted) else "failed"
@@ -664,12 +561,6 @@ def list_repo_files(
     return files
 
 
-def _matches(path: str, allow_patterns: tuple[str, ...] | list[str] | None) -> bool:
-    if not allow_patterns:
-        return True
-    return any(fnmatch.fnmatch(path, pattern) for pattern in allow_patterns)
-
-
 def _normalized_sha256(raw: object) -> str | None:
     """Return a lowercase hex SHA-256, or ``None`` when ModelScope omits it."""
     if not isinstance(raw, str):
@@ -686,6 +577,13 @@ def _file_sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(_CHUNK_BYTES), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def file_matches(path: Path, size: int, sha256: str) -> bool:
+    """Whether the bytes on disk match the pinned size and SHA-256."""
+    return (
+        path.is_file() and path.stat().st_size == size and _file_sha256(path) == sha256
+    )
 
 
 def _discard_foreign_partials(dest: Path) -> None:
@@ -715,15 +613,14 @@ def _download_file(
     path: str,
     dest: Path,
     size: int,
-    progress: ProgressCallback | None = None,
-    sha256: str | None = None,
     *,
+    sha256: str,
     endpoint: str | None = None,
-    publish: bool = True,
+    on_bytes: Callable[[int, int], None] | None = None,
 ) -> bool:
     """Fetch one file to `dest`; True when it waits at its partial name.
 
-    With `publish=False` (`_download_verified_files`) the verified bytes stay
+    Verified bytes stay
     in the `.ms-part` file for the caller to publish once every file of the
     model has matched, and a file already at `dest` is never touched unless
     it is the verified one: replacing it is the publication's job.
@@ -731,55 +628,19 @@ def _download_file(
     _validated_repo_path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     _discard_foreign_partials(dest)
-    incomplete = dest.with_name(f"{dest.name}{_PARTIAL_SUFFIX}")
+    incomplete = _contained_destination(dest.parent, dest.name + _PARTIAL_SUFFIX)
     expected_size = int(size)
     if expected_size < 0:
         raise ModelScopeError(f"ModelScope returned a negative size for '{path}'.")
 
     try:
-        # A staged download leaves a differing file at `dest` to the
-        # publication, which replaces it only once the whole model matched.
-        if dest.exists():
-            final_size = dest.stat().st_size
-            if final_size == expected_size and (
-                not sha256 or _file_sha256(dest) == sha256
-            ):
-                # A published file of the right length is not proof of a clean
-                # one: the append bug this module now guards against produced
-                # exactly that. Re-verify when a digest is available so an
-                # already-corrupt file heals instead of being trusted forever.
-                incomplete.unlink(missing_ok=True)
-                return False
-            if not publish:
-                pass  # see above: the publication replaces it
-            elif final_size == expected_size:
-                dest.unlink()
-            elif sha256 and final_size < expected_size and not incomplete.exists():
-                # An older version of this module published its partials at
-                # the final name, so a short file there may be a resumable
-                # prefix of ours. It may equally be somebody else's truncated
-                # file: unlike a `.ms-part`, nothing about the final name says
-                # we wrote it, because we only ever publish complete, verified
-                # files there. Appending to a foreign prefix yields a file of
-                # exactly the right length holding two different downloads --
-                # the corruption `_discard_foreign_partials` exists for -- and
-                # only the digest can detect it. So adopt it when ModelScope
-                # published a digest for this entry, and start from zero when
-                # it did not (it omits one for some entries).
-                os.replace(dest, incomplete)
-            else:
-                dest.unlink()
+        # Publication replaces a differing final file only after the whole
+        # model is verified. A legacy short file is not a trusted prefix.
+        if file_matches(dest, expected_size, sha256):
+            incomplete.unlink(missing_ok=True)
+            return False
 
         have = incomplete.stat().st_size if incomplete.exists() else 0
-        # A partial carrying our own suffix was written by this module, so
-        # resuming it is sound even when ModelScope publishes no digest for the
-        # file. Refusing to resume without one would throw away multi-GB
-        # transfers on exactly the flaky, proxied links that need resume most;
-        # the corruption this module guards against came from resuming a
-        # *foreign* prefix, which the suffix and _discard_foreign_partials now
-        # rule out. A transfer that ended with the wrong size or failed its
-        # hash deletes its partial (`_fetch_and_finish`), so only a merely
-        # interrupted one is ever resumed.
         if have > expected_size:
             incomplete.unlink()
             have = 0
@@ -793,11 +654,10 @@ def _download_file(
             _resolve_url(repo_id, revision, path, _endpoint_or_upstream(endpoint)),
             path,
             incomplete,
-            dest,
             start,
             expected_size,
             sha256,
-            publish,
+            on_bytes,
         )
 
     start, fetches = have, 0
@@ -829,11 +689,10 @@ def _fetch_and_finish(
     url: str,
     path: str,
     incomplete: Path,
-    dest: Path,
     have: int,
     expected_size: int,
-    sha256: str | None,
-    publish: bool,
+    sha256: str,
+    on_bytes: Callable[[int, int], None] | None = None,
 ) -> bool:
     """Bring `incomplete` from `have` bytes to the whole file and verify it.
 
@@ -848,8 +707,7 @@ def _fetch_and_finish(
     has the wrong size, is a wrong file (a proxy's error page, another
     object): its partial is deleted, so no later run appends to it. An answer
     without a length cannot be told from a cut one; one that ends short is
-    taken for a wrong file, the side on which nothing is glued together, and
-    so is one cut by a network error when the file has no checksum either. A
+    taken for a wrong file. A
     resume answered with a 416, or with a 206 whose Content-Range cannot be
     read or is not the range asked for, writes nothing and raises
     `_ResumeRefused`: this host cannot resume the file.
@@ -857,13 +715,15 @@ def _fetch_and_finish(
     if have == expected_size:
         if not expected_size:
             incomplete.touch()  # an empty file: nothing to fetch, nothing written
-        return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
+        _verify_download(incomplete, path, expected_size, sha256)
+        return True
+    if on_bytes is not None:
+        on_bytes(have, 0)
     resuming = have > 0
     headers = {"Range": f"bytes={have}-"} if resuming else {}
     overflow = False
     announced: int | None = None
     received = 0
-    wrote_unvouched = False
     try:
         with _open(url, headers=headers, timeout=120) as response:
             mode = "ab" if resuming else "wb"
@@ -891,13 +751,14 @@ def _fetch_and_finish(
                     f"ModelScope download for '{path}' returned HTTP {status}."
                 )
 
-            wrote_unvouched = announced is None and not sha256
             with incomplete.open(mode) as handle:
                 written = have
                 while True:
                     chunk = response.read(_CHUNK_BYTES)
                     if not chunk:
                         break
+                    if on_bytes is not None:
+                        on_bytes(min(written + len(chunk), expected_size), len(chunk))
                     if written + len(chunk) > expected_size:
                         overflow = True
                         break
@@ -922,17 +783,6 @@ def _fetch_and_finish(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
     except _NETWORK_ERRORS as exc:
-        if wrote_unvouched:
-            # No length to tell a cut from the whole, and no checksum to
-            # catch a wrong prefix: a resume would append to bytes nothing
-            # can vouch for, and the result would be installed unchecked.
-            incomplete.unlink(missing_ok=True)
-            raise TransferInterrupted(
-                f"ModelScope download failed for '{path}': "
-                f"{without_full_stop(_error_text(exc))}. The answer for '{path}' "
-                "announced no length and the file has "
-                "no checksum, so the partial was deleted."
-            ) from exc
         raise TransferInterrupted(
             f"ModelScope download failed for '{path}': {_error_text(exc)}"
         ) from exc
@@ -950,7 +800,8 @@ def _fetch_and_finish(
             f"ModelScope size mismatch for '{path}': got {got} bytes, want "
             f"{expected_size}; the partial was deleted."
         )
-    return _finish_download(incomplete, dest, path, expected_size, sha256, publish)
+    _verify_download(incomplete, path, expected_size, sha256)
+    return True
 
 
 def _content_length(response) -> int | None:
@@ -960,21 +811,6 @@ def _content_length(response) -> int | None:
     except ValueError:
         return None
     return value if value >= 0 else None
-
-
-def _finish_download(
-    incomplete: Path,
-    dest: Path,
-    path: str,
-    expected_size: int,
-    sha256: str | None,
-    publish: bool,
-) -> bool:
-    _verify_download(incomplete, path, expected_size, sha256)
-    if not publish:
-        return True
-    _publish_verified(incomplete, dest, expected_size)
-    return False
 
 
 def _response_status(response) -> int:
@@ -1018,7 +854,7 @@ def _verify_download(
     incomplete: Path,
     path: str,
     expected_size: int,
-    sha256: str | None,
+    sha256: str,
 ) -> None:
     if incomplete.stat().st_size != expected_size:
         raise ModelScopeError(
@@ -1028,14 +864,13 @@ def _verify_download(
     # different sources together, so verify the checksum whenever one is
     # expected. A corrupt file is deleted rather than kept, otherwise the next
     # run would "resume" it and reproduce the same broken result.
-    if sha256:
-        actual = _file_sha256(incomplete)
-        if actual != sha256:
-            incomplete.unlink(missing_ok=True)
-            raise ChecksumMismatch(
-                f"ModelScope checksum mismatch for '{path}': the SHA-256 of the "
-                f"downloaded bytes is {actual}, want {sha256}."
-            )
+    actual = _file_sha256(incomplete)
+    if actual != sha256:
+        incomplete.unlink(missing_ok=True)
+        raise ChecksumMismatch(
+            f"ModelScope checksum mismatch for '{path}': the SHA-256 of the "
+            f"downloaded bytes is {actual}, want {sha256}."
+        )
 
 
 def _publish_verified(incomplete: Path, dest: Path, expected_size: int) -> None:
@@ -1063,57 +898,6 @@ def _fsync_directory(path: Path) -> None:
         pass
     finally:
         os.close(descriptor)
-
-
-def _select_files(
-    repo_id: str,
-    revision: str,
-    allow_patterns: tuple[str, ...] | list[str] | None,
-    endpoint: str | None,
-) -> list[tuple[str, int, str | None]]:
-    files: list[tuple[str, int, str | None]] = []
-    for entry in list_repo_files(repo_id, revision, endpoint=endpoint):
-        # Older callers (and the tests) hand back ``(path, size)`` pairs; the
-        # live API also carries a checksum. Accept both shapes.
-        path, size = entry[0], entry[1]
-        digest = _normalized_sha256(entry[2]) if len(entry) > 2 else None
-        safe_path = _validated_repo_path(path).as_posix()
-        if _matches(safe_path, allow_patterns):
-            files.append((safe_path, int(size), digest))
-    if not files:
-        raise ModelScopeError(
-            f"No files in '{repo_id}' matched the requested patterns."
-        )
-    # Smallest first: config/tokenizer land before multi-GB weights, so an
-    # interrupted run leaves the cheap metadata in place for a quick resume.
-    return sorted(files, key=lambda item: item[1])
-
-
-def download_repo_to_dir(
-    repo_id: str,
-    dest_dir: str | Path,
-    allow_patterns: tuple[str, ...] | list[str] | None = None,
-    revision: str = DEFAULT_REVISION,
-    progress: ProgressCallback | None = None,
-    *,
-    endpoint: str | None = None,
-) -> str:
-    """Flat mirror used for ONNX / Nemotron models.
-
-    Downloads every matching file into ``dest_dir`` preserving its relative
-    path (e.g. ``onnx/audio_encoder_q4.onnx_data``). Returns ``dest_dir``.
-    """
-    dest = Path(dest_dir)
-    for path, size, digest in _select_files(
-        repo_id, revision, allow_patterns, endpoint
-    ):
-        if progress is not None:
-            progress(f"ModelScope {repo_id}: {path}")
-        target = _contained_destination(dest, path)
-        _download_file(
-            repo_id, revision, path, target, size, progress, digest, endpoint=endpoint
-        )
-    return str(dest)
 
 
 def _partials_left(dest: Path, expected: Mapping[str, PinnedFile]) -> tuple[str, ...]:
@@ -1405,7 +1189,8 @@ def _download_verified_files(
     copy: MirrorCopy,
     dest_dir: str | Path,
     expected: Mapping[str, PinnedFile],
-    progress: ProgressCallback | None = None,
+    *,
+    on_bytes: Callable[[int, int], None] | None = None,
 ) -> str:
     """Install exactly `expected`'s files from `copy`, proven byte for byte.
 
@@ -1425,9 +1210,13 @@ def _download_verified_files(
     dest = Path(dest_dir)
     staged: list[tuple[str, Path, Path, int]] = []
     targets: list[Path] = []
+    completed = 0
+
+    def report_file_bytes(done: int, received: int) -> None:
+        if on_bytes is not None:
+            on_bytes(completed + done, received)
+
     for path, pinned in sorted(expected.items(), key=lambda item: item[1].size):
-        if progress is not None:
-            progress(f"ModelScope {copy.repo_id}: {path}")
         target = _contained_destination(dest, path)
         targets.append(target)
         if _download_file(
@@ -1436,10 +1225,9 @@ def _download_verified_files(
             path,
             target,
             pinned.size,
-            progress,
-            pinned.sha256,
+            sha256=pinned.sha256,
             endpoint=copy.endpoint,
-            publish=False,
+            on_bytes=report_file_bytes if on_bytes is not None else None,
         ):
             staged.append(
                 (
@@ -1449,47 +1237,8 @@ def _download_verified_files(
                     pinned.size,
                 )
             )
+        completed += pinned.size
+        if on_bytes is not None:
+            on_bytes(completed, 0)
     _publish_all(staged, targets)
     return str(dest)
-
-
-def download_faster_whisper_to_cache(
-    repo_id: str,
-    cache_dir: str | Path,
-    allow_patterns: tuple[str, ...] | list[str] | None = None,
-    revision: str = DEFAULT_REVISION,
-    progress: ProgressCallback | None = None,
-    *,
-    endpoint: str | None = None,
-) -> str:
-    """Mirror a faster-whisper repo into the Hugging Face hub cache layout.
-
-    Produces ``models--<org>--<name>/snapshots/<revision>/…`` plus a
-    ``refs/main`` pointer so ``huggingface_hub`` (and therefore faster-whisper
-    with ``local_files_only=True``) resolves it exactly like a real download.
-    Returns the snapshot directory path.
-    """
-    folder = "models--" + repo_id.replace("/", "--")
-    root = Path(cache_dir) / folder
-    safe_revision = _validated_revision(revision)
-    snapshot = root / "snapshots" / safe_revision
-    for path, size, digest in _select_files(
-        repo_id, revision, allow_patterns, endpoint
-    ):
-        if progress is not None:
-            progress(f"ModelScope {repo_id}: {path}")
-        target = _contained_destination(snapshot, path)
-        _download_file(
-            repo_id, revision, path, target, size, progress, digest, endpoint=endpoint
-        )
-    refs = root / "refs"
-    refs.mkdir(parents=True, exist_ok=True)
-    ref_path = refs / "main"
-    ref_incomplete = refs / "main.incomplete"
-    with ref_incomplete.open("w", encoding="utf-8") as handle:
-        handle.write(safe_revision)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(ref_incomplete, ref_path)
-    _fsync_directory(refs)
-    return str(snapshot)

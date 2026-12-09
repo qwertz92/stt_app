@@ -3,6 +3,26 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: All local model downloads verify pinned bytes
+
+- Whisper large-v3 and large-v3-turbo, Cohere Transcribe and Nemotron 3.5 now
+  pin the Hugging Face revisions that shipped the measured files. The tables
+  exclude README and Git attributes, as the runtimes do not use them.
+- Both sources publish through the same file replacement code. Hugging Face
+  stages files away from runtime filenames and shares verified files with the
+  mirror fallback. A complete folder from a previous version still loads
+  through the existing inventory checks.
+- The owner's new ModelScope TurboCTC copy lists all seven files with the
+  pinned sizes and hashes. All eight models now have a matching listing on
+  at least one mirror host.
+- The Models tab uses the sum of the pinned sizes throughout the download.
+  Its starting figure counts verified completed files. It tracks incoming
+  bytes separately from the transfer rate. A source change can pause the
+  displayed percentage while the new transfer catches up.
+- The Hub can seed a staged download with a corrupt legacy cache file.
+  Staged downloads use a private Hub cache to avoid repeating that failure.
+  An error publishing verified mirror files retains the preceding attempts.
+
 ## 2026-12-09: Benchmark graphics capacity and hybrid CPU counts
 
 - On the Intel Arc A750, DXGI returned 8,491,368,448 dedicated bytes. The

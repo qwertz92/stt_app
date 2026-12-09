@@ -1,7 +1,6 @@
 """A ModelScope copy of a pinned model is installed only when every file is
-proven identical to the pinned Hugging Face commit; such a model asks
-modelscope.cn first, then modelscope.ai, and an unpinned model asks
-modelscope.cn only.
+proven identical to the pinned Hugging Face commit. Every model asks
+modelscope.cn first, then modelscope.ai.
 
 The hosts are faked at `modelscope_mirror._open`, the one function every
 ModelScope request goes through, so the listing, the lookup order, the
@@ -36,7 +35,6 @@ from stt_app.config import (
     PinnedFile,
     PinnedModelFiles,
 )
-from stt_app.model_download_progress import DOWNLOAD_PROGRESS_UNKNOWN
 from stt_app.transcriber import local_faster_whisper, local_webgpu_asr
 from stt_app.transcriber import modelscope_mirror as ms
 
@@ -419,6 +417,27 @@ def test_a_copy_missing_one_file_is_passed_over_for_the_next_host(
     assert not [url for url in hosts.downloads() if url.startswith(CN)]
 
 
+def test_a_failed_listing_still_tries_the_next_repository_on_the_same_host(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    hosts.host(CN, FLUID_AI_REPO, _FILES)
+    contacted = []
+
+    def open_copy(url, **kwargs):
+        contacted.append(url)
+        if f"/{FLUID_HUB_REPO}/repo/files" in url:
+            raise urllib.error.URLError("one listing failed")
+        return hosts.open(url, **kwargs)
+
+    monkeypatch.setattr(ms, "_open", open_copy)
+
+    assert local_webgpu_asr.download_webgpu_model_snapshot(
+        FLUID_SPEECH_PRO_MODEL_SIZE
+    ) == str(fluid)
+    assert _installed(fluid) == _FILES
+    assert contacted and all(url.startswith(CN) for url in contacted)
+
+
 def test_without_a_matching_copy_nothing_is_fetched_and_the_error_says_so(
     hosts, blocked_hub, fluid
 ):
@@ -469,19 +488,6 @@ def test_an_explicit_endpoint_is_the_only_host_asked(
 
 
 # --------------------------------------------------------------------------
-# Unpinned models: modelscope.cn only.
-#
-# An unpinned model has no hash table, so the only check on a mirror's bytes
-# is that host's own listing. Every upstream name (Systran, mobiuslabsgmbh,
-# onnx-community, ibm-granite, istupakov, FluidVoice-Labs) was free on
-# modelscope.ai on 2026-12-08: whoever registers one there would serve
-# weights nothing checks. So such a model never asks modelscope.ai, not even
-# when modelscope.cn fails.
-
-_NEMOTRON_FILES = {
-    name: f"{name} bytes".encode()
-    for name in local_webgpu_asr._MODEL_LAYOUTS[NEMOTRON_MODEL_SIZE].required_files
-}
 _WHISPER_FILES = {
     "config.json": b"{}",
     "model.bin": b"weights",
@@ -490,78 +496,116 @@ _WHISPER_FILES = {
     "preprocessor_config.json": b"{}",
 }
 
-# How modelscope.cn can fail: no copy, rate limit, unreachable, timeout, and a
-# broken HTTP answer.
-_CN_FAILURES = {
-    "missing": None,
-    "429": urllib.error.HTTPError(CN, 429, "Too Many Requests", {}, None),
-    "unreachable": urllib.error.URLError("proxy refused modelscope.cn"),
-    "timeout": TimeoutError("timed out"),
-    "bad status line": http.client.BadStatusLine("garbage"),
-}
+_NEW_PINS = (
+    "large-v3",
+    "large-v3-turbo",
+    "cohere-transcribe-03-2026",
+    NEMOTRON_MODEL_SIZE,
+)
 
 
-def _download_unpinned(model_name: str, tmp_path: Path, monkeypatch, **hooks) -> None:
-    monkeypatch.setattr(
-        local_webgpu_asr,
-        "webgpu_download_destination",
-        lambda *_a, **_k: tmp_path / "nemotron",
-    )
-    local_faster_whisper.download_model_snapshot(model_name, str(tmp_path), **hooks)
-
-
-@pytest.mark.parametrize("failure", sorted(_CN_FAILURES))
-@pytest.mark.parametrize("model_name", [NEMOTRON_MODEL_SIZE, "large-v3-turbo"])
-def test_an_unpinned_model_never_asks_modelscope_ai(
-    hosts, blocked_hub, monkeypatch, tmp_path, model_name, failure
-):
-    files = _NEMOTRON_FILES if model_name == NEMOTRON_MODEL_SIZE else _WHISPER_FILES
-    hosts.host(AI, config.MODEL_REPO_MAP[model_name], files)
-    if _CN_FAILURES[failure] is not None:
-        hosts.fail(CN, _CN_FAILURES[failure])
-
-    with pytest.raises(RuntimeError):
-        _download_unpinned(model_name, tmp_path, monkeypatch)
-
-    assert "www.modelscope.cn" in hosts.asked_hosts()
-    assert "www.modelscope.ai" not in hosts.asked_hosts()
-
-
-@pytest.mark.parametrize("model_name", [NEMOTRON_MODEL_SIZE, "large-v3-turbo"])
-def test_an_unpinned_model_comes_from_modelscope_cn(
-    hosts, blocked_hub, monkeypatch, tmp_path, model_name
-):
-    files = _NEMOTRON_FILES if model_name == NEMOTRON_MODEL_SIZE else _WHISPER_FILES
-    hosts.host(CN, config.MODEL_REPO_MAP[model_name], files)
-    heard: list[str] = []
-    monkeypatch.setattr(
-        local_webgpu_asr,
-        "webgpu_download_destination",
-        lambda *_a, **_k: tmp_path / "nemotron",
+@pytest.mark.parametrize("model_name", _NEW_PINS)
+def test_every_new_pin_is_registered(model_name):
+    pinned = config.PINNED_MODEL_FILES[model_name]
+    assert re.fullmatch(r"[a-f0-9]{40}", pinned.revision)
+    assert pinned.files and all(
+        entry.size > 0 and re.fullmatch(r"[a-f0-9]{64}", entry.sha256)
+        for entry in pinned.files.values()
     )
 
-    local_faster_whisper.download_model_snapshot(
-        model_name, str(tmp_path), mirror_hook=heard.append
+
+@pytest.mark.parametrize("model_name", _NEW_PINS)
+def test_complete_legacy_folder_remains_usable_with_a_different_pin(
+    tmp_path, model_name
+):
+    if model_name in config.FASTER_WHISPER_MODEL_SIZES:
+        root = local_faster_whisper.download_destination_dir(model_name, str(tmp_path))
+        files = _WHISPER_FILES
+        resolve = local_faster_whisper.resolve_cached_whisper_snapshot
+        folder = root / "snapshots" / "old"
+    else:
+        folder = local_webgpu_asr.webgpu_download_destination(model_name, str(tmp_path))
+        files = dict.fromkeys(
+            local_webgpu_asr._MODEL_LAYOUTS[model_name].required_files, b"x"
+        )
+        resolve = local_webgpu_asr.resolve_cached_webgpu_model_path
+    for name, data in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    assert resolve(model_name, str(tmp_path)) == folder
+
+
+@pytest.mark.parametrize("model_name", _NEW_PINS)
+def test_new_pin_rejects_bad_bytes_and_tries_each_source(
+    hosts, monkeypatch, tmp_path, model_name
+):
+    files = (
+        _WHISPER_FILES
+        if model_name in config.FASTER_WHISPER_MODEL_SIZES
+        else {
+            name: f"{name} bytes".encode()
+            for name in local_webgpu_asr._MODEL_LAYOUTS[model_name].required_files
+        }
+    )
+    weight = max(files, key=lambda name: len(files[name]))
+    bad = {**files, weight: bytes([files[weight][0] ^ 1]) + files[weight][1:]}
+    monkeypatch.setitem(config.PINNED_MODEL_FILES, model_name, _pinned(files))
+    repo = config.MODEL_REPO_MAP[model_name]
+    alternate = "owner/alternate"
+    monkeypatch.setitem(config.MODELSCOPE_EXTRA_REPOS, model_name, (alternate,))
+    root = local_faster_whisper.download_destination_dir(model_name, str(tmp_path))
+    assert root is not None
+    final = (
+        root / "snapshots" / f"stt-{_REVISION}"
+        if model_name in config.FASTER_WHISPER_MODEL_SIZES
+        else root
     )
 
-    assert heard == ["modelscope.cn"]
-    assert hosts.downloads() and all(url.startswith(CN) for url in hosts.downloads())
+    def hub(repo_id, **kwargs):
+        assert repo_id == repo
+        assert kwargs["revision"] == _REVISION
+        assert set(kwargs["allow_patterns"]) == set(files)
+        folder = Path(kwargs["local_dir"])
+        for name, data in bad.items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return str(folder)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", hub)
+    hosts.host(CN, repo, files, served={weight: bad[weight]})
+    hosts.host(AI, alternate, files)
+
+    path = local_faster_whisper.download_model_snapshot(model_name, str(tmp_path))
+
+    assert Path(path) == final
+    assert {name: (final / name).read_bytes() for name in files} == files
+    assert [
+        (urllib.parse.urlsplit(url).netloc, url.split("/models/")[1].split("/repo/")[0])
+        for url in hosts.requests
+        if "/repo/files" in url
+    ] == [
+        ("www.modelscope.cn", repo),
+        ("www.modelscope.cn", alternate),
+        ("www.modelscope.ai", repo),
+        ("www.modelscope.ai", alternate),
+    ]
+
+    # Run again with a fresh cache, every source failing. Wrong bytes must
+    # never be visible at a final name in either cache layout.
+    hosts._repos.pop((AI, alternate))
+    second = tmp_path / "second"
+    with pytest.raises(RuntimeError) as failure:
+        local_faster_whisper.download_model_snapshot(model_name, str(second))
+    message = str(failure.value)
+    assert "Hugging Face" in message and "SHA-256" in message and weight in message
+    assert message.count("modelscope.cn") >= 2 and message.count("modelscope.ai") >= 2
+    assert repo in message and alternate in message
+    assert not list(second.rglob(Path(weight).name))
+    assert model_name not in local_faster_whisper.find_cached_models(str(second))
 
 
-def test_the_override_endpoint_is_asked_for_an_unpinned_model_too(
-    hosts, blocked_hub, monkeypatch, tmp_path
-):
-    """The override is the user's own choice of host, for every model."""
-    mirror = "https://mirror.example"
-    monkeypatch.setenv("STT_APP_MODELSCOPE_ENDPOINT", mirror)
-    hosts.host(mirror, config.MODEL_REPO_MAP[NEMOTRON_MODEL_SIZE], _NEMOTRON_FILES)
-
-    _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch)
-
-    assert hosts.asked_hosts() == {"mirror.example"}
-
-
-# --------------------------------------------------------------------------
 # Pinned models: a host that fails is a miss, and so is a copy that fails.
 
 _WEIGHTS = "encoder-model.int8.onnx.data"
@@ -746,8 +790,7 @@ def test_a_stale_partial_with_other_bytes_is_fetched_again_at_once(
     assert _installed(fluid) == _FILES
 
 
-@pytest.mark.parametrize("digest", [True, False], ids=["hashed", "unhashed"])
-def test_a_transfer_that_ended_short_leaves_no_partial(monkeypatch, tmp_path, digest):
+def test_a_transfer_that_ended_short_leaves_no_partial(monkeypatch, tmp_path):
     """The answer ended cleanly with the wrong length (a proxy's error page):
     that is a wrong file, not an interrupted one, so nothing may be resumed
     from it -- for an unpinned file without a hash, the glued result would
@@ -765,14 +808,13 @@ def test_a_transfer_that_ended_short_leaves_no_partial(monkeypatch, tmp_path, di
             "f.bin",
             dest,
             len(data),
-            sha256=_sha256(data) if digest else None,
+            sha256=_sha256(data),
         )
 
     assert not (tmp_path / "f.bin.ms-part").exists()
 
 
-@pytest.mark.parametrize("digest", [True, False], ids=["hashed", "unhashed"])
-def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path, digest):
+def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path):
     """Resume stays for what was merely cut off: the answer announced 100
     bytes and the connection closed after 40, which `http.client` reports as
     a short read, not an exception."""
@@ -791,7 +833,7 @@ def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path, digest):
 
     monkeypatch.setattr(ms, "_open", fake_open)
     dest = tmp_path / "f.bin"
-    sha = _sha256(data) if digest else None
+    sha = _sha256(data)
 
     with pytest.raises(ms.TransferInterrupted):
         ms._download_file("o/r", "master", "f.bin", dest, len(data), sha256=sha)
@@ -799,12 +841,11 @@ def test_an_interrupted_transfer_is_resumed(monkeypatch, tmp_path, digest):
 
     ms._download_file("o/r", "master", "f.bin", dest, len(data), sha256=sha)
 
-    assert dest.read_bytes() == data
+    assert dest.with_name(dest.name + ms._PARTIAL_SUFFIX).read_bytes() == data
     assert calls[1] == {"Range": "bytes=40-"}
 
 
-@pytest.mark.parametrize("publish", [True, False], ids=["published", "staged"])
-def test_a_file_of_size_0_installs_as_an_empty_file(monkeypatch, tmp_path, publish):
+def test_a_file_of_size_0_stages_an_empty_file(monkeypatch, tmp_path):
     """Nothing is left to fetch for an empty file, and nothing was written
     either: the verification found no partial and raised
     `FileNotFoundError`, which is no `ModelScopeError`."""
@@ -815,11 +856,11 @@ def test_a_file_of_size_0_installs_as_an_empty_file(monkeypatch, tmp_path, publi
     dest = tmp_path / "empty.txt"
 
     staged = ms._download_file(
-        "o/r", "master", "empty.txt", dest, 0, sha256=_sha256(b""), publish=publish
+        "o/r", "master", "empty.txt", dest, 0, sha256=_sha256(b"")
     )
 
     written = tmp_path / ("empty.txt.ms-part" if staged else "empty.txt")
-    assert staged is not publish
+    assert staged
     assert written.read_bytes() == b""
 
 
@@ -876,40 +917,22 @@ class _ResetMidBody(_Response):
         return chunk
 
 
-@pytest.mark.parametrize(
-    ("length", "digest", "kept"),
-    [
-        (False, False, False),  # nothing can vouch for the bytes: deleted
-        (False, True, True),  # the final SHA-256 decides
-        (True, False, True),  # a cut of an announced length is resumable
-    ],
-    ids=["lengthless-unhashed", "lengthless-hashed", "announced-unhashed"],
-)
-def test_a_reset_mid_file_keeps_the_partial_only_where_something_checks_it(
-    monkeypatch, tmp_path, length, digest, kept
-):
-    """A 200 cut by a network error keeps its partial for a resume, except
-    when the answer announced no length and the file has no checksum: then
-    nothing can tell whether those bytes were the file's, and the next run
-    would append to them."""
+@pytest.mark.parametrize("length", [False, True])
+def test_a_reset_mid_file_keeps_the_partial(monkeypatch, tmp_path, length):
     data = b"0123456789" * 10
     monkeypatch.setattr(
         ms, "_open", lambda *_a, **_k: _ResetMidBody(data, 40, length=length)
     )
-
-    with pytest.raises(ms.TransferInterrupted) as excinfo:
+    with pytest.raises(ms.TransferInterrupted):
         ms._download_file(
             "o/r",
             "master",
             "f.bin",
             tmp_path / "f.bin",
             len(data),
-            sha256=_sha256(data) if digest else None,
+            sha256=_sha256(data),
         )
-
-    assert (tmp_path / "f.bin.ms-part").exists() is kept
-    message = _readable(str(excinfo.value))
-    assert ("partial was deleted" in message) is not kept, message
+    assert (tmp_path / "f.bin.ms-part").read_bytes() == data[:40]
 
 
 class _CuttingServer:
@@ -987,7 +1010,7 @@ def test_a_connection_closed_mid_file_over_a_real_socket_is_resumed(
     finally:
         server.close()
 
-    assert dest.read_bytes() == data
+    assert dest.with_name(dest.name + ms._PARTIAL_SUFFIX).read_bytes() == data
     assert server.ranges == ["", "bytes=30000-"]
 
 
@@ -1239,22 +1262,6 @@ def test_an_override_with_credentials_never_shows_them(
     assert "\u2028" not in message and "\u2028" not in caplog.text
 
 
-def test_a_refused_override_for_an_unpinned_model_is_not_reported_as_asked(
-    hosts, blocked_hub, monkeypatch, tmp_path, caplog
-):
-    monkeypatch.setenv("STT_APP_MODELSCOPE_ENDPOINT", "http://mirror.example")
-
-    with caplog.at_level(logging.INFO), pytest.raises(RuntimeError) as excinfo:
-        _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch)
-
-    message = _readable(str(excinfo.value))
-    assert hosts.requests == []
-    assert "could not be reached" not in message, message
-    assert "no copy" not in message, message
-    assert "STT_APP_MODELSCOPE_ENDPOINT" in message and "HTTPS" in message, message
-    assert "modelscope_repo_missing" not in caplog.text
-
-
 def test_turboctc_names_the_host_that_was_asked(
     hosts, blocked_hub, monkeypatch, tmp_path
 ):
@@ -1450,8 +1457,8 @@ def test_a_publication_killed_while_deleting_old_copies_keeps_the_new_install(
     hosts.fail(CN, urllib.error.URLError("proxy refused modelscope.cn"))
     hosts.fail(AI, urllib.error.URLError("proxy refused modelscope.ai"))
 
-    with pytest.raises(RuntimeError):  # no host answers this run
-        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+    # The complete verified install needs no host.
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
     assert _installed(fluid) == _FILES
 
@@ -1463,8 +1470,10 @@ def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypa
     (fluid / f"vocab.txt{ms._SET_ASIDE_SUFFIX}").write_bytes(b"old vocab")
 
     def from_the_hub(_repo_id, **kwargs):
-        for name, data in _FILES.items():
-            (Path(kwargs["local_dir"]) / name).write_bytes(data)
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True, exist_ok=True)
+        for name in kwargs["allow_patterns"]:
+            (stage / name).write_bytes(_FILES[name])
         return kwargs["local_dir"]
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", from_the_hub)
@@ -1473,6 +1482,56 @@ def test_a_hugging_face_download_leaves_no_set_aside_file(hosts, fluid, monkeypa
 
     assert _installed(fluid) == _FILES
     assert hosts.requests == []
+
+
+def test_hub_download_is_independent_of_a_damaged_legacy_hub_cache(
+    hosts, fluid, monkeypatch, tmp_path
+):
+    legacy_cache = tmp_path / "hub-cache"
+    legacy_cache.mkdir()
+    damaged = legacy_cache / "weights"
+    damaged.write_bytes(_altered(_FILES[_WEIGHTS]))
+
+    def snapshot(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        copies_legacy = Path(kwargs.get("cache_dir", legacy_cache)) == legacy_cache
+        for name in kwargs["allow_patterns"]:
+            data = (
+                damaged.read_bytes()
+                if copies_legacy and name == _WEIGHTS
+                else _FILES[name]
+            )
+            (stage / name).write_bytes(data)
+        return str(stage)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert damaged.read_bytes() != _FILES[_WEIGHTS]
+    assert hosts.requests == []
+
+
+def test_locked_publication_error_names_the_mirrors_already_attempted(
+    hosts, blocked_hub, fluid, monkeypatch
+):
+    hosts.host(AI, FLUID_AI_REPO, _FILES)
+
+    def cannot_publish(*_args):
+        raise ms.PublishBlocked("A file is in use.")
+
+    monkeypatch.setattr(ms, "_publish_all", cannot_publish)
+    with pytest.raises(RuntimeError) as excinfo:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    message = str(excinfo.value)
+    assert "Hugging Face" in message
+    assert f"modelscope.cn ({FLUID_HUB_REPO})" in message
+    assert f"modelscope.cn ({FLUID_AI_REPO})" in message
+    assert f"modelscope.ai ({FLUID_HUB_REPO})" in message
+    assert f"modelscope.ai ({FLUID_AI_REPO})" in message
+    assert "A file is in use" in message
 
 
 # --------------------------------------------------------------------------
@@ -1693,7 +1752,10 @@ def test_kept_partials_alone_are_resumed_from_the_mirror(hosts, blocked_hub, flu
 
     assert _installed(fluid) == _FILES
     assert [r for _h, n, r in hosts.fetches if n == _WEIGHTS] == [f"bytes={kept}-"]
-    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+    total = sum(len(data) for data in _FILES.values())
+    assert reports[-1] == (total, total, len(_FILES[_WEIGHTS]) - kept)
+    assert {reported_total for _, reported_total, _ in reports} == {total}
+    assert [done for done, _, _ in reports] == sorted(done for done, _, _ in reports)
 
 
 def test_a_second_attempt_after_both_sources_failed_installs(hosts, blocked_hub, fluid):
@@ -1709,6 +1771,24 @@ def test_a_second_attempt_after_both_sources_failed_installs(hosts, blocked_hub,
     local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
     assert _installed(fluid) == _FILES
+
+
+def test_hub_returning_an_incomplete_staging_folder_triggers_fallback(
+    hosts, fluid, monkeypatch
+):
+    hosts.host(CN, FLUID_HUB_REPO, _FILES)
+
+    def returned_as_is(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        (stage / "config.json").write_bytes(_FILES["config.json"])
+        return str(stage)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", returned_as_is)
+    local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    assert _installed(fluid) == _FILES
+    assert "config.json" not in [name for _host, name, _range in hosts.fetches]
 
 
 @pytest.mark.parametrize("sizes", ["same", "other"])
@@ -1730,25 +1810,8 @@ def test_an_old_complete_install_stays_usable_after_the_pinned_table_changed(
 
     local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    expected = old if blocked_hub == "returns the folder" else _FILES
-    assert _installed(fluid) == expected
-    assert bool(hosts.requests) == (blocked_hub == "raises")
-
-
-def test_a_partial_unpinned_model_is_completed_from_modelscope_cn(
-    hosts, blocked_hub, tmp_path, monkeypatch
-):
-    destination = tmp_path / "nemotron"
-    destination.mkdir()
-    first = next(iter(_NEMOTRON_FILES))
-    (destination / first).write_bytes(_NEMOTRON_FILES[first])
-    hosts.host(CN, config.MODEL_REPO_MAP[NEMOTRON_MODEL_SIZE], _NEMOTRON_FILES)
-    reports, hook = _progress_reports()
-
-    _download_unpinned(NEMOTRON_MODEL_SIZE, tmp_path, monkeypatch, progress_hook=hook)
-
-    assert _installed(destination) == _NEMOTRON_FILES
-    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+    assert _installed(fluid) == _FILES
+    assert hosts.requests
 
 
 def test_a_partial_whisper_snapshot_is_completed_from_modelscope_cn(
@@ -1766,14 +1829,19 @@ def test_a_partial_whisper_snapshot_is_completed_from_modelscope_cn(
     hosts.host(CN, repo_id, _WHISPER_FILES)
     reports, hook = _progress_reports()
 
-    _download_unpinned("large-v3-turbo", tmp_path, monkeypatch, progress_hook=hook)
+    monkeypatch.setitem(
+        config.PINNED_MODEL_FILES, "large-v3-turbo", _pinned(_WHISPER_FILES)
+    )
+    local_faster_whisper.download_model_snapshot(
+        "large-v3-turbo", str(tmp_path), progress_hook=hook
+    )
 
     found = local_faster_whisper.resolve_cached_whisper_snapshot(
         "large-v3-turbo", str(tmp_path)
     )
     assert found is not None
     assert hosts.downloads()
-    assert reports[-1] == (DOWNLOAD_PROGRESS_UNKNOWN,) * 3
+    assert reports[-1][0] == reports[-1][1]
 
 
 @pytest.mark.parametrize("model_name", [FLUID_SPEECH_PRO_MODEL_SIZE, "large-v3-turbo"])
@@ -1802,8 +1870,6 @@ def test_with_the_mirrors_off_a_returned_folder_is_not_called_downloaded(
     assert ms.SWITCHED_OFF_TEXT in message, message
     # Every model's text ends with where to read what to do.
     assert message.endswith(f"See {config.DOC_MODELS_PATH}."), message
-    if blocked_hub == "returns the folder":
-        assert f"cannot reach huggingface.co. {ms.SWITCHED_OFF_TEXT}" in message
     assert hosts.requests == []
 
 
@@ -2101,5 +2167,5 @@ def test_a_stale_set_aside_copy_beside_its_file_does_not_stop_the_download(
     monkeypatch.setattr(huggingface_hub, "snapshot_download", hub)
     local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
 
-    assert hub_calls == [FLUID_HUB_REPO]
+    assert hub_calls == []
     assert stale.exists()

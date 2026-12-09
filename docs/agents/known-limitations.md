@@ -37,26 +37,23 @@ History layout and native runtime cleanup in its
   after about 12 s without an error. Fix sketch: a deadline per file of its table size divided by a
   minimum rate (say 50 kB/s) plus a constant, checked between reads, raising
   `TransferInterrupted` so the next run resumes; about an hour with a test.
-- **Whisper, Cohere and Nemotron trust modelscope.cn's own checksum**
-  (2026-12-08, review of round 41, P3, recorded only). These four models
-  (`large-v3`, `large-v3-turbo`, `cohere-transcribe-03-2026`, Nemotron 3.5)
-  have no entry in `config.PINNED_MODEL_FILES`, so a copy fetched from
-  modelscope.cn after a Hugging Face failure is checked only against the
-  size and SHA-256 that the same host lists. Whoever controls those
-  repositories on modelscope.cn (the upstream names, `Systran/...`,
-  `mobiuslabsgmbh/...`, `CohereLabs/...`, `nvidia/...` as mirrored there)
-  could serve other weights, and the app would install them. Exposure is
-  limited to that namespace on `.cn`: since this review they never ask
-  modelscope.ai, and `STT_APP_DISABLE_MODELSCOPE` removes it. Closing it
-  means hash-gating them like the pinned four: pin each to a Hugging Face
-  commit (`revision=` for faster-whisper, the ONNX layouts for Cohere and
-  Nemotron), add their files to the generator and the table, and make
-  `download_faster_whisper_to_cache` stage a verified copy into
-  `models--org--name/snapshots/<commit>` with `refs/main`, which the
-  faster-whisper cache layout needs. About half a day to a day with tests.
-  Risk: modelscope.cn's copies may not equal the pinned commits byte for
-  byte, and a model whose copy differs would then lose its fallback
-  entirely (`scripts/pinned_model_files.py --mirrors` shows it first).
+- **A killed publication can leave verified files with optional files missing**
+  (2026-12-09, P3). If publication finishes replacing existing files, then
+  stops while adding files that had no old version, the next repair treats
+  the replacements as committed and discards their set-aside copies. The
+  remaining new files can still be installed on retry. If Cancel removed
+  the staged files, that retry needs a reachable source. Reproduced with
+  Cohere's file layout by keeping the new config and generation config
+  while the tokenizer config was still absent. The runtime-required files
+  remained present in the probe. A journal of the files in the publication
+  and whether each had an old version would let recovery finish or undo
+  the whole operation, about half a day including crash tests.
+- **A full cache drive can produce an incorrect local publication hint**
+  (2026-12-09, P4). If the final rename fails with a full-disk error, the
+  app includes the actual OS error but also suggests closing the program
+  using the file. The user needs free space on the cache drive. The reviewer
+  reproduced this with a simulated full-disk rename. Matching that OS error
+  to its own hint would take about half an hour with a regression test.
 - **The Compare transcripts window compares on the Qt thread, so long
   transcripts freeze the Settings dialog while it computes** (recorded
   2026-12-08; the lead kept the work on the Qt thread for round 41). Measured
@@ -904,14 +901,3 @@ History layout and native runtime cleanup in its
   patched available screen size; no real small screen was tested. The fix,
   not built: one vertical scroller, where the page scrolls and the Cases
   table always shows all its rows; about half a day with its layout tests.
-- **The Models-tab percentage falls when a download re-fetches bytes the baseline already
-  counts** (accepted 2026-12-08, final review, P3). The bar shows `baseline + done` of
-  `max(baseline + the hub's total, table)`, and the hub adds each file's size to its total when
-  that file starts, so replaced or damaged files over an existing folder (for example a model
-  whose pin changed while the hub cache still holds the earlier revision) make it fall at every
-  file start and rise between: a probe with the real tracker, files of 400, 300 and 1,000 MB
-  and a 1,730 MB table shows 81, 71, 88, 62, 71, 100 % for a baseline of 1,730 MB and 58, 58,
-  81, 52, 63, 100 % for 1,000 MB; a fresh download and a resume of missing files rise only. No
-  normal flow does this and it was never seen live. There is no floor, because it would read
-  100 % for the whole download when the baseline is at the table. Detail:
-  `docs/agents/local-models-and-downloads.md`.

@@ -23,7 +23,6 @@ from stt_app.benchmark_history import (
 from stt_app.config import (
     LOCAL_BATCH_ONLY_MODELS,
     LOCAL_STREAMING_MODEL_NAME,
-    MODEL_ESTIMATED_SIZE_MB,
     NEMOTRON_MODEL_SIZE,
     OPENAI_MODELS,
     STREAMING_ENGINES,
@@ -2660,19 +2659,28 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
         dialog._local_model_download_active = ("large-v3", "")
         dialog._local_model_download_queue = [("large-v3-turbo", "")]
         dialog._local_model_download_worker_running = True
+    from stt_app.config import PINNED_MODEL_FILES, PinnedFile, PinnedModelFiles
+    from stt_app.local_model_download import DownloadBytesSample
+
+    monkeypatch.setitem(
+        PINNED_MODEL_FILES,
+        "large-v3",
+        PinnedModelFiles("revision", {"weights": PinnedFile(486_000_000, "")}),
+    )
     dialog._local_model_download_speed_tracker.reset(
         "large-v3",
         142_000_000,
+        from_downloader=True,
+        rate_bytes=100_000_000,
         now=10.0,
     )
-
     monkeypatch.setattr(
-        "stt_app.settings_dialog.estimate_cached_model_bytes",
-        lambda _model_name, _model_dir="": 242_000_000,
+        dialog,
+        "_download_sample",
+        lambda **_kwargs: DownloadBytesSample(
+            242_000_000, 486_000_000, 12.0, 200_000_000
+        ),
     )
-    # The table figure the percentage is computed against, pinned (it was
-    # Whisper `small`'s real 486 MB until that model was retired).
-    monkeypatch.setitem(MODEL_ESTIMATED_SIZE_MB, "large-v3", 486)
     monkeypatch.setattr("stt_app.settings_dialog.time.monotonic", lambda: 12.0)
 
     dialog._refresh_local_model_download_progress()
@@ -2681,9 +2689,7 @@ def test_local_model_download_progress_shows_percent_speed_and_queue(monkeypatch
     assert dialog.local_model_download_progress_bar.value() == 50
     shown = dialog.local_models_action_label.text()
     assert "242 of 486 MB" in shown
-    # "approx." because nothing reported a total here: the fallback measures
-    # the destination directory and the size comes from the app's own table.
-    assert "approx. 50%" in shown
+    assert "(50%)" in shown
     assert "50.0 MB/s" in shown
     assert "400.0 Mbit/s" in shown
     # The queue has a line of its own now, naming what starts next by the
