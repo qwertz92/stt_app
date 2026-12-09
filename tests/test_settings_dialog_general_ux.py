@@ -380,11 +380,17 @@ def test_dynamic_notes_reserve_exactly_two_text_lines(
         assert label.maximumHeight() == reserved_height
 
 
+@pytest.mark.parametrize("small_screen", [False, True], ids=["screen", "small"])
 @pytest.mark.parametrize("keys_stored", [False, True], ids=["no-keys", "keys"])
 def test_dynamic_notes_fit_their_reserved_area(
-    monkeypatch, tmp_path, keys_stored: bool
+    monkeypatch, tmp_path, keys_stored: bool, small_screen: bool
 ) -> None:
     """At the default width and at the dialog's own minimum.
+
+    Also on a small screen, where the dialog's minimum is the narrowest (842
+    px against the CI runner's 976 usable): the vocabulary note needed a third
+    line there once Google Gemini joined its list, and only the runner showed
+    it (release dry run for v0.17.0, 2026-12-09).
 
     The minimum is where the reservation is actually tight: with "The API key
     for this provider is set on the API Keys tab." appended, only the Fun-ASR
@@ -394,6 +400,12 @@ def test_dynamic_notes_fit_their_reserved_area(
     the custom endpoint shows its longer key warning).
     """
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    if small_screen:
+        monkeypatch.setattr(
+            SettingsDialog,
+            "_available_dialog_size",
+            lambda self: QtCore.QSize(976, 697),
+        )
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings = AppSettings(
         azure_endpoint="https://example.cognitiveservices.azure.com",

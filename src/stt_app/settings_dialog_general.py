@@ -1389,8 +1389,11 @@ class _GeneralTabMixin:
             # Amber, not the #b71c1c of a real failure: nothing is broken and
             # the terms stay stored for the next model.
             self.vocabulary_support_label.setStyleSheet("color: #b26a00; padding: 0;")
+            # "Used by", not "Models that use it": with twelve names in the
+            # list the longer wording needed a third line at the dialog's
+            # minimum width on a small screen (842 px), and two are reserved.
             text = (
-                f"{name} ignores the custom vocabulary. Models that use it: "
+                f"{name} ignores the custom vocabulary. Used by: "
                 f"{CUSTOM_VOCABULARY_SUPPORTED_SUMMARY}."
             )
         else:
