@@ -885,3 +885,55 @@ History layout and native runtime cleanup in its
   patched available screen size; no real small screen was tested. The fix,
   not built: one vertical scroller, where the page scrolls and the Cases
   table always shows all its rows; about half a day with its layout tests.
+- **Recorded by the review of everything since 0.16.0** (2026-12-09, three
+  reviewers over `2a84b23..d5828ab` and the fix sessions' own reviewers; none
+  is fixed, each was reproduced with synthetic input only):
+  - **A damaged weight file counts as installed** (P3). A zero-byte Whisper
+    weight or one-byte Fluid weights pass discovery, because discovery checks
+    that the files exist and not their size or hash; a legacy Hub snapshot can
+    also win over a verified flat download of the same model. The user sees
+    the model as installed and gets a load error at the first dictation;
+    Delete, then Download repairs it. The fix: record the verified revision
+    and file sizes at install and check them at discovery; about one day.
+  - **A publication error can lose the SSL help link** (P3). When Hugging Face
+    fails with a certificate error, ModelScope delivers the verified files and
+    the final rename then fails on a locked destination, the error names the
+    rename and not the certificate hint. About 30 minutes.
+  - **`HF_ENDPOINT` may name an `http://` address** (P4). The Hub client then
+    downloads without TLS and follows redirects; size and SHA-256 still decide
+    whether a file is installed. An HTTPS-only policy for the Hub route: about
+    half a day with tests.
+  - **A provider list or test status saved before 2026-12-09 is not
+    re-checked for an echoed key** (P3). The new redaction runs when a result
+    arrives; a list or status written by an older build stays as it is, and
+    after a failed settings write a restart can show the old list again.
+    Needs a provider that returns the caller's key in its answer, which none
+    of the supported ones was seen to do. A one-time migration and a durable
+    invalidation mark: about two hours.
+  - **A static key shorter than eight characters, or one a provider returns
+    HTML-escaped, is not masked** (P3). The masker treats very short values as
+    placeholders and compares before entity decoding. Real vendor keys are
+    longer; a custom endpoint's key can be anything. About one hour.
+  - **A malformed Gemini reply can hide its valid part** (P4). A reply whose
+    later block is malformed is reported as an error although an earlier
+    block held text. About one hour.
+  - **The Providers tab's Test thread holds the Settings dialog** (P4). Its
+    thread target is a bound method of the dialog, against the rule that a
+    worker never holds a widget. Harmless today, because the tray keeps the
+    dialog alive until exit and Close only hides it; converting Test to
+    `GuiThreadReporter` takes about 45 minutes.
+  - **Four HTTP deadline tests would pass with a doubled deadline** (P4).
+    `tests/test_provider_http_deadline.py` asserts "under 8 s" for a 2 s
+    deadline, so a regression to 4 s stays green. A deterministic assertion
+    on the deadline handed to the socket: about 45 minutes.
+  - **The Compare window can be larger than a very small work area** (P4). At
+    13.5 pt text on an 800x550 work area the fallback size was 819x467. The
+    fix is stacked controls and one column below the two-column minimum;
+    about two hours with layout tests.
+  - **Two graphics adapters with the same PCI id can show the wrong memory**
+    (P4). Both were listed with 8 GiB although DXGI reported 8 and 4 GiB,
+    because the driver record is matched by id alone. About one hour.
+  - **The default comparison ignores a changed sign** (P4). "-3" against "3"
+    counts as equal unless "exact" is ticked, because punctuation is dropped
+    before words are compared. Keeping a unary sign without treating list
+    dashes and ranges as signs: about two hours.
