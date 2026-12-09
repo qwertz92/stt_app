@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from contextlib import nullcontext
 from dataclasses import replace
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -26,8 +27,10 @@ from .config import (
     DEFAULT_PASTE_MODE,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     DEFAULT_START_BEEP_TONE,
+    REMOTE_MODEL_LIST_ENGINES,
 )
 from .hotkey import parse_hotkey
+from .persistence import lock_for_path
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_IMMEDIATE_UI_VALUE,
     _REMOTE_API_KEY_PROVIDERS,
@@ -38,6 +41,7 @@ from .settings_dialog_helpers import (
 )
 from .settings_store import (
     _REMOTE_REGION_FIELDS,
+    LISTED_MODEL_ENGINES,
     AppSettings,
     custom_endpoint_identity,
     listed_custom_models,
@@ -61,6 +65,30 @@ def _merged_lists(
         else:
             merged.pop(engine, None)
     return merged
+
+
+def _with_model_lists(
+    target: AppSettings, source: AppSettings | None, engines: set[str]
+) -> AppSettings:
+    """Copy or remove the saved list for each affected provider."""
+    updates = {}
+    roster = engines.intersection(REMOTE_MODEL_LIST_ENGINES)
+    if roster:
+        discovered = dict(target.discovered_models)
+        for engine in roster:
+            if source is not None and (models := source.discovered_models.get(engine)):
+                discovered[engine] = models
+            else:
+                discovered.pop(engine, None)
+        updates["discovered_models"] = discovered
+    if "openrouter" in engines:
+        updates["openrouter_models"] = source.openrouter_models if source else ()
+    if "custom" in engines:
+        updates["custom_models"] = source.custom_models if source else ()
+        updates["custom_models_endpoint"] = (
+            source.custom_models_endpoint if source else ""
+        )
+    return replace(target, **updates) if updates else target
 
 
 class _PersistenceMixin:
@@ -212,18 +240,23 @@ class _PersistenceMixin:
                 **remote_model_values(settings),
             }
         )
+        # A previous save may have replaced a key but failed to update
+        # settings.json. Keep its old list hidden even if Settings reloads.
+        model_lists = _with_model_lists(
+            settings, None, self._pending_model_list_key_changes
+        )
         self._custom_models_by_endpoint = (
             {
-                custom_endpoint_identity(settings.custom_models_endpoint): tuple(
-                    settings.custom_models
+                custom_endpoint_identity(model_lists.custom_models_endpoint): tuple(
+                    model_lists.custom_models
                 )
             }
-            if settings.custom_models
+            if model_lists.custom_models
             else {}
         )
-        self._custom_fetched_models = listed_custom_models(settings)
-        self._openrouter_fetched_models = listed_models(settings, "openrouter")
-        self._discovered_models = dict(settings.discovered_models)
+        self._custom_fetched_models = listed_custom_models(model_lists)
+        self._openrouter_fetched_models = listed_models(model_lists, "openrouter")
+        self._discovered_models = dict(model_lists.discovered_models)
         if hasattr(self, "azure_endpoint_edit"):
             blocker = QtCore.QSignalBlocker(self.azure_endpoint_edit)
             self.azure_endpoint_edit.setText(
@@ -253,6 +286,13 @@ class _PersistenceMixin:
                 combo, getattr(settings, _REMOTE_REGION_FIELDS[provider])
             )
             del blocker
+        self._model_list_notes.clear()
+        self._model_list_auth = {
+            engine: self._model_list_auth_from(self._models_fetch_snapshot(engine))
+            for engine in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES
+            if self._fetched_models_for(engine)
+            or (engine == "custom" and self._custom_models_by_endpoint)
+        }
         self._update_remote_model_selector()
         self._update_engine_indicator()
         self._refresh_secret_store_options_ui()
@@ -473,7 +513,12 @@ class _PersistenceMixin:
                 except Exception as exc:
                     errors.append(f"{label} delete: {exc}")
 
+        self._pending_model_list_key_changes.update(
+            set(changed).intersection(LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES)
+        )
         states = self._stored_provider_key_states()
+        for provider in tuple(self._model_list_auth):
+            self._invalidate_model_list_if_auth_changed(provider)
         self._refresh_provider_key_statuses()
         self._update_import_engine_note()
         return states, errors, changed
@@ -510,16 +555,75 @@ class _PersistenceMixin:
         load = getattr(self._settings_store, "load_for_edit", self._settings_store.load)
         return load()
 
-    def _save_api_keys_only(self) -> None:
-        try:
+    def _commit_dialog_edits(
+        self,
+        widget_settings: AppSettings,
+        key_changes: list[str],
+        *,
+        keys_only: bool = False,
+    ) -> tuple[AppSettings, AppSettings, bool, set[str]]:
+        """Read, merge and write under the same in-process settings path lock."""
+        path = getattr(self._settings_store, "path", None)
+        with lock_for_path(path) if path is not None else nullcontext():
             stored_settings = self._load_settings_for_edit()
-        except OSError as exc:
-            self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
-            self.key_storage_status_label.setText(
-                f"Could not save provider settings: {exc}"
-            )
-            return
+            updated = self._dialog_edits_over_stored(widget_settings, stored_settings)
+            changed_list_engines = set()
+            for engine in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
+                region = _REMOTE_REGION_FIELDS.get(engine)
+                routing_fields = [region] if region else []
+                if engine == "custom":
+                    routing_fields.append("custom_key_command")
+                key_flag = f"has_{engine}_key"
+                fallback_changed_key = (
+                    stored_settings.allow_insecure_key_storage
+                    != updated.allow_insecure_key_storage
+                    and getattr(stored_settings, key_flag) != getattr(updated, key_flag)
+                )
+                list_uses_committed_routing = all(
+                    getattr(widget_settings, field) == getattr(updated, field)
+                    for field in routing_fields
+                ) and (
+                    engine != "custom"
+                    or custom_endpoint_identity(widget_settings.custom_endpoint)
+                    == custom_endpoint_identity(updated.custom_endpoint)
+                )
+                auth_routing_changed = any(
+                    getattr(stored_settings, field) != getattr(updated, field)
+                    for field in routing_fields
+                )
+                if not list_uses_committed_routing:
+                    endpoint_changed = engine == "custom" and (
+                        custom_endpoint_identity(updated.custom_endpoint)
+                        != custom_endpoint_identity(stored_settings.custom_endpoint)
+                    )
+                    # Preserve a newer route's list only if this save still
+                    # commits that same route without a new credential write.
+                    if (
+                        auth_routing_changed
+                        or endpoint_changed
+                        or engine in key_changes
+                        or fallback_changed_key
+                    ):
+                        updated = _with_model_lists(updated, None, {engine})
+                        changed_list_engines.add(engine)
+                    else:
+                        updated = _with_model_lists(updated, stored_settings, {engine})
+                    continue
+                if (
+                    engine in self._pending_model_list_key_changes
+                    or fallback_changed_key
+                    or auth_routing_changed
+                ):
+                    source = None if keys_only else widget_settings
+                    updated = _with_model_lists(updated, source, {engine})
+                    changed_list_engines.add(engine)
+            changed = not self._settings_match_stored_values(updated, stored_settings)
+            if changed:
+                self._settings_store.save(updated)
+        self._pending_model_list_key_changes.clear()
+        return stored_settings, updated, changed, changed_list_engines
 
+    def _save_api_keys_only(self) -> None:
         key_states, key_storage_errors, changed = self._persist_provider_key_changes()
         if changed:
             # Report the credential change before any settings signal below, so
@@ -576,23 +680,27 @@ class _PersistenceMixin:
             speechmatics_region=self._region_shown("speechmatics"),
             soniox_region=self._region_shown("soniox"),
         )
-        updated = self._dialog_edits_over_stored(widget_settings, stored_settings)
-        settings_changed = updated != stored_settings
+        try:
+            stored_settings, updated, settings_changed, cleared_lists = (
+                self._commit_dialog_edits(widget_settings, changed, keys_only=True)
+            )
+        except Exception as exc:
+            self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
+            failure = (
+                "API keys were saved, but key metadata could not be persisted"
+                if changed
+                else "Could not save provider settings"
+            )
+            self.key_storage_status_label.setText(f"{failure}: {exc}")
+            if changed:
+                self.settings_changed.emit()
+            return
         if settings_changed:
-            try:
-                self._settings_store.save(updated)
-            except Exception as exc:
-                self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
-                self.key_storage_status_label.setText(
-                    "API keys were saved, but key metadata could not be "
-                    f"persisted: {exc}"
-                )
-                if changed:
-                    self.settings_changed.emit()
-                return
             self._clear_changed_provider_connection_tests(stored_settings, updated)
         self._loaded_settings = updated
-        self._advance_populated_settings(widget_settings)
+        self._advance_populated_settings(
+            _with_model_lists(widget_settings, updated, cleared_lists)
+        )
         self._refresh_secret_store_options_ui()
         # Only what this path wrote is settled; an edit elsewhere in the
         # dialog is still unsaved and must stay marked as such.
@@ -606,7 +714,8 @@ class _PersistenceMixin:
                 self.custom_key_command_edit,
                 self.custom_api_mode_combo,
                 *self._provider_region_combos.values(),
-            )
+            ),
+            cleared_model_lists=cleared_lists,
         )
         if changed or settings_changed:
             self.settings_changed.emit()
@@ -1019,13 +1128,6 @@ class _PersistenceMixin:
             if answer != QtWidgets.QMessageBox.Yes:
                 return
 
-        try:
-            stored_settings = self._load_settings_for_edit()
-        except OSError as exc:
-            self._set_bottom_status(f"Failed to save settings: {exc}")
-            self._save_status_timer.start()
-            return
-
         key_states, key_storage_errors, key_storage_changed = (
             self._persist_provider_key_changes()
         )
@@ -1046,13 +1148,22 @@ class _PersistenceMixin:
             history_limit=requested_history_limit,
             key_states=key_states,
             model_size=str(self.model_combo.currentData()),
-            stored_settings=stored_settings,
+            stored_settings=self._populated_settings,
         )
 
-        settings = self._dialog_edits_over_stored(widget_settings, stored_settings)
-        settings_changed = not self._settings_match_stored_values(
-            settings, stored_settings
-        )
+        try:
+            stored_settings, settings, settings_changed, _ = self._commit_dialog_edits(
+                widget_settings, key_storage_changed
+            )
+        except Exception as exc:
+            logger = getattr(self, "_settings_perf_logger", None)
+            if logger is not None:
+                logger.exception("Failed to persist settings")
+            self._set_bottom_status(f"Failed to save settings: {exc}")
+            self._save_status_timer.start()
+            if key_storage_changed:
+                self.settings_changed.emit()
+            return
         if not settings_changed and not key_storage_changed:
             if not key_storage_errors:
                 self._set_bottom_status("No settings changes")
@@ -1067,17 +1178,6 @@ class _PersistenceMixin:
             return
 
         if settings_changed:
-            try:
-                self._settings_store.save(settings)
-            except Exception as exc:
-                logger = getattr(self, "_settings_perf_logger", None)
-                if logger is not None:
-                    logger.exception("Failed to persist settings")
-                self._set_bottom_status(f"Failed to save settings: {exc}")
-                self._save_status_timer.start()
-                if key_storage_changed:
-                    self.settings_changed.emit()
-                return
             self._clear_changed_provider_connection_tests(stored_settings, settings)
             self._loaded_settings = settings
             self._refresh_secret_store_options_ui()

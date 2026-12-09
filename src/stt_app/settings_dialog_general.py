@@ -1573,6 +1573,9 @@ class _GeneralTabMixin:
         self._update_local_model_runtime_warning()
         self._update_local_onnx_device_row()
         self._update_custom_vocabulary_note()
+        self._invalidate_model_list_if_auth_changed(
+            str(self.engine_combo.currentData())
+        )
         self._update_remote_model_selector()
         self._update_import_engine_note()
 
@@ -1681,8 +1684,11 @@ class _GeneralTabMixin:
         key_field = self._provider_key_edits.get(engine)
         api_key = self._resolve_api_key(engine, key_field) if key_field else ""
         if engine in REMOTE_MODEL_LIST_ENGINES:
-            # Soniox lists from the host of the region its key belongs to.
-            region = self._region_shown(engine) if engine == "soniox" else ""
+            region = (
+                self._region_shown(engine)
+                if engine in self._provider_region_combos
+                else ""
+            )
             return {"api_key": api_key, "region": region}
         if engine == "openrouter":
             # The list is public: the key is sent when there is one, and
@@ -1697,6 +1703,36 @@ class _GeneralTabMixin:
             "key_command": self.custom_key_command_edit.text().strip(),
         }
 
+    @staticmethod
+    def _model_list_auth_from(snapshot: dict[str, str]) -> tuple[str, str, str]:
+        return (
+            snapshot["api_key"],
+            snapshot.get("region", ""),
+            snapshot.get("key_command", ""),
+        )
+
+    def _invalidate_model_list_if_auth_changed(self, engine: str) -> None:
+        previous = self._model_list_auth.get(engine)
+        if previous is None:
+            return
+        current = self._model_list_auth_from(self._models_fetch_snapshot(engine))
+        if current == previous:
+            return
+        self._model_list_auth.pop(engine)
+        self._model_list_notes.pop(engine, None)
+        if engine == "custom":
+            self._custom_models_by_endpoint.clear()
+            self._custom_fetched_models = ()
+        elif engine == "openrouter":
+            self._openrouter_fetched_models = ()
+        else:
+            self._discovered_models.pop(engine, None)
+        if engine == self.engine_combo.currentData():
+            self._update_remote_model_selector()
+        if engine == self.import_engine_combo.currentData():
+            self._update_import_model_selector()
+        self._schedule_unsaved_changes_refresh()
+
     def _fetch_models(self) -> None:
         """List the selected engine's models on a worker thread and fill the
         combo."""
@@ -1705,9 +1741,12 @@ class _GeneralTabMixin:
         engine = str(self.engine_combo.currentData() or "")
         if engine not in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
             return
+        self._invalidate_model_list_if_auth_changed(engine)
         snapshot = self._models_fetch_snapshot(engine)
         self._models_fetch_engine = engine
         self._models_fetch_endpoint = snapshot.get("endpoint", "")
+        self._models_fetch_auth = self._model_list_auth_from(snapshot)
+        self._model_list_auth[engine] = self._models_fetch_auth
         self._models_fetch_id += 1
         fetch_id = self._models_fetch_id
         self.fetch_models_button.setEnabled(False)
@@ -1744,6 +1783,13 @@ class _GeneralTabMixin:
         subject = "OpenRouter" if engine == "openrouter" else "The endpoint"
         self._active_models_fetch_thread = None
         self.fetch_models_button.setEnabled(True)
+        auth, self._models_fetch_auth = self._models_fetch_auth, None
+        if auth is not None:
+            self._invalidate_model_list_if_auth_changed(engine)
+            current = self._model_list_auth_from(self._models_fetch_snapshot(engine))
+            if auth != current:
+                return
+            self._model_list_auth[engine] = auth
         models = tuple(result) if ok and isinstance(result, tuple) else ()
         if engine in REMOTE_MODEL_LIST_ENGINES:
             self._on_roster_models_fetched(engine, ok, models, result)

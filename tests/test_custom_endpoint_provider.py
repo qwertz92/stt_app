@@ -685,6 +685,104 @@ def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
     assert "key [hidden] broke" in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("old_token", "new_token"),
+    [("synthetic-expired-token", "synthetic-current-token"), ("aa5_A", "bb5_B")],
+)
+def test_a_connection_test_hides_both_tokens_after_a_key_command_retry(
+    server, monkeypatch, old_token, new_token
+):
+    replies = iter((old_token, new_token))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(replies)
+    )
+    server(
+        _http_error(401, "{}"),
+        _http_error(500, json.dumps({"error": f"{old_token} reissued as {new_token}"})),
+    )
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert "[hidden] reissued as [hidden]" in message
+
+
+@pytest.mark.parametrize(
+    ("static_key", "issued_token"),
+    [
+        ("synthetic-prefix-aa5_A-synthetic-suffix", "aa5_A"),
+        ("synthetic-static-key", "prefix-synthetic-static-key-suffix"),
+    ],
+)
+def test_overlapping_credentials_are_hidden_in_full(
+    server, monkeypatch, static_key, issued_token
+):
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: issued_token
+    )
+    server(_http_error(500, json.dumps({"error": f"{static_key} / {issued_token}"})))
+
+    ok, message = _transcriber(
+        api_key=static_key, key_command="synthetic"
+    ).test_connection()
+
+    assert not ok
+    assert "[hidden] / [hidden]" in message
+
+
+def test_the_missing_model_message_hides_the_first_token_of_a_successful_retry(
+    server, monkeypatch
+):
+    first_token, replacement = "synthetic-first-token", "synthetic-replacement-token"
+    tokens = iter((first_token, replacement))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+    )
+    server(
+        _http_error(401, "{}"), {"data": [{"id": first_token}, {"id": "safe-model"}]}
+    )
+
+    ok, message = _transcriber(
+        api_key="", key_command="synthetic", model=first_token
+    ).test_connection()
+
+    assert not ok
+    assert "model '[hidden]'" in message
+
+
+def test_a_refused_short_token_is_omitted_from_the_authentication_reason(
+    server, monkeypatch
+):
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: "id"
+    )
+    server(_http_error(401, "{}"), _http_error(401, '{"error": "rejected id"}'))
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert message.endswith("the endpoint refused the token the key command printed.")
+
+
+@pytest.mark.parametrize("full_echo_offset", [296, 310])
+def test_a_refused_token_is_omitted_even_if_its_mask_is_truncated(
+    server, monkeypatch, full_echo_offset
+):
+    first = "synthetic-expired-token-987654321"
+    tokens = iter((first, "synthetic-new-token-123456789"))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+    )
+    prefix = f"Authorization token {first[:17]}... has expired. "
+    detail = prefix.ljust(full_echo_offset, "x") + first
+    server(_http_error(401, "{}"), _http_error(401, json.dumps({"error": detail})))
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert message.endswith("the endpoint refused the token the key command printed.")
+
+
 def test_a_short_placeholder_key_is_not_scrubbed(server):
     """`none` is a placeholder for a server without authentication, and as a
     word it would be cut out of every message."""
@@ -1042,6 +1140,15 @@ def test_an_oversized_model_list_is_refused(server, monkeypatch):
     server(json.dumps({"data": [{"id": "x" * 200}]}))
     with pytest.raises(TranscriptionError, match="larger than"):
         _transcriber().list_models()
+
+
+def test_the_model_list_drops_ids_that_echo_the_request_key(server):
+    key = 'synthetic-request-"key"'
+    server({"data": [{"id": f"speech/{key}"}, {"id": "whisper-1"}]})
+
+    assert _transcriber(api_key=key).list_models() == [
+        CustomEndpointModel("whisper-1", "")
+    ]
 
 
 def test_a_model_list_that_is_not_json_points_at_the_url(server):
@@ -1493,6 +1600,37 @@ def test_a_same_origin_redirect_of_the_model_list_is_followed(loopback):
         ("GET", "/v1/models", "Bearer k"),
         ("GET", "/v1/models/", "Bearer k"),
     ]
+
+
+def test_oversized_http_error_does_not_quote_a_truncated_credential(
+    loopback, monkeypatch
+):
+    from stt_app.transcriber._http_utils import _MAX_ERROR_BODY_BYTES
+
+    key = "prefix-SYNTH-key-with-x"
+    body = (("x" * (_MAX_ERROR_BODY_BYTES - 12)) + key).encode()
+
+    class OversizedError(_RecordingHandler.target([])):
+        def do_GET(self):
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: "x"
+    )
+    port = loopback(OversizedError)
+    transcriber = _transcriber(
+        api_key=key, key_command="synthetic", endpoint=f"http://127.0.0.1:{port}/v1"
+    )
+
+    ok, message = transcriber.test_connection()
+
+    assert not ok
+    assert "HTTP 500" in message
+    assert "body exceeded 64 KiB" in message
+    assert "SYNTH" not in message
 
 
 def test_a_redirected_upload_is_refused_rather_than_resent_as_a_get(loopback):

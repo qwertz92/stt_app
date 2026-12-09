@@ -234,6 +234,252 @@ def test_soniox_lists_from_the_region_shown(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("engine", "change"),
+    [
+        *[
+            (engine, "key")
+            for engine in (*REMOTE_MODEL_LIST_ENGINES, "openrouter", "custom")
+        ],
+        ("deepgram", "region"),
+        ("soniox", "region"),
+    ],
+)
+def test_refresh_discards_an_old_request_and_clears_the_old_list(
+    monkeypatch, engine, change
+):
+    class PausedThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    custom_url = "https://gateway.example/v1"
+    dialog, _, _ = _dialog(
+        AppSettings(
+            engine=engine,
+            custom_endpoint=custom_url,
+            custom_models_endpoint=custom_url,
+            custom_models=("old-listed-id",),
+            openrouter_models=("old-listed-id",),
+            discovered_models={engine: ("old-listed-id",)},
+        ),
+        secrets={engine: "synthetic-old-key"},
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", PausedThread)
+        assert dialog._fetched_models_for(engine) == ("old-listed-id",)
+        dialog._fetch_models()
+        fetch_id = dialog._models_fetch_id
+
+        if change == "key":
+            dialog._provider_key_edits[engine].setText("synthetic-new-key")
+        else:
+            region = dialog._provider_region_combos[engine]
+            region.setCurrentIndex(region.findData("eu"))
+
+        cached_after_change = dialog._fetched_models_for(engine)
+        dialog._on_models_fetched(fetch_id, True, ("late-listed-id",))
+
+        assert not dialog._fetched_models_for(engine)
+        assert not cached_after_change
+        assert dialog.fetch_models_button.isEnabled()
+        assert "Fetching" not in _note(dialog)
+        assert "Could not" not in _note(dialog)
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_saving_a_region_and_replacement_key_removes_the_previous_lists(
+    no_listing, save_method
+):
+    dialog, store, _ = _dialog(
+        AppSettings(
+            engine="soniox",
+            discovered_models={
+                "soniox": ("old-soniox-id",),
+                "groq": ("old-groq-id",),
+                "openai": ("keep-openai-id",),
+            },
+        )
+    )
+    try:
+        region = dialog._provider_region_combos["soniox"]
+        region.setCurrentIndex(region.findData("eu"))
+        dialog.groq_key_edit.setText("synthetic-replacement-key")
+
+        getattr(dialog, save_method)()
+
+        assert store.saved.soniox_region == "eu"
+        assert store.saved.discovered_models == {"openai": ("keep-openai-id",)}
+        assert not dialog.has_unsaved_changes()
+    finally:
+        dialog.deleteLater()
+
+
+def test_key_only_save_leaves_a_list_for_the_replacement_key_ready_for_main_save(
+    monkeypatch,
+):
+    dialog, store, _ = _dialog(
+        AppSettings(engine="groq", discovered_models={"groq": ("old-groq-id",)})
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(
+            model_listing,
+            "list_engine_models",
+            lambda engine, api_key, region: ("whisper-new-id",),
+        )
+        dialog.groq_key_edit.setText("synthetic-replacement-key")
+        _fetch_and_deliver(dialog)
+        dialog._save_api_keys_only()
+
+        assert store.saved.discovered_models == {}
+        assert dialog._fetched_models_for("groq") == ("whisper-new-id",)
+        assert dialog.has_unsaved_changes()
+
+        dialog._save()
+        assert store.saved.discovered_models == {"groq": ("whisper-new-id",)}
+        assert not dialog.has_unsaved_changes()
+    finally:
+        dialog.deleteLater()
+
+
+def test_key_only_retry_clears_the_old_list_even_after_a_reload(
+    monkeypatch, no_listing
+):
+    dialog, store, secrets = _dialog(
+        AppSettings(
+            engine="groq",
+            has_groq_key=True,
+            discovered_models={"groq": ("old-groq-id",), "openai": ("keep-openai-id",)},
+        )
+    )
+    try:
+        dialog.groq_key_edit.setText("synthetic-replacement-key")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "save", _refuse_settings_write)
+            dialog._save_api_keys_only()
+
+        assert secrets.get_api_key("groq") == "synthetic-replacement-key"
+        assert store.load().discovered_models["groq"] == ("old-groq-id",)
+        dialog.reload_from_store()
+        shown_after_reload = dialog._fetched_models_for("groq")
+        dialog._save_api_keys_only()
+
+        assert store.load().discovered_models == {"openai": ("keep-openai-id",)}
+        assert not shown_after_reload
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("routing_field", ["custom_key_command", "custom_endpoint"])
+@pytest.mark.parametrize("failed_key_save", [False, True])
+def test_refresh_does_not_replace_a_list_for_a_concurrently_saved_custom_route(
+    monkeypatch, tmp_path, routing_field, failed_key_save
+):
+    from stt_app.settings_store import SettingsStore
+    from stt_app.transcriber.custom_endpoint_provider import (
+        CustomEndpointModel,
+        CustomEndpointTranscriber,
+    )
+
+    url_a = "https://gateway-a.example/v1"
+    url_b = (
+        "https://gateway-b.example/v1" if routing_field == "custom_endpoint" else url_a
+    )
+    old = AppSettings(
+        engine="custom",
+        custom_endpoint=url_a,
+        custom_key_command="command-a",
+        custom_models_endpoint=url_a,
+        custom_models=("list-a",),
+        has_custom_key=True,
+    )
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(old)
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore({"custom": "synthetic-old-key"}),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(
+            CustomEndpointTranscriber,
+            "list_models",
+            lambda _self: [CustomEndpointModel("new-list-a", "")],
+        )
+        if failed_key_save:
+            dialog.custom_key_edit.setText("synthetic-new-key")
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "save", _refuse_settings_write)
+                dialog._save_api_keys_only()
+
+        other = SettingsStore(store.path)
+        changed = url_b if routing_field == "custom_endpoint" else "command-b"
+        other.update_fields(
+            **{routing_field: changed},
+            custom_models=("list-b",),
+            custom_models_endpoint=url_b,
+        )
+        _fetch_and_deliver(dialog)
+        assert dialog._fetched_models_for("custom") == ("new-list-a",)
+
+        dialog._save()
+
+        saved = other.load()
+        assert getattr(saved, routing_field) == changed
+        assert saved.custom_models_endpoint == url_b
+        assert saved.custom_models == ("list-b",)
+    finally:
+        dialog.deleteLater()
+
+
+def _refuse_settings_write(_settings):
+    raise OSError("settings file is temporarily locked")
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_combining_edits_to_the_endpoint_and_command_drops_the_old_list(
+    tmp_path, save_method
+):
+    from stt_app.settings_store import SettingsStore
+
+    url_a = "https://gateway-a.example/v1"
+    url_b = "https://gateway-b.example/v1"
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(
+        AppSettings(
+            engine="custom", custom_endpoint=url_a, custom_key_command="command-a"
+        )
+    )
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        SettingsStore(store.path).update_fields(
+            custom_endpoint=url_b,
+            custom_models_endpoint=url_b,
+            custom_models=("list-b",),
+        )
+        dialog.custom_key_command_edit.setText("command-c")
+
+        getattr(dialog, save_method)()
+
+        saved = store.load()
+        assert saved.custom_endpoint == url_b
+        assert saved.custom_key_command == "command-c"
+        assert not saved.custom_models
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
     "engine",
     [
         engine

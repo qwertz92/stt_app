@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 import urllib.response
 from collections.abc import Callable, Sequence
+from heapq import merge
 from pathlib import Path
 
 from ..config import APP_USER_AGENT, DOC_SSL_PROXY_PATH
@@ -134,12 +135,18 @@ def _unredacted(text: str) -> str:
 
 
 KEY_SCRUBBED = "[hidden]"
+KEY_SCRUBBED_BLOCK = "█"
 # A shorter "secret" is a test value or a placeholder, and replacing it would
 # garble ordinary words in the message.
 _MIN_SECRET_CHARS = 8
 
 
-def key_redactor(*secrets: str) -> Redactor:
+def key_redactor(
+    *secrets: str,
+    min_secret_chars: int = _MIN_SECRET_CHARS,
+    replacement: str = KEY_SCRUBBED,
+    short_secrets: Sequence[str] = (),
+) -> Redactor:
     """A redactor that replaces each secret, also as a JSON body writes it.
 
     A gateway may echo the credential it refused ("quota exceeded for <key>")
@@ -151,22 +158,42 @@ def key_redactor(*secrets: str) -> Redactor:
     server-supplied text requires one (`redact`), so an engine cannot forget its
     key.
     """
-    forms = sorted(
-        {
-            form
-            for secret in secrets
-            for variant in (secret, secret.strip())
-            if len(variant) >= _MIN_SECRET_CHARS
-            for form in (variant, json.dumps(variant)[1:-1])
-        },
-        key=len,
-        reverse=True,
+    credentials = [(secret, min_secret_chars) for secret in secrets]
+    credentials.extend((secret, 1) for secret in short_secrets)
+    forms = {
+        form
+        for secret, minimum in credentials
+        for variant in (secret, secret.strip())
+        if variant and len(variant) >= minimum
+        for form in (variant, json.dumps(variant)[1:-1])
+    }
+    if not forms:
+        return _unredacted
+    marker = (
+        KEY_SCRUBBED_BLOCK
+        if any(form in replacement for form in forms)
+        else replacement
     )
 
+    def occurrences(text: str, form: str):
+        start = text.find(form)
+        while start >= 0:
+            yield start, start + len(form)
+            start = text.find(form, start + 1)
+
     def redact(text: str) -> str:
-        for form in forms:
-            text = text.replace(form, KEY_SCRUBBED)
-        return text
+        # Match the original text so one replacement cannot hide part of
+        # another credential or cause a second replacement of the marker.
+        parts: list[str] = []
+        end = 0
+        for start, stop in merge(*(occurrences(text, form) for form in forms)):
+            if not parts or start > end:
+                parts.extend((text[end:start], marker))
+            end = max(end, stop)
+        if not parts:
+            return text
+        parts.append(text[end:])
+        return "".join(parts)
 
     return redact
 
@@ -462,9 +489,18 @@ def read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str
     cached = getattr(exc, "stt_vendor_detail", None)
     if isinstance(cached, str):
         return cached
-    detail = _read_http_error_detail(exc, redact)
+    detail_redacted = False
+
+    def remember_redaction(text: str) -> str:
+        nonlocal detail_redacted
+        scrubbed = redact(text)
+        detail_redacted = detail_redacted or scrubbed != text
+        return scrubbed
+
+    detail = _read_http_error_detail(exc, remember_redaction)
     try:
         exc.stt_vendor_detail = detail  # type: ignore[attr-defined]
+        exc.stt_vendor_detail_redacted = detail_redacted  # type: ignore[attr-defined]
     except AttributeError:
         pass
     return detail
@@ -520,9 +556,13 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
     read itself is capped too -- see `_MAX_ERROR_BODY_BYTES`.
     """
     try:
-        payload = exc.read(_MAX_ERROR_BODY_BYTES)
+        payload = exc.read(_MAX_ERROR_BODY_BYTES + 1)
     except Exception:
         return ""
+    if len(payload) > _MAX_ERROR_BODY_BYTES:
+        # A clipped body can end inside a credential that is then
+        # impossible to redact by matching its complete value.
+        return f"the error body exceeded {_MAX_ERROR_BODY_BYTES // 1024} KiB"
     if is_html_page(payload):
         # A proxy's block page (403 Zscaler, 407, nginx 413), not the
         # provider's answer: reported by its title instead of pasted.
@@ -872,7 +912,7 @@ def open_request(
                 # Status remains useful when the server does not finish its
                 # error body. Drop partial bytes just as for other read errors.
                 try:
-                    payload = error.read(_MAX_ERROR_BODY_BYTES)
+                    payload = error.read(_MAX_ERROR_BODY_BYTES + 1)
                     deadline.remaining()
                 except (OSError, http.client.HTTPException):
                     payload = b""

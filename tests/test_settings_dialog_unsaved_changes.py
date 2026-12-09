@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from dataclasses import replace
+from threading import Thread
 
 import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
@@ -580,3 +581,47 @@ def test_a_programmatic_close_never_asks(dialog, monkeypatch) -> None:
 
     assert asked == []
     assert dialog.isVisible() is False
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_saving_keys_merges_settings_uploaded_during_the_key_write(
+    dialog, monkeypatch, save_method
+):
+    other_store = SettingsStore(dialog._settings_store.path)
+    write_key = dialog._secret_store.set_api_key
+    lock_is_held = []
+
+    def write_key_after_overlay_edit(provider, key):
+        other_store.update_fields(overlay_always_on_top=False)
+        write_key(provider, key)
+
+    original_merge = dialog._dialog_edits_over_stored
+
+    def merge_with_competing_writer(widget_settings, stored):
+        def try_settings_lock():
+            available = other_store._lock.acquire(blocking=False)
+            lock_is_held.append(not available)
+            if available:
+                other_store._lock.release()
+
+        writer = Thread(target=try_settings_lock)
+        writer.start()
+        writer.join(timeout=3)
+        return original_merge(widget_settings, stored)
+
+    monkeypatch.setattr(
+        dialog._secret_store, "set_api_key", write_key_after_overlay_edit
+    )
+    monkeypatch.setattr(
+        dialog, "_dialog_edits_over_stored", merge_with_competing_writer
+    )
+    dialog.azure_key_edit.setText("synthetic-azure-key")
+    dialog.azure_endpoint_edit.setText("https://speech.example")
+
+    getattr(dialog, save_method)()
+
+    saved = other_store.load()
+    assert saved.overlay_always_on_top is False
+    assert saved.azure_endpoint == "https://speech.example"
+    assert saved.has_azure_key
+    assert lock_is_held == [True]

@@ -54,6 +54,8 @@ from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     KEY_SCRUBBED,
+    KEY_SCRUBBED_BLOCK,
+    Redactor,
     audio_content_type,
     body_excerpt,
     errors_scrubbed,
@@ -603,13 +605,10 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             request.add_header("Content-Type", content_type)
         return request
 
-    def _secrets(self) -> list[str]:
-        return [secret for secret in (self._cached_token, self._api_key) if secret]
-
-    def _scrub(self, text: str) -> str:
-        """`text` without the credentials, also as JSON writes them (a key
-        holding `"` or `\\` appears escaped in a JSON body)."""
-        return key_redactor(*self._secrets())(text)
+    def _scrub(self, text: str, *request_tokens: str) -> str:
+        # A key command issues an actual token, even if it is short.
+        tokens = (request_tokens or (self._cached_token,)) if self._key_command else ()
+        return key_redactor(self._api_key, short_secrets=tokens)(text)
 
     def _errors_scrubbed(self):
         """Lets no error raised inside show the token or the stored key (a
@@ -646,22 +645,28 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         )
 
     def _http_error(
-        self, exc: urllib.error.HTTPError, what: str, detail: str | None = None
+        self,
+        exc: urllib.error.HTTPError,
+        what: str,
+        detail: str | None = None,
+        *,
+        redact: Redactor | None = None,
     ) -> TranscriptionError:
+        redact = redact or self._scrub
         if exc.code == 401:
             source = (
                 "the token the key command printed"
                 if self._key_command
                 else "the API key"
             )
-            reason = (
-                read_http_error_detail(exc, self._scrub) if detail is None else detail
-            )
+            reason = read_http_error_detail(exc, redact) if detail is None else detail
             # A gateway's reason ("Key expired on ...") tells what to do, but
             # one that echoes the key it refused is dropped, not masked: a
             # partly masked key is still part of the key. Read through the
             # scrub, so the credential is found before the reader cuts it.
-            if KEY_SCRUBBED in reason:
+            if getattr(exc, "stt_vendor_detail_redacted", False) or any(
+                marker in reason for marker in (KEY_SCRUBBED, KEY_SCRUBBED_BLOCK)
+            ):
                 reason = ""
             return TranscriptionError(
                 f"{self._name}: authentication failed (HTTP 401); the "
@@ -672,7 +677,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 f"{self._name}: rate limit exceeded (HTTP 429). Wait a "
                 "moment and try again."
             )
-        suffix = f": {detail}" if detail else http_error_suffix(exc, self._scrub)
+        suffix = f": {detail}" if detail else http_error_suffix(exc, redact)
         hint = ""
         if exc.code in (404, 405):
             hint = self._wrong_url_hint
@@ -705,19 +710,33 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         (embeddings, image generation, rerankers) are left out; an entry
         without a `mode` is kept, since most servers do not send one.
         """
-        with self._errors_scrubbed():
-            try:
-                payload = self._send(
-                    lambda token: self._request(self._models_path, token, data=None),
-                    timeout=_MODELS_TIMEOUT_S,
-                    max_bytes=_MAX_MODELS_RESPONSE_BYTES,
-                )
-            except urllib.error.HTTPError as exc:
-                raise self._http_error(exc, "model list") from exc
-            except TranscriptionError:
-                raise
-            except Exception as exc:
-                raise self._other_error(exc, "model list") from exc
+        models, _ = self._list_models_with_redactor()
+        return models
+
+    def _list_models_with_redactor(self) -> tuple[list[CustomEndpointModel], Redactor]:
+        request_tokens: list[str] = []
+
+        def build(token: str) -> urllib.request.Request:
+            request_tokens.append(token)
+            return self._request(self._models_path, token, data=None)
+
+        def scrub_reply(text: str) -> str:
+            return self._scrub(text, *request_tokens)
+
+        try:
+            with errors_scrubbed(scrub_reply):
+                try:
+                    payload = self._send(
+                        build,
+                        timeout=_MODELS_TIMEOUT_S,
+                        max_bytes=_MAX_MODELS_RESPONSE_BYTES,
+                    )
+                except (urllib.error.HTTPError, TranscriptionError):
+                    raise
+                except Exception as exc:
+                    raise self._other_error(exc, "model list") from exc
+        except urllib.error.HTTPError as exc:
+            raise self._http_error(exc, "model list", redact=scrub_reply) from exc
         try:
             parsed = json.loads(payload.decode("utf-8", errors="replace"))
         except ValueError as exc:
@@ -730,11 +749,18 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 f"{self._name}: the model list has no 'data' array."
             )
         models: dict[str, CustomEndpointModel] = {}
+        redact_id = key_redactor(
+            self._api_key, *request_tokens, min_secret_chars=1, replacement=""
+        )
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             model_id = entry.get("id")
-            if not isinstance(model_id, str) or not model_id.strip():
+            if (
+                not isinstance(model_id, str)
+                or not model_id.strip()
+                or redact_id(model_id) != model_id
+            ):
                 continue
             mode = entry.get("mode")
             mode = mode.strip().lower() if isinstance(mode, str) else ""
@@ -743,7 +769,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             models.setdefault(
                 model_id.strip(), CustomEndpointModel(model_id.strip(), mode)
             )
-        return sorted(
+        ordered = sorted(
             models.values(),
             key=lambda model: (
                 _MODEL_MODE_RANK.get(model.mode, 2),
@@ -751,10 +777,11 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 model.id.lower(),
             ),
         )
+        return ordered, scrub_reply
 
     def test_connection(self) -> tuple[bool, str]:
         try:
-            models = self.list_models()
+            models, scrub_reply = self._list_models_with_redactor()
         except TranscriptionError as exc:
             return False, str(exc)
         if not models:
@@ -764,7 +791,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 "on the Transcription tab."
             )
         if self._model and self._model not in {model.id for model in models}:
-            return False, (
+            return False, scrub_reply(
                 f"Connected, but the endpoint does not offer the model "
                 f"'{self._model}'. Fetch the model list and pick one it offers."
             )

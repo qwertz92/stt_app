@@ -358,9 +358,9 @@ def test_a_huge_error_body_is_not_pulled_into_memory_whole():
 
     detail = read_http_error_detail(exc)
 
-    assert body.read_amounts == [_MAX_ERROR_BODY_BYTES], body.read_amounts
-    assert len(detail) <= 300, len(detail)
-    assert body.tell() <= _MAX_ERROR_BODY_BYTES, body.tell()
+    assert body.read_amounts == [_MAX_ERROR_BODY_BYTES + 1], body.read_amounts
+    assert detail == "the error body exceeded 64 KiB"
+    assert body.tell() == _MAX_ERROR_BODY_BYTES + 1, body.tell()
 
 
 def test_a_normal_json_error_body_is_still_read_and_unwrapped():

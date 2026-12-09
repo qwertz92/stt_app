@@ -36,7 +36,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   show defaults or a readable backup when current settings are unavailable.
   Settings, both history surfaces and benchmark device updates require a
   readable merge base. Overlay setters write only their edited field under
-  the settings lock.
+  the settings lock. Both Settings save buttons use the same path lock
+  from the fresh merge read through the write, after credential store work.
 - **Split audio settings on load** (2026-12-09). When an older settings file
   contains `vad_enabled` and lacks `model_speech_detection_enabled`, seed the
   latter from the parsed auto-stop value. Store normalization writes the new

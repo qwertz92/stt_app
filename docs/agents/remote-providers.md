@@ -16,6 +16,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Fun-ASR, Deepgram, ElevenLabs and Soniox refuse WebSocket redirects.
   AssemblyAI verifies the connected origin before audio is sent or text
   delivered.
+- **Connection-test results and model lists must keep credentials out of
+  Settings and release reports** (2026-12-09). The Providers worker redacts
+  every test result before publishing its summary and per-provider details.
+  The shared model-list readers drop IDs containing the credential (including
+  its JSON-escaped form). The custom endpoint applies both the initial and
+  replacement token to model IDs and errors from a key-command retry, even
+  if a command emits a short token. Overlapping credentials are covered
+  together, including in the selected model ID mentioned by Test. A
+  modified listed ID would no longer identify the model. An HTTP error
+  body above 64 KiB is omitted because clipping it can leave an incomplete
+  credential beside the HTTP status. A Custom 401 omits the reason when
+  the HTTP reader matched a credential before applying its text limit.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads
@@ -145,9 +157,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   (per engine of `config.REMOTE_MODEL_LIST_ENGINES`, like
   `openrouter_models`), and a Save replaces only the engines this dialog
   refreshed, so a second instance's list for another engine survives; a
-  failed or empty Refresh keeps the previous list and says so in red under
-  the row. The worker gets plain data and a `GuiThreadReporter`, never the
-  dialog (custom endpoint and OpenRouter alike).
+  failed or empty Refresh keeps the list for the same key and region and
+  says so in red under the row. Changing the key or region invalidates the
+  previous list and discards a late result. The worker gets plain data and a
+  `GuiThreadReporter`, never the dialog (custom endpoint and OpenRouter alike).
   An engine without a list shows "<vendor> publishes no model list; a new
   model id can be typed." instead of the button. Per vendor:
   - **Groq**: `GET https://api.groq.com/openai/v1/models`, Bearer
