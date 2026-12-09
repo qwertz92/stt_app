@@ -145,18 +145,19 @@ class TestAzureInit:
             api_key="key",
             endpoint=_ENDPOINT,
             language_mode="tl",
-            model="mai-transcribe-2",
+            model="mai-transcribe-2.5",
         )
         assert t._language_mode == "tl"
         assert t._azure_locale() == "fil"
 
     def test_the_default_model_is_the_current_generation(self):
-        assert DEFAULT_AZURE_SPEECH_MODEL == "mai-transcribe-2"
+        assert DEFAULT_AZURE_SPEECH_MODEL == "mai-transcribe-2.5"
 
 
-# Microsoft's language table for MAI-Transcribe, read on 2026-09-19 from
-# learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe (page
-# updated 2026-09-10), in Azure's own codes.
+# Microsoft's language table for MAI-Transcribe-2 (60 languages), in Azure's own
+# codes, from learn.microsoft.com/azure/ai-services/speech-service/
+# mai-transcribe (first read 2026-09-19; re-read 2026-12-09, page updated
+# 2026-12-03, when the table gained the MAI-Transcribe-2.5 column).
 _DOCUMENTED_MAI_2 = frozenset(
     {
         "af",
@@ -221,12 +222,16 @@ _DOCUMENTED_MAI_2 = frozenset(
         "zh",
     }
 )
+# MAI-Transcribe-2.5 (65 languages) adds Welsh, Croatian, Javanese, Burmese
+# and Serbian (the same page, 2026-12-09).
+_ADDED_IN_MAI_2_5 = frozenset({"cy", "hr", "jv", "my", "sr"})
+_DOCUMENTED_MAI_2_5 = _DOCUMENTED_MAI_2 | _ADDED_IN_MAI_2_5
 
 
 class TestAzureModelRoster:
     @pytest.mark.parametrize(
         ("model", "documented"),
-        [("mai-transcribe-2", _DOCUMENTED_MAI_2)],
+        [("mai-transcribe-2.5", _DOCUMENTED_MAI_2_5)],
     )
     def test_the_language_list_is_microsofts_table(self, model, documented):
         """Every offered language, sent the way this provider sends it, is a
@@ -248,6 +253,19 @@ class TestAzureModelRoster:
 
     def test_the_counts_are_the_ones_the_labels_state(self):
         assert len(_DOCUMENTED_MAI_2) == 60
+        assert len(_DOCUMENTED_MAI_2_5) == 65
+        assert not _DOCUMENTED_MAI_2 & _ADDED_IN_MAI_2_5
+
+    def test_mai_transcribe_2_5_is_the_only_roster_model(self):
+        from stt_app.config import (
+            AZURE_API_MODEL_NAMES,
+            AZURE_SPEECH_MODELS,
+            DEFAULT_AZURE_SPEECH_MODEL,
+        )
+
+        assert AZURE_SPEECH_MODELS == ("mai-transcribe-2.5",)
+        assert DEFAULT_AZURE_SPEECH_MODEL == "mai-transcribe-2.5"
+        assert AZURE_API_MODEL_NAMES == {"mai-transcribe-2.5": "MAI-Transcribe-2.5"}
 
     def test_every_selectable_model_has_a_documented_api_name(self):
         from stt_app.config import AZURE_API_MODEL_NAMES, AZURE_SPEECH_MODELS
@@ -263,7 +281,7 @@ class TestAzureModelRoster:
 
         for model in AZURE_SPEECH_MODELS:
             assert model in _REMOTE_MODEL_LABELS
-        assert "60 languages" in _REMOTE_MODEL_LABELS["mai-transcribe-2"]
+        assert "65 languages" in _REMOTE_MODEL_LABELS["mai-transcribe-2.5"]
 
 
 class TestAzureBatchTranscription:
@@ -276,7 +294,7 @@ class TestAzureBatchTranscription:
             api_key="azure-key",
             endpoint=_ENDPOINT,
             language_mode="de",
-            model="mai-transcribe-2",
+            model="mai-transcribe-2.5",
         )
 
         result = t.transcribe_batch(b"RIFF fake")
@@ -294,7 +312,7 @@ class TestAzureBatchTranscription:
         assert "enhancedMode" in body
         # The documented spelling, not the id the settings store: every
         # example on Microsoft's page writes it this way.
-        assert '"model": "MAI-Transcribe-2"' in body
+        assert '"model": "MAI-Transcribe-2.5"' in body
         assert "mai-transcribe-2" not in body
         # Dictation wants readable text: the documented "clean" style, nested
         # under enhancedMode as in Microsoft's example (page read 2026-11-25).
@@ -316,6 +334,65 @@ class TestAzureBatchTranscription:
 
         body = mock_urlopen.call_args[0][0].data.decode("utf-8", errors="ignore")
         assert "locales" not in body
+
+    @pytest.mark.parametrize(
+        ("language", "locale"),
+        # The app's code for Javanese is Whisper's `jw`; Azure's is `jv`.
+        [("cy", "cy"), ("hr", "hr"), ("jw", "jv"), ("my", "my"), ("sr", "sr")],
+    )
+    @patch("stt_app.transcriber.azure_provider.open_request")
+    def test_a_language_new_in_2_5_is_sent_as_the_locale(
+        self, mock_urlopen, language, locale
+    ):
+        mock_urlopen.return_value = _fake_response(
+            json.dumps({"combinedPhrases": [{"text": "ok"}]})
+        )
+        t = AzureLlmSpeechTranscriber(
+            api_key="k", endpoint=_ENDPOINT, language_mode=language
+        )
+
+        t.transcribe_batch(b"RIFF fake")
+
+        definition, _audio = _sent_parts(mock_urlopen.call_args[0][0])
+        assert t._language_mode == language
+        assert definition["locales"] == [locale]
+        assert definition["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
+
+    @pytest.mark.parametrize(
+        "retired", ["mai-transcribe-2", "MAI-Transcribe-2", " mai-transcribe-1.5 "]
+    )
+    @patch("stt_app.transcriber.azure_provider.open_request")
+    def test_a_retired_model_id_is_never_sent(self, mock_urlopen, retired):
+        """The earlier models are moved, not typed ids: whatever reaches the
+        provider (a history row's id, a hand-edited file) goes out as 2.5."""
+        mock_urlopen.return_value = _fake_response(
+            json.dumps({"combinedPhrases": [{"text": "ok"}]})
+        )
+        t = AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT, model=retired)
+
+        t.transcribe_batch(b"RIFF fake")
+
+        definition, _audio = _sent_parts(mock_urlopen.call_args[0][0])
+        assert definition["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
+        assert t._model == "mai-transcribe-2.5"
+
+    @patch("stt_app.transcriber.azure_provider.open_request")
+    def test_no_phrase_list_is_sent_and_vocabulary_is_not_offered(self, mock_urlopen):
+        """MAI-Transcribe-2.5 documents `phraseList.phrases` (10,000 words; 200
+        for MAI-Transcribe-2) but this app does not send it, so the Azure engine
+        takes no custom vocabulary and no vocabulary limit applies."""
+        from stt_app.config import supports_custom_vocabulary
+
+        mock_urlopen.return_value = _fake_response(
+            json.dumps({"combinedPhrases": [{"text": "ok"}]})
+        )
+        AzureLlmSpeechTranscriber(api_key="k", endpoint=_ENDPOINT).transcribe_batch(
+            b"RIFF fake"
+        )
+
+        definition, _audio = _sent_parts(mock_urlopen.call_args[0][0])
+        assert "phraseList" not in definition
+        assert supports_custom_vocabulary("azure", "mai-transcribe-2.5") is False
 
     @patch("stt_app.transcriber.azure_provider.open_request")
     def test_multiple_combined_phrases_joined(self, mock_urlopen):
@@ -511,7 +588,7 @@ class TestAzureLongRecordings:
             assert definition == {
                 "enhancedMode": {
                     "enabled": True,
-                    "model": "MAI-Transcribe-2",
+                    "model": "MAI-Transcribe-2.5",
                     "modelOptions": {"transcribeStyle": "clean"},
                 },
                 "locales": ["de"],
@@ -674,7 +751,7 @@ class TestAzureFactoryRouting:
         settings = SimpleNamespace(
             engine="azure",
             language_mode="de",
-            azure_speech_model="mai-transcribe-2",
+            azure_speech_model="mai-transcribe-2.5",
             azure_endpoint=_ENDPOINT,
         )
 
@@ -683,7 +760,7 @@ class TestAzureFactoryRouting:
         assert isinstance(transcriber, AzureLlmSpeechTranscriber)
         assert transcriber._api_key == "test-key"
         assert transcriber._language_mode == "de"
-        assert transcriber._model == "mai-transcribe-2"
+        assert transcriber._model == "mai-transcribe-2.5"
 
     def test_factory_uses_default_model_when_missing(self):
         from stt_app.transcriber.factory import create_transcriber

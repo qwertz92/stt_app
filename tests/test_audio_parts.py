@@ -732,7 +732,7 @@ def test_a_file_that_is_not_a_wav_and_over_the_cap_is_logged(caplog):
         ("groq", "whisper-large-v3-turbo", 25_000_000, None),
         ("groq", "whisper-large-v3", 25_000_000, None),
         # The REST reference's "shorter than 2 hours ... smaller than 250 MB".
-        ("azure", "mai-transcribe-2", 250_000_000, 7200),
+        ("azure", "mai-transcribe-2.5", 250_000_000, 7200),
     ],
 )
 def test_a_part_at_the_bound_stays_under_the_documented_limit(
