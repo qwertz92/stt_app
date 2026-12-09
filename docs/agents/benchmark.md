@@ -45,7 +45,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   and the list's rectangles at 0 to 3 ticks in both places). It opens one
   non-modal `TranscriptCompareWindow` per details view, a child of the view
   (destroyed with it); pressing it again raises that window. Default size
-  the smaller of 1520x720 and 85 % of the screen's available area; minimum
+  the smaller of 1520x860 and 85 % of the screen's available area; minimum
   two columns of 30 average characters plus the controls in one row. While
   shown (a minimised window counts) it follows the ticks (below two it
   stays and says what to do); a closed one starts no new comparisons and is
@@ -60,7 +60,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   three share a row when it is wide enough, else two). The columns area
   takes the remaining height. It fits as many 30-average-character columns
   as the viewport allows and distributes the ticked runs evenly over the
-  resulting rows, in tick order. Resizing reflows the same text views.
+  resulting rows, in tick order. At show time it lays out the rows
+  synchronously at the allocated viewport width, since a hidden viewport
+  still reports a placeholder width. Resizing reflows the same text views.
   Rows share a height, including enough room for the tallest heading and
   six lines of text. The figures and status share one line where they fit
   and stack at narrower widths. Width alone chooses the arrangement, so a
