@@ -66,6 +66,31 @@ taking it out of this list; deleting one needs no ceremony.
   medium (about the size of the Deepgram streaming client: a WebSocket thread, the handshake,
   partial/final merging into the app's append-only insertion, teardown). Why it waits: none of it
   can be checked without a key, and the batch engine comes first.
+- **Word timestamps for imported recordings** (2026-12-09). Cohere Transcribe 2 can time
+  every word (the vendored Transformers.js build carries the alignment code, option
+  `return_timestamps: "word"`), and several cloud engines return word times too. An option
+  on the Import Audio tab, off by default, could write a transcript with times (SRT, or a
+  time column) next to the text. Effort: medium for one engine (runner request, result
+  shape, export format), more for a form every engine shares. Why it waits: the owner asked
+  for it as a later, optional feature (2026-12-09); dictation has no use for it.
+- **Hide superseded cloud models after Refresh** (2026-12-09). The sibling project
+  meeting-notes-recorder drops the older versions of a model family from a vendor's list
+  (`llm/model_discovery.py`, `without_superseded`), so its pickers show the newest
+  generation without a release of the app. Here Refresh lists everything the vendor
+  returns. Effort: 3 to 4 hours with tests. Why it waits: the version patterns have to be
+  written per speech vendor, and a wrong one hides a model somebody uses.
+- **Refresh vendor model lists in the background** (2026-12-09, needs the owner's yes). The
+  sibling project refreshes its lists at most once a day when its settings open; this app
+  asks a vendor only when Refresh is pressed, on purpose (no network call the user did not
+  start). Effort: 4 to 6 hours. It reverses that rule.
+- **Custom vocabulary for Azure** (2026-12-09). MAI-Transcribe-2.5 takes up to 10,000 words
+  as `phraseList.phrases` (Microsoft Learn, read 2026-12-09); the app sends none, Azure is
+  not in `CUSTOM_VOCABULARY_ENGINES`. Effort: small. Why it waits: no Azure key is stored on
+  the development PC, so the request cannot be verified against the service.
+- **A "clean" transcript style for Cohere Transcribe 2** (2026-12-09). The models take a
+  style, verbatim (used) or clean; clean removed the filler "äh" from the owner's test
+  recording and changed nothing in two public clips. A checkbox would be small. Why it
+  waits: three clips do not show what else clean removes.
 - **Google Gemini streaming** (2026-12-08). `gemini-3.5-transcribe-live` would give the Gemini
   engine live text over the Live API WebSocket
   (https://aistudio.google.com/docs/live-api/live-transcribe.md): raw 16-bit little-endian mono
