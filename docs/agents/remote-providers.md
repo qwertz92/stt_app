@@ -1071,7 +1071,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     "no 'steps' field"; an unreadable step does not hide the `error` or the
     status sentence of the same answer. Every one of these errors names the
     text found before it ("Received before the failure"), the unreadable-step
-    one included: that text may be cut short, so it is never returned.
+    and the text-block-without-text ones included (since 2026-12-09 a block
+    whose `text` is not a string is noted and skipped like an unreadable step,
+    so the blocks around it are still read and quoted): that text may be cut
+    short, so it is never returned.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.

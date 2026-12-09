@@ -155,6 +155,8 @@ def _transcript_of(parsed: object, *, redact) -> str:
     block type is skipped, the API may add some) -- read as silence or as a
     transcript, a part of a split recording would be dropped or a cut
     transcript pasted as if whole.
+    The text found before such an error is named in it, whichever block was
+    unreadable.
     """
     prefix = f"{_PROVIDER_NAME} transcription failed"
     status = parsed.get("status") if isinstance(parsed, dict) else None
@@ -192,9 +194,10 @@ def _transcript_of(parsed: object, *, redact) -> str:
                 continue
             text = block.get("text")
             if not isinstance(text, str):
-                raise TranscriptionError(
-                    f"{prefix}: the answer holds a text block without text."
+                unreadable = unreadable or (
+                    "the answer holds a text block without text."
                 )
+                continue
             texts.append(text)
     transcript = " ".join(text.strip() for text in texts if text.strip())
     error_text = _error_of(parsed, redact)

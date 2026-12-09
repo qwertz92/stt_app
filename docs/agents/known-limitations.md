@@ -903,9 +903,6 @@ History layout and native runtime cleanup in its
     Real vendor keys are longer; a custom endpoint's real 4-7 character
     password that its server echoes would show. Needs a decision between that
     and a list of placeholders left alone.
-  - **A malformed Gemini reply can hide its valid part** (P4). A reply whose
-    later block is malformed is reported as an error although an earlier
-    block held text. About one hour.
   - **The Providers tab's Test thread holds the Settings dialog** (P4). Its
     thread target is a bound method of the dialog, against the rule that a
     worker never holds a widget. Harmless today, because the tray keeps the
