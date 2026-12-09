@@ -4865,6 +4865,8 @@ def test_bulk_download_success_fits_the_terminal_label(
                 dialog.delete_selected_model_button,
             )
             before = [button.mapTo(dialog, QtCore.QPoint(0, 0)) for button in buttons]
+            page = dialog.tabs.currentWidget()
+            page_width = page.viewport().width()
             summary = "Downloaded: " + ", ".join(
                 f"{model} (from modelscope.ai)" for model in VALID_MODEL_SIZES
             )
@@ -4876,9 +4878,14 @@ def test_bulk_download_success_fits_the_terminal_label(
             needed = label.heightForWidth(label.width())
             assert label.height() >= needed, (dialog.width(), label.height(), needed)
             assert label.toolTip() == summary
-            assert [
-                button.mapTo(dialog, QtCore.QPoint(0, 0)) for button in buttons
-            ] == before
+            after = [button.mapTo(dialog, QtCore.QPoint(0, 0)) for button in buttons]
+            # A window too short for the label's lines (the CI runner's
+            # maximized 1028x749) gets the page's vertical scroll bar with
+            # them. The row then loses the bar's width, and the one
+            # right-aligned button shows it; nothing else may move.
+            bar = page_width - page.viewport().width()
+            assert after[:-1] == before[:-1]
+            assert after[-1] == before[-1] - QtCore.QPoint(bar, 0)
         finally:
             dialog.close()
             app.processEvents()

@@ -97,6 +97,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     there is nothing to ration and no reason to skip it for a small release.
   - Order of a release: `release_check_*.py` scripts, dry run on `main`,
     green, `create_release.py`.
+  - **Read the last `quality.yml` run on `main` before the dry run**
+    (`gh run list --workflow quality.yml --branch main --limit 1`, 2026-12-09).
+    It runs the same suite on the same runner at every push, so a red one
+    predicts the dry run's failure 25 minutes earlier. Before v0.17.0 it had
+    been red for 31 hours, unread, on layout tests that pass on a large
+    screen: the dry run then failed on the same five
+    (`docs/learning-log.md`, 2026-12-09). Reproduce such a failure locally
+    with the screen patch in `docs/agents/testing.md`.
   - **`release_check_providers.py` is the only check that calls the real
     services** (the provider tests run against fakes), so run it before a
     release after any roster, request-shape or SDK change: one batch

@@ -13436,3 +13436,29 @@ move with its notice and the id history were red before the source change.
   relied on. Preview or general availability is not stated by either page.
 - *Still not verified live.* No Azure key was used: whether the service accepts
   `MAI-Transcribe-2.5` with `transcribeStyle: clean` is open.
+
+## 2026-12-09: the release dry run for 0.17.0 failed on five layout tests
+
+The dry run (run 48403373779) ended with `5 failed, 7118 passed, 17 skipped`.
+All five pass on the development PC and fail on the runner's 1028x749 desktop;
+`quality.yml` had shown the first two since 2026-12-08 13:26 UTC.
+
+- *A red `quality.yml` on `main` went unread for 31 hours.* Every push since
+  the Compare merge was red there; each round ran the full suite locally,
+  saw it green and pushed. The run is now read before a dry run
+  (`docs/agents/build-release-and-testing.md`).
+- *The Compare button made the Benchmark action row wider than a small
+  screen's page.* Seven buttons need 966 px at 13.5 pt; the runner's dialog is
+  capped at 976 and leaves 950. The two tests now skip, with the measured
+  widths, only while the screen caps the dialog; the clipped row end is a
+  recorded limitation (P4).
+- *A new engine made a note one line longer.* With Google Gemini in its list
+  the "ignores the custom vocabulary" note needed three lines at the
+  dialog's narrowest minimum (842 px, small screens only) and two are
+  reserved. The wording is shorter ("Used by:"), and the test runs with the
+  runner's screen size on every machine, so the next longer list fails
+  locally.
+- *A test written for a maximized window assumed a tall screen.* On the
+  runner the result label makes the Models tab scroll, and the scroll bar
+  moves the right-aligned button by its 12 px. The test now asserts exactly
+  that movement and nothing else.

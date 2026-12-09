@@ -166,7 +166,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     (`_available_dialog_size`): the v0.12.0 release build failed on one that
     expected 1026 px where the runner fits 976 (2026-10-10). Check such a test
     locally by patching `SettingsDialog._available_dialog_size` to
-    `QSize(976, 720)`;
+    `QSize(976, 720)` (for a whole file: an autouse fixture in a plugin
+    passed with `-p`); the patch does not shrink a maximized window, which
+    is 1028x718 on the runner (`dialog.resize(1028, 718)` stands in for it);
   - a table-geometry snapshot settles first (`_settle_table`: `QTest.qWait`
     plus a stability loop) at a size where rows do not fit, so a late
     scrollbar is covered;

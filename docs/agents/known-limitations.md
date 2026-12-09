@@ -867,6 +867,22 @@ History layout and native runtime cleanup in its
   part by itself. The loss is in recognition before the parts are joined.
   Nano returned all 705 words with the same input and runner. Recheck with
   the official Transformers.js release or a newer model export.
+- **On a screen under about 1046 px wide with text at 150 %, the Benchmark
+  tab cuts the end of its action row** (2026-12-09, P4). The screen caps the
+  dialog at its usable width minus 52 px; at 13.5 pt the row's seven buttons
+  need 966 px and a 976 px dialog leaves the page 950 (938 with its vertical
+  scroll bar), so the last 16 to 28 px of "Clear History" are outside the
+  page, which has no horizontal scroll bar. The button stays clickable. Found
+  by the release dry run for v0.17.0 on the CI runner's 1028 px desktop; the
+  two layout tests skip there with the measured widths. Wrapping the row
+  into two when the page is narrower than it: about one hour with tests.
+- **A long download result can move "Delete Selected" by a scroll bar's
+  width** (2026-12-09, P4). In a window under about 745 px high the Models
+  tab has no spare height: a three-line result ("Downloaded: ..." naming ten
+  models with their mirror) makes the page scroll, the 12 px bar narrows the
+  row, and the one right-aligned button moves left by 12 px. Measured at
+  1028x718 (891 to 879). Nothing is cut; hypothetical outside a bulk
+  download of the whole roster on a small screen.
 - **Going back to 0.16.0 with a mode move still pending shows it as a model
   move** (recorded 2026-12-07, P4). The older build drops the move's
   `"kind": "mode"` key and words it with its model template: "streaming is
