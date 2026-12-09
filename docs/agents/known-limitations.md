@@ -923,12 +923,6 @@ History layout and native runtime cleanup in its
     counts as equal unless "exact" is ticked, because punctuation is dropped
     before words are compared. Keeping a unary sign without treating list
     dashes and ranges as signs: about two hours.
-  - **A failed download can be shown as canceled** (P4, final review by
-    another model family). When the download worker has already failed and
-    the user presses Cancel Downloads within the up to two seconds in which
-    its error text is read, the row says "canceled" and the error is only in
-    the log. Deciding the outcome from the worker's exit before looking at
-    the cancel flag: about one hour with tests.
   - **A retried save can keep a model list fetched with the old key** (P4,
     same review). It needs a first save that stored a new key and then failed
     to write `settings.json`, and another writer changing that engine's

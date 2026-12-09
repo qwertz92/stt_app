@@ -403,7 +403,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     The worker terminates and reaps the child. It removes staged bytes after
     an explicit cancel unless another download waits to resume them. App
     quit discards the queue and joins the worker with a bounded wait, keeping
-    staged bytes unless the user already pressed Cancel.
+    staged bytes unless the user already pressed Cancel. The exit of the child
+    decides the outcome of one that ended on its own: a worker that exited
+    with an error is "failed" and shows its error even when Cancel lands while
+    that error text is read (up to 2 s); only a child this worker terminated
+    itself counts as "canceled" (`_run_download_worker`, since 2026-12-09, test
+    `test_a_worker_that_failed_is_not_reported_as_canceled_by_a_late_cancel`).
   - The terminal Models status can grow to fit a bulk success or failure.
     While progress is active the caption keeps its bounded height.
   - It is built ahead, `main._SETTINGS_PREBUILD_DELAY_MS` (2.5 s) after the

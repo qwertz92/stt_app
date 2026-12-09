@@ -1675,11 +1675,13 @@ class _LocalModelsMixin:
                         )
                     break
             else:
+                # The worker ended on its own (this thread stops one only in
+                # the loop above), so its exit code decides, not the Cancel
+                # that may land while its error text is read: a failure with
+                # that Cancel pressed was shown as "canceled" and its error
+                # reached only the log.
                 detail = model_download_process_error(process)
-                if (
-                    not (self._shutdown_started or cancel.is_set())
-                    and process.returncode != 0
-                ):
+                if not self._shutdown_started and process.returncode != 0:
                     return (
                         "failed",
                         detail or "Download worker failed.",
