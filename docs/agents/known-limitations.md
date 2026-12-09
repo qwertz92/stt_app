@@ -867,6 +867,15 @@ History layout and native runtime cleanup in its
   part by itself. The loss is in recognition before the parts are joined.
   Nano returned all 705 words with the same input and runner. Recheck with
   the official Transformers.js release or a newer model export.
+- **Cohere Transcribe 2 (2B) can return read literature without punctuation**
+  (2026-12-09, P3). On WebGPU, 60 seconds of a public-domain German
+  audiobook came back as 111 words without one punctuation mark, in Auto
+  and with German selected; Nano returned 116 words with 11 marks from the
+  same file through the same runner. Both models get the same prompt
+  (`<|pnc|>`, verbatim style). The owner's 28.6-second dictation was
+  punctuated by both models (4 marks each), so dictation is not affected
+  as far as measured; an imported reading may be. Recheck with a newer
+  model export.
 - **On a screen under about 1046 px wide with text at 150 %, the Benchmark
   tab cuts the end of its action row** (2026-12-09, P4). The screen caps the
   dialog at its usable width minus 52 px; at 13.5 pt the row's seven buttons
