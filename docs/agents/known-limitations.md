@@ -948,3 +948,28 @@ History layout and native runtime cleanup in its
     to write `settings.json`, and another writer changing that engine's
     region or endpoint and its list in the file before the retry. The retry
     then keeps the list on disk. About one hour.
+  - **A redirect can show part of a replaced key-command token** (P4, re-read
+    of the fixes). A custom endpoint that answers 401, gets the refreshed
+    token and then redirects to an address containing the first token is
+    reported with that address; the redirect text is clipped at 200
+    characters before the tokens are masked, and a percent-encoded or
+    lower-cased token is not matched. No such server is known. Masking every
+    sent token in the redirect guard before clipping: about one hour.
+  - **A model-list HTTP error keeps the raw error as its cause** (P4, same
+    re-read). `_list_models_with_redactor` raises its redacted error
+    `from exc`; the app shows and logs only the redacted text, so a status
+    phrase containing a token would appear only if a caller logged the
+    traceback. `from None`, as the transcription path does: minutes.
+  - **A refreshed list of another custom endpoint is dropped by an unrelated
+    save** (P4, same re-read). Saved endpoint A with a list; Refresh on A,
+    change the Base URL to B, Save API Keys, then save any other setting: A's
+    stored list is removed, and going back to A needs one Refresh. About one
+    hour.
+  - **The Compare window's rows may regroup once at a threshold width**
+    (P4, hypothesis). The columns per row follow the viewport width, which
+    shrinks by the 12 px scroll bar. Measured with seven transcripts at 9,
+    11.25 and 13.5 pt, the grouping held at every threshold. With ten or more
+    transcripts, a width less than 12 px above a threshold and a height at
+    which Highlight differences toggles the bar, the rows could change from
+    4+3+3 to 3+3+2+2 and stay so; not reproduced. Deciding the columns per
+    row from the width without the bar: about one hour with layout tests.
