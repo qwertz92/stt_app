@@ -22,7 +22,7 @@ This document compares pricing, free-tier availability, and quality signals for 
 | Deepgram | Batch | `nova-3` | Mono: $0.0043/min, Multi: $0.0052/min ([pricing](https://deepgram.com/pricing), checked 2026-09-21) | $0.258/hour, $0.312/hour |
 | Deepgram | Streaming | `nova-3` | Mono: $0.0048/min, Multi: $0.0058/min — **limited-time promotional rate**; the regular, non-promotional rate shown alongside it is Mono $0.0077/min, Multi $0.0092/min (same source) | $0.288/hour, $0.348/hour (promo); $0.462/hour, $0.552/hour (regular) |
 | ElevenLabs | Batch | `scribe_v3` (was `scribe_v2`) | $0.20 per hour ([pricing](https://elevenlabs.io/pricing/api), read 2026-11-24); $3.33 per 1,000 minutes on the [Artificial Analysis leaderboard](https://artificialanalysis.ai/speech-to-text/non-streaming) (read 2026-11-24) | $0.20/hour |
-| Azure LLM Speech | Batch | `mai-transcribe-2` (1.5 and 1 removed 2026-11-24) | MAI-Transcribe-2: $0.10/hour "as a limited-time offer until the end of the year" ([announcement](https://microsoft.ai/news/mai-transcribe-2-is-the-fastest-most-accurate-and-cheapest-speech-recognition-model-in-the-world/), 2026, price afterwards not announced); MAI-Transcribe-1.5: $0.36/hour | $0.10/hour (2) / $0.36/hour (1.5) |
+| Azure LLM Speech | Batch | `mai-transcribe-2.5` (`mai-transcribe-2` removed 2026-12-09; 1.5 and 1 removed 2026-11-24) | MAI-Transcribe-2.5: "all at $0.10 per hour of audio" ([announcement](https://microsoft.ai/news/mai-transcribe-2-5), 2026-12-03, read 2026-12-09; no limited-time wording there, but the [Azure pricing page](https://azure.microsoft.com/pricing/details/speech/) shows no figures, has no 2.5 row and marks MAI-Transcribe-2 "Limited-time promotional offer till 12/31/2026", so whether 2.5 keeps $0.10 in 2027 is unknown); MAI-Transcribe-2 was $0.10/hour "as a limited-time offer until the end of the year"; MAI-Transcribe-1.5: $0.36/hour | $0.10/hour (2.5) |
 | Fun-ASR (Alibaba) | Batch | `fun-asr-realtime` | $0.000047/second, Beijing region rate — the only region this model's own pricing page lists ([fun-asr-realtime pricing](https://www.alibabacloud.com/help/en/model-studio/fun-asr-realtime), checked 2026-09-21) | ~$0.169/hour |
 | Speechmatics | Batch | `melia-1` (default), `enhanced` (`standard` removed 2026-11-24) | List rates per hour, pre-recorded, read 2026-11-24 on [speechmatics.com/pricing.md](https://www.speechmatics.com/pricing.md): Melia 1 $0.24, Enhanced $0.75, Standard $0.45 (the headline "from $0.12" is Melia with a 33 % training opt-in and a 25 % annual commitment) | $0.24/hour (Melia 1) |
 | Mistral | Batch | `voxtral-mini-transcribe-3-0` (default) or `voxtral-small-transcribe-3` (was `voxtral-mini-2602`) | Mini $0.0035/min, Small $0.0040/min ([announcement](https://mistral.ai/news/voxtral-3/), read 2026-11-24); was $0.003/min ([model card](https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02), read 2026-09-27) | $0.18/hour |
@@ -57,7 +57,7 @@ Notes:
   confirmed Singapore-region price.
 - In this app, Deepgram with `language_mode="auto"` uses `detect_language=true`; validate whether your account bills this as multilingual.
 - ElevenLabs streaming uses `scribe_v3_live` at $0.22 per hour (batch Scribe v3 is $0.20; "billed per second, no minimum", nothing is said about silence), pricing page read 2026-11-26. The older `scribe_v2_realtime` is not used.
-- Azure LLM Speech (enhanced mode, backed by the MAI-Transcribe models) is a synchronous file/"fast transcription" API and is **batch-only** in this app. It is in **public preview** (no SLA). It needs both a resource key *and* a per-resource endpoint, and the resource region must support LLM Speech.
+- Azure LLM Speech (enhanced mode, backed by the MAI-Transcribe models) is a synchronous file/"fast transcription" API and is **batch-only** in this app. Earlier Microsoft pages called it **public preview** (no SLA); the MAI-Transcribe-2.5 pages (read 2026-12-09) say neither preview nor generally available. It needs both a resource key *and* a per-resource endpoint, and the resource region must support LLM Speech.
 - Fun-ASR (Alibaba) is driven over the DashScope **real-time WebSocket** API in a batch fashion (the batch file API requires an OSS public URL). Key-only (Singapore region). German is supported per the vendor docs read 2026-11-24 (unverified live).
 
 ---
@@ -105,9 +105,10 @@ before any paid one:
   two hours of audio per hour of wall-clock time, far more than one person
   dictates.
 - If a cloud engine's free allowance runs out and a paid rate is wanted,
-  **MAI-Transcribe-2 at $0.10/hour** and **Groq's paid `whisper-large-v3-turbo`
+  **MAI-Transcribe-2.5 at $0.10/hour** and **Groq's paid `whisper-large-v3-turbo`
   at $0.040/hour** are the two cheapest per-hour rates in the table above —
-  note that MAI-Transcribe-2's price is explicitly a limited-time offer, and
+  note that MAI-Transcribe-2's price was explicitly a limited-time offer and
+  Microsoft has not said whether 2.5's is, and
   Deepgram's streaming price above is a promotion too, so re-check before
   budgeting on either past 2026.
 - Free plans, free credits, and promotional prices are the parts of this
@@ -130,7 +131,7 @@ No single apples-to-apples benchmark is maintained by all providers under identi
 | Groq | `whisper-large-v3`, `whisper-large-v3-turbo` | Groq speech docs list WER: **10.3%** (v3) and **12%** (v3-turbo). On Artificial Analysis (checked 2026-09-21), "Groq Whisper Large v3 Turbo" reads 4.6% WER at $0.67 per 1,000 minutes — a different (lower) WER than Groq's own docs, evidence the two are not measured the same way | Cheapest per-hour cloud option in this app either way; useful baseline, not a single agreed number |
 | Deepgram | `nova-3` | Deepgram Nova-3 changelog reports median WER **5.26** (batch) and **6.84** (streaming) in its benchmark setup. On Artificial Analysis (checked 2026-09-21), "Deepgram Nova-3" reads 5.2% WER at $4.30 per 1,000 minutes | Good signal for Nova-3; vendor-run benchmark, corroborated within about a point by a third party |
 | ElevenLabs | `scribe_v3` | ElevenLabs positions Scribe v3 (2026-11-10) as its most accurate recorded-audio model, 27% fewer word errors than Scribe v2 on FLEURS. On Artificial Analysis (read 2026-11-24, English only), "Scribe v3" reads 1.9% WER at $3.33 per 1,000 minutes, 2nd of the models read that day; "Scribe v2" 2.2% | One of the strongest accuracy results among this app's cloud providers, on a third-party leaderboard as well as vendor claims |
-| Azure LLM Speech | `mai-transcribe-2` | Microsoft's announcement of MAI-Transcribe-2 (2026-09-03) says it "ranks second on the Artificial Analysis Word-Error-Rate leaderboard" (an English benchmark). Read fresh on 2026-09-21, Artificial Analysis places "MAI-Transcribe-2" 3rd at 2.0% WER / $1.67 per 1,000 minutes (behind "Fun-Realtime-ASR-preview" and "StepAudio 3 ASR", both 1.7%), and "MAI-Transcribe-1.5" further down at 2.4% WER / $6.00 per 1,000 minutes | Top-tier accuracy **and** currently the cheapest of the highly-ranked models on that leaderboard (see the price comparison in section 1). The rank moved between Microsoft's announcement and this reading, which is the "order moves" caveat in practice. This app has not measured either model itself (no Azure resource was available). Parameter count is **not disclosed** by Microsoft |
+| Azure LLM Speech | `mai-transcribe-2` (the app offers 2.5 since 2026-12-09; no independent reading of 2.5 was taken) | Microsoft's announcement of MAI-Transcribe-2 (2026-09-03) says it "ranks second on the Artificial Analysis Word-Error-Rate leaderboard" (an English benchmark). Read fresh on 2026-09-21, Artificial Analysis places "MAI-Transcribe-2" 3rd at 2.0% WER / $1.67 per 1,000 minutes (behind "Fun-Realtime-ASR-preview" and "StepAudio 3 ASR", both 1.7%), and "MAI-Transcribe-1.5" further down at 2.4% WER / $6.00 per 1,000 minutes | Top-tier accuracy **and** currently the cheapest of the highly-ranked models on that leaderboard (see the price comparison in section 1). The rank moved between Microsoft's announcement and this reading, which is the "order moves" caveat in practice. This app has not measured either model itself (no Azure resource was available). Parameter count is **not disclosed** by Microsoft |
 | Fun-ASR (Alibaba) | `fun-asr-realtime` | Read fresh on 2026-09-21, Artificial Analysis places "Fun-Realtime-ASR-preview" 1st at 1.7% WER (price not listed on the leaderboard for this entry) | Best published accuracy among the app's integrated providers, German is listed since 2026-11-24 (unverified live); strongest fit is Chinese (incl. dialects) and East/SE-Asian languages. See [funasr-and-fleurs-evaluation.md](funasr-and-fleurs-evaluation.md) |
 
 ### Independent benchmarks
@@ -208,23 +209,29 @@ Recommendation:
 
 ### Azure LLM Speech (MAI-Transcribe)
 
-- Currently in **public preview** — no SLA; behavior and pricing can change.
+- Earlier pages said **public preview** (no SLA); the MAI-Transcribe-2.5 pages
+  (read 2026-12-09) say neither preview nor generally available. Behavior and
+  pricing can change.
 - "Azure LLM Speech" is the service and MAI-Transcribe the model behind it:
   one engine in this app. Microsoft offers no MAI API outside Azure.
-- MAI-Transcribe-2 (the app's default since 2026-09-19): Microsoft's
-  announcement of 2026-09-03 prices it at "$0.10 per hour as a limited-time
-  offer until the end of the year"; what it costs from 2027 on is not
-  announced. The offer is still stated on microsoft.ai on 2026-11-24. The removed
-  MAI-Transcribe-1.5 was $0.36/hour, 3.6 times the offer price; MAI-Transcribe-1
-  was deprecated by Microsoft on 2026-08-20.
+- MAI-Transcribe-2.5 (the app's default since 2026-12-09, 65 languages):
+  Microsoft's announcement of 2026-12-03 says "all at $0.10 per hour of
+  audio" without a time limit; the Azure Speech pricing page (read 2026-12-09)
+  lists no figures and no 2.5 row. What it costs from 2027 on is not
+  announced. Its predecessor MAI-Transcribe-2 (default 2026-09-19 to
+  2026-12-09) was announced on 2026-09-03 at "$0.10 per hour as a limited-time
+  offer until the end of the year". The removed MAI-Transcribe-1.5 was
+  $0.36/hour, 3.6 times the offer price; MAI-Transcribe-1 was deprecated by
+  Microsoft on 2026-08-20.
 - Requires a Speech / Foundry resource in a region that supports LLM Speech
-  with MAI-Transcribe -- six when read on 2026-09-19 (`centralindia`,
-  `eastus`, `northeurope`, `southeastasia`, `westus`, `westus2`), of which
-  `northeurope` (Ireland) is the only one in Europe -- plus the per-resource
+  with MAI-Transcribe -- nine when read on 2026-12-09 (`centralindia`,
+  `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`,
+  `westeurope`, `westus`, `westus2`, the same for 2 and 2.5; six on
+  2026-09-19), of which three are in Europe -- plus the per-resource
   endpoint (not just a key).
 - **Not verified against the live service**: no Azure resource was available
-  when the integration was written or when MAI-Transcribe-2 was added. The
-  request follows Microsoft's documented contract.
+  when the integration was written or when MAI-Transcribe-2 or 2.5 was added.
+  The request follows Microsoft's documented contract.
 - **Corrected 2026-09-21: there is no Free (F0) tier for this feature.**
   Microsoft's [quotas and limits page](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-services-quotas-and-limits)
   (`ms.date` 2026-09-09) lists "Not applicable" in the Free (F0) column for
@@ -349,6 +356,7 @@ none of these are wired into `stt_app`:
 - Azure MAI-Transcribe model: <https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe>
 - Azure Speech pricing: <https://azure.microsoft.com/pricing/details/speech/>
 - Alibaba Model Studio pricing: <https://www.alibabacloud.com/help/en/model-studio/model-pricing>
+- MAI-Transcribe-2.5 announcement (price, 65 languages; 2026-12-03): <https://microsoft.ai/news/mai-transcribe-2-5>
 - MAI-Transcribe-2 announcement (price, leaderboard claim): <https://microsoft.ai/news/mai-transcribe-2-is-the-fastest-most-accurate-and-cheapest-speech-recognition-model-in-the-world/>
 - MAI-Transcribe-1.5 announcement: <https://microsoft.ai/news/mai-transcribe-1-5more-accurate-context-aware-and-built-for-production/>
 - Azure Speech regions with LLM Speech: <https://learn.microsoft.com/azure/ai-services/speech-service/regions?tabs=llmspeech>

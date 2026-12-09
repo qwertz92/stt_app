@@ -13355,3 +13355,39 @@ on and the overlay green, the first ~10 s were not captured.
   an import probe run from a staging folder inside the checkout proves
   nothing about what the staged tree lacks: Node's module resolution climbs
   up into the tree in use.
+
+## 2026-12-09: Azure moves from MAI-Transcribe-2 to MAI-Transcribe-2.5
+
+Microsoft's MAI-Transcribe page (updated 2026-12-03) and microsoft.ai
+(2026-12-03) added MAI-Transcribe-2.5: 65 languages (the 60 of MAI-Transcribe-2
+plus Welsh, Croatian, Javanese, Burmese and Serbian), the same request shape,
+the same nine regions, "all at $0.10 per hour of audio". By the owner's
+newest-generation rule `mai-transcribe-2.5` became the Azure engine's only
+roster model and its default, and `mai-transcribe-2` joined the retired ids
+(`config.RETIRED_REMOTE_MODELS`): a saved choice moves once with the "Speech
+model updated" notice, and 1.5 and 1 now end at 2.5 too. A hand-typed
+`MAI-Transcribe-2` is a known retired id and moves as well; only an unknown id
+stays typed.
+
+Test-first: the roster, the language tables (a 60 + 5 = 65 comparison in both
+directions), the sent spelling `MAI-Transcribe-2.5`, the five new locales, the
+move with its notice and the id history were red before the source change.
+
+**Lessons.**
+- *The brief's premise about a vocabulary limit was wrong.* The task said to
+  make the Azure provider's 200-keyword limit follow the model; the code has
+  none, because the engine sends no `phraseList` at all and is not a custom
+  vocabulary engine. The new test pins that, and `docs/agents/remote-providers.md`
+  says how to wire it (and that a live check must come first).
+- *A copied language table needs the app's own code for each entry.* The first
+  green run failed on one code: Microsoft writes Javanese `jv`, the app's label
+  table (Whisper's) has `jw` and no `jv`. Adding `jv` would have put a second
+  Javanese into every picker built from the label table, Whisper's included;
+  `jw` -> `jv` joined `AZURE_LOCALE_OVERRIDES` instead, like `no` -> `nb`.
+- *"Same price" needs the primary source.* The announcement states $0.10/h
+  without a time limit, while Azure's own pricing page shows no figures, has no
+  2.5 row and marks 2 as a promotion to 2026-12-31. Whether 2.5 keeps the price
+  in 2027 is unknown; only a third-party site claims an end date, and it is not
+  relied on. Preview or general availability is not stated by either page.
+- *Still not verified live.* No Azure key was used: whether the service accepts
+  `MAI-Transcribe-2.5` with `transcribeStyle: clean` is open.

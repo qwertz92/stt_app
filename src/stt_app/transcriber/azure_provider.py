@@ -5,7 +5,7 @@ enhanced mode enabled (`:transcribe` endpoint). This is a remote, cloud-only
 service from Microsoft Foundry; there is no local/ONNX runtime for it.
 
 The enhanced mode is backed by the Microsoft AI (MAI) team's MAI-Transcribe
-model (`mai-transcribe-2`), which combines a speech model with an LLM for high
+model (`mai-transcribe-2.5`), which combines a speech model with an LLM for high
 accuracy and multilingual support.
 
 Unlike the other remote providers, Azure needs *two* pieces of configuration:
@@ -166,7 +166,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
         ``"auto"`` for automatic multilingual detection, or a language code
         like ``"de"`` / ``"en"`` to send a ``locales`` hint.
     model : str
-        MAI-Transcribe model id. Defaults to ``mai-transcribe-2``.
+        MAI-Transcribe model id. Defaults to ``mai-transcribe-2.5``.
     """
 
     def __init__(

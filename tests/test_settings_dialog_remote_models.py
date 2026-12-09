@@ -126,10 +126,10 @@ def test_typing_a_listed_entry_selects_it_rather_than_a_typed_id(no_listing):
 def test_a_typed_id_is_not_lower_cased_or_corrected(no_listing):
     dialog, store, _secrets = _dialog(AppSettings(engine="azure"))
     try:
-        _type(dialog, "  MAI-Transcribe-2.5 ")
+        _type(dialog, "  MAI-Transcribe-3 ")
         dialog._save()
         assert store.saved is not None
-        assert store.saved.azure_speech_model == "MAI-Transcribe-2.5"
+        assert store.saved.azure_speech_model == "MAI-Transcribe-3"
     finally:
         dialog.deleteLater()
 

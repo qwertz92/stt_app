@@ -112,7 +112,12 @@ EVERY_ROSTER_ID_EVER_OFFERED = {
         "universal-3-5-pro",
         "universal-3-pro",
     ),
-    "azure": ("mai-transcribe-1", "mai-transcribe-1.5", "mai-transcribe-2"),
+    "azure": (
+        "mai-transcribe-1",
+        "mai-transcribe-1.5",
+        "mai-transcribe-2",
+        "mai-transcribe-2.5",
+    ),
     "deepgram": ("nova-2", "nova-3"),
     "elevenlabs": ("scribe_v1", "scribe_v2", "scribe_v3"),
     "funasr": ("fun-asr-realtime",),
@@ -200,8 +205,22 @@ def test_an_older_family_prefix_ends_at_a_separator(engine, model, offered):
 
 
 def test_a_typed_id_is_not_lower_cased_or_corrected():
-    assert remote_model_choice("azure", "MAI-Transcribe-2.5") == "MAI-Transcribe-2.5"
+    assert remote_model_choice("azure", "MAI-Transcribe-3") == "MAI-Transcribe-3"
     assert remote_model_choice("assemblyai", "AssemblyAI-STT-4") == "AssemblyAI-STT-4"
+
+
+def test_the_azure_roster_id_and_the_retired_ones_are_never_typed_ids():
+    """`MAI-Transcribe-2.5` is the roster model since 2026-12-09 (its documented
+    spelling differs from the stored id only by case); `MAI-Transcribe-2` and
+    the two before it are retired and end at 2.5, so a hand-typed one is moved,
+    not sent as typed. Only an id the app does not know stays typed."""
+    for value in ("MAI-Transcribe-2.5", "mai-transcribe-2.5 "):
+        assert not is_typed_remote_model("azure", value)
+        assert remote_model_choice("azure", value) == "mai-transcribe-2.5"
+    for value in ("MAI-Transcribe-2", "mai-transcribe-1.5", "MAI-Transcribe-1"):
+        assert not is_typed_remote_model("azure", value)
+        assert remote_model_choice("azure", value) == "mai-transcribe-2.5"
+    assert is_typed_remote_model("azure", "MAI-Transcribe-3")
 
 
 def test_a_typed_id_takes_the_default_models_languages_and_vocabulary():
@@ -214,7 +233,7 @@ def test_a_typed_id_takes_the_default_models_languages_and_vocabulary():
         "speechmatics", TYPED
     ) == language_modes_for_selection("speechmatics", "melia-1")
     assert language_modes_for_selection("azure", TYPED) == (
-        language_modes_for_selection("azure", "mai-transcribe-2")
+        language_modes_for_selection("azure", "mai-transcribe-2.5")
     )
     # Melia 1 takes no vocabulary, so a typed Speechmatics id is not sent one.
     assert supports_custom_vocabulary("speechmatics", TYPED) is False
@@ -411,7 +430,7 @@ def test_a_typed_azure_id_is_sent_as_typed_with_the_clean_style(monkeypatch):
     AzureLlmSpeechTranscriber(
         "k" * 12,
         endpoint="https://res.cognitiveservices.azure.com",
-        model="MAI-Transcribe-2.5",
+        model="MAI-Transcribe-3",
     ).transcribe_batch(wav_seconds(1.0))
 
     body = sent[0].data
@@ -420,7 +439,7 @@ def test_a_typed_azure_id_is_sent_as_typed_with_the_clean_style(monkeypatch):
         .split(b"\r\n\r\n", 1)[1]
         .split(b"\r\n--", 1)[0]
     )
-    assert definition["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
+    assert definition["enhancedMode"]["model"] == "MAI-Transcribe-3"
     assert definition["enhancedMode"]["modelOptions"] == {"transcribeStyle": "clean"}
 
 

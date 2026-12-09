@@ -1132,12 +1132,14 @@ def _load_settings_file(tmp_path, monkeypatch, payload):
 
 
 @pytest.mark.parametrize("schema", [0, 23, CURRENT_SCHEMA_VERSION])
-@pytest.mark.parametrize("retired", ["mai-transcribe-1.5", "mai-transcribe-1"])
+@pytest.mark.parametrize(
+    "retired", ["mai-transcribe-2", "mai-transcribe-1.5", "mai-transcribe-1"]
+)
 @pytest.mark.parametrize("endpoint", ["", "https://res.cognitiveservices.azure.com"])
-def test_the_retired_mai_models_load_as_mai_transcribe_2(
+def test_the_retired_mai_models_load_as_mai_transcribe_2_5(
     tmp_path, monkeypatch, schema, retired, endpoint
 ):
-    """Whatever the schema or the endpoint, neither older model is kept."""
+    """Whatever the schema or the endpoint, no older model is kept."""
     settings = _load_settings_file(
         tmp_path,
         monkeypatch,
@@ -1148,7 +1150,55 @@ def test_the_retired_mai_models_load_as_mai_transcribe_2(
         },
     )
 
-    assert settings.azure_speech_model == "mai-transcribe-2"
+    assert settings.azure_speech_model == "mai-transcribe-2.5"
+
+
+@pytest.mark.parametrize("stored", ["mai-transcribe-2", "  MAI-Transcribe-2 "])
+def test_a_saved_mai_transcribe_2_moves_once_with_the_notice(tmp_path, stored):
+    """The user of Azure is told once; the file already holds the successor, so
+    the next load neither moves nor announces anything."""
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "azure",
+            "azure_speech_model": stored,
+            "azure_endpoint": "https://res.cognitiveservices.azure.com",
+        },
+    )
+    store = SettingsStore(path)
+
+    settings = store.load()
+
+    assert settings.azure_speech_model == "mai-transcribe-2.5"
+    assert [
+        (m["engine"], m["from"], m["to"]) for m in settings.pending_model_moves
+    ] == [("azure", stored.strip(), "mai-transcribe-2.5")]
+    assert _notice(store) == (
+        f"Azure LLM Speech: {stored.strip()} is no longer offered, "
+        "your choice is now mai-transcribe-2.5."
+    )
+    assert json.loads(path.read_text(encoding="utf-8"))["azure_speech_model"] == (
+        "mai-transcribe-2.5"
+    )
+    store.clear_model_notice(settings.pending_model_moves)
+    assert SettingsStore(path).load().pending_model_moves == []
+
+
+def test_the_azure_move_is_not_announced_to_someone_who_never_used_azure(tmp_path):
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "local",
+            "azure_speech_model": "mai-transcribe-2",
+        },
+    )
+
+    settings = SettingsStore(path).load()
+
+    assert settings.azure_speech_model == "mai-transcribe-2.5"
+    assert settings.pending_model_moves == []
 
 
 @pytest.mark.parametrize("schema", [0, 24, CURRENT_SCHEMA_VERSION])

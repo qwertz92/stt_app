@@ -348,7 +348,7 @@ _REMOTE_MODEL_LABELS: dict[str, str] = {
     "assemblyai-stt-3-7": "assemblyai-stt-3-7 (latest, highest accuracy; 32 languages)",
     "universal-2": "universal-2 (fast, broad language coverage)",
     "scribe_v3": "scribe_v3 (highest published accuracy)",
-    "mai-transcribe-2": "mai-transcribe-2 (60 languages)",
+    "mai-transcribe-2.5": "mai-transcribe-2.5 (65 languages)",
     "fun-asr-realtime": "fun-asr-realtime (30 languages)",
     "melia-1": "melia-1 (Auto detects the language)",
     "enhanced": "enhanced (highest accuracy; pick a language)",

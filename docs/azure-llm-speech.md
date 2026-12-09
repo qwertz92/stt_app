@@ -2,22 +2,24 @@
 
 Azure LLM Speech is a **remote, cloud-only** transcription engine. Its enhanced
 mode is backed by Microsoft's **MAI-Transcribe** models
-(`mai-transcribe-2`, the only one the app offers; the older
-`mai-transcribe-1.5` and `mai-transcribe-1` are removed and a saved choice moves
-to it) from the Microsoft AI (MAI) team, served through Microsoft
+(`mai-transcribe-2.5`, the only one the app offers; the older
+`mai-transcribe-2`, `mai-transcribe-1.5` and `mai-transcribe-1` are removed and a
+saved choice moves to it) from the Microsoft AI (MAI) team, served through Microsoft
 Foundry / the Azure Speech service. "Azure LLM Speech" is the name of the
 service and MAI-Transcribe the name of the model behind it: they are one
 engine in this app, not two, and Microsoft offers no MAI API outside Azure.
 
 > **Not verified against the live service.** No Azure resource was available
-> when this integration was written or when MAI-Transcribe-2 was added
-> (2026-09-19). The request follows Microsoft's documented contract exactly;
-> the first thing to do after entering an endpoint and key is **Test** in
-> the Azure row of the Providers tab.
+> when this integration was written or when MAI-Transcribe-2 (2026-09-19) and
+> MAI-Transcribe-2.5 (2026-12-09) were added. The request follows Microsoft's
+> documented contract exactly; the first thing to do after entering an
+> endpoint and key is **Test** in the Azure row of the Providers tab.
 
 There is **no local / ONNX runtime** for these models, and Microsoft does not
-publish their parameter count. The feature is currently in **public preview**
-(no SLA).
+publish their parameter count. Earlier Microsoft pages called the feature
+**public preview** (no SLA); the pages about MAI-Transcribe-2.5 (read
+2026-12-09) say neither "preview" nor "generally available", so check before
+relying on an SLA.
 
 In this app, Azure runs in **batch mode only** (the synchronous
 "fast transcription" `:transcribe` API). It is not wired into streaming mode.
@@ -38,10 +40,11 @@ Both come from the same place in the Azure portal (see below).
 
 - An Azure subscription ([free account](https://azure.microsoft.com/free/)).
 - An **Azure AI Speech / Foundry** resource in a **region that supports LLM
-  Speech with MAI-Transcribe**. Microsoft's region table (read 2026-09-19,
-  page updated 2026-09-16) lists six: `centralindia`, `eastus`,
-  `northeurope`, `southeastasia`, `westus`, `westus2` -- `northeurope`
-  (Ireland) is the only one in Europe. If enhanced mode returns `Enhanced mode
+  Speech with MAI-Transcribe**. Microsoft's MAI-Transcribe page (read
+  2026-12-09, updated 2026-12-03) lists the same nine regions for MAI-Transcribe-2
+  and MAI-Transcribe-2.5: `centralindia`, `centralus`, `eastus`, `northeurope`,
+  `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2` (three in
+  Europe: Ireland, Sweden, the Netherlands). If enhanced mode returns `Enhanced mode
   is currently not supported yet`, the resource is in another region — create
   one in a listed region instead. Current list:
   <https://learn.microsoft.com/azure/ai-services/speech-service/regions?tabs=llmspeech>
@@ -73,8 +76,8 @@ Both come from the same place in the Azure portal (see below).
 
 5. **Use it**
    - On the Transcription tab, set **Engine** to *Remote (Azure LLM Speech)*.
-   - Pick a **Remote Model** (`mai-transcribe-2` is the default and covers the
-     most languages).
+   - Pick a **Remote Model** (`mai-transcribe-2.5` is the only one offered and
+     covers the most languages; another id can be typed).
    - Dictate as usual — Azure transcribes after you stop (batch).
 
 > The app accepts a full endpoint URL, a bare host
@@ -85,26 +88,29 @@ Both come from the same place in the Azure portal (see below).
 
 | Model | Notes |
 |-------|-------|
-| `mai-transcribe-2` (default) | Announced 2026-09-03. 60 languages. Second on the Artificial Analysis word-error-rate leaderboard (English) according to Microsoft |
+| `mai-transcribe-2.5` (default) | Announced 2026-12-03. 65 languages: the 60 of MAI-Transcribe-2 plus Welsh, Croatian, Javanese, Burmese and Serbian. Keyword biasing up to 10,000 words (the app does not send it, below) |
 
-Removed from the app on 2026-11-24 (a saved choice moves to `mai-transcribe-2`): `mai-transcribe-1.5` (announced 2026-06-02, 43 languages, $0.36/hour) and `mai-transcribe-1` (**deprecated by Microsoft on 2026-08-20**).
+Removed from the app (a saved choice moves to `mai-transcribe-2.5`, once, with the "Speech model updated" notice): `mai-transcribe-2` (announced 2026-09-03, 60 languages, 200 keywords; still supported by Microsoft, removed on 2026-12-09 because the app offers only a vendor's newest model), `mai-transcribe-1.5` (announced 2026-06-02, 43 languages, $0.36/hour; removed 2026-11-24) and `mai-transcribe-1` (**deprecated by Microsoft on 2026-08-20**; removed 2026-11-24). Only a hand-typed id the app does not know stays as typed.
 
-The app stores these lower-case ids and sends the spelling Microsoft documents
-(`MAI-Transcribe-2`). The service also offers speaker diarization, word
-timestamps, a phrase list for keyword biasing and a "clean" transcript style;
-this app sends none of them, so **Custom vocabulary has no effect on Azure**.
+The app stores the lower-case id and sends the spelling Microsoft documents
+(`MAI-Transcribe-2.5`) with the transcript style `clean`. The service also
+offers speaker diarization, word timestamps and a phrase list for keyword
+biasing (`phraseList.phrases`: up to 10,000 words for 2.5, 200 keywords for 2);
+this app sends none of those, so **Custom vocabulary has no effect on Azure**
+and no vocabulary limit applies.
 
 A settings file from before MAI-Transcribe-2 that has no Azure endpoint in it
-moves to the new default once (settings schema 24): without an endpoint the
-engine could never run, so the stored model was never a choice. A file with an
-endpoint keeps its model.
+once moved to the then-new default (settings schema 24): without an endpoint
+the engine could never run, so the stored model was never a choice. Every
+retired model, with or without an endpoint, now moves to the current one.
 
 ## Languages
 
 Multilingual by default (`Auto`). Selecting a specific language sends a `locales`
-hint to the service. German and English are both supported. The app maps its
-`no` (Norwegian) and `tl` (Tagalog / Filipino) codes to Azure's `nb` and `fil`
-automatically.
+hint to the service. German and English are both supported, as are 63 more
+(65 in all for MAI-Transcribe-2.5, Microsoft's table of 2026-12-09). The app maps its
+`no` (Norwegian), `tl` (Tagalog / Filipino) and `jw` (Javanese) codes to Azure's
+`nb`, `fil` and `jv` automatically.
 
 ## Cost and free tier
 
@@ -121,16 +127,23 @@ automatically.
   credit (currently $200, valid 30 days) can pay for early testing on an S0
   resource, but it is a whole-account credit shared with every other Azure
   service, not something specific to Speech.
-- **Pay-as-you-go (Standard, S0):** For MAI-Transcribe-2 Microsoft announced "$0.10 per hour
-  as a limited-time offer until the end of the year" (2026); it has not said
-  what it costs afterwards.
+- **Pay-as-you-go (Standard, S0):** Microsoft's announcement of MAI-Transcribe-2.5
+  (microsoft.ai, 2026-12-03) says the models are "all at $0.10 per hour of
+  audio", with no limited-time wording and no later price. For MAI-Transcribe-2
+  the same company announced "$0.10 per hour as a limited-time offer until the end
+  of the year" (2026), and the Azure Speech pricing page (read 2026-12-09) shows
+  no figures (every price is "$-") and has no 2.5 row; its MAI-Transcribe-2 row
+  carries "Limited-time promotional offer till 12/31/2026". Whether 2.5's $0.10
+  ends on that date is therefore **unknown**; Microsoft has published no price
+  for 2027.
 - Always confirm current pricing on the
   [Azure Speech pricing page](https://azure.microsoft.com/pricing/details/speech/).
 
 ## Limits and notes
 
 - **Batch only** in this app (no streaming/live partials).
-- **Public preview** — behavior and pricing can change; no SLA.
+- **Preview status unclear** — earlier pages said public preview (no SLA); the
+  2.5 pages say neither preview nor generally available. Behavior and pricing can change.
 - Audio: WAV, MP3 or FLAC according to the MAI-Transcribe page. **Two
   Microsoft pages disagree on the size/duration limit, both current as of
   2026-09-21**: the
@@ -167,6 +180,7 @@ automatically.
 - MAI-Transcribe model: <https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe>
 - REST reference (limits): <https://learn.microsoft.com/rest/api/speechtotext/transcriptions/transcribe>
 - Quotas and limits (F0/S0, checked 2026-09-21): <https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-services-quotas-and-limits>
+- MAI-Transcribe-2.5 announcement (price, 65 languages, read 2026-12-09): <https://microsoft.ai/news/mai-transcribe-2-5>
 - MAI-Transcribe-2 announcement (price): <https://microsoft.ai/news/mai-transcribe-2-is-the-fastest-most-accurate-and-cheapest-speech-recognition-model-in-the-world/>
 - Azure Speech pricing: <https://azure.microsoft.com/pricing/details/speech/>
 - Azure free account (general credit): <https://azure.microsoft.com/free/>

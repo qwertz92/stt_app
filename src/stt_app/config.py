@@ -1382,11 +1382,12 @@ DEEPGRAM_NOVA_3_LANGUAGE_MODES = (
 # Azure LLM Speech (MAI-Transcribe). "auto" uses the model's default
 # multilingual mode; selecting a language sends a `locales` hint.
 # Copied from the language table on Microsoft's MAI-Transcribe page (read
-# 2026-09-19, page updated 2026-09-10): 60 languages for MAI-Transcribe-2, the
-# only model offered (its 1.5 and 1 predecessors are removed). The codes are
-# the app's: Azure's `nb` and `fil` are `no` and `tl` here
-# (`AZURE_LOCALE_OVERRIDES`).
-AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
+# 2026-12-09, page updated 2026-12-03): 65 languages for MAI-Transcribe-2.5,
+# the only model offered (MAI-Transcribe-2's 60 plus `cy`, `hr`, `jv`, `my` and
+# `sr`; 2 and its 1.5 and 1 predecessors are removed). The codes are
+# the app's: Azure's `nb`, `fil` and `jv` are `no`, `tl` and `jw` (Whisper's
+# code for Javanese) here (`AZURE_LOCALE_OVERRIDES`).
+AZURE_MAI_TRANSCRIBE_2_5_LANGUAGE_MODES = (
     "auto",
     "de",
     "en",
@@ -1399,6 +1400,7 @@ AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
     "bs",
     "ca",
     "cs",
+    "cy",
     "da",
     "el",
     "es",
@@ -1410,12 +1412,14 @@ AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
     "gu",
     "he",
     "hi",
+    "hr",
     "hu",
     "hy",
     "id",
     "is",
     "it",
     "ja",
+    "jw",
     "kk",
     "kn",
     "ko",
@@ -1425,6 +1429,7 @@ AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
     "ml",
     "mr",
     "ms",
+    "my",
     "ne",
     "nl",
     "no",
@@ -1436,6 +1441,7 @@ AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
     "ru",
     "sk",
     "sl",
+    "sr",
     "sv",
     "sw",
     "ta",
@@ -1449,9 +1455,9 @@ AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES = (
     "yue",
     "zh",
 )
-AZURE_LANGUAGE_MODES = AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES
+AZURE_LANGUAGE_MODES = AZURE_MAI_TRANSCRIBE_2_5_LANGUAGE_MODES
 # App language code -> Azure locale code, where they differ.
-AZURE_LOCALE_OVERRIDES: dict[str, str] = {"no": "nb", "tl": "fil"}
+AZURE_LOCALE_OVERRIDES: dict[str, str] = {"no": "nb", "tl": "fil", "jw": "jv"}
 # Alibaba Fun-ASR (DashScope Model Studio): the Python SDK page's `language_hints`
 # list (read 2026-11-24) names 30 codes, German (`de`) among them, and the model
 # table lists German for `fun-asr-realtime`; the earlier "no German" reading
@@ -1885,7 +1891,7 @@ MODEL_LANGUAGE_MODES: dict[tuple[str, str], tuple[str, ...]] = {
     ("assemblyai", "assemblyai-stt-3-7"): ASSEMBLYAI_STT_3_7_LANGUAGE_MODES,
     ("assemblyai", "universal-2"): WHISPER_LANGUAGE_MODES,
     ("deepgram", "nova-3"): DEEPGRAM_NOVA_3_LANGUAGE_MODES,
-    ("azure", "mai-transcribe-2"): AZURE_MAI_TRANSCRIBE_2_LANGUAGE_MODES,
+    ("azure", "mai-transcribe-2.5"): AZURE_MAI_TRANSCRIBE_2_5_LANGUAGE_MODES,
     ("funasr", "fun-asr-realtime"): FUNASR_LANGUAGE_MODES,
     ("speechmatics", "melia-1"): SPEECHMATICS_MELIA_LANGUAGE_MODES,
     ("speechmatics", "enhanced"): SPEECHMATICS_LANGUAGE_MODES,
@@ -2161,8 +2167,9 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
     },
     "speechmatics": {"standard": "melia-1"},
     "azure": {
-        "mai-transcribe-1.5": "mai-transcribe-2",
-        "mai-transcribe-1": "mai-transcribe-2",
+        "mai-transcribe-2": "mai-transcribe-2.5",
+        "mai-transcribe-1.5": "mai-transcribe-2.5",
+        "mai-transcribe-1": "mai-transcribe-2.5",
     },
     "assemblyai": {
         "universal-3-5-pro": "assemblyai-stt-3-7",
@@ -2308,19 +2315,19 @@ ELEVENLABS_VAD_SILENCE_S = 1.0
 
 # Azure LLM Speech (Microsoft Foundry) enhanced-mode models.
 # These are remote, cloud-only models from the Microsoft AI (MAI) team.
-# MAI-Transcribe-2 only (Microsoft's page, updated 2026-11-20, read 2026-11-24,
-# still lists 1.5 and "1: Deprecated on Aug 20, 2026"). 1.5 is older, covers 43
-# languages instead of 60 and costs $0.36/h against 2's $0.10/h, a limited-time
-# offer "until the end of the year" (microsoft.ai/news/mai-transcribe-2; no 2027
-# price is published, so revisit 1.5 if 2 ends up dearer than $0.36/h).
-AZURE_SPEECH_MODELS = ("mai-transcribe-2",)
-DEFAULT_AZURE_SPEECH_MODEL = "mai-transcribe-2"
+# MAI-Transcribe-2.5 only (Microsoft's page, updated 2026-12-03, read 2026-12-09,
+# supports 2.5 and 2; microsoft.ai/news/mai-transcribe-2-5 of 2026-12-03 prices
+# 2.5 at "$0.10 per hour of audio"). 2.5 covers 65 languages against 2's 60 at
+# the same price; 1.5 ($0.36/h, 43 languages) and the deprecated 1 stay retired.
+# No 2027 price is published for either (docs/agents/remote-providers.md).
+AZURE_SPEECH_MODELS = ("mai-transcribe-2.5",)
+DEFAULT_AZURE_SPEECH_MODEL = "mai-transcribe-2.5"
 # What `enhancedMode.model` is sent as. Settings store the lower-case id;
 # every example on Microsoft's page writes the name this way, and whether the
 # service compares case-insensitively is not documented, so the documented
 # spelling is the one that is sent.
 AZURE_API_MODEL_NAMES: dict[str, str] = {
-    "mai-transcribe-2": "MAI-Transcribe-2",
+    "mai-transcribe-2.5": "MAI-Transcribe-2.5",
 }
 # REST API version for the fast-transcription `:transcribe` endpoint.
 AZURE_SPEECH_API_VERSION = "2025-10-15"

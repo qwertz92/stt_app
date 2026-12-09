@@ -212,8 +212,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `supportedGenerationMethods: ["generateContent", "countTokens"]` like the
     chat models; https://aistudio.google.com/api-reference/models/list-models).
     Azure's MAI page (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe,
-    updated 2026-12-03) names MAI-Transcribe-2.5 beside 2: typeable, not
-    added to the roster.
+    updated 2026-12-03) named MAI-Transcribe-2.5 beside 2; 2.5 is the Azure
+    roster since 2026-12-09 (entry "Azure LLM Speech offers `mai-transcribe-2.5`
+    only").
   - **Not offered after a key test**: the Providers tab's Test does not fill
     the list. Its worker, result path and status line are per provider and
     shared by "Test All"; a second request per provider there would double
@@ -709,27 +710,60 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     documented recommendation for a microphone), `keyterms` (billed as an
     add-on, $0.05/h), timestamps, diarization, `multilang_mode`, the data
     residency hosts (`api.eu.residency.elevenlabs.io`; no region setting yet).
-- **Azure LLM Speech offers `mai-transcribe-2` only (2026-11-24; Microsoft's
-  MAI-Transcribe page, updated 2026-11-20, and microsoft.ai/news/
-  mai-transcribe-2, read that day).** One engine (no MAI API outside Azure).
-  The page still lists `MAI-Transcribe-1.5` and "`MAI-Transcribe-1`:
-  Deprecated on Aug 20, 2026"; both are removed from the app (older, fewer
-  languages, 1.5 at $0.36/h) and a saved choice moves to MAI-2 with a notice.
-  **The $0.10/h price is a promotion**: "priced at $0.10 per hour as a
-  limited-time offer until the end of the year" (2026); no 2027 price is
-  published, so MAI-2 may end up dearer. Re-judge 1.5 ($0.36/h) when Microsoft
-  names it. The request is `enhancedMode.enabled`, `enhancedMode.model`,
+- **Azure LLM Speech offers `mai-transcribe-2.5` only (2026-12-09; Microsoft's
+  MAI-Transcribe page, updated 2026-12-03, microsoft.ai/news/mai-transcribe-2-5
+  of 2026-12-03 and the Azure Speech pricing page, read 2026-12-09).** One
+  engine (no MAI API outside Azure). The page supports `MAI-Transcribe-2.5` and
+  `MAI-Transcribe-2` with one request shape and the same nine regions. 2.5
+  covers 65 languages (2's 60 plus `cy`, `hr`, `jv`, `my`, `sr`) and takes
+  10,000 keyword-biasing words where 2 takes 200. `mai-transcribe-2` is
+  retired by the newest-generation rule although Microsoft still supports it:
+  nothing in it is better or cheaper that this file can name (same $0.10/h
+  headline), so a saved `mai-transcribe-2` moves to 2.5 with the shared
+  notice, and so do the ids `mai-transcribe-1.5` and `mai-transcribe-1`
+  (removed 2026-11-24, when they were retired for MAI-2: older, fewer
+  languages, 1.5 at $0.36/h, 1 deprecated by Microsoft on 2026-08-20). A
+  hand-typed id the app does not know is still sent as typed, with 2.5's
+  request shape and language list (`config.request_shape_model`); a typed
+  `MAI-Transcribe-2`, in any case, is the retired id and moves like the saved
+  one, so MAI-Transcribe-2 can no longer be used from the app. **Price,
+  checked on Microsoft's own pages only**: the announcement says 2.5
+  covers 65 languages "all at $0.10 per hour of audio", with no time limit
+  and no word "preview"; the Azure pricing page shows "$-" for every figure,
+  has no 2.5 row, and marks MAI-Transcribe-2 "Limited-time promotional offer
+  till 12/31/2026" (the 2-announcement said "until the end of the year"). So
+  **whether 2.5 keeps $0.10/h in 2027 is unknown** (a third-party site claims
+  the offer ends 2026-12-31; not a primary source, not relied on), and whether
+  2.5 is "public preview" or generally available is not said on either
+  Microsoft page. Re-judge 1.5 ($0.36/h) only if Microsoft names a 2027
+  price above it. The request is `enhancedMode.enabled`, `enhancedMode.model`,
   api-version 2025-10-15 on the page, plus `enhancedMode.modelOptions.
   transcribeStyle = "clean"` (added 2026-11-25): the page documents it for
-  MAI-Transcribe-2 with values "verbatim" (default, "including filler words
+  both models with values "verbatim" (default, "including filler words
   and false starts") and "clean" ("removes fillers"), and its example request
   nests it exactly there. Pinned by `tests/test_azure_provider.py`.
   **Untested against the live service** (no key): whether the service
-  accepts it on every resource and what "clean" does to the text is open.
+  accepts `MAI-Transcribe-2.5` and `clean` on every resource, and what "clean"
+  does to the text, is open. The decision it replaces (2026-11-24) offered
+  MAI-Transcribe-2 only, at $0.10/h "as a limited-time offer until the end of
+  the year".
   - Settings store the lower-case id; `AZURE_API_MODEL_NAMES` holds the
-    documented spelling that is sent (e.g. `MAI-Transcribe-2`).
+    documented spelling that is sent (e.g. `MAI-Transcribe-2.5`).
   - Languages follow that table via `AZURE_LOCALE_OVERRIDES` (`no` -> `nb`,
-    `tl` -> `fil`); a test compares the *sent* codes per model both ways.
+    `tl` -> `fil`, `jw` -> `jv`: the app's Javanese is Whisper's `jw`, and a
+    second `jv` entry would have reached the Whisper picker); a test compares
+    the *sent* codes per model both ways, and that the five codes new in 2.5
+    are sent as the locale.
+  - **No vocabulary limit applies, because none is sent**: the 200 (MAI-2) and
+    10,000 (2.5) of `phraseList.phrases` exist in Microsoft's contract only.
+    The Azure engine is not in `config.CUSTOM_VOCABULARY_ENGINES` and the
+    request carries no `phraseList` (pinned by
+    `test_no_phrase_list_is_sent_and_vocabulary_is_not_offered`), so there is
+    no per-model limit in the code to move. Wiring it later: add `azure` to
+    that tuple and its summary sentence, send `phraseList.phrases` from
+    `parse_custom_vocabulary` (at most 100 terms, below both limits), and
+    verify live first: a rejected phrase list would fail every request of a
+    user who has a vocabulary.
   - **Socket timeout = 120 s + the recording's duration** (2026-10-03). The
     request is synchronous and Microsoft documents only "faster than
     real-time" (fast-transcription page, read 2026-10-03; no figure, no
@@ -737,8 +771,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     hour-long part, the engine's bound, got 120 s before. Read from the WAV
     header (`_audio_parts.wav_seconds`); audio it cannot read keeps 120 s.
     Mistral instead shortens its parts to fit a fixed 300 s.
-  - **Not verified live** (`docs/azure-llm-speech.md` says so). No phrase
-    list is sent, so custom vocabulary stays unwired.
+  - **Not verified live** (`docs/azure-llm-speech.md` says so).
 - **OpenAI: `gpt-transcribe` is the only model (2026-11-24; pages read that
   day: guides/speech-to-text, models/gpt-transcribe, deprecations).**
   `whisper-1`, `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` (and
@@ -1886,8 +1919,8 @@ on 2026-12-09; the sections above hold the decisions and their reasons.
   `gpt-4o-mini-transcribe` (removed by OpenAI 2027-02-26) are retired and moved.
 - **Azure LLM Speech** needs two settings: `azure_endpoint` (per-resource, e.g.
   `https://<resource>.cognitiveservices.azure.com`) and the `azure` key in the
-  secret store. The only model is `mai-transcribe-2`
-  (1.5 and the deprecated 1 are retired and moved). "Azure LLM
+  secret store. The only model is `mai-transcribe-2.5`
+  (`mai-transcribe-2`, 1.5 and the deprecated 1 are retired and moved). "Azure LLM
   Speech" is the service and MAI-Transcribe the model behind it: one engine,
   not two.
 - **Fun-ASR (Alibaba)** is key-only (`funasr` key, Singapore-region DashScope),
