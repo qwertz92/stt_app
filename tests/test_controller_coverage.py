@@ -10655,7 +10655,7 @@ def test_a_canceled_preload_names_the_partials_it_could_not_remove(monkeypatch):
 
     monkeypatch.setattr(
         "stt_app.transcriber.local_faster_whisper.cleanup_incomplete_model_download",
-        lambda model_name, model_dir="": IncompleteCleanup(0, 0, 2),
+        lambda model_name, model_dir="", **_kwargs: IncompleteCleanup(0, 0, 2),
     )
 
     with pytest.raises(RuntimeError, match="Model download canceled"):
@@ -10831,6 +10831,53 @@ def test_a_re_paste_that_merely_contains_the_tails_letters_does_not_carry_it(
     _ = app
 
 
+@pytest.mark.parametrize("explicit_cancel", [False, True])
+def test_preload_discards_finished_staging_only_on_explicit_cancel(
+    monkeypatch, tmp_path, explicit_cancel
+):
+    from stt_app.transcriber.local_faster_whisper import download_destination_dir
+
+    controller, _ = _make_controller()
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY, model_size="large-v3", model_dir=str(tmp_path)
+    )
+    root = download_destination_dir(settings.model_size, settings.model_dir)
+    assert root is not None
+    staged = root / "snapshots" / "stt-test" / ".cache" / "stt-pinned" / "model.bin"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"finished")
+    partial = root / "unfinished.incomplete"
+    partial.write_bytes(b"partial")
+    controller._preload_future = concurrent.futures.Future()
+
+    def start_worker(*_args):
+        if explicit_cancel:
+            assert controller._cancel_model_preload_if_running()
+        else:
+            controller._settings = replace(settings, engine="openai")
+            controller.on_settings_changed()
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(controller, "reload_settings", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_faster_whisper.find_cached_models",
+        lambda _model_dir="": [],
+    )
+    monkeypatch.setattr("stt_app.controller.start_model_download_process", start_worker)
+    monkeypatch.setattr(
+        "stt_app.controller.terminate_model_download_process", lambda _process: None
+    )
+    try:
+        with pytest.raises(RuntimeError, match="Model download canceled"):
+            controller._download_model_for_preload(
+                settings, generation=controller._preload_generation
+            )
+        assert not partial.exists()
+        assert staged.exists() == (not explicit_cancel)
+    finally:
+        controller.shutdown()
+
+
 def _download_leaving_held_partials(controller, monkeypatch, *, explicit_cancel):
     """Run `_download_model_for_preload` into a cancel whose cleanup could
     not remove two partials. `explicit_cancel` is the hotkey/tray road; the
@@ -10865,7 +10912,7 @@ def _download_leaving_held_partials(controller, monkeypatch, *, explicit_cancel)
 
     monkeypatch.setattr(
         "stt_app.transcriber.local_faster_whisper.cleanup_incomplete_model_download",
-        lambda model_name, model_dir="": IncompleteCleanup(0, 0, 2),
+        lambda model_name, model_dir="", **_kwargs: IncompleteCleanup(0, 0, 2),
     )
     with pytest.raises(RuntimeError, match="Model download canceled"):
         controller._download_model_for_preload(settings)

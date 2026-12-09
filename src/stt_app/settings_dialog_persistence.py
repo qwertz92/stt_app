@@ -379,6 +379,10 @@ class _PersistenceMixin:
             if getattr(settings, field.name)
             != getattr(self._populated_settings, field.name)
         }
+        # A concurrent save must never pair one URL with another URL's IDs.
+        if "custom_models" in edited or "custom_models_endpoint" in edited:
+            edited["custom_models"] = settings.custom_models
+            edited["custom_models_endpoint"] = settings.custom_models_endpoint
         if "discovered_models" in edited:
             # One list per engine, refreshed one engine at a time: only the
             # engines this dialog refreshed replace the stored lists, so a
@@ -794,6 +798,22 @@ class _PersistenceMixin:
             if stored_settings is not None
             else self._settings_store.load()
         )
+        custom_endpoint = self.custom_endpoint_edit.text().strip()
+        custom_models = self._custom_fetched_models
+        custom_models_endpoint = (
+            custom_endpoint_identity(custom_endpoint) if custom_models else ""
+        )
+        baseline = self._populated_settings
+        if not custom_models and (
+            self._custom_models_by_endpoint.get(
+                custom_endpoint_identity(baseline.custom_models_endpoint)
+            )
+            == baseline.custom_models
+        ):
+            # Preserve a hidden list only while the matching settled list is
+            # still cached. A Refresh under changed credentials can replace it.
+            custom_models = baseline.custom_models
+            custom_models_endpoint = baseline.custom_models_endpoint
         selected_concurrent_mode = str(
             self.concurrent_mode_combo.currentData()
             or DEFAULT_CONCURRENT_TRANSCRIPTION_MODE
@@ -967,16 +987,11 @@ class _PersistenceMixin:
             azure_endpoint=self.azure_endpoint_edit.text().strip(),
             funasr_model=self._remote_model_value_for_provider("funasr"),
             custom_model=self._remote_model_value_for_provider("custom"),
-            custom_endpoint=self.custom_endpoint_edit.text().strip(),
+            custom_endpoint=custom_endpoint,
             custom_api_mode=self._custom_api_mode_shown(),
             custom_key_command=self.custom_key_command_edit.text().strip(),
-            custom_models=self._custom_fetched_models,
-            # The list on screen is always the Base URL field's.
-            custom_models_endpoint=(
-                custom_endpoint_identity(self.custom_endpoint_edit.text())
-                if self._custom_fetched_models
-                else ""
-            ),
+            custom_models=custom_models,
+            custom_models_endpoint=custom_models_endpoint,
             speechmatics_model=self._remote_model_value_for_provider("speechmatics"),
             mistral_model=self._remote_model_value_for_provider("mistral"),
             meta_model=self._remote_model_value_for_provider("meta"),

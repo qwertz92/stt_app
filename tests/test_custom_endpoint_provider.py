@@ -567,6 +567,40 @@ def test_a_second_401_fails_without_the_token_in_the_message(runs, server):
     assert SECRET_TOKEN not in str(raised.value)
 
 
+@pytest.mark.parametrize("api_mode", ["transcriptions", "chat"])
+@pytest.mark.parametrize("reply", ["http-error", "non-json", "json-error"])
+def test_transcription_retry_redacts_the_old_and_new_tokens(
+    runs, server, api_mode, reply, caplog
+):
+    old_token, new_token = "synthetic-expired-token", "synthetic-current-token"
+    runs(_completed(f"{old_token}\n"), _completed(f"{new_token}\n"))
+    detail = f"Denied {old_token} or {new_token}"
+    if reply == "http-error":
+        answer = _http_error(502, detail)
+        answer.msg = f"Denied {old_token}"
+    elif reply == "json-error":
+        answer = {"error": detail}
+    else:
+        answer = detail
+    fake = server(_http_error(401), answer)
+
+    with caplog.at_level(logging.INFO), pytest.raises(TranscriptionError) as raised:
+        try:
+            _transcriber(key_command="helper", api_mode=api_mode).transcribe_batch(WAV)
+        except TranscriptionError:
+            logging.getLogger(__name__).exception("Transcription failed")
+            raise
+
+    assert [request.get_header("Authorization") for request in fake.requests] == [
+        f"Bearer {old_token}",
+        f"Bearer {new_token}",
+    ]
+    assert old_token not in str(raised.value)
+    assert new_token not in str(raised.value)
+    assert old_token not in caplog.text
+    assert new_token not in caplog.text
+
+
 def test_a_401_shows_the_reason_the_gateway_gave(server):
     server(_http_error(401, '{"error": {"message": "Key expired on 2026-09-01"}}'))
     with pytest.raises(TranscriptionError) as raised:
@@ -676,6 +710,34 @@ def test_a_refusal_with_a_credential_at_the_cut_leaves_no_fragment(server):
     assert "sk-" not in str(raised.value), str(raised.value)
 
 
+def test_a_chat_refusal_part_redacts_a_previously_sent_token_before_capping(
+    runs,
+    server,
+):
+    runs(_completed(_CUT_KEY), _completed("synthetic-refreshed-token"))
+    refusal = {"refusal": "r" * 70 + _CUT_KEY}
+    server(_http_error(401), _chat_reply([refusal]))
+
+    with pytest.raises(TranscriptionError, match=r"model refused: r+\[hidden\]"):
+        _transcriber(key_command="helper", api_mode="chat").transcribe_batch(WAV)
+
+
+@pytest.mark.parametrize("api_mode", ["transcriptions", "chat"])
+def test_a_failed_token_refresh_formats_only_redacted_stderr(runs, server, api_mode):
+    runs(
+        _completed(_CUT_KEY),
+        _completed(
+            "",
+            returncode=3,
+            stderr="older diagnostic\n" + "r" * 185 + _CUT_KEY,
+        ),
+    )
+    server(_http_error(401))
+
+    with pytest.raises(TranscriptionError, match=r"exit code 3\): r+\[hidden\]"):
+        _transcriber(key_command="helper", api_mode=api_mode).transcribe_batch(WAV)
+
+
 def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
     secret = "sk-secret-TOKEN-123"
     server(_http_error(500, f'{{"error": "key {secret} broke"}}'))
@@ -694,7 +756,9 @@ def test_a_connection_test_hides_both_tokens_after_a_key_command_retry(
 ):
     replies = iter((old_token, new_token))
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(replies)
+        CustomEndpointTranscriber,
+        "_run_key_command",
+        lambda _self, *_tokens: next(replies),
     )
     server(
         _http_error(401, "{}"),
@@ -718,7 +782,9 @@ def test_overlapping_credentials_are_hidden_in_full(
     server, monkeypatch, static_key, issued_token
 ):
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: issued_token
+        CustomEndpointTranscriber,
+        "_run_key_command",
+        lambda _self, *_tokens: issued_token,
     )
     server(_http_error(500, json.dumps({"error": f"{static_key} / {issued_token}"})))
 
@@ -736,7 +802,9 @@ def test_the_missing_model_message_hides_the_first_token_of_a_successful_retry(
     first_token, replacement = "synthetic-first-token", "synthetic-replacement-token"
     tokens = iter((first_token, replacement))
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+        CustomEndpointTranscriber,
+        "_run_key_command",
+        lambda _self, *_tokens: next(tokens),
     )
     server(
         _http_error(401, "{}"), {"data": [{"id": first_token}, {"id": "safe-model"}]}
@@ -754,7 +822,7 @@ def test_a_refused_short_token_is_omitted_from_the_authentication_reason(
     server, monkeypatch
 ):
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: "id"
+        CustomEndpointTranscriber, "_run_key_command", lambda _self, *_tokens: "id"
     )
     server(_http_error(401, "{}"), _http_error(401, '{"error": "rejected id"}'))
 
@@ -771,7 +839,9 @@ def test_a_refused_token_is_omitted_even_if_its_mask_is_truncated(
     first = "synthetic-expired-token-987654321"
     tokens = iter((first, "synthetic-new-token-123456789"))
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+        CustomEndpointTranscriber,
+        "_run_key_command",
+        lambda _self, *_tokens: next(tokens),
     )
     prefix = f"Authorization token {first[:17]}... has expired. "
     detail = prefix.ljust(full_echo_offset, "x") + first
@@ -1618,7 +1688,7 @@ def test_oversized_http_error_does_not_quote_a_truncated_credential(
             self.wfile.write(body)
 
     monkeypatch.setattr(
-        CustomEndpointTranscriber, "_run_key_command", lambda _self: "x"
+        CustomEndpointTranscriber, "_run_key_command", lambda _self, *_tokens: "x"
     )
     port = loopback(OversizedError)
     transcriber = _transcriber(

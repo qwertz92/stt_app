@@ -3,6 +3,23 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Follow-up fixes from the Round 42 review
+
+- Cancel Downloads now counts finished Hub staging files with partial files
+  and removes both. The Windows tests measured 230 of 1,230 bytes removed
+  before the fix in each layout, then all 1,230 bytes. Quit keeps the files.
+  Windows junctions are skipped during both file cleanup and directory pruning.
+  A Settings change that ends a preload keeps finished staged files for retry.
+- Save API Keys settles the Custom model list for the saved Base URL. The
+  Settings change indicator reads the model choice Save uses, even if the
+  combo has a current entry while its edit field is blank. Saving an unrelated
+  setting preserves the cached list for its original URL. A merge writes
+  the model IDs and source URL together to keep them scoped correctly.
+- Both Custom transcription styles now redact the first token after a 401
+  refresh. The same token tracking serves model listing and remains scoped
+  to one transcription, including its audio parts. A chat refusal part
+  and a failed refresh's stderr are redacted before shortening their text.
+
 ## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
 
 - Provider Test output can echo a credential even in a nominal success.

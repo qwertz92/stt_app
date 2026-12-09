@@ -1673,6 +1673,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     is the token, cached `CUSTOM_KEY_COMMAND_TTL_S` (300 s); a 401 re-runs it
     once and retries once. Errors name the exit code and the last stderr
     line, never the token, and nothing logs it.
+    Model listing and transcription share request-token tracking. A retry or
+    later audio part can echo a token the same call used earlier. All tokens
+    sent by that call are scrubbed before any excerpts are capped.
+    This includes refusal parts in chat replies and the last stderr line of
+    a failed token refresh.
     **Windows quoting (2026-10-03)**: a backslash is never an escape (paths
     stay intact); a `"` groups anywhere in a word (`--opt="a b"`), a `'`
     only at the start of a word, so `wsl.exe -e bash -lc 'echo x'` reaches

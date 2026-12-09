@@ -971,6 +971,7 @@ class DictationController(QtCore.QObject):
         # A request stops the worker. True means the worker confirmed it
         # finished as a cancellation, which determines the terminal feedback.
         self._preload_canceled_generations: dict[int, bool] = {}
+        self._preload_discard_staging_generations: set[int] = set()
         # Generations whose download is kept (the successor of a retired model is
         # still wanted) but whose load is not: `_stop_running_preload`.
         self._preload_load_skipped_generations: set[int] = set()
@@ -6757,9 +6758,13 @@ class DictationController(QtCore.QObject):
                     if stale_key != self._preload_target_key:
                         self._preload_results.pop(stale_key, None)
 
-    def _cancel_preload_generation(self, generation: int) -> None:
+    def _cancel_preload_generation(
+        self, generation: int, *, discard_staging: bool = False
+    ) -> None:
         with self._preload_result_lock:
             self._preload_canceled_generations.setdefault(generation, False)
+            if discard_staging:
+                self._preload_discard_staging_generations.add(generation)
 
     def _preload_generation_was_canceled(self, generation: int) -> bool:
         with self._preload_result_lock:
@@ -7457,6 +7462,7 @@ class DictationController(QtCore.QObject):
             return
         with self._preload_result_lock:
             canceled = self._preload_canceled_generations.pop(generation, False)
+            self._preload_discard_staging_generations.discard(generation)
             self._preload_load_skipped_generations.discard(generation)
             cleanup_note = self._preload_cleanup_notes.pop(generation, "")
             if generation != self._preload_generation:
@@ -12315,7 +12321,7 @@ class DictationController(QtCore.QObject):
             return False
 
         self._preload_cancel_requested = True
-        self._cancel_preload_generation(self._preload_generation)
+        self._cancel_preload_generation(self._preload_generation, discard_staging=True)
         self._terminate_preload_download_process(force=True)
         self._paint_status_keeping_offer("Processing", "Canceling model download...")
         return True
@@ -12490,8 +12496,19 @@ class DictationController(QtCore.QObject):
                                 cleanup_incomplete_model_download,
                             )
 
+                            # A settings change ends the old preload, but its
+                            # finished Hub files can still be reused later.
+                            with self._preload_result_lock:
+                                discard_staging = not retirement and (
+                                    generation
+                                    in self._preload_discard_staging_generations
+                                    or (
+                                        use_legacy_cancel_flag
+                                        and self._preload_cancel_requested
+                                    )
+                                )
                             left = cleanup_incomplete_model_download(
-                                model_name, model_dir
+                                model_name, model_dir, discard_staging=discard_staging
                             ).left_files
                             if left:
                                 self._note_preload_cleanup(generation, left)
