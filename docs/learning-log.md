@@ -13,6 +13,13 @@ Agents and developers: use this as a knowledge base for past issues and solution
   rows, and all 12 font and transcript-count combinations showed more
   full lines than at either 1100x720 or 1520x720. Wrapping and synchronized
   scrolling tests now set their own 1100x720 geometry.
+- A benchmark exception with no message became a success when its empty
+  text crossed the worker boundary. Cases now preserve the exception
+  type and keep effective values empty when no run was recorded. A
+  stalled CPU counter is also bounded at the first and last collection.
+- Corrupt benchmark UI preferences used to disable all future saves.
+  They are quarantined. A failed column write stays pending through the
+  next save or window close.
 
 ## 2026-12-09: Make benchmark transcript comparison checkboxes readable and usable in groups
 

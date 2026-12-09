@@ -1543,6 +1543,7 @@ class BenchmarkResultsColumnLayout(QtCore.QObject):
         super().__init__()
         self._store = BenchmarkUIStateStore()
         self.widths, self.order = self._store.columns(_BENCHMARK_RESULT_COLUMNS)
+        self._save_pending = False
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(250)
@@ -1552,22 +1553,30 @@ class BenchmarkResultsColumnLayout(QtCore.QObject):
     def update(self, widths: dict[int, int], order: list[int]) -> None:
         self.widths = widths.copy()
         self.order = order.copy()
+        self._save_pending = True
         self._save_timer.start()
 
     def flush(self) -> None:
         # Qt can destroy the timer before a results panel's last hide event.
-        if shiboken6.isValid(self._save_timer) and self._save_timer.isActive():
+        if shiboken6.isValid(self._save_timer):
             self._save_timer.stop()
+        if self._save_pending:
             self._save()
 
     def _save(self) -> None:
-        self._store.save_columns(_BENCHMARK_RESULT_COLUMNS, self.widths, self.order)
+        if self.widths or self.order:
+            saved = self._store.save_columns(
+                _BENCHMARK_RESULT_COLUMNS, self.widths, self.order
+            )
+        else:
+            saved = self._store.clear_columns()
+        self._save_pending = not saved
 
     def reset(self) -> None:
-        self._save_timer.stop()
         self.widths.clear()
         self.order.clear()
-        self._store.clear_columns()
+        self._save_pending = True
+        self.flush()
 
 
 class BenchmarkResultsPanel(QtWidgets.QWidget):

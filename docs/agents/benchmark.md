@@ -165,7 +165,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   with the last arrangement
   (`test_a_column_arranged_in_one_view_moves_none_that_is_already_open`).
   The template persists its widths and visual order after the last header
-  change in a burst, or when the view closes. The saved layout must list
+  change in a burst, or when the view closes. A refused write stays pending
+  for the next save or close, including a reset. The saved layout must list
   exactly the current column identities in their default order. The
   results header's "Reset columns" menu action clears the saved arrangement
   and fits the table to its content in the default order. With the results

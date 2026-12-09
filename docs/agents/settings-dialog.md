@@ -708,8 +708,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **Benchmark window sizes and result columns are UI state** (2026-12-09).
   `BenchmarkUIStateStore` writes `benchmark_ui_state.json` independently of
   Settings. Resizing, closing and arranging columns leave the settings
-  baseline and unsaved indicator alone. A file that cannot be read or
-  validated is kept in place and the benchmark UI uses its defaults.
+  baseline and unsaved indicator alone. The UI uses defaults when it
+  cannot read the file. Verified damage is set aside before saving fresh
+  state, and an unreadable file stays in place.
 - **That baseline is `_populated_settings`, not `_loaded_settings`** (which
   absorbed merged values, so the next save wrote stale widget values).
   Written only by `_populate`, the History tab's programmatic spin-box move,

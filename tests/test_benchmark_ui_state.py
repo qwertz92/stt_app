@@ -29,9 +29,14 @@ def test_window_sizes_and_layout_round_trip_through_a_fresh_store(tmp_path):
 
 @pytest.mark.parametrize(
     "corrupt",
-    [b'{"a partially written file":', b'{"results_window": {"width": 9}}'],
+    [
+        b'{"a partially written file":',
+        b'{"results_window": {"width": 9}}',
+        b"[]",
+        b"\xff",
+    ],
 )
-def test_corrupt_state_stays_in_place_and_defaults_are_used(tmp_path, corrupt):
+def test_corrupt_state_is_quarantined_and_new_preferences_persist(tmp_path, corrupt):
     state_dir = tmp_path / "benchmark_state"
     state_dir.mkdir()
     path = state_dir / "benchmark_ui_state.json"
@@ -39,11 +44,14 @@ def test_corrupt_state_stays_in_place_and_defaults_are_used(tmp_path, corrupt):
     store = BenchmarkUIStateStore(path)
     assert store.window_size("results_window") is None
     assert store.columns(("Model", "RTF")) == ({}, [])
+    assert not path.exists()
+    (quarantined,) = state_dir.glob("benchmark_ui_state.json.corrupt.*")
+    assert quarantined.read_bytes() == corrupt
     store.save_window_size("results_window", WindowSize(900, 600, False))
     store.save_columns(("Model", "RTF"), {1: 246}, [1, 0])
-    store.clear_columns()
-    assert path.read_bytes() == corrupt
-    assert list(state_dir.iterdir()) == [path]
+    next_start = BenchmarkUIStateStore(path)
+    assert next_start.window_size("results_window") == WindowSize(900, 600, False)
+    assert next_start.columns(("Model", "RTF")) == ({1: 246}, [1, 0])
 
 
 def test_unreadable_state_is_preserved_and_can_be_read_later(
@@ -162,7 +170,7 @@ def test_arrangement_coalesces_writes_and_reset_works_from_keyboard(monkeypatch)
 
     def observe(store, identities, widths, order):
         writes.append((widths.copy(), order.copy()))
-        save_columns(store, identities, widths, order)
+        return save_columns(store, identities, widths, order)
 
     monkeypatch.setattr(BenchmarkUIStateStore, "save_columns", observe)
     header.moveSection(1, 0)
@@ -219,3 +227,43 @@ def test_results_panel_can_hide_after_qt_has_destroyed_its_save_timer():
         dialog.benchmark_results_panel.hideEvent(QtGui.QHideEvent())
     finally:
         _dispose(dialog)
+
+
+@pytest.mark.parametrize("retry_on_close", [True, False])
+def test_a_locked_store_retries_column_changes_at_the_next_save_or_close(
+    files_no_read_gets_past, retry_on_close
+):
+    entry = _stored_entry("sample")
+
+    def open_results():
+        return BenchmarkResultsWindow(
+            entry, export_entry=lambda _: None, run_again=lambda _: None
+        )
+
+    window = open_results()
+    header = window.panel.results_table.horizontalHeader()
+    window.show()
+    try:
+        header.resizeSection(1, 350)
+        window.panel._column_layout.flush()
+        state = BenchmarkUIStateStore().path
+        original = state.read_bytes()
+        with files_no_read_gets_past(state):
+            header.resizeSection(1, 600)
+            QtTest.QTest.qWait(350)
+            assert not window.panel._column_layout._save_timer.isActive()
+        assert state.read_bytes() == original
+        if not retry_on_close:
+            header.resizeSection(1, 620)
+            QtTest.QTest.qWait(350)
+            assert state.read_bytes() != original
+    finally:
+        _dispose(window)
+
+    fresh = open_results()
+    try:
+        assert fresh.panel.results_table.horizontalHeader().sectionSize(1) == (
+            600 if retry_on_close else 620
+        )
+    finally:
+        _dispose(fresh)
