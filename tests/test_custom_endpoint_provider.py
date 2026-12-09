@@ -730,6 +730,40 @@ def test_overlapping_credentials_are_hidden_in_full(
     assert "[hidden] / [hidden]" in message
 
 
+def test_the_missing_model_message_hides_the_first_token_of_a_successful_retry(
+    server, monkeypatch
+):
+    first_token, replacement = "synthetic-first-token", "synthetic-replacement-token"
+    tokens = iter((first_token, replacement))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+    )
+    server(
+        _http_error(401, "{}"), {"data": [{"id": first_token}, {"id": "safe-model"}]}
+    )
+
+    ok, message = _transcriber(
+        api_key="", key_command="synthetic", model=first_token
+    ).test_connection()
+
+    assert not ok
+    assert "model '[hidden]'" in message
+
+
+def test_a_refused_short_token_is_omitted_from_the_authentication_reason(
+    server, monkeypatch
+):
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: "id"
+    )
+    server(_http_error(401, "{}"), _http_error(401, '{"error": "rejected id"}'))
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert message.endswith("the endpoint refused the token the key command printed.")
+
+
 def test_a_short_placeholder_key_is_not_scrubbed(server):
     """`none` is a placeholder for a server without authentication, and as a
     word it would be cut out of every message."""
@@ -1547,6 +1581,37 @@ def test_a_same_origin_redirect_of_the_model_list_is_followed(loopback):
         ("GET", "/v1/models", "Bearer k"),
         ("GET", "/v1/models/", "Bearer k"),
     ]
+
+
+def test_oversized_http_error_does_not_quote_a_truncated_credential(
+    loopback, monkeypatch
+):
+    from stt_app.transcriber._http_utils import _MAX_ERROR_BODY_BYTES
+
+    key = "prefix-SYNTH-key-with-x"
+    body = (("x" * (_MAX_ERROR_BODY_BYTES - 12)) + key).encode()
+
+    class OversizedError(_RecordingHandler.target([])):
+        def do_GET(self):
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: "x"
+    )
+    port = loopback(OversizedError)
+    transcriber = _transcriber(
+        api_key=key, key_command="synthetic", endpoint=f"http://127.0.0.1:{port}/v1"
+    )
+
+    ok, message = transcriber.test_connection()
+
+    assert not ok
+    assert "HTTP 500" in message
+    assert "body exceeded 64 KiB" in message
+    assert "SYNTH" not in message
 
 
 def test_a_redirected_upload_is_refused_rather_than_resent_as_a_get(loopback):

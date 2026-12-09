@@ -135,6 +135,7 @@ def _unredacted(text: str) -> str:
 
 
 KEY_SCRUBBED = "[hidden]"
+KEY_SCRUBBED_BLOCK = "█"
 # A shorter "secret" is a test value or a placeholder, and replacing it would
 # garble ordinary words in the message.
 _MIN_SECRET_CHARS = 8
@@ -168,7 +169,11 @@ def key_redactor(
     }
     if not forms:
         return _unredacted
-    marker = "█" if any(form in replacement for form in forms) else replacement
+    marker = (
+        KEY_SCRUBBED_BLOCK
+        if any(form in replacement for form in forms)
+        else replacement
+    )
 
     def occurrences(text: str, form: str):
         start = text.find(form)
@@ -542,9 +547,13 @@ def _read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> st
     read itself is capped too -- see `_MAX_ERROR_BODY_BYTES`.
     """
     try:
-        payload = exc.read(_MAX_ERROR_BODY_BYTES)
+        payload = exc.read(_MAX_ERROR_BODY_BYTES + 1)
     except Exception:
         return ""
+    if len(payload) > _MAX_ERROR_BODY_BYTES:
+        # A clipped body can end inside a credential that is then
+        # impossible to redact by matching its complete value.
+        return f"the error body exceeded {_MAX_ERROR_BODY_BYTES // 1024} KiB"
     if is_html_page(payload):
         # A proxy's block page (403 Zscaler, 407, nginx 413), not the
         # provider's answer: reported by its title instead of pasted.
@@ -894,7 +903,7 @@ def open_request(
                 # Status remains useful when the server does not finish its
                 # error body. Drop partial bytes just as for other read errors.
                 try:
-                    payload = error.read(_MAX_ERROR_BODY_BYTES)
+                    payload = error.read(_MAX_ERROR_BODY_BYTES + 1)
                     deadline.remaining()
                 except (OSError, http.client.HTTPException):
                     payload = b""

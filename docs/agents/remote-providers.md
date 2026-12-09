@@ -23,7 +23,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   its JSON-escaped form). The custom endpoint applies both the initial and
   replacement token to model IDs and errors from a key-command retry, even
   if a command emits a short token. Overlapping credentials are covered
-  together. A modified ID would no longer identify the model.
+  together, including in the selected model ID mentioned by Test. A
+  modified listed ID would no longer identify the model. An HTTP error
+  body above 64 KiB is omitted because clipping it can leave an incomplete
+  credential beside the HTTP status.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads

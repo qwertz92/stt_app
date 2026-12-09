@@ -54,6 +54,7 @@ from ..ssl_utils import is_ssl_error as _is_ssl_error
 from ._audio_parts import transcribe_in_parts
 from ._http_utils import (
     KEY_SCRUBBED,
+    KEY_SCRUBBED_BLOCK,
     Redactor,
     audio_content_type,
     body_excerpt,
@@ -663,7 +664,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             # one that echoes the key it refused is dropped, not masked: a
             # partly masked key is still part of the key. Read through the
             # scrub, so the credential is found before the reader cuts it.
-            if KEY_SCRUBBED in reason:
+            if any(marker in reason for marker in (KEY_SCRUBBED, KEY_SCRUBBED_BLOCK)):
                 reason = ""
             return TranscriptionError(
                 f"{self._name}: authentication failed (HTTP 401); the "
@@ -707,6 +708,10 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         (embeddings, image generation, rerankers) are left out; an entry
         without a `mode` is kept, since most servers do not send one.
         """
+        models, _ = self._list_models_with_redactor()
+        return models
+
+    def _list_models_with_redactor(self) -> tuple[list[CustomEndpointModel], Redactor]:
         request_tokens: list[str] = []
 
         def build(token: str) -> urllib.request.Request:
@@ -716,19 +721,20 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         def scrub_reply(text: str) -> str:
             return self._scrub(text, *request_tokens)
 
-        with errors_scrubbed(scrub_reply):
-            try:
-                payload = self._send(
-                    build,
-                    timeout=_MODELS_TIMEOUT_S,
-                    max_bytes=_MAX_MODELS_RESPONSE_BYTES,
-                )
-            except urllib.error.HTTPError as exc:
-                raise self._http_error(exc, "model list", redact=scrub_reply) from exc
-            except TranscriptionError:
-                raise
-            except Exception as exc:
-                raise self._other_error(exc, "model list") from exc
+        try:
+            with errors_scrubbed(scrub_reply):
+                try:
+                    payload = self._send(
+                        build,
+                        timeout=_MODELS_TIMEOUT_S,
+                        max_bytes=_MAX_MODELS_RESPONSE_BYTES,
+                    )
+                except (urllib.error.HTTPError, TranscriptionError):
+                    raise
+                except Exception as exc:
+                    raise self._other_error(exc, "model list") from exc
+        except urllib.error.HTTPError as exc:
+            raise self._http_error(exc, "model list", redact=scrub_reply) from exc
         try:
             parsed = json.loads(payload.decode("utf-8", errors="replace"))
         except ValueError as exc:
@@ -761,7 +767,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             models.setdefault(
                 model_id.strip(), CustomEndpointModel(model_id.strip(), mode)
             )
-        return sorted(
+        ordered = sorted(
             models.values(),
             key=lambda model: (
                 _MODEL_MODE_RANK.get(model.mode, 2),
@@ -769,10 +775,11 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 model.id.lower(),
             ),
         )
+        return ordered, scrub_reply
 
     def test_connection(self) -> tuple[bool, str]:
         try:
-            models = self.list_models()
+            models, scrub_reply = self._list_models_with_redactor()
         except TranscriptionError as exc:
             return False, str(exc)
         if not models:
@@ -782,7 +789,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 "on the Transcription tab."
             )
         if self._model and self._model not in {model.id for model in models}:
-            return False, self._scrub(
+            return False, scrub_reply(
                 f"Connected, but the endpoint does not offer the model "
                 f"'{self._model}'. Fetch the model list and pick one it offers."
             )
