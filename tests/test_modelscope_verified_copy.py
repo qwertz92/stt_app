@@ -9,6 +9,7 @@ transfer, the local hashing and the publication all run for real.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import io
@@ -2101,6 +2102,40 @@ def _staged_for(folder: Path, files: dict[str, bytes], names: tuple[str, ...]):
         (name, folder / f"{name}{ms._PARTIAL_SUFFIX}", folder / name, len(files[name]))
         for name in names
     ]
+
+
+@pytest.mark.parametrize(
+    "full",
+    [
+        OSError(errno.ENOSPC, "No space left on device"),
+        OSError(None, "There is not enough space on the disk", None, 112),
+    ],
+    ids=["enospc", "winerror-112"],
+)
+def test_a_full_cache_drive_asks_for_space_not_for_a_closed_program(
+    monkeypatch, tmp_path, full
+):
+    """The final rename failed with a full-disk error: the text names the full
+    drive, and does not send the user to close a program that holds the file."""
+    folder = tmp_path / "m"
+    staged = _seed_publication(folder)
+    real = os.replace
+
+    def replace(src, dst):
+        if str(src).endswith(ms._PARTIAL_SUFFIX):
+            raise full
+        real(src, dst)
+
+    monkeypatch.setattr(ms.os, "replace", replace)
+
+    with pytest.raises(ms.PublishBlocked) as excinfo:
+        ms._publish_all(staged, [target for *_rest, target, _size in staged])
+
+    message = _readable(str(excinfo.value))
+    assert "the cache drive is full" in message, message
+    assert "Free some space" in message, message
+    assert "close what has the model loaded" not in message, message
+    assert "most likely in use" not in message, message
 
 
 def test_read_only_old_files_leave_no_set_aside_copy_and_block_nothing(tmp_path):

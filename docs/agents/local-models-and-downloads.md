@@ -436,7 +436,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     deleted. If a rename fails, what moved is put back (the undo below), and
     `PublishBlocked` ends the attempt because the next copy would encounter
     the same local failure. The error includes the mirror attempts, the file
-    in use and what to close. The verified files stay staged, so the next run
+    in use and what to close; a full cache drive (`ENOSPC`, WinError 39 or
+    112, `_drive_is_full`) says so instead and asks for free space (2026-12-09:
+    it used to send the user to close a program). The verified files stay
+    staged, so the next run
     publishes without fetching. It says the
     installed files were not changed only when the undo put every file back;
     otherwise it says the model is incomplete until the next download, which

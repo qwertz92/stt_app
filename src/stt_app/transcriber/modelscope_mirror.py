@@ -6,6 +6,7 @@ is published. ModelScope's listing only rules out incompatible copies.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
@@ -1133,6 +1134,16 @@ def _set_aside_in_use(aside: Path, problem: str) -> str:
     )
 
 
+# Windows reports a full drive as ERROR_DISK_FULL (112) or ERROR_HANDLE_DISK_FULL
+# (39), which Python maps to ENOSPC; the code is looked at as well.
+_WINERROR_DISK_FULL = (39, 112)
+
+
+def _drive_is_full(exc: OSError) -> bool:
+    winerror = getattr(exc, "winerror", None)
+    return exc.errno == errno.ENOSPC or winerror in _WINERROR_DISK_FULL
+
+
 def _publish_all(
     staged: list[tuple[str, Path, Path, int]], every_target: Iterable[Path] = ()
 ) -> None:
@@ -1195,11 +1206,17 @@ def _publish_all(
             "model is incomplete until the next download, which repairs the "
             "folder first."
         )
-        what_to_do = (
-            f"could not be replaced ({_error_text(exc)}). It is most likely in "
-            "use: close what has the model loaded (a transcription, the "
-            "benchmark) and download again."
-        )
+        if _drive_is_full(exc):
+            what_to_do = (
+                f"could not be put in place because the cache drive is full "
+                f"({_error_text(exc)}). Free some space on it and download again."
+            )
+        else:
+            what_to_do = (
+                f"could not be replaced ({_error_text(exc)}). It is most likely in "
+                "use: close what has the model loaded (a transcription, the "
+                "benchmark) and download again."
+            )
         raise PublishBlocked(
             f"Every file was downloaded and its SHA-256 matched, but '{current}' "
             f"{what_to_do} The verified files are kept, so nothing is fetched "
