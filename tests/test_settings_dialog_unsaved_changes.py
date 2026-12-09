@@ -401,6 +401,26 @@ def test_saving_a_new_custom_url_keeps_a_fresh_list_pending(
     assert saved.custom_models_endpoint == new_url
 
 
+def test_saving_an_unrelated_change_keeps_the_other_custom_urls_cached_list(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    dialog.custom_endpoint_edit.setText("https://b.example/v1")
+    dialog.save_api_keys_button.click()
+    dialog.keep_clipboard_checkbox.toggle()
+    _settle(dialog)
+    dialog._save_button.click()
+
+    saved = dialog._settings_store.load()
+    assert saved.custom_endpoint == "https://b.example/v1"
+    assert saved.custom_models_endpoint == "https://a.example/v1"
+    assert saved.custom_models == ("model-from-a",)
+    dialog.reload_from_store()
+    assert dialog.remote_model_combo.findData("model-from-a") == -1
+    dialog.custom_endpoint_edit.setText("https://a.example/v1")
+    assert dialog.remote_model_combo.findData("model-from-a") >= 0
+
+
 def test_the_history_import_moving_the_limit_is_not_an_edit(
     dialog: SettingsDialog,
 ) -> None:

@@ -12,7 +12,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
   A Settings change that ends a preload keeps finished staged files for retry.
 - Save API Keys settles the Custom model list for the saved Base URL. The
   Settings change indicator reads the model choice Save uses, even if the
-  combo has a current entry while its edit field is blank.
+  combo has a current entry while its edit field is blank. Saving an unrelated
+  setting preserves the cached list for its original URL.
 - Both Custom transcription styles now redact the first token after a 401
   refresh. The same token tracking serves model listing and remains scoped
   to one transcription, including its audio parts. A chat refusal part

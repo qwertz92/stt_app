@@ -794,6 +794,20 @@ class _PersistenceMixin:
             if stored_settings is not None
             else self._settings_store.load()
         )
+        custom_endpoint = self.custom_endpoint_edit.text().strip()
+        custom_models = self._custom_fetched_models
+        custom_models_endpoint = (
+            custom_endpoint_identity(custom_endpoint) if custom_models else ""
+        )
+        baseline = self._populated_settings
+        if not custom_models and (
+            custom_endpoint_identity(baseline.custom_models_endpoint)
+            in self._custom_models_by_endpoint
+        ):
+            # A hidden, settled list is not an edit. Preserve its provenance
+            # while the user is on another URL or saves an unrelated setting.
+            custom_models = baseline.custom_models
+            custom_models_endpoint = baseline.custom_models_endpoint
         selected_concurrent_mode = str(
             self.concurrent_mode_combo.currentData()
             or DEFAULT_CONCURRENT_TRANSCRIPTION_MODE
@@ -967,16 +981,11 @@ class _PersistenceMixin:
             azure_endpoint=self.azure_endpoint_edit.text().strip(),
             funasr_model=self._remote_model_value_for_provider("funasr"),
             custom_model=self._remote_model_value_for_provider("custom"),
-            custom_endpoint=self.custom_endpoint_edit.text().strip(),
+            custom_endpoint=custom_endpoint,
             custom_api_mode=self._custom_api_mode_shown(),
             custom_key_command=self.custom_key_command_edit.text().strip(),
-            custom_models=self._custom_fetched_models,
-            # The list on screen is always the Base URL field's.
-            custom_models_endpoint=(
-                custom_endpoint_identity(self.custom_endpoint_edit.text())
-                if self._custom_fetched_models
-                else ""
-            ),
+            custom_models=custom_models,
+            custom_models_endpoint=custom_models_endpoint,
             speechmatics_model=self._remote_model_value_for_provider("speechmatics"),
             mistral_model=self._remote_model_value_for_provider("mistral"),
             meta_model=self._remote_model_value_for_provider("meta"),
