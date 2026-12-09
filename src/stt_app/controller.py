@@ -6763,6 +6763,16 @@ class DictationController(QtCore.QObject):
         with self._preload_result_lock:
             return generation in self._preload_canceled_generations
 
+    def _finish_canceled_preload(
+        self,
+        key: tuple[object, ...],
+        generation: int,
+        message: str = "Model preload canceled.",
+    ) -> None:
+        self._cancel_preload_generation(generation)
+        self._record_model_preload_result(key, generation, None)
+        self.model_preload_done.emit(generation, False, message)
+
     def _wait_for_selected_model_preload(
         self,
         settings: AppSettings,
@@ -7261,9 +7271,12 @@ class DictationController(QtCore.QObject):
         try:
             self._download_model_for_preload(settings, generation)
         except RuntimeError as exc:
-            if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(generation, False, str(exc))
+            if isinstance(
+                exc, ModelDownloadCanceled
+            ) or self._preload_generation_was_canceled(generation):
+                self._finish_canceled_preload(
+                    key, generation, "Model download canceled."
+                )
                 return
             # Download failed but cached models may still be usable. If the
             # load then fails too, the user is told about the download (what
@@ -7274,8 +7287,7 @@ class DictationController(QtCore.QObject):
         with self._preload_result_lock:
             load_skipped = generation in self._preload_load_skipped_generations
         if load_skipped or self._preload_generation_was_canceled(generation):
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
 
         self._set_preload_phase(generation, _PRELOAD_PHASE_LOAD)
@@ -7286,12 +7298,7 @@ class DictationController(QtCore.QObject):
                 allow_isolated=False,
             )
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             transcriber = runtime_lease.transcriber
             # A transcriber that finds its model missing downloads it from its
@@ -7336,8 +7343,7 @@ class DictationController(QtCore.QObject):
             if runtime_lease is not None:
                 with self._transcriber_runtime_state_lock:
                     self._pending_transcriber_cache_reset = True
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
         except Exception as exc:
             # Condemn first, then decide what to report. The cancel branch
@@ -7361,12 +7367,7 @@ class DictationController(QtCore.QObject):
                 with self._transcriber_runtime_state_lock:
                     self._pending_transcriber_cache_reset = True
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             self._logger.warning(
                 "Model preload failed for %s: %s", settings.model_size, exc
@@ -7395,12 +7396,7 @@ class DictationController(QtCore.QObject):
             # retry, which is exactly what the `TranscriptionCanceled` arm
             # above documents and avoids.
             if self._preload_generation_was_canceled(generation):
-                self._record_model_preload_result(key, generation, None)
-                self.model_preload_done.emit(
-                    generation,
-                    False,
-                    "Model preload canceled.",
-                )
+                self._finish_canceled_preload(key, generation)
                 return
             failure = _preload_failure_text(settings, exc, download_error)
             self._record_model_preload_result(
@@ -7438,8 +7434,7 @@ class DictationController(QtCore.QObject):
                     runtime_lease.release()
 
         if self._preload_generation_was_canceled(generation):
-            self._record_model_preload_result(key, generation, None)
-            self.model_preload_done.emit(generation, False, "Model preload canceled.")
+            self._finish_canceled_preload(key, generation)
             return
         self._record_model_preload_result(key, generation, None)
         self.model_preload_done.emit(
@@ -7458,6 +7453,7 @@ class DictationController(QtCore.QObject):
         if self._shutdown_started:
             return
         with self._preload_result_lock:
+            canceled = generation in self._preload_canceled_generations
             self._preload_canceled_generations.discard(generation)
             self._preload_load_skipped_generations.discard(generation)
             cleanup_note = self._preload_cleanup_notes.pop(generation, "")
@@ -7502,7 +7498,7 @@ class DictationController(QtCore.QObject):
                 QtCore.QTimer.singleShot(1200, self.show_idle_status)
             return
 
-        if after_resume and not success and "canceled" not in message.lower():
+        if after_resume and not success and not canceled:
             self._on_resume_preload_failed(message, session_active=session_active)
             return
 
@@ -7527,7 +7523,7 @@ class DictationController(QtCore.QObject):
                 )
         else:
             self._logger.warning("Model preload failed: %s", message)
-            if "canceled" in message.lower():
+            if canceled:
                 # A Settings save that leaves the local engine cancels the
                 # running generation without bumping it and without
                 # `_preload_cancel_requested`, so the worker's "Model
@@ -12431,7 +12427,7 @@ class DictationController(QtCore.QObject):
             )
 
         if _canceled():
-            raise RuntimeError("Model download canceled.")
+            raise ModelDownloadCanceled("Model download canceled.")
         # Before any download: on Windows ARM64 (no CTranslate2) the preload
         # fetched a whole Whisper model only to fail loading it afterwards.
         reason = local_runtime_support.unavailable_reason(settings.model_size)
@@ -12459,7 +12455,7 @@ class DictationController(QtCore.QObject):
                 cancel_check=_canceled,
             )
         except ModelDownloadCanceled as exc:
-            raise RuntimeError("Model download canceled.") from exc
+            raise ModelDownloadCanceled("Model download canceled.") from exc
         if outcome == ACQUIRE_JOINED:
             # The Local tab (or an earlier preload) just finished this exact
             # model while we waited; nothing left to fetch.
@@ -12497,7 +12493,7 @@ class DictationController(QtCore.QObject):
                             ).left_files
                             if left:
                                 self._note_preload_cleanup(generation, left)
-                        raise RuntimeError("Model download canceled.")
+                        raise ModelDownloadCanceled("Model download canceled.")
                     returncode = process.poll()
                     if returncode is not None:
                         if returncode != 0:

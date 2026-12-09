@@ -1272,6 +1272,36 @@ def test_a_failed_preload_shows_the_download_workers_source_reasons(monkeypatch)
         _ = app
 
 
+@pytest.mark.parametrize("after_resume", [False, True])
+def test_a_source_canceling_its_request_is_still_a_preload_failure(
+    monkeypatch, after_resume
+):
+    controller, app, overlay, _settings = _preloading_controller(monkeypatch)
+    generation = controller._preload_generation
+    message = (
+        "Hugging Face: request canceled by the gateway. "
+        "modelscope.cn: timed out. modelscope.ai: timed out."
+    )
+    resume_failures = []
+    monkeypatch.setattr(
+        controller,
+        "_on_resume_preload_failed",
+        lambda text, *, session_active: resume_failures.append((text, session_active)),
+    )
+    if after_resume:
+        controller._resume_preload_generation = generation
+
+    try:
+        controller._on_model_preload_done(generation, False, message)
+        if after_resume:
+            assert resume_failures == [(message, False)]
+        else:
+            assert overlay.states[-1] == ("Error", message)
+    finally:
+        controller.shutdown()
+        _ = app
+
+
 def test_quit_keeps_resumable_preload_bytes(monkeypatch, tmp_path):
     from stt_app.model_download_coordinator import (
         request_download_shutdown,
@@ -9983,6 +10013,7 @@ def test_a_status_repaint_keeps_the_pending_insert_offer(repaint, monkeypatch):
     elif repaint == "preload_failed_canceled":
         with controller._preload_result_lock:
             generation = controller._preload_generation
+        controller._cancel_preload_generation(generation)
         controller._on_model_preload_done(
             generation, False, "Model download canceled before it finished."
         )

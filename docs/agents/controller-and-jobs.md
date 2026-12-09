@@ -701,6 +701,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   preload retries every save).
   - The preload overlay starts at zero and takes download progress from the
     worker. A finished worker's error keeps every attempted source's reason.
+    Completion checks the generation's cancellation state so a source's
+    own cancellation message remains an error the user can read.
     During quit the worker stops without removing its staged files, even as
     the Settings download queue gives up its interest in them.
   - It lists every constructor argument and only those, per engine and for

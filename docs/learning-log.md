@@ -7,6 +7,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
 
 - The parent reads a tagged worker error message, preserving each source's
   reason in the Models tooltip, log, preload overlay and Whisper batch failure.
+  The preload reads cancellation state separately from error text. If Hugging
+  Face reports a transport error and leaves a wrong file, both reasons appear.
 - Cancel Downloads signals the worker and leaves process termination to that
   thread. Normal quit retains staged bytes for retry, including when a preload
   owns the download. The overlay and Models tab both use the same reported

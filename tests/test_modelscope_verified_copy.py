@@ -655,6 +655,23 @@ def test_when_every_copy_fails_the_error_names_each_one(hosts, blocked_hub, flui
     assert f"{_WEIGHTS}.ms-part" not in _installed(fluid)
 
 
+def test_hub_failure_after_a_wrong_file_keeps_both_reasons(hosts, fluid, monkeypatch):
+    def snapshot(_repo_id, **kwargs):
+        stage = Path(kwargs["local_dir"])
+        stage.mkdir(parents=True)
+        (stage / _WEIGHTS).write_bytes(_altered(_FILES[_WEIGHTS]))
+        raise ConnectionError("network disconnected mid-transfer")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    with pytest.raises(RuntimeError) as error:
+        local_webgpu_asr.download_webgpu_model_snapshot(FLUID_SPEECH_PRO_MODEL_SIZE)
+
+    message = str(error.value)
+    assert "network disconnected mid-transfer" in message
+    assert f"SHA-256 mismatch for {_WEIGHTS}" in message
+    assert "modelscope.cn" in message and "modelscope.ai" in message
+
+
 @pytest.mark.parametrize(
     "error",
     [http.client.IncompleteRead(b'{"Succ'), http.client.BadStatusLine("garbage")],

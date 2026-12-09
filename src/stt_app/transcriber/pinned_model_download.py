@@ -139,8 +139,10 @@ def download_pinned_snapshot(
             hf_error = exc
         differing = _stage_hub_files(hub_dir, pending, staged)
         if differing:
-            detail = ", ".join(differing)
-            hf_error = RuntimeError(f"Pinned size or SHA-256 mismatch for {detail}")
+            mismatch = f"Pinned size or SHA-256 mismatch for {', '.join(differing)}"
+            if hf_error is not None:
+                mismatch = f"{ms.without_full_stop(hf_error)}. {mismatch}"
+            hf_error = RuntimeError(mismatch)
     if pending:
         if hf_error is None:
             hf_error = RuntimeError(
