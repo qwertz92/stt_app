@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..config import (
+    APP_USER_AGENT,
     DOC_MODELS_PATH,
     DOC_SSL_PROXY_PATH,
     MODEL_REPO_MAP,
@@ -127,7 +128,7 @@ def download_pinned_snapshot(
                 cache_dir=str(hub_dir / ".cache" / "hub"),
                 max_workers=2,
                 token=False,
-                user_agent="stt_app research script",
+                user_agent=APP_USER_AGENT,
                 **kwargs,
             )
         except Exception as exc:

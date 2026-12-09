@@ -855,3 +855,20 @@ def test_a_rest_request_names_the_app_not_python_urllib():
 
 def test_a_user_agent_the_caller_set_is_kept():
     assert _user_agent_a_local_server_saw({"User-Agent": "other/1"}) == "other/1"
+
+
+def test_no_request_of_the_app_calls_itself_a_research_script():
+    """`<project> research script` is the name agents give their own one-off
+    lookups. Model downloads of the app went out under it on 2026-12-09; the
+    app's requests carry `config.APP_USER_AGENT`."""
+    from pathlib import Path
+
+    import stt_app
+
+    package = Path(stt_app.__file__).parent
+    offenders = [
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*.py")
+        if "research script" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []

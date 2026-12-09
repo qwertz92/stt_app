@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING
 
-from ..config import DOC_MODELS_PATH
+from ..config import APP_USER_AGENT, DOC_MODELS_PATH
 
 if TYPE_CHECKING:
     from ..config import PinnedFile
@@ -306,7 +306,7 @@ def _open(url: str, headers: dict[str, str] | None = None, timeout: float = 60):
     if urllib.parse.urlsplit(url).scheme.lower() != "https":
         raise ModelScopeError("ModelScope requests require HTTPS.")
     request = urllib.request.Request(
-        url, headers={"User-Agent": "stt_app research script", **(headers or {})}
+        url, headers={"User-Agent": APP_USER_AGENT, **(headers or {})}
     )
     return _HTTPS_OPENER.open(request, timeout=timeout)
 
