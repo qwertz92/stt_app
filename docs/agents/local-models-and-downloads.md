@@ -766,6 +766,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     copies `vendor/` beside the staged manifest. The changed lock integrity
     detects drift even though both packages report 4.3.2. The real Windows
     staged install swapped in 23.6 s and the following sync was a no-op.
+- **Cohere Transcribe 2 and Nano use the pinned q4 exports** (2026-12-09).
+  The pinned file map supplies their inventory layouts. Nano requires
+  547,280,046 bytes and 2B requires 2,289,028,232 bytes, including its second
+  encoder data shard. There are no matching ModelScope mirrors.
+  Both offer Auto and the 14 explicit languages of 03-2026. Reject unsupported
+  values before loading. For Auto, omit `language`. The app uses the export's
+  verbatim style and 512-token generation limit. The pipeline splits at quiet
+  points into parts of at most 35 seconds and can recognize different languages
+  in different parts. A part that reaches the token limit returns the available
+  text and the following part still runs. Keep 03-2026 offered for comparison.
 - **A source checkout keeps `node_modules` in step with `package-lock.json`
   by itself; the installed app never runs npm** (2026-10-17, owner
   complaint: after `git pull` brought the 2026-10-10 lock, the work PC's

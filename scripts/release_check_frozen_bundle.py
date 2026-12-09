@@ -8,7 +8,7 @@ Against `stt_app.exe` from a `onedir` build, in this order:
      local runtime that is cached (onnx-asr, faster-whisper, ONNX Runtime
      GenAI, Node/ONNX, the Granite CTC graph), and every case has to produce
      text,
-  3. with `--node-models`, the same worker runs all three Node.js models on
+  3. with `--node-models`, the same worker runs all cached Node.js models on
      webgpu and on cpu, which is the pass that exercises the bundled Node
      runtime and Transformers.js on both devices,
   4. unless `--no-gui`, the frozen GUI itself is started for 40 seconds and
@@ -43,8 +43,8 @@ with `--node-models`, and 40 seconds more with the GUI pass.
 
 LANGUAGE
 `--language` defaults to `auto`, which reaches the worker as "no language" --
-faster-whisper then detects it, Parakeet ignores it, and Cohere falls back to
-German because it has no auto mode at all. Name the clip's real language when
+faster-whisper and Cohere Transcribe 2 detect it, Parakeet ignores it, and
+Cohere Transcribe 03-2026 uses German. Name the clip's real language when
 you know it; the numbers are then comparable with the benchmark history. The
 models checked here all accept `auto`.
 
@@ -73,6 +73,7 @@ import _release_check_common as common
 
 common.add_src_to_sys_path()
 
+from stt_app.config import LOCAL_WEBGPU_MODEL_SIZES  # noqa: E402
 from stt_app.update_checker import SKIP_STARTUP_UPDATE_CHECK_ENV_VAR  # noqa: E402
 
 EVENT_PREFIX = "@@STTBENCH@@"
@@ -89,10 +90,7 @@ PREFERRED = (
     "granite-5.0-470m-turboctc-multi",
 )
 WHISPER_SIZES = ("large-v3-turbo",)
-NODE_MODELS = (
-    "cohere-transcribe-03-2026",
-    "granite-speech-5.0-2b",
-)
+NODE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 NODE_DEVICES = ("webgpu", "cpu")
 
 

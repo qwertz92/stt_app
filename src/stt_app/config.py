@@ -292,8 +292,14 @@ FASTER_WHISPER_MODEL_SIZES = (
     "large-v3-turbo",  # Multilingual, ~1.6 GB, pruned large-v3 (4 decoder layers)
 )
 
+LOCAL_COHERE_V2_MODEL_SIZES = (
+    "cohere-transcribe-2.0-nano",
+    "cohere-transcribe-2.0",
+)
+
 LOCAL_WEBGPU_MODEL_SIZES = (
     "cohere-transcribe-03-2026",
+    *LOCAL_COHERE_V2_MODEL_SIZES,
     "granite-speech-5.0-2b",
 )
 
@@ -354,8 +360,7 @@ LOCAL_ONNX_MODEL_SIZES = (
 DEVICE_AWARE_LOCAL_MODELS = LOCAL_WEBGPU_MODEL_SIZES + LOCAL_NEMOTRON_MODEL_SIZES
 
 LOCAL_ONNX_MODEL_PRECISION: dict[str, str] = {
-    "cohere-transcribe-03-2026": "q4",
-    "granite-speech-5.0-2b": "q4",
+    **dict.fromkeys(LOCAL_WEBGPU_MODEL_SIZES, "q4"),
     NEMOTRON_MODEL_SIZE: "int4",
     PARAKEET_MODEL_SIZE: "int8",
     FLUID_SPEECH_PRO_MODEL_SIZE: "int8",
@@ -363,8 +368,7 @@ LOCAL_ONNX_MODEL_PRECISION: dict[str, str] = {
 }
 
 LOCAL_ONNX_MODEL_RUNTIME_LABELS: dict[str, str] = {
-    "cohere-transcribe-03-2026": "ONNX/WebGPU q4",
-    "granite-speech-5.0-2b": "ONNX/WebGPU q4",
+    **dict.fromkeys(LOCAL_WEBGPU_MODEL_SIZES, "ONNX/WebGPU q4"),
     NEMOTRON_MODEL_SIZE: "ORT GenAI INT4, 560 ms streaming",
     PARAKEET_MODEL_SIZE: "onnx-asr INT8 TDT, CPU",
     FLUID_SPEECH_PRO_MODEL_SIZE: "onnx-asr INT8 TDT, CPU",
@@ -536,6 +540,8 @@ MODEL_REPO_MAP: dict[str, str] = {
     "large-v3": "Systran/faster-whisper-large-v3",
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "cohere-transcribe-03-2026": "onnx-community/cohere-transcribe-03-2026-ONNX",
+    "cohere-transcribe-2.0-nano": "onnx-community/cohere-transcribe-2.0-nano-ONNX",
+    "cohere-transcribe-2.0": "onnx-community/cohere-transcribe-2.0-ONNX",
     "granite-speech-5.0-2b": "ibm-granite/granite-speech-5.0-2b-ONNX",
     NEMOTRON_MODEL_SIZE: ("onnx-community/nemotron-3.5-asr-streaming-0.6b-onnx-int4"),
     PARAKEET_MODEL_SIZE: "istupakov/parakeet-tdt-0.6b-v3-onnx",
@@ -566,6 +572,8 @@ MODEL_ESTIMATED_SIZE_MB: dict[str, int] = {
     # Selectable local ONNX downloads. Cohere and Granite 5.0 2B
     # are q4 Transformers.js packages.
     "cohere-transcribe-03-2026": 2_128,
+    "cohere-transcribe-2.0-nano": 547,
+    "cohere-transcribe-2.0": 2_289,
     "granite-speech-5.0-2b": 1_730,
     NEMOTRON_MODEL_SIZE: 793,
     # Measured from the int8 download: 670.48 MB.
@@ -598,6 +606,47 @@ class PinnedModelFiles(NamedTuple):
     @property
     def total_bytes(self) -> int:
         return sum(file.size for file in self.files.values())
+
+
+# These metadata files have identical contents in both Cohere Transcribe 2 exports.
+_COHERE_V2_COMMON_PINNED_FILES: dict[str, PinnedFile] = {
+    "alignment_tokenizer/tokenizer.json": PinnedFile(
+        1640211,
+        "408e25243b93fe1e1bf62eb77bc2dece0e969f2a9175d95b0b0ba98aaea40801",
+    ),
+    "alignment_tokenizer/tokenizer_config.json": PinnedFile(
+        269,
+        "0c661b8af99274bf302673793b8e85ae90050d330a8be42cf121f61c64c75f68",
+    ),
+    "chat_template.jinja": PinnedFile(
+        1921,
+        "54a355aeca36937a3152140f93316847497717c68bdcbd534ec0db154812746c",
+    ),
+    "generation_config.json": PinnedFile(
+        250,
+        "66f1c7bee7c16a0ec29b660a9c178693aa3aebc527b5b49491eae5485f947bf4",
+    ),
+    "preprocessor_config.json": PinnedFile(
+        393,
+        "e4ba22a863a955dedbb99f1aa6ef3e662b38ba9392c331f3827eb9921ab0a2f1",
+    ),
+    "processor_config.json": PinnedFile(
+        1187,
+        "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+    ),
+    "special_tokens_map.json": PinnedFile(
+        4086,
+        "d385b32b139031cd70ae6d5010b6ad47803e4e5e672418a8e2a10353eddb09bf",
+    ),
+    "tokenizer.json": PinnedFile(
+        1816684,
+        "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+    ),
+    "tokenizer_config.json": PinnedFile(
+        4238,
+        "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
+    ),
+}
 
 
 # The models downloaded at one pinned Hugging Face commit, with the size and
@@ -669,6 +718,62 @@ PINNED_MODEL_FILES: dict[str, PinnedModelFiles] = {
             "vocabulary.json": PinnedFile(
                 1068114,
                 "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+            ),
+        },
+    ),
+    "cohere-transcribe-2.0-nano": PinnedModelFiles(
+        "772ddbc4c50b683b944afd58dc48e1bbc9040797",
+        {
+            **_COHERE_V2_COMMON_PINNED_FILES,
+            "config.json": PinnedFile(
+                2312,
+                "4d9f603b73edac55973388bf1bbca680b5d1b9f10a600c894cfb928afef840d6",
+            ),
+            "onnx/decoder_model_merged_q4.onnx": PinnedFile(
+                231730,
+                "4cfefda868de8c21a6dc61f1b02866fa9a6a2a6adc665f3fa2ed7d7d4aae2a87",
+            ),
+            "onnx/decoder_model_merged_q4.onnx_data": PinnedFile(
+                119590912,
+                "f16753ba8f7be5743b85430768d2f956aee6cf88bd16ca858e2234488a385a67",
+            ),
+            "onnx/encoder_model_q4.onnx": PinnedFile(
+                963817,
+                "785079b9d128be0c60875457f9d532d54a3877f9872a508618951c5806341030",
+            ),
+            "onnx/encoder_model_q4.onnx_data": PinnedFile(
+                423022036,
+                "455bd3e0856f847048a851f46bdbd1ae1b4e270ba2b1f0e9268bfc94a5e4cfaa",
+            ),
+        },
+    ),
+    "cohere-transcribe-2.0": PinnedModelFiles(
+        "03597dd031704c6ca168d70cfe7026176dd952b5",
+        {
+            **_COHERE_V2_COMMON_PINNED_FILES,
+            "config.json": PinnedFile(
+                2314,
+                "645d69ec3aa6b45c2075e560cd8e1d47aeabe9cbf226f9dce20592a12b01d697",
+            ),
+            "onnx/decoder_model_merged_q4.onnx": PinnedFile(
+                455346,
+                "3feaf38843453f8d214ebfa74fe71fae1f2e34bdbc1a42a4568f53ff6599fb7d",
+            ),
+            "onnx/decoder_model_merged_q4.onnx_data": PinnedFile(
+                161583104,
+                "02df5f34e56c9df9731cb07df306f28893d20eeb0f6a605296be9084b0792e3c",
+            ),
+            "onnx/encoder_model_q4.onnx": PinnedFile(
+                2067265,
+                "34dbbc4dff74a1cf1e419f65494bad993953e125fa385cf9f32cf12a008773bf",
+            ),
+            "onnx/encoder_model_q4.onnx_data": PinnedFile(
+                1073694164,
+                "6e94aa110c11a693595ddbd338454807fb67af1b7c7d4f3113008b278bd3422f",
+            ),
+            "onnx/encoder_model_q4.onnx_data_1": PinnedFile(
+                1047756800,
+                "8b083a54bbb5f4acdb043a2465b09b1c3a9fa11807f6bf5d629ba82eeb06f5e7",
             ),
         },
     ),
@@ -1872,10 +1977,14 @@ LOCAL_BATCH_ONLY_MODELS = (
 # How a sentence names the local model that streams ("Local (on this PC) with
 # NVIDIA Nemotron 3.5"); the start of its picker label, which a test checks.
 LOCAL_STREAMING_MODEL_NAME = "NVIDIA Nemotron 3.5"
-# Models that take an explicit language (Cohere even needs one).
+# Models that take an explicit language. Cohere 03-2026 requires one.
 LOCAL_EXPLICIT_LANGUAGE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 MODEL_LANGUAGE_MODES: dict[tuple[str, str], tuple[str, ...]] = {
     ("local", "cohere-transcribe-03-2026"): COHERE_LANGUAGE_MODES,
+    **dict.fromkeys(
+        (("local", model) for model in LOCAL_COHERE_V2_MODEL_SIZES),
+        ("auto", *COHERE_LANGUAGE_MODES),
+    ),
     ("local", "granite-speech-5.0-2b"): GRANITE_LANGUAGE_MODES,
     ("local", NEMOTRON_MODEL_SIZE): NEMOTRON_LANGUAGE_MODES,
     ("local", PARAKEET_MODEL_SIZE): PARAKEET_LANGUAGE_MODES,

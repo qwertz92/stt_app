@@ -687,6 +687,8 @@ _LOCAL_MODEL_NAMES_AND_NOTES: dict[str, tuple[str, str]] = {
     "large-v3": ("large-v3", "multilingual"),
     "large-v3-turbo": ("large-v3-turbo", "multilingual, fast"),
     "cohere-transcribe-03-2026": ("Cohere Transcribe 03-2026", "ONNX/WebGPU"),
+    "cohere-transcribe-2.0-nano": ("Cohere Transcribe 2 Nano", "ONNX/WebGPU"),
+    "cohere-transcribe-2.0": ("Cohere Transcribe 2", "ONNX/WebGPU"),
     "granite-speech-5.0-2b": (
         "IBM Granite Speech 5.0 2B",
         "ONNX/WebGPU, punctuated",

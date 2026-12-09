@@ -1869,6 +1869,28 @@ def test_language_options_follow_the_selected_local_model():
 
     assert _combo_offers(dialog.language_combo, "auto") is False
     assert _combo_item_enabled(dialog.language_combo, "de") is True
+
+    for model in ("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"):
+        index = dialog.model_combo.findData(model)
+        assert index >= 0
+        dialog.model_combo.setCurrentIndex(index)
+        assert set(_combo_data(dialog.language_combo)) == {
+            "auto",
+            "ar",
+            "de",
+            "el",
+            "en",
+            "es",
+            "fr",
+            "it",
+            "ja",
+            "ko",
+            "nl",
+            "pl",
+            "pt",
+            "vi",
+            "zh",
+        }
     _ = app
 
 

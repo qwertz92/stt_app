@@ -65,6 +65,8 @@ language handling, see [Local ONNX Runtime Guide](local-onnx-runtime.md).
 | `large-v3` | CTranslate2 | ~3.09 GB | Multilingual | Best Whisper quality (NVIDIA GPU recommended) |
 | `large-v3-turbo` | CTranslate2 | ~1.62 GB | Multilingual | Fast + high quality — pruned version of large-v3 |
 | `cohere-transcribe-03-2026` | ONNX/WebGPU | ~2.13 GB q4 | 14 explicit languages; no Auto | High-quality local ASR, batch mode only |
+| `cohere-transcribe-2.0-nano` | ONNX/WebGPU | ~0.55 GB q4 | Auto or 14 explicit languages | Cohere Transcribe 2 Nano, batch only |
+| `cohere-transcribe-2.0` | ONNX/WebGPU | ~2.29 GB q4 | Auto or 14 explicit languages | Cohere Transcribe 2 (2B), batch only |
 | `granite-speech-5.0-2b` | ONNX/WebGPU | ~1.73 GB q4 | Auto + the languages IBM lists | IBM's newest speech model (Apache-2.0); German 3.5 % and English 4.9 % in Auto (5.3 % with a language chosen) on the 2026-11-25 test; batch mode only |
 | `nemotron-3.5-asr-streaming-0.6b-int4` | ORT GenAI INT4 | ~793 MB | Auto + 28 transcription-ready/broad-coverage languages | True cache-aware local streaming at fixed 560 ms chunks |
 | `parakeet-tdt-0.6b-v3` | onnx-asr INT8 (CPU) | ~670 MB | Auto (multilingual, no selection needed) | RTF 0.043 on one 2026-08 recording, 0.085 on the 2026-11-25 FLEURS clips (different recordings), no GPU or Node.js needed, batch mode only |
@@ -148,11 +150,17 @@ samples before changing the default.
 Cohere Transcribe and IBM Granite Speech are selectable under the normal local
 model list, but they are not CTranslate2 models. They use a separate Node.js
 ONNX runtime and run in **batch mode only**. Cohere and Granite 5.0 2B both use
-Transformers.js q4 ONNX packages loaded through the high-level
-`GraniteSpeechForConditionalGeneration` pipeline -- there is exactly one ONNX
-path here since the raw-graph variants were retired. The helper process is kept
+Transformers.js q4 ONNX packages. Cohere uses the automatic speech recognition
+pipeline. Granite uses `GraniteSpeechForConditionalGeneration` with IBM's prompt. The helper process is kept
 alive only while a transcription or benchmark case is active, so the app does
 not keep a large ONNX runtime idling after normal dictation.
+
+Cohere Transcribe 2 and Nano use their default verbatim transcript style. In
+Auto, each part of the recording can be recognized in a different language.
+The models also accept Arabic, German, Greek, English, Spanish, French,
+Italian, Japanese, Korean, Dutch, Polish, Portuguese, Vietnamese and Chinese.
+The app includes a [temporary Transformers.js build](../vendor/README.md)
+until the official package supports both models.
 
 Granite 5.0 2B loads three q4 graphs from IBM's package: the audio encoder
 (`audio_encoder_q4`) and, in `q4f16`, the token embedding and the merged
@@ -245,7 +253,10 @@ Transformers.js. For other offered formats, such as MP3 or FLAC, the app
 converts the selected file to a temporary mono PCM WAV for the runner.
 
 Long audio is handled conservatively. Cohere uses the Transformers.js Cohere
-ASR pipeline, which chunks long audio internally. Granite is processed through a
+ASR pipeline, which chunks long audio internally. Cohere Transcribe 2 and
+Nano split at quiet points with a 35-second maximum per part. Generation stops
+at 512 tokens per part, including the decoder prompt. The pipeline returns any
+text generated so far and continues with subsequent parts. Granite uses a
 model-specific path, so the app chunks Granite audio at quiet boundaries with a
 maximum chunk size of 30 seconds before generation. This keeps long recordings
 from being sent as one very large prompt/audio feature block, but it is still
@@ -420,7 +431,9 @@ Public ModelScope listings compared with the pinned table on 2026-12-09:
 |-------|---------------|---------------|
 | Whisper large-v3 | Matches, 5 files | No copy |
 | Whisper large-v3-turbo | Matches, 5 files | No copy |
-| Cohere Transcribe | Matches, 10 files | No copy |
+| Cohere Transcribe 03-2026 | Matches, 10 files | No copy |
+| Cohere Transcribe 2 Nano | No copy | No copy |
+| Cohere Transcribe 2 | No copy | No copy |
 | Nemotron 3.5 INT4 | Matches, 12 files | No copy |
 | Parakeet v3 | No copy | `qwertz92/parakeet-tdt-0.6b-v3-onnx` matches, 4 files |
 | Fluid Speech Pro | Matches, 8 files | `qwertz92/fluid-speech-pro-onnx` matches, 8 files |

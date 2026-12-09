@@ -24,6 +24,7 @@ from ..config import (
     DOC_MODELS_PATH,
     FLUID_SPEECH_PRO_MODEL_SIZE,
     GRANITE_CTC_MODEL_SIZE,
+    LOCAL_COHERE_V2_MODEL_SIZES,
     LOCAL_ONNX_MODEL_PRECISION,
     LOCAL_ONNX_MODEL_SIZES,
     LOCAL_WEBGPU_AUTO_DEVICE_ORDER,
@@ -246,6 +247,14 @@ _GRANITE_CTC_INT8_LAYOUT = _OnnxModelLayout(
 
 _MODEL_LAYOUTS: dict[str, _OnnxModelLayout] = {
     "cohere-transcribe-03-2026": _COHERE_Q4_LAYOUT,
+    **{
+        model: _OnnxModelLayout(
+            name=model,
+            precision=LOCAL_ONNX_MODEL_PRECISION[model],
+            required_files=tuple(PINNED_MODEL_FILES[model].files),
+        )
+        for model in LOCAL_COHERE_V2_MODEL_SIZES
+    },
     "granite-speech-5.0-2b": _GRANITE_5_0_Q4_LAYOUT,
     "nemotron-3.5-asr-streaming-0.6b-int4": _NEMOTRON_INT4_LAYOUT,
     PARAKEET_MODEL_SIZE: _PARAKEET_INT8_LAYOUT,
@@ -964,6 +973,11 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         normalized = (mode or DEFAULT_LANGUAGE_MODE).strip().lower()
         supported_modes = language_modes_for_selection("local", self.model_size)
         if normalized not in supported_modes:
+            if self.model_size in LOCAL_COHERE_V2_MODEL_SIZES:
+                raise ValueError(
+                    f"Cohere Transcribe 2 does not support the language '{normalized}'. "
+                    "Choose Auto or one of its 14 supported languages."
+                )
             normalized = DEFAULT_LANGUAGE_MODE
         return normalized
 
@@ -1352,9 +1366,13 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                     "id": request_id,
                     "command": "transcribe",
                     "audioPath": str(audio_path),
-                    "language": self._language_arg(),
-                    "maxNewTokens": 1024,
                 }
+                cohere_v2 = self.model_size in LOCAL_COHERE_V2_MODEL_SIZES
+                language = self._language_arg()
+                if language or not cohere_v2:
+                    request["language"] = language
+                if not cohere_v2:
+                    request["maxNewTokens"] = 1024
                 try:
                     process.stdin.write(json.dumps(request) + "\n")
                     process.stdin.flush()

@@ -1018,7 +1018,6 @@ class _GeneralTabMixin:
             )
 
         if engine == "local" and model in LOCAL_EXPLICIT_LANGUAGE_MODELS:
-            # Only Granite 5.0 2B reaches here: Cohere has its own branch above.
             return "This model supports Auto plus the languages documented for it."
 
         if engine == "local" and model in LOCAL_NEMOTRON_MODEL_SIZES:

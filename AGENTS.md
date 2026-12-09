@@ -78,6 +78,7 @@ Exception: `stt-dictation-spec.md` (legacy bilingual).
 - sounddevice for mic capture
 - faster-whisper (CTranslate2) for local transcription
 - ONNX Runtime GenAI for Nemotron 3.5 cache-aware local streaming
+- Node.js and Transformers.js for Cohere Transcribe and Granite Speech 5.0 2B, batch only
 - onnx-asr (pure Python) for NVIDIA Parakeet TDT and FluidVoice's
   Fluid Speech Pro, CPU only
 - numpy + ONNX Runtime (CPU provider) + `tokenizers` for IBM Granite Speech 5.0

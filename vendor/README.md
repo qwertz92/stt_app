@@ -16,11 +16,11 @@ bundles, generates TypeScript declarations and packs the result. It takes the
 path to a fresh build directory.
 
 ```bash
-timeout 480 bash scripts/build_cohere_transformers.sh /tmp/stt-app-transformers-build
+timeout 480 bash scripts/build_cohere_transformers.sh ./stt-app-transformers-build
 ```
 
-A fresh byte-for-byte rebuild has not been verified. Compare the printed
-SHA-256 with the value above after rebuilding.
+A fresh build on Windows-mounted storage under WSL reproduced this archive
+byte for byte. Compare the printed SHA-256 with the value above after rebuilding.
 
 The archive carries the upstream license and a modification notice in the
 package README. Both files also travel with the installed package in the

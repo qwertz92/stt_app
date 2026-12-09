@@ -1116,6 +1116,42 @@ def test_retranscribe_dialog_offers_only_languages_the_model_supports(tmp_path):
     assert dialog.selected_language_mode() in offered
 
 
+def test_retranscribe_dialog_offers_auto_and_explicit_languages_for_cohere_v2(tmp_path):
+    dialog = RetranscribeDialog(
+        entry=_entry(engine="local", model="cohere-transcribe-2.0-nano"),
+        audio_path=tmp_path / "recording.wav",
+        base_settings=AppSettings(engine="local", language_mode="de"),
+        transcribe=lambda *args, **kwargs: (True, ""),
+    )
+    try:
+        assert dialog.selected_model() == "cohere-transcribe-2.0-nano"
+        offered = {
+            dialog._language_combo.itemData(index)
+            for index in range(dialog._language_combo.count())
+        }
+        assert offered == {
+            "auto",
+            "ar",
+            "de",
+            "el",
+            "en",
+            "es",
+            "fr",
+            "it",
+            "ja",
+            "ko",
+            "nl",
+            "pl",
+            "pt",
+            "vi",
+            "zh",
+        }
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
 def test_retranscribe_dialog_keeps_a_failure_visible(tmp_path):
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     dialog = RetranscribeDialog(

@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
+
+- Both pinned q4 exports use the existing Node.js runner. The 2B inventory
+  requires its second encoder data shard. Auto omits the language argument,
+  and the pipeline uses the export's verbatim style and per-part token limit.
+- Cohere Transcribe 03-2026 stays selectable with its existing saved choices.
+
 ## 2026-12-09: A temporary Transformers.js package for Cohere Transcribe 2
 
 - Backported the new recognition class onto 4.3.2 and kept ONNX Runtime 1.29.0.

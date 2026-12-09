@@ -123,6 +123,8 @@ to six times the word errors of their batch mode.
 | Best accuracy without a GPU, German + English | `fluid-speech-pro` | onnx-asr int8 | ~801 MB |
 | High accuracy, punctuated text, on a GPU | `granite-speech-5.0-2b` | ONNX/WebGPU q4 | ~1.73 GB |
 | High accuracy on a GPU | `cohere-transcribe-03-2026` | ONNX/WebGPU q4 | ~2.13 GB |
+| Small download with Auto language | `cohere-transcribe-2.0-nano` | ONNX/WebGPU q4 | ~0.55 GB |
+| Cohere 2 with Auto language | `cohere-transcribe-2.0` | ONNX/WebGPU q4 | ~2.29 GB |
 | 25 European languages, no GPU or Node.js | `parakeet-tdt-0.6b-v3` | onnx-asr int8 | ~670 MB |
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` | ORT GenAI int4 | ~793 MB |
 | Whisper, multilingual, fast for its quality | `large-v3-turbo` | CTranslate2 | ~1.62 GB |
