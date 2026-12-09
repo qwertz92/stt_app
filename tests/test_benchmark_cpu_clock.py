@@ -65,11 +65,9 @@ def test_the_reading_is_time_weighted_and_has_no_peak():
         _ScriptedSource(
             [(50.0, _NOMINAL), (100.0, _NOMINAL), (110.0, _NOMINAL), (120.0, _NOMINAL)]
         ),
-        interval_s=1.0,
+        interval_s=3600.0,
         clock=clock,
     )
-    # No background thread: the test is the only sampler.
-    monitor._start_sampling = lambda: None
 
     monitor.begin()
     clock.now += 1.0
@@ -484,11 +482,13 @@ def test_old_environments_load_and_new_fields_round_trip():
 
 
 class _StuckSource:
-    """A counter whose second collection never returns (PDH hung inside
+    """A counter whose chosen collection never returns (PDH hung inside
     `PdhCollectQueryData`) until the test releases it."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, stuck_at: int = 2) -> None:
         self.release = threading.Event()
+        self.started = threading.Event()
+        self.stuck_at = stuck_at
         self.collects = 0
         self.closed = False
         self._lock = threading.Lock()
@@ -497,7 +497,8 @@ class _StuckSource:
         with self._lock:
             self.collects += 1
             number = self.collects
-        if number >= 2:
+        if number >= self.stuck_at:
+            self.started.set()
             self.release.wait(10.0)
         return 100.0, _NOMINAL
 
@@ -507,6 +508,36 @@ class _StuckSource:
 
 def _sampler_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name == "stt_app_cpu_clock"]
+
+
+@pytest.mark.parametrize("stuck_at", [1, 2], ids=["first-read", "final-read"])
+def test_hung_boundary_clock_sample_cannot_block_a_case(monkeypatch, stuck_at):
+    monkeypatch.setattr(CpuClockMonitor, "_STOP_JOIN_GRACE_S", 0.05)
+    source = _StuckSource(stuck_at=stuck_at)
+    monitor = CpuClockMonitor(source, interval_s=0.1)
+    readings = []
+
+    def run_case():
+        monitor.begin()
+        readings.append(monitor.end())
+        monitor.begin()
+        readings.append(monitor.end())
+        monitor.close()
+
+    case = threading.Thread(target=run_case, daemon=True)
+    case.start()
+    try:
+        assert source.started.wait(2)
+        case.join(timeout=1)
+        assert not case.is_alive(), "case runner waited for the stalled clock counter"
+        assert readings == [CpuClockReading(), CpuClockReading()]
+        assert source.collects == stuck_at
+        assert not source.closed
+    finally:
+        source.release.set()
+        case.join(timeout=3)
+        for sampler in _sampler_threads():
+            sampler.join(timeout=3)
 
 
 def test_nothing_an_abandoned_counter_returns_late_is_recorded(monkeypatch):

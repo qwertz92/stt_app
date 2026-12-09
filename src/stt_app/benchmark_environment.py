@@ -981,17 +981,12 @@ class _PdhProcessorClock:
 class CpuClockMonitor:
     """Measures the effective CPU clock over each case of a benchmark.
 
-    `begin` collects once (that value describes the time before the case
-    and is dropped) and starts a background thread that collects every
-    `interval_s`; `end` stops it, collects once more and returns the
-    reading. Each collection is one PDH call of about 0.1-0.5 ms with the GIL
-    released, once a second. Nothing here may fail or stall a benchmark:
-    a source that is missing, raises or answers garbage yields an
-    unmeasured reading.
+    The sampler primes the counter before the case, collects every
+    `interval_s` and takes a final sample for `end`. The case runner
+    waits at most one interval plus grace at either boundary.
     """
 
-    # How long past one sampling interval `_stop_sampling` waits for the
-    # sampler thread before it gives up on it (and on the counter).
+    # Grace beyond one sampling interval for the sampler at either boundary.
     _STOP_JOIN_GRACE_S = 2.0
 
     def __init__(
@@ -1009,6 +1004,7 @@ class CpuClockMonitor:
         self._samples: list[tuple[float, float, float]] = []
         self._last_collected = 0.0
         self._stop = threading.Event()
+        self._sample_at_end = False
         self._thread: threading.Thread | None = None
 
     @staticmethod
@@ -1030,7 +1026,7 @@ class CpuClockMonitor:
         now = self._clock()
         with self._lock:
             if source is None or source is not self._source:
-                # Dropped while the call was in flight (`_stop_sampling`):
+                # Dropped while the call was in flight:
                 # whatever it returns is not this monitor's to record.
                 return
             span = now - self._last_collected
@@ -1050,28 +1046,44 @@ class CpuClockMonitor:
 
     def begin(self) -> None:
         self._stop_sampling()
-        self._collect(self._source)
         with self._lock:
             self._samples = []
-            self._last_collected = self._clock()
         if self._source is not None:
             self._start_sampling()
 
     def _start_sampling(self) -> None:
         self._stop = threading.Event()
-        self._thread = threading.Thread(
+        primed = threading.Event()
+        thread = threading.Thread(
             target=self._sample_until_stopped,
-            args=(self._stop,),
+            args=(self._stop, primed),
             name="stt_app_cpu_clock",
             daemon=True,
         )
-        self._thread.start()
+        try:
+            thread.start()
+        except (RuntimeError, MemoryError):
+            return
+        self._thread = thread
+        if not primed.wait(self._interval_s + self._STOP_JOIN_GRACE_S):
+            self._stop.set()
+            self._source = self._thread = None
 
-    def _sample_until_stopped(self, stop: threading.Event) -> None:
+    def _sample_until_stopped(
+        self, stop: threading.Event, primed: threading.Event
+    ) -> None:
+        self._collect(self._source)
+        if stop.is_set():
+            return
+        with self._lock:
+            self._last_collected = self._clock()
+        primed.set()
         while not stop.wait(self._interval_s):
             self.sample()
+        if self._sample_at_end:
+            self.sample()
 
-    def _stop_sampling(self) -> bool:
+    def _stop_sampling(self, *, sample_at_end: bool = False) -> bool:
         """Stops the sampler; False when it was still inside the counter.
 
         A thread that outlived the join is stuck in a Windows call on this
@@ -1081,6 +1093,7 @@ class CpuClockMonitor:
         monitor is inert from here on, so this and later cases read unmeasured.
         """
         thread, self._thread = self._thread, None
+        self._sample_at_end = sample_at_end
         self._stop.set()
         if thread is None:
             return True
@@ -1092,9 +1105,7 @@ class CpuClockMonitor:
 
     def end(self) -> CpuClockReading:
         try:
-            stopped = self._stop_sampling()
-            if stopped:
-                self.sample()
+            stopped = self._stop_sampling(sample_at_end=True)
             with self._lock:
                 samples = list(self._samples)
                 self._samples = []

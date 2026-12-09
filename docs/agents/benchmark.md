@@ -570,10 +570,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     load. `CallNtPowerInformation(ProcessorInformation).CurrentMhz` read 4701
     in every phase, so it is not used. WMI `MaxClockSpeed` stays the
     environment's nominal label.
-  - `CpuClockMonitor`: `begin` collects once (that value covers the time
-    before the case and is dropped), a daemon thread collects every 1 s, `end`
-    collects once more. Average = time-weighted over the whole case (load,
-    warm-up and runs), over all logical processors. No peak (2026-12-08
+  - `CpuClockMonitor`: one daemon thread primes the counter (that value
+    covers the time before the case and is dropped), collects every 1 s
+    and takes the final sample when `end` signals it. The average is
+    weighted by time over the whole case (load, warm-up and runs), over
+    all logical processors. No peak (2026-12-08
     review): the highest one-second mean over all processors read 4.96 GHz
     under a 4.97 GHz average on a 1.47 s case, a failed 0.34 s case set a
     run's peak, and with one busy core at 5.34 GHz it was no core's real
@@ -581,13 +582,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
     case, on a helper thread bounded at 5 s (`open_cpu_clock_monitor`); a
     query that opens after that wait is closed by the helper. Anything
     failing gives an unmeasured reading, never an exception.
-  - A sampler stuck inside Windows is abandoned, not raced (final review of
-    2026-12-08): `_stop_sampling` joins the thread for one interval plus
-    `_STOP_JOIN_GRACE_S` (2 s); a thread still alive after that is inside
-    `PdhCollectQueryData` on the one query, and `end` then collected on it
-    from a second thread while `close` closed it under the first. Now the
-    monitor drops its source (it leaks with the thread, like a query that
-    hung on open): that case reads unmeasured, the counter is never
+  - The case runner waits up to one interval plus `_STOP_JOIN_GRACE_S`
+    (2 s) for the initial collection and for the sampler to finish. A
+    counter still busy after that is abandoned, like a query that hung on
+    open. The case reads unmeasured, the counter is never
     collected on or closed again, `begin` starts no second sampler, and the
     later cases read unmeasured too. A call that returns after the source was
     dropped (it hung in the first case, `end` abandoned the source, and the call
