@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Cohere Transcribe 2 runs on the owner's GPU before Transformers.js supports it
+
+- The official `onnx-community` exports of Cohere Transcribe 2 and 2 Nano were run with the head of
+  huggingface/transformers.js#1995 built locally: both load and transcribe on the Arc A750 (WebGPU)
+  and on CPU with the app's onnxruntime-node 1.29.0. On a 28.6 s German clip the Nano needed 0.83 to
+  1.01 s, the 2B model 1.90 to 2.80 s and the shipped 03-2026 0.95 to 1.58 s of compute.
+- No own ONNX conversion is needed; what is missing is a released Transformers.js with the model
+  class. The figures and the integration notes are in `docs/agents/upstream-watch.md`.
+
 ## 2026-12-09: Make benchmark transcript comparison checkboxes readable and usable in groups
 
 - The Windows item delegate drew a low-contrast check indicator inside the
