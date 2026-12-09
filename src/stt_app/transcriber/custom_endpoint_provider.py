@@ -360,11 +360,6 @@ def _last_line(text: str) -> str:
     return lines[-1] if lines else ""
 
 
-def _error_tail(text: str) -> str:
-    """The last non-empty line, capped for an error message."""
-    return _last_line(text)[:_ERROR_TAIL_MAX_CHARS]
-
-
 def _strip_reply_wrapping(text: str) -> str:
     """Remove a code fence or one pair of quotes an LLM put around its reply."""
     value = str(text or "").strip()
@@ -463,7 +458,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
 
     # -- Credentials -------------------------------------------------------
 
-    def _run_key_command(self) -> str:
+    def _run_key_command(self, *previous_tokens: str) -> str:
         """Run the key command and return the token it printed.
 
         No shell, no console window, no stdin. The token is the last non-empty
@@ -507,7 +502,13 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         # message to stdout ("Please run 'login' first"), which is no token.
         token = _last_line(completed.stdout or "")
         if completed.returncode != 0 or not token:
-            reason = _error_tail(completed.stderr or "")
+            possible_token = token if not _header_unsafe(token) else ""
+            reason = self._scrub(
+                _last_line(completed.stderr or ""),
+                *previous_tokens,
+                self._cached_token,
+                possible_token,
+            )[:_ERROR_TAIL_MAX_CHARS]
             detail = f": {reason}" if reason else ""
             if completed.returncode == 0:
                 raise TranscriptionError(
@@ -527,7 +528,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         )
         return token
 
-    def _token(self, *, refresh: bool = False) -> str:
+    def _token(self, *previous_tokens: str, refresh: bool = False) -> str:
         """The Bearer token: the key command's (cached) or the stored key."""
         if not self._key_command:
             return self._api_key
@@ -538,7 +539,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 or not self._cached_token
                 or now >= self._cached_token_expires_at
             ):
-                self._cached_token = self._run_key_command()
+                self._cached_token = self._run_key_command(*previous_tokens)
                 self._cached_token_expires_at = now + CUSTOM_KEY_COMMAND_TTL_S
             return self._cached_token
 
@@ -585,7 +586,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         """
 
         def send_attempt(*, refresh: bool = False) -> bytes:
-            token = self._token(refresh=refresh)
+            token = self._token(*(request_tokens or ()), refresh=refresh)
             if request_tokens is not None and token not in request_tokens:
                 request_tokens.append(token)
             return self._read(build(token), timeout, max_bytes)
@@ -1041,8 +1042,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             ]
             if not texts and refusals:
                 raise TranscriptionError(
-                    f"{self._name}: the model refused: "
-                    f"{body_excerpt(refusals[0], self._scrub)}"
+                    f"{self._name}: the model refused: {body_excerpt(refusals[0], redact)}"
                 )
             content = " ".join(texts)
         if not isinstance(content, str):

@@ -14,7 +14,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
   combo has a current entry while its edit field is blank.
 - Both Custom transcription styles now redact the first token after a 401
   refresh. The same token tracking serves model listing and remains scoped
-  to one transcription, including its audio parts.
+  to one transcription, including its audio parts. A chat refusal part
+  and a failed refresh's stderr are redacted before shortening their text.
 
 ## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
 
