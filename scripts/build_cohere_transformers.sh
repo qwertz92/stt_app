@@ -6,6 +6,7 @@ if [[ $# != 1 ]]; then
     echo "Usage: $0 PATH_TO_NEW_BUILD_DIRECTORY" >&2
     exit 2
 fi
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir "$1"
 cd "$1"
 build_dir=$PWD
@@ -45,6 +46,8 @@ tar -xf pnpm.tgz -C pnpm --strip-components=1
 
 cd base-source
 git apply -p2 ../backport.patch
+# stt_app's own correction on top of the pull request (vendor/README.md).
+git apply -p2 "$repo_root/vendor/cohere-v2-free-unused-cache.patch"
 node "$build_dir/pnpm/bin/pnpm.cjs" --filter '@huggingface/transformers...' install \
     --frozen-lockfile --ignore-scripts --store-dir "$build_dir/pnpm-store"
 cd packages/transformers
@@ -56,8 +59,10 @@ cat > README.md <<'NOTICE'
 
 This Apache-2.0 build backports Cohere Transcribe 2 and Nano from
 [Hugging Face Transformers.js PR #1995](https://github.com/huggingface/transformers.js/pull/1995).
-The backport keeps the 4.3.2 audio preparation API. See LICENSE for the
-upstream licensing terms.
+The backport keeps the 4.3.2 audio preparation API. One change is stt_app's
+own: `getPastKeyValues` in `src/models/modeling_utils.js` frees the encoder
+cache outputs that a decoding step returns and generation does not keep.
+See LICENSE for the upstream licensing terms.
 NOTICE
 npm pack --ignore-scripts --pack-destination "$build_dir"
 tarball="$build_dir/huggingface-transformers-4.3.2.tgz"

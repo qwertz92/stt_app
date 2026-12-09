@@ -911,6 +911,33 @@ def test_a_first_install_needs_no_tree_to_compare_with(monkeypatch, tmp_path):
     assert _node_packages.lock_drift(root) == []
 
 
+def test_the_staged_install_finds_the_archives_the_manifest_points_at(
+    monkeypatch, tmp_path
+):
+    """`package.json` names the self-built Transformers.js as
+    `file:vendor/...`, which npm resolves beside the manifest it runs on:
+    without the folder in the staging directory every `npm ci` fails and the
+    checkout stays on its old packages."""
+    runner = _checkout(tmp_path, lock=NEW, installed=OLD)
+    root = runner.parents[2]
+    (root / "vendor").mkdir()
+    (root / "vendor" / "library.tgz").write_bytes(b"archive")
+    seen: list[bytes] = []
+
+    class _NpmThatReadsTheArchive(_FakeNpm):
+        def __call__(self, arguments, *, timeout, cwd, **kwargs):
+            seen.append((Path(cwd) / "vendor" / "library.tgz").read_bytes())
+            return super().__call__(arguments, timeout=timeout, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(_node_packages, "run_bounded", _NpmThatReadsTheArchive())
+
+    outcome = _sync(root)
+
+    assert outcome.updated, outcome.failure
+    assert seen == [b"archive"]
+    assert not (root / _node_packages.STAGING_DIR_NAME).exists()
+
+
 def test_a_swap_cut_between_its_renames_is_undone_at_the_next_start(
     monkeypatch, tmp_path
 ):

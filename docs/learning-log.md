@@ -25,6 +25,14 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Eight interleaved WebGPU blocks for Cohere 03-2026 showed warm median
   differences of +2.39% and -1.66% on the owner and public German clips.
   Every compared transcript matched. The first-pass timings varied more.
+- The lead's own measurement on natural speech found what the short clips hid:
+  300 s took 37 s with Nano and 165 s with 2B (13 s with 03-2026), and the same
+  60 s clip was four to five times slower afterwards. The v2 decoders return the
+  encoder cache in full at every step and the library dropped those GPU buffers
+  unfreed, 15 to 31 GB for five minutes of speech. A six-line patch in the
+  vendored build frees them: 11 s and 21 s, nothing slower afterwards, all
+  transcripts unchanged. Lesson: a speed check of a new runtime needs one long
+  recording and a repeat of the first clip after it, not only short clips.
 
 ## 2026-12-09: A canceled load-path download keeps its finished staged files
 

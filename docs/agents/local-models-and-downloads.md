@@ -766,6 +766,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     copies `vendor/` beside the staged manifest. The changed lock integrity
     detects drift even though both packages report 4.3.2. The real Windows
     staged install swapped in 23.6 s and the following sync was a no-op.
+  - **The archive carries one correction of this project**
+    (`vendor/cohere-v2-free-unused-cache.patch`, 2026-12-09). The v2
+    decoders return the encoder's cache entries in full at every decoding
+    step; 03-2026 returns them empty once the cache exists.
+    `getPastKeyValues` keeps the first step's entries, and the pull
+    request's code dropped the later GPU buffers without freeing them:
+    808 tensors and 1.24 GB for one 30 s part with Nano, 15.5 GB (Nano)
+    and 30.6 GB (2B) for 300 s of speech. The Node process's dedicated
+    graphics memory went from 0.7 to 6.4 GB within two 60 s calls, then
+    its working set grew by about 3.7 GB a call until the PC had 0.1 GB
+    free, and every later transcription was slower. The patch frees a
+    dropped GPU buffer. App-path seconds on HomeBase, WebGPU, German: a
+    300 s LibriVox reading, and its first 60 s before and after it in
+    the same Node process.
+
+    | Model | 60 s | 300 s | 60 s again | Unpatched: 300 s, 60 s again |
+    | --- | ---: | ---: | ---: | ---: |
+    | 03-2026 | 2.43 | 12.62 | 2.37 | 13.08, 2.32 |
+    | Nano | 2.19 | 11.42 | 1.98 | 37.39, 9.78 |
+    | 2B | 3.67 | 20.64 | 3.85 | 164.63, 26.05 |
+
+    All nine transcripts are the same with and without the patch (635,
+    643 and 638 words for the 300 s). `tests/test_vendored_transformers.py`
+    fails when a rebuilt archive lacks the patch or the lock entry does
+    not match the archive. The times of the 318.6 s test below were
+    measured before the patch and include this slowdown; its word counts
+    are not affected.
 - **Cohere Transcribe 2 and Nano use the pinned q4 exports** (2026-12-09).
   The pinned file map supplies their inventory layouts. Nano requires
   547,280,046 bytes and 2B requires 2,289,028,232 bytes, including its second

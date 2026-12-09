@@ -67,3 +67,8 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
     Granite Speech 5.0 2B on WebGPU and CPU. Keep the model export pins.
     Remove the archive, vendor README and rebuild script once the release
     passes. Remove the updater's vendor copy if no local tarballs remain.
+  - The archive carries this project's patch that frees the encoder cache
+    outputs of every decoding step (`docs/agents/local-models-and-downloads.md`,
+    "The archive carries one correction of this project"). A release that
+    lacks an equivalent brings the slowdown back: transcribe 300 s, then
+    60 s, and compare with that table before switching.
