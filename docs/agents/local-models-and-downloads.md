@@ -237,7 +237,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     `.cache/stt-pinned` as well as the partial files, and counts those files
     and their bytes in the same cleanup result. The restart sweep and app
     shutdown keep finished staged files for retry. Ending a preload because
-    its model or provider changed also keeps those finished files. File cleanup
+    its model or provider changed also keeps those finished files, and so does
+    a canceled load-path download (`_remove_canceled_partials`): its cancel
+    flag is also set by a settings change, which would otherwise delete
+    gigabytes the next attempt can reuse (2026-12-09). File cleanup
     and removal of empty directories both skip symbolic links and junctions.
 - **Exactly one download slot, across every process of one Windows user**
   (`model_download_coordinator`), because separate preload and queue workers

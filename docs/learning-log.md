@@ -3,6 +3,14 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: A canceled load-path download keeps its finished staged files
+
+- The re-read of the cancel fix found that `_remove_canceled_partials` discarded finished
+  Hugging Face files too. A load-path download is also ended by a settings change, so saving any
+  setting during such a download deleted them and the next attempt started from zero. It now
+  removes partial files only; the Models tab's Cancel Downloads, the tray's preload cancel and
+  Ctrl+C in `scripts/download_model.py` still discard everything unpublished.
+
 ## 2026-12-09: Follow-up fixes from the Round 42 review
 
 - Cancel Downloads now counts finished Hub staging files with partial files

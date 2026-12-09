@@ -682,6 +682,27 @@ def test_a_load_path_download_stops_for_a_shutdown(monkeypatch):
         coordinator.reset_download_shutdown_for_tests()
 
 
+def test_a_canceled_load_path_download_keeps_finished_staged_files(tmp_path):
+    """A load-path download is also ended by a settings change, which is not
+    the user's Cancel Downloads: the next attempt reuses the finished files."""
+    from stt_app.transcriber.local_faster_whisper import download_destination_dir
+
+    model = "granite-speech-5.0-2b"
+    root = download_destination_dir(model, str(tmp_path))
+    assert root is not None
+    staging = root / ".cache" / "stt-pinned"
+    staging.mkdir(parents=True)
+    finished = staging / "model.onnx"
+    finished.write_bytes(b"finished")
+    partial = staging / "network.incomplete"
+    partial.write_bytes(b"partial")
+
+    local_model_download._remove_canceled_partials(model, str(tmp_path))
+
+    assert finished.read_bytes() == b"finished"
+    assert not partial.exists()
+
+
 def test_a_load_path_download_is_not_canceled_while_the_user_queued_the_model(
     monkeypatch,
 ):
@@ -721,10 +742,10 @@ def test_a_canceled_load_path_download_removes_its_partials(monkeypatch):
     from stt_app.transcriber import local_faster_whisper
 
     _stub_worker(monkeypatch, "import time; time.sleep(60)")
-    cleaned: list[tuple[str, str]] = []
+    cleaned: list[tuple[str, str, bool]] = []
 
-    def _cleanup(model_name, model_dir=""):
-        cleaned.append((model_name, model_dir))
+    def _cleanup(model_name, model_dir="", *, discard_staging=True):
+        cleaned.append((model_name, model_dir, discard_staging))
         return local_faster_whisper.IncompleteCleanup(1, 10, 0)
 
     monkeypatch.setattr(
@@ -736,7 +757,7 @@ def test_a_canceled_load_path_download_removes_its_partials(monkeypatch):
             "no-such-model", "dir", cancel_check=_cancel_after_a_moment()
         )
 
-    assert cleaned == [("no-such-model", "dir")]
+    assert cleaned == [("no-such-model", "dir", False)]
 
 
 def test_a_canceled_load_path_download_keeps_partials_a_waiter_resumes(monkeypatch):
