@@ -6,10 +6,13 @@ import io
 import json
 import logging
 import subprocess
+import sys
+import time
 import urllib.error
 
 import pytest
 
+from stt_app import process_tree
 from stt_app.config import (
     CUSTOM_CHAT_MAX_PART_SECONDS,
     CUSTOM_CHAT_MAX_REQUEST_BYTES,
@@ -1081,13 +1084,13 @@ def test_streaming_is_not_offered():
 
 # -- key command: a real process -------------------------------------------
 
-_GRANDCHILD_SCRIPT = """
+_GRANDCHILD_SCRIPT = r"""
 import os, sys, time
 heartbeat = sys.argv[1]
-deadline = time.monotonic() + 25
+deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
-    with open(heartbeat, "w", encoding="utf-8") as handle:
-        handle.write(f"{os.getpid()} {time.monotonic()}")
+    with open(heartbeat, "a", encoding="utf-8") as handle:
+        handle.write(f"{os.getpid()} {time.monotonic()}\n")
     time.sleep(0.1)
 """
 
@@ -1106,9 +1109,10 @@ time.sleep(60)
 
 def _heartbeat(path) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        complete_lines, _, _ = path.read_text(encoding="utf-8").rpartition("\n")
     except OSError:
         return ""
+    return complete_lines.rpartition("\n")[2]
 
 
 def _kill_leftover(heartbeat) -> None:
@@ -1119,6 +1123,7 @@ def _kill_leftover(heartbeat) -> None:
     if provider_module.os.name == "nt":
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", pid],
+            timeout=10,
             capture_output=True,
             check=False,
         )
@@ -1131,6 +1136,68 @@ def _kill_leftover(heartbeat) -> None:
             pass
 
 
+def _assert_windows_grandchild_exited(pid: int) -> None:
+    import _winapi
+
+    try:
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+    except OSError as exc:
+        # Windows reports ERROR_INVALID_PARAMETER (87) for a PID it no
+        # longer has. Permission and other errors must still fail the test.
+        if exc.winerror == 87:
+            return
+        raise
+    try:
+        assert _winapi.WaitForSingleObject(handle, 5000) == _winapi.WAIT_OBJECT_0, (
+            "the grandchild is still running"
+        )
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def _assert_key_command_times_out_with_live_grandchild(
+    transcriber, heartbeat, monkeypatch
+):
+    """Establish that a real descendant holds the pipes before timing the wait."""
+    communicate = process_tree._communicate_bounded
+    measurements: list[tuple[str, float]] = []
+
+    def communicate_after_startup(*args, **kwargs):
+        # The runner has already started the command and, on Windows, placed
+        # it in the job. Let the interpreter and shim start under a separate
+        # deadline, then exercise the real pipe wait, timeout, and tree kill.
+        startup_deadline = time.monotonic() + 15.0
+        while (
+            not (ready := _heartbeat(heartbeat)) and time.monotonic() < startup_deadline
+        ):
+            time.sleep(0.02)
+        started = time.monotonic()
+        try:
+            return communicate(*args, **kwargs)
+        finally:
+            measurements.append((ready, time.monotonic() - started))
+
+    monkeypatch.setattr(process_tree, "_communicate_bounded", communicate_after_startup)
+    monkeypatch.setattr(provider_module, "CUSTOM_KEY_COMMAND_TIMEOUT_S", 2.0)
+    try:
+        with pytest.raises(TranscriptionError, match="did not finish within 2 s"):
+            transcriber._run_key_command()
+        [(ready, elapsed)] = measurements
+        assert ready, "the grandchild never published its heartbeat before the timeout"
+        # Both child and grandchild keep the pipes open for 60 s. Allow for
+        # Windows tree termination and pipe draining after the 2 s budget.
+        assert elapsed < 12.0, f"the timeout of 2 s took {elapsed:.1f} s"
+        if provider_module.os.name == "nt":
+            _assert_windows_grandchild_exited(int(ready.split()[0]))
+        else:
+            before = _heartbeat(heartbeat)
+            time.sleep(0.6)
+            assert _heartbeat(heartbeat) == before, "the grandchild is still running"
+    except BaseException:
+        _kill_leftover(heartbeat)
+        raise
+
+
 def test_a_key_command_whose_grandchild_holds_the_pipe_is_still_bounded(
     tmp_path, monkeypatch
 ):
@@ -1140,15 +1207,11 @@ def test_a_key_command_whose_grandchild_holds_the_pipe_is_still_bounded(
     its pipes to the end, which a grandchild holding them keeps open:
     reproduced at 15.1 s on a 2 s timeout before this was fixed.
     """
-    import sys
-    import time
-
     grandchild = tmp_path / "grandchild.py"
     grandchild.write_text(_GRANDCHILD_SCRIPT, encoding="utf-8")
     child = tmp_path / "child.py"
     child.write_text(_CHILD_SCRIPT, encoding="utf-8")
     heartbeat = tmp_path / "heartbeat.txt"
-    monkeypatch.setattr(provider_module, "CUSTOM_KEY_COMMAND_TIMEOUT_S", 1.0)
     command = (
         subprocess.list2cmdline(
             [sys.executable, str(child), str(grandchild), str(heartbeat)]
@@ -1158,19 +1221,9 @@ def test_a_key_command_whose_grandchild_holds_the_pipe_is_still_bounded(
     )
     transcriber = _transcriber(api_key="", key_command=command)
 
-    started = time.monotonic()
-    try:
-        with pytest.raises(TranscriptionError, match="did not finish within 1 s"):
-            transcriber._run_key_command()
-        elapsed = time.monotonic() - started
-        assert elapsed < 10.0, f"the timeout of 1 s took {elapsed:.1f} s"
-        # The grandchild was ended with its parent, not left running.
-        time.sleep(0.5)
-        before = _heartbeat(heartbeat)
-        time.sleep(0.6)
-        assert _heartbeat(heartbeat) == before, "the grandchild is still running"
-    finally:
-        _kill_leftover(heartbeat)
+    _assert_key_command_times_out_with_live_grandchild(
+        transcriber, heartbeat, monkeypatch
+    )
 
 
 @pytest.mark.skipif(
@@ -1181,9 +1234,6 @@ def test_a_cmd_shim_whose_grandchild_holds_the_pipe_is_bounded_and_ended(
 ):
     """cmd.exe sits between the key command and what it starts, so the job
     object must still reach the grandchild through it."""
-    import sys
-    import time
-
     grandchild = tmp_path / "grandchild.py"
     grandchild.write_text(_GRANDCHILD_SCRIPT, encoding="utf-8")
     child = tmp_path / "child.py"
@@ -1194,25 +1244,11 @@ def test_a_cmd_shim_whose_grandchild_holds_the_pipe_is_bounded_and_ended(
         encoding="utf-8",
     )
     monkeypatch.setenv("PATH", f"{tmp_path};{provider_module.os.environ['PATH']}")
-    # Long enough for cmd.exe, python and the grandchild to start on a busy
-    # machine (2 s was not: the grandchild had not started when the tree was
-    # ended, and the heartbeat check below saw nothing to compare).
-    monkeypatch.setattr(provider_module, "CUSTOM_KEY_COMMAND_TIMEOUT_S", 6.0)
     transcriber = _transcriber(api_key="", key_command="hang-shim")
 
-    started = time.monotonic()
-    try:
-        with pytest.raises(TranscriptionError, match="did not finish within 6 s"):
-            transcriber._run_key_command()
-        elapsed = time.monotonic() - started
-        assert elapsed < 15.0, f"the timeout of 6 s took {elapsed:.1f} s"
-        time.sleep(0.5)
-        before = _heartbeat(heartbeat)
-        assert before, "the grandchild never started"
-        time.sleep(0.6)
-        assert _heartbeat(heartbeat) == before, "the grandchild is still running"
-    finally:
-        _kill_leftover(heartbeat)
+    _assert_key_command_times_out_with_live_grandchild(
+        transcriber, heartbeat, monkeypatch
+    )
 
 
 _EXITING_CHILD_SCRIPT = """
@@ -1238,9 +1274,6 @@ def test_a_key_command_that_exits_while_its_grandchild_holds_the_pipe(
     and the grandchild -- an orphan once its parent had exited, which
     `taskkill /T` cannot reach -- kept running (review of 2026-10-01).
     """
-    import sys
-    import time
-
     grandchild = tmp_path / "grandchild.py"
     grandchild.write_text(_GRANDCHILD_SCRIPT, encoding="utf-8")
     child = tmp_path / "child.py"
@@ -1275,9 +1308,6 @@ def test_a_silent_helper_with_a_lingering_descendant_reports_no_token(
     did finish, so the error is "printed no token" with its stderr tail, not
     "did not finish within 30 s" after the whole timeout (and not holding the
     token lock that long)."""
-    import sys
-    import time
-
     child = tmp_path / "silent_child.py"
     child.write_text(
         "import subprocess, sys\n"
@@ -1307,8 +1337,6 @@ def test_a_silent_helper_with_a_lingering_descendant_reports_no_token(
 
 def test_a_real_key_command_prints_its_token(monkeypatch):
     """The process runner itself, not a stand-in for it."""
-    import sys
-
     script = "print('notice'); print('real-token')"
     if provider_module.os.name == "nt":
         command = subprocess.list2cmdline([sys.executable, "-c", script])

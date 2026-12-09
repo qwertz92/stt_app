@@ -9,6 +9,12 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Wait for the result the test asserts.** Prepare unrelated prerequisites
+  directly. When delivery matters, poll or wait for its observable completion
+  with a generous deadline that costs a passing test only the time it needed.
+  In a deadline test, establish that the slow operation started, then keep
+  its simulated duration beyond the wall-clock assertion, with room between
+  the configured deadline and that assertion for scheduling and cleanup.
 - **The release workflow tests with `quality.yml`'s command on a real
   desktop** (since 2026-09-18): under `QT_QPA_PLATFORM=offscreen` tests marked
   `pixel_exact` / `platform_dependent` skip and unmarked layout tests rotted

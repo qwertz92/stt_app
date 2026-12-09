@@ -3,6 +3,28 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Timing checks under Windows load
+
+- The Models delete-feedback test supplied a synchronous inventory fake but
+  waited up to 15 s for the deferred tab timer. It now prepares the downloaded
+  row through an explicit refresh. The tab-selection test waits for the
+  deferred refresh and scan to finish, then checks one call and the rendered
+  model. Download queue, cancellation and paint-log checks wait for delivery
+  of their result.
+- The custom key-command timeout included the start of cmd.exe and two Python
+  processes in its 6 s budget. An empty heartbeat could also result from
+  truncating the file just before Windows ended the writer. Both timeout tests
+  now allow up to 15 s to observe a complete heartbeat and then measure the
+  real 2 s pipe wait with a 12 s wall-clock ceiling. The children can hold the
+  pipes for 60 s, and Windows checks the grandchild's process handle for exit.
+- The HTTP suite had reported the expected timeout after 4.328 s against a
+  1.3 s wall-clock assertion. The shared loopback fixture now takes at least
+  12.6 s to finish the drip. The request budget is 2 s and the ceiling is 8 s.
+  The header and body cases measure the request first and then wait for the
+  server to report which prefix it sent. A 2.5 s pause after the send reproduced
+  a false failure when the test checked the confirmation immediately. Asking
+  for the slow body instead of the slow headers now fails the header test.
+
 ## 2026-12-09: Auto-stop and model speech detection are independent
 
 - The Audio tab formerly used `vad_enabled` both to end a dictation after

@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -173,22 +174,26 @@ def _select_local_model_names(dialog: SettingsDialog, *model_names: str) -> None
         item.setSelected(str(item.data(QtCore.Qt.UserRole) or "") in selected)
 
 
+def _wait_for_qt(
+    condition: Callable[[], bool], failure: str, *, timeout_ms: int = 15000
+) -> None:
+    deadline = time.monotonic() + timeout_ms / 1000
+    while not condition():
+        if time.monotonic() >= deadline:
+            pytest.fail(failure)
+        QtTest.QTest.qWait(10)
+
+
 def _wait_for_local_models(
     dialog: SettingsDialog,
     *model_names: str,
     cached: bool | None = None,
-    # The inventory scan runs out of process; 3 s was enough on an idle machine
-    # but made the suite intermittently red under load.
     timeout_ms: int = 15000,
 ) -> None:
-    """Wait until the deferred inventory render lists the given models.
-
-    With ``cached`` set, also wait until the items carry that cached flag,
-    which only the verified inventory scan provides.
-    """
+    """Wait for the requested model rows and, if specified, their cached flags."""
     expected = set(model_names)
-    deadline = time.monotonic() + timeout_ms / 1000
-    while time.monotonic() < deadline:
+
+    def models_rendered() -> bool:
         states: dict[str, bool] = {}
         for index in range(dialog.local_models_list.count()):
             item = dialog.local_models_list.item(index)
@@ -196,12 +201,15 @@ def _wait_for_local_models(
                 continue
             name = str(item.data(QtCore.Qt.UserRole) or "")
             states[name] = bool(item.data(QtCore.Qt.UserRole + 1))
-        if expected.issubset(states) and (
+        return expected.issubset(states) and (
             cached is None or all(states[name] == cached for name in expected)
-        ):
-            return
-        QtTest.QTest.qWait(25)
-    raise AssertionError(f"Local models {sorted(expected)} were not rendered in time.")
+        )
+
+    _wait_for_qt(
+        models_rendered,
+        f"Local models {sorted(expected)} were not rendered in time (cached={cached}).",
+        timeout_ms=timeout_ms,
+    )
 
 
 def _wait_for_the_deferred_local_refresh(
@@ -214,18 +222,15 @@ def _wait_for_the_deferred_local_refresh(
     ``scan_finishes`` the wait also covers the scan thread; a test that
     installs `_IdleThread` (a scan that never completes) passes False.
     """
-    deadline = time.monotonic() + timeout_ms / 1000
-    while time.monotonic() < deadline:
-        fired = (
+    _wait_for_qt(
+        lambda: (
             not dialog._deferred_local_model_refresh_pending
             and not dialog._deferred_local_model_refresh_timer.isActive()
-        )
-        if fired and (
-            not scan_finishes or dialog._active_local_model_scan_thread is None
-        ):
-            return
-        QtTest.QTest.qWait(10)
-    raise AssertionError("The deferred local model refresh did not run in time.")
+            and (not scan_finishes or dialog._active_local_model_scan_thread is None)
+        ),
+        "The deferred local model refresh did not run in time.",
+        timeout_ms=timeout_ms,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2140,8 +2145,10 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
     )
+    # Prepare a verified row through the immediate scan fake. The deferred
+    # tab scan has its own test, and is not part of the Delete action.
+    dialog._refresh_local_model_views(force=True)
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    _wait_for_local_models(dialog, "large-v3", cached=True)
     _select_local_model_names(dialog, "large-v3")
 
     dialog._delete_selected_cached_model()
@@ -2576,26 +2583,29 @@ def test_local_tab_queues_another_download_while_one_is_active(monkeypatch):
     dialog._start_local_model_download(["large-v3-turbo"])
     worker = dialog._active_local_model_download_thread
     assert worker is not None
-    assert first_started.wait(timeout=1.0)
-    app.processEvents()
+    try:
+        assert first_started.wait(timeout=15.0)
+        app.processEvents()
 
-    _select_local_model_names(dialog, "large-v3")
-    assert dialog.download_selected_models_button.isEnabled() is True
-    assert dialog.model_dir_edit.isEnabled() is False
+        _select_local_model_names(dialog, "large-v3")
+        assert dialog.download_selected_models_button.isEnabled() is True
+        assert dialog.model_dir_edit.isEnabled() is False
 
-    dialog._download_selected_local_models()
-    dialog._start_local_model_download(["large-v3"])
+        dialog._download_selected_local_models()
+        dialog._start_local_model_download(["large-v3"])
 
-    active, queued, running = dialog._local_model_download_snapshot()
-    assert active is not None and active[0] == "large-v3-turbo"
-    assert [name for name, _model_dir in queued] == ["large-v3"]
-    assert running is True
-
-    release_first.set()
-    worker.join(timeout=3.0)
-    QtTest.QTest.qWait(50)
-
-    assert worker.is_alive() is False
+        active, queued, running = dialog._local_model_download_snapshot()
+        assert active is not None and active[0] == "large-v3-turbo"
+        assert [name for name, _model_dir in queued] == ["large-v3"]
+        assert running is True
+    finally:
+        release_first.set()
+        worker.join(timeout=15.0)
+    assert not worker.is_alive()
+    _wait_for_qt(
+        lambda: dialog._active_local_model_download_thread is None,
+        "Download completion did not reach the Models tab.",
+    )
     assert calls == ["large-v3-turbo", "large-v3"]
     assert (
         "Downloaded: large-v3-turbo, large-v3"
@@ -2627,13 +2637,22 @@ def test_local_tab_can_cancel_active_and_queued_downloads(monkeypatch):
     dialog._start_local_model_download(["large-v3-turbo", "large-v3"])
     worker = dialog._active_local_model_download_thread
     assert worker is not None
-    assert started.wait(timeout=1.0)
-    app.processEvents()
+    try:
+        assert started.wait(timeout=15.0)
+        app.processEvents()
 
-    assert dialog.cancel_model_downloads_button.isEnabled() is True
-    dialog._cancel_local_model_downloads()
-    worker.join(timeout=3.0)
-    QtTest.QTest.qWait(50)
+        assert dialog.cancel_model_downloads_button.isEnabled() is True
+        dialog._cancel_local_model_downloads()
+        worker.join(timeout=15.0)
+        assert not worker.is_alive()
+    finally:
+        if worker.is_alive():
+            release.set()
+            worker.join(timeout=15.0)
+    _wait_for_qt(
+        lambda: dialog._active_local_model_download_thread is None,
+        "Download cancellation did not reach the Models tab.",
+    )
 
     assert process.terminated is True
     assert dialog.cancel_model_downloads_button.isEnabled() is False
@@ -3914,9 +3933,7 @@ def test_settings_dialog_scans_local_models_once_after_local_tab_is_selected(
 
     assert calls == []
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    deadline = time.monotonic() + 2.0
-    while calls != ["/tmp/models"] and time.monotonic() < deadline:
-        QtTest.QTest.qWait(25)
+    _wait_for_the_deferred_local_refresh(dialog)
     assert calls == ["/tmp/models"]
     assert "large-v3" in dialog.local_models_label.text()
     _ = app
@@ -4619,17 +4636,20 @@ def test_settings_dialog_logs_local_tab_timing(caplog, monkeypatch):
     dialog.show()
     app.processEvents()
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
-    QtTest.QTest.qWait(10)
+    _wait_for_qt(
+        lambda: any(
+            "settings_timing event=tab_paint" in record.getMessage()
+            and "tab=Models" in record.getMessage()
+            for record in caplog.records
+        ),
+        "The Models tab did not emit its paint timing.",
+    )
 
     messages = [record.getMessage() for record in caplog.records]
     # The timing log names the tab by its visible title, which is "Models"
     # since the rename; the attribute is still `_local_tab_index`.
     assert any(
         "settings_timing event=tab_change" in message and "tab=Models" in message
-        for message in messages
-    )
-    assert any(
-        "settings_timing event=tab_paint" in message and "tab=Models" in message
         for message in messages
     )
     settings_dialog_module._LOCAL_MODEL_SCAN_SESSION_CACHE.clear()
