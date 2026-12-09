@@ -892,6 +892,17 @@ History layout and native runtime cleanup in its
   row, and the one right-aligned button moves left by 12 px. Measured at
   1028x718 (891 to 879). Nothing is cut; hypothetical outside a bulk
   download of the whole roster on a small screen.
+- **Three gaps in the layout tests changed for v0.17.0** (2026-12-09, from
+  the review of that change; nothing a user sees). (1) P3: on a screen that
+  caps the dialog, the two Benchmark action-row tests skip whenever the page
+  needs more width than it has, whichever widget asks for it, so a row that
+  grows further is caught only on a large screen. (2) P4:
+  `test_dynamic_notes_fit_their_reserved_area` measures the vocabulary note
+  for the default local model only; all nine local names fit two lines
+  today (measured: 30 px of the 40 reserved), a longer future name would
+  pass unseen. Looping over the local models: about 20 minutes. (3) P4: the
+  bulk-download test accepts the right-aligned button moving by a scroll
+  bar's width whenever a bar appears, also one that another change caused.
 - **Going back to 0.16.0 with a mode move still pending shows it as a model
   move** (recorded 2026-12-07, P4). The older build drops the move's
   `"kind": "mode"` key and words it with its model template: "streaming is
