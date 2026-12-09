@@ -24,6 +24,8 @@ from . import modelscope_mirror as ms
 
 logger = logging.getLogger(__name__)
 
+PINNED_HUB_STAGING = (".cache", "stt-pinned")
+
 
 def _hub_error_text(error: Exception) -> str:
     return ms.without_full_stop(error) or type(error).__name__
@@ -74,8 +76,8 @@ def download_pinned_snapshot(
     remove_orphaned_hub_partials(model_name, cleanup_root or destination)
     total = pinned.total_bytes
     ms.restore_before_download(destination, pinned.files)
-    hub_dir = destination / ".cache" / "stt-pinned"
-    if hub_dir.resolve() != destination.resolve() / ".cache" / "stt-pinned":
+    hub_dir = destination.joinpath(*PINNED_HUB_STAGING)
+    if hub_dir.resolve() != destination.resolve().joinpath(*PINNED_HUB_STAGING):
         raise RuntimeError(
             f"The model's Hugging Face staging folder is redirected: {hub_dir}"
         )

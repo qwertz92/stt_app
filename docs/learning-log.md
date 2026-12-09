@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Follow-up fixes from the Round 42 review
+
+- Cancel Downloads now counts finished Hub staging files with partial files
+  and removes both. The Windows tests measured 230 of 1,230 bytes removed
+  before the fix in each layout, then all 1,230 bytes. Quit keeps the files.
+  Windows junctions are skipped during both file cleanup and directory pruning.
+
 ## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
 
 - Provider Test output can echo a credential even in a nominal success.

@@ -8,7 +8,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -42,7 +42,7 @@ from .base import (
     canceled_download_is_a_cancel,
 )
 from .local_webgpu_asr import default_hf_cache_dir
-from .pinned_model_download import download_pinned_snapshot
+from .pinned_model_download import PINNED_HUB_STAGING, download_pinned_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -240,16 +240,14 @@ def _retry_unlink(path: Path, original_mode: int | None) -> str:
     return _PARTIAL_LEFT
 
 
-def _partials_below(root: Path, patterns: tuple[str, ...]) -> list[Path]:
-    """Files matching `patterns` below `root`, never through a link.
+def _walk_download_root(root: Path) -> Iterator[tuple[Path, list[str]]]:
+    """List cache directories and files without following junctions or symlinks.
 
-    `Path.rglob` walks through an NTFS junction, so a user who relocated
-    `blobs/` with one had partials removed in the folder it points to -- a
-    place this cleanup was never asked about (review round 3, 2026-09-21).
-    The walk prunes junctions and symbolic links before descending; a
-    directory it cannot list is skipped rather than aborting the sweep.
+    `Path.rglob` walks through NTFS junctions, including when pruning empty
+    directories. Skip redirected roots and prune links before descending.
     """
-    found: list[Path] = []
+    if root.is_symlink() or os.path.isjunction(root):
+        return
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [
             name
@@ -257,16 +255,32 @@ def _partials_below(root: Path, patterns: tuple[str, ...]) -> list[Path]:
             if not os.path.isjunction(os.path.join(dirpath, name))
             and not os.path.islink(os.path.join(dirpath, name))
         ]
-        found.extend(
-            Path(dirpath, name)
+        yield Path(dirpath), filenames
+
+
+def _partials_below(
+    root: Path, patterns: tuple[str, ...], *, discard_staging: bool
+) -> Iterator[Path]:
+    """Find partials, including every staged Hub file on explicit cancel."""
+    staging_dirs: set[Path] = set()
+    for directory, filenames in _walk_download_root(root):
+        if discard_staging and (
+            directory.parts[-2:] == PINNED_HUB_STAGING
+            or directory.parent in staging_dirs
+        ):
+            staging_dirs.add(directory)
+        yield from (
+            directory / name
             for name in filenames
-            if any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+            if directory in staging_dirs
+            or any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
         )
-    return found
 
 
-def _remove_partials_under(root: Path, patterns: tuple[str, ...]) -> IncompleteCleanup:
-    """Remove every partial matching `patterns` below one directory.
+def _remove_partials_under(
+    root: Path, patterns: tuple[str, ...], *, discard_staging: bool = False
+) -> IncompleteCleanup:
+    """Remove matching partials and, on cancel, unpublished Hub files.
 
     Shared by the user-driven cleanup, which sweeps every candidate cache root
     for both suffixes, and by `remove_orphaned_hub_partials`, which clears
@@ -276,19 +290,18 @@ def _remove_partials_under(root: Path, patterns: tuple[str, ...]) -> IncompleteC
     removed_files = 0
     removed_bytes = 0
     left_files = 0
-    if not root.is_dir():
-        return IncompleteCleanup()
     # Every file gets its first attempt before the one pause, so the pause is
     # paid once per sweep and not once per refused file (50 held partials took
     # 0.53 s with a pause each).
     refused: list[tuple[Path, int, int | None]] = []
-    for path in _partials_below(root, patterns):
-        if not path.is_file():
-            continue
+    for path in _partials_below(root, patterns, discard_staging=discard_staging):
         try:
-            size = path.stat().st_size
+            info = path.stat(follow_symlinks=False)
         except OSError:
             continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        size = info.st_size
         outcome = _unlink_once(path)
         if outcome is None:
             refused.append((path, size, _clear_read_only(path)))
@@ -313,33 +326,25 @@ def cleanup_incomplete_model_download(
     *,
     destination_only: bool = False,
 ) -> IncompleteCleanup:
-    """Remove unusable partial files left by an interrupted model download."""
+    """Discard unpublished files left by a canceled model download."""
     if destination_only:
         root = download_destination_dir(model_name, model_dir)
-        if root is None or root.is_symlink() or os.path.isjunction(root):
+        if root is None:
             return IncompleteCleanup()
-        return _remove_partials_under(root, _ALL_PARTIAL_PATTERNS)
+        return _remove_partials_under(root, _ALL_PARTIAL_PATTERNS, discard_staging=True)
 
     removed_files = 0
     removed_bytes = 0
     left_files = 0
     for root in _model_cache_dirs(model_name, model_dir):
-        if not root.is_dir():
-            continue
-        cleanup = _remove_partials_under(root, _ALL_PARTIAL_PATTERNS)
+        cleanup = _remove_partials_under(
+            root, _ALL_PARTIAL_PATTERNS, discard_staging=True
+        )
         removed_files += cleanup.removed_files
         removed_bytes += cleanup.removed_bytes
         left_files += cleanup.left_files
 
-        try:
-            directories = sorted(
-                (path for path in root.rglob("*") if path.is_dir()),
-                key=lambda path: len(path.parts),
-                reverse=True,
-            )
-        except OSError:
-            directories = []
-        for directory in [*directories, root]:
+        for directory in reversed([path for path, _ in _walk_download_root(root)]):
             try:
                 directory.rmdir()
             except OSError:
@@ -377,11 +382,7 @@ def remove_orphaned_hub_partials(
     same directory -- is left and counted, and the download starts anyway.
     """
     try:
-        cleanup = (
-            IncompleteCleanup()
-            if destination.is_symlink() or os.path.isjunction(destination)
-            else _remove_partials_under(destination, _HUB_PARTIAL_PATTERNS)
-        )
+        cleanup = _remove_partials_under(destination, _HUB_PARTIAL_PATTERNS)
     except Exception:
         # Housekeeping on the way in. A download that cannot start because a
         # directory could not be listed would be worse than the orphan.

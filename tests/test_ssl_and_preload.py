@@ -1062,6 +1062,84 @@ class TestDownloadScriptSSLDetection:
         assert _is_ssl_error(exc2) is False
 
 
+@pytest.mark.parametrize(
+    ("model_name", "relative_staging"),
+    [
+        ("large-v3", "snapshots/stt-test/.cache/stt-pinned"),
+        ("granite-speech-5.0-2b", ".cache/stt-pinned"),
+    ],
+)
+def test_cancel_removes_all_staged_hub_files_and_counts_the_bytes(
+    tmp_path, model_name, relative_staging
+):
+    root = download_destination_dir(model_name, str(tmp_path))
+    assert root is not None
+    staging = root / relative_staging
+    (staging / "nested").mkdir(parents=True)
+    (staging / "nested" / "finished.bin").write_bytes(b"x" * 1000)
+    (staging / "network.incomplete").write_bytes(b"y" * 200)
+    (root / "resume.ms-part").write_bytes(b"z" * 30)
+    published = staging.parent.parent / "published.bin"
+    published.write_bytes(b"published")
+    outcome = cleanup_incomplete_model_download(model_name, str(tmp_path))
+
+    assert tuple(outcome) == (3, 1230, 0)
+    assert not staging.exists()
+    assert not (root / "resume.ms-part").exists()
+    assert published.read_bytes() == b"published"
+
+
+def test_start_of_download_keeps_finished_hub_staging_files(tmp_path):
+    staging = tmp_path / ".cache" / "stt-pinned"
+    staging.mkdir(parents=True)
+    finished = staging / "model.onnx"
+    finished.write_bytes(b"finished")
+    orphan = staging / "orphan.incomplete"
+    orphan.write_bytes(b"partial")
+
+    outcome = remove_orphaned_hub_partials("granite-speech-5.0-2b", tmp_path)
+
+    assert tuple(outcome) == (1, 7, 0)
+    assert not orphan.exists()
+    assert finished.read_bytes() == b"finished"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junctions exist on Windows only")
+@pytest.mark.parametrize("linked_part", ["model", "stt-pinned", "nested"])
+def test_cancel_does_not_follow_a_junction_to_staged_files(
+    tmp_path, monkeypatch, linked_part
+):
+    import subprocess
+
+    root = tmp_path / "model"
+    staging = root / ".cache" / "stt-pinned"
+    link = {"model": root, "stt-pinned": staging, "nested": staging / "nested"}[
+        linked_part
+    ]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "external"
+    target.mkdir()
+    empty = target / "empty"
+    empty.mkdir()
+    foreign = target / "external.incomplete"
+    foreign.write_bytes(b"external")
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        timeout=30,
+    )
+    if made.returncode != 0 or not link.is_junction():
+        pytest.skip("mklink /J is not available here")
+    monkeypatch.setattr(
+        "stt_app.transcriber.local_faster_whisper._model_cache_dirs",
+        lambda *_args: [root],
+    )
+
+    assert tuple(cleanup_incomplete_model_download("large-v3")) == (0, 0, 0)
+    assert empty.is_dir()
+    assert foreign.read_bytes() == b"external"
+
+
 class TestOrphanedHubPartials:
     """huggingface_hub 1.32.0 never resumes a partial, so one left behind is
     dead weight that only freezes the percentage (see

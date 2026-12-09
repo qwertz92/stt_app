@@ -3611,6 +3611,16 @@ def test_settings_shutdown_reaps_child_and_only_cancel_erases_partials(
     )
     partial.parent.mkdir()
     partial.write_bytes(b"saved prefix")
+    staged = (
+        partial.parent
+        / "snapshots"
+        / "stt-test"
+        / ".cache"
+        / "stt-pinned"
+        / "model.bin"
+    )
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"finished staged model")
     started = threading.Event()
     processes = []
 
@@ -3669,8 +3679,10 @@ def test_settings_shutdown_reaps_child_and_only_cancel_erases_partials(
     assert benchmark_thread.join_timeouts == [2.5]
     if clicked_cancel:
         assert not partial.exists()
+        assert not staged.exists()
     else:
         assert partial.read_bytes() == b"saved prefix"
+        assert staged.read_bytes() == b"finished staged model"
     _ = app
 
 
