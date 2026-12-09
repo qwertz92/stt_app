@@ -306,6 +306,15 @@ oversized, truncated, or checksum-mismatched installers are never launched by
 the app. Older releases without the checksum asset retain the safe **Open
 release** fallback.
 
+### Roll back to an older version
+
+Before launching an older version, exit the app and copy
+`%APPDATA%\stt_app\settings.json` somewhere outside the app's data folder.
+Opening the profile in the older version can rewrite values it does not
+recognize. For example, v0.16.0 changes an engine added later, such as
+Gemini, to `local`. When returning to the newer version, exit the app and
+restore the saved copy before starting it.
+
 ### Phase 4: Optional installer polish
 
 The repository already wraps the portable bundle in an Inno Setup installer.

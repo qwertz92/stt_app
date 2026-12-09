@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Keep provider results and Settings saves scoped to their inputs
+
+- Provider Test output can echo a credential even in a nominal success.
+  Redact successes and failures before publishing the result, and discard
+  model IDs that contain any credential used by the listing request.
+- The overlay's pin edit was lost when written during key storage. Assemble
+  the widget edits first, then read and merge under the settings path lock.
+  A Refresh result also needs its request's credential and region before it
+  can update the model choices.
+- Loading a Gemini profile in v0.16.0 rewrote the engine to `local`, which
+  remained selected after reopening in the current version. The Windows
+  distribution guide describes backing up and restoring the settings file.
+
 ## 2026-12-09: Make benchmark transcript comparison checkboxes readable and usable in groups
 
 - The Windows item delegate drew a low-contrast check indicator inside the
