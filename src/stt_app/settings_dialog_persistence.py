@@ -379,6 +379,10 @@ class _PersistenceMixin:
             if getattr(settings, field.name)
             != getattr(self._populated_settings, field.name)
         }
+        # A concurrent save must never pair one URL with another URL's IDs.
+        if "custom_models" in edited or "custom_models_endpoint" in edited:
+            edited["custom_models"] = settings.custom_models
+            edited["custom_models_endpoint"] = settings.custom_models_endpoint
         if "discovered_models" in edited:
             # One list per engine, refreshed one engine at a time: only the
             # engines this dialog refreshed replace the stored lists, so a
@@ -801,11 +805,13 @@ class _PersistenceMixin:
         )
         baseline = self._populated_settings
         if not custom_models and (
-            custom_endpoint_identity(baseline.custom_models_endpoint)
-            in self._custom_models_by_endpoint
+            self._custom_models_by_endpoint.get(
+                custom_endpoint_identity(baseline.custom_models_endpoint)
+            )
+            == baseline.custom_models
         ):
-            # A hidden, settled list is not an edit. Preserve its provenance
-            # while the user is on another URL or saves an unrelated setting.
+            # Preserve a hidden list only while the matching settled list is
+            # still cached. A Refresh under changed credentials can replace it.
             custom_models = baseline.custom_models
             custom_models_endpoint = baseline.custom_models_endpoint
         selected_concurrent_mode = str(

@@ -13,7 +13,8 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Save API Keys settles the Custom model list for the saved Base URL. The
   Settings change indicator reads the model choice Save uses, even if the
   combo has a current entry while its edit field is blank. Saving an unrelated
-  setting preserves the cached list for its original URL.
+  setting preserves the cached list for its original URL. A merge writes
+  the model IDs and source URL together to keep them scoped correctly.
 - Both Custom transcription styles now redact the first token after a 401
   refresh. The same token tracking serves model listing and remains scoped
   to one transcription, including its audio parts. A chat refusal part

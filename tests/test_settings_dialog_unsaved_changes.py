@@ -421,6 +421,46 @@ def test_saving_an_unrelated_change_keeps_the_other_custom_urls_cached_list(
     assert dialog.remote_model_combo.findData("model-from-a") >= 0
 
 
+def test_saving_another_custom_url_drops_a_list_for_a_replaced_key_command(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    dialog.custom_key_command_edit.setText("replacement-helper")
+    assert dialog.remote_model_combo.findData("model-from-a") == -1
+    dialog._models_fetch_endpoint = "https://a.example/v1"
+    dialog._on_models_fetched(dialog._models_fetch_id, True, ("model-from-new-helper",))
+    dialog.custom_endpoint_edit.setText("https://b.example/v1")
+    _settle(dialog)
+    dialog._save_button.click()
+
+    saved = dialog._settings_store.load()
+    assert saved.custom_key_command == "replacement-helper"
+    assert saved.custom_endpoint == "https://b.example/v1"
+    assert "model-from-a" not in saved.custom_models
+    dialog.reload_from_store()
+    dialog.custom_endpoint_edit.setText("https://a.example/v1")
+    assert dialog.remote_model_combo.findData("model-from-a") == -1
+
+
+def test_saving_a_refreshed_custom_list_keeps_its_url_and_ids_together(
+    dialog_with_custom_model_list,
+):
+    dialog = dialog_with_custom_model_list
+    new_url = "https://b.example/v1"
+    dialog.custom_endpoint_edit.setText(new_url)
+    dialog._models_fetch_endpoint = new_url
+    dialog._on_models_fetched(dialog._models_fetch_id, True, ("model-from-a",))
+    store = dialog._settings_store
+    store.save(replace(store.load(), custom_models=("other-model-from-a",)))
+    _settle(dialog)
+    dialog._save_button.click()
+
+    saved = store.load()
+    assert saved.custom_endpoint == new_url
+    assert saved.custom_models_endpoint == new_url
+    assert saved.custom_models == ("model-from-a",)
+
+
 def test_the_history_import_moving_the_limit_is_not_an_edit(
     dialog: SettingsDialog,
 ) -> None:

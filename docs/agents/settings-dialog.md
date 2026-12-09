@@ -649,8 +649,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     routing edits from two writers clears the list for the resulting route.
     A Base URL saved through Save API Keys settles the visible list against
     the saved list for that URL. A list from the earlier URL stays cached
-    under its own URL, including after an unrelated Save. A fresh list for
-    the new URL still needs Save.
+    under its own URL, including after an unrelated Save while that list is
+    still cached. A fresh list for the new URL still needs Save. When merging
+    concurrent settings edits, write the list and its source URL together.
     Track remote model choices through the same map Save uses. A combo can
     have a current entry even when its edit field still shows no choice.
   - **A typed retired id is named at once**: "'whisper-1' was retired;
