@@ -955,11 +955,6 @@ History layout and native runtime cleanup in its
     characters before the tokens are masked, and a percent-encoded or
     lower-cased token is not matched. No such server is known. Masking every
     sent token in the redirect guard before clipping: about one hour.
-  - **A model-list HTTP error keeps the raw error as its cause** (P4, same
-    re-read). `_list_models_with_redactor` raises its redacted error
-    `from exc`; the app shows and logs only the redacted text, so a status
-    phrase containing a token would appear only if a caller logged the
-    traceback. `from None`, as the transcription path does: minutes.
   - **A refreshed list of another custom endpoint is dropped by an unrelated
     save** (P4, same re-read). Saved endpoint A with a list; Refresh on A,
     change the Base URL to B, Save API Keys, then save any other setting: A's

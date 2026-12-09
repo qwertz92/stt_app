@@ -8,6 +8,7 @@ import logging
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 
 import pytest
@@ -745,6 +746,30 @@ def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
         _transcriber(api_key=secret).list_models()
     assert secret not in str(raised.value)
     assert "key [hidden] broke" in str(raised.value)
+
+
+def test_a_model_list_error_does_not_chain_the_raw_http_error(server):
+    secret = "sk-secret-TOKEN-123"
+    error = urllib.error.HTTPError(
+        "https://x.example", 500, f"key {secret} broke", {}, io.BytesIO(b"")
+    )
+    server(error)
+    with pytest.raises(TranscriptionError) as raised:
+        _transcriber(api_key=secret).list_models()
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__
+    shown = "".join(traceback.format_exception(raised.value))
+    assert secret not in shown, shown
+
+
+def test_a_model_list_transport_error_does_not_chain_the_raw_exception(server):
+    secret = "sk-secret-TOKEN-123"
+    server(OSError(f"connection to {secret} reset"))
+    with pytest.raises(TranscriptionError) as raised:
+        _transcriber(api_key=secret).list_models()
+    assert raised.value.__cause__ is None
+    shown = "".join(traceback.format_exception(raised.value))
+    assert secret not in shown, shown
 
 
 @pytest.mark.parametrize(
