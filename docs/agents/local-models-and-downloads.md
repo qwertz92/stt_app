@@ -233,11 +233,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     the newest hub anyway (Xet repos never resumed).
   - All Hugging Face downloads use a flat staging directory. This avoids
     the earlier racing symlink probe in the Hugging Face blob cache on Windows.
-    An honored cancel discards every unpublished file under
+    An honored, explicit cancel discards every unpublished file under
     `.cache/stt-pinned` as well as the partial files, and counts those files
     and their bytes in the same cleanup result. The restart sweep and app
-    shutdown keep finished staged files for retry. File cleanup and removal
-    of empty directories both skip symbolic links and junctions.
+    shutdown keep finished staged files for retry. Ending a preload because
+    its model or provider changed also keeps those finished files. File cleanup
+    and removal of empty directories both skip symbolic links and junctions.
 - **Exactly one download slot, across every process of one Windows user**
   (`model_download_coordinator`), because separate preload and queue workers
   on one cache caused hidden downloads, 0%-forever bars and deleted partials.

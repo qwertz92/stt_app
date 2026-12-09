@@ -975,7 +975,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   newest dictation's archive file whenever it was newer (2026-10-23).
 - **Selected local models are strict**: transcription waits off the Qt
   thread for the exact snapshot's preload; never use a fallback model.
-  Preload results and cancel are generation-scoped. Batch may use an
+  Preload results and cancel are generation-scoped. A user cancel discards
+  finished Hub staging for that generation unless a download still needs it.
+  Settings-driven preload replacement leaves finished Hub files resumable.
+  Batch may use an
   isolated same-settings runtime while a stream leases the shared one.
 - **`_TranscriberRuntimeLease.release()` always hands back, swallowing
   (incl. `BaseException`) a failed close and a failed deferred reset**:

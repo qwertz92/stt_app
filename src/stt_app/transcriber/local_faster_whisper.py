@@ -325,20 +325,23 @@ def cleanup_incomplete_model_download(
     model_dir: str = "",
     *,
     destination_only: bool = False,
+    discard_staging: bool = True,
 ) -> IncompleteCleanup:
-    """Discard unpublished files left by a canceled model download."""
+    """Remove partial files and optionally discard finished Hub staging files."""
     if destination_only:
         root = download_destination_dir(model_name, model_dir)
         if root is None:
             return IncompleteCleanup()
-        return _remove_partials_under(root, _ALL_PARTIAL_PATTERNS, discard_staging=True)
+        return _remove_partials_under(
+            root, _ALL_PARTIAL_PATTERNS, discard_staging=discard_staging
+        )
 
     removed_files = 0
     removed_bytes = 0
     left_files = 0
     for root in _model_cache_dirs(model_name, model_dir):
         cleanup = _remove_partials_under(
-            root, _ALL_PARTIAL_PATTERNS, discard_staging=True
+            root, _ALL_PARTIAL_PATTERNS, discard_staging=discard_staging
         )
         removed_files += cleanup.removed_files
         removed_bytes += cleanup.removed_bytes
