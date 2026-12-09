@@ -881,7 +881,11 @@ def _geometry(widget: QtWidgets.QWidget, ancestor: QtWidgets.QWidget):
 @pytest.mark.pixel_exact
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 @pytest.mark.parametrize("place", ["settings", "window"])
-def test_ticking_moves_nothing_in_the_transcripts_tab(point_size: float, place: str):
+def test_ticking_moves_nothing_in_the_transcripts_tab(
+    point_size: float, place: str, monkeypatch
+):
+    # Give this geometry test a fixed inventory without a filesystem scan.
+    monkeypatch.setattr("stt_app.settings_dialog._scan_cached_models", lambda _dir: [])
     with _AppFont(point_size) as app:
         window, details = _owner_and_details(place, _thirteen_cases())
         button = details.compare_button

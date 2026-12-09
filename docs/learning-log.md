@@ -10,6 +10,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   table now draws a distinct check and an inactive dash in a dedicated
   column. Its header and row shortcuts use the same check states, and a
   batch adds newly checked runs to Compare in table order.
+- The transcript geometry test at 13.5 pt twice stalled in Qt's event wait
+  while the dialog was scanning installed models on a worker thread. The
+  test supplies a fixed local inventory and still checks the same window,
+  table and button rectangles on the Windows desktop.
 
 ## 2026-12-09: Remember benchmark window sizes and column arrangement
 
