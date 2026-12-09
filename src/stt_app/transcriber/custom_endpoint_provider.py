@@ -743,9 +743,9 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 except (urllib.error.HTTPError, TranscriptionError):
                     raise
                 except Exception as exc:
-                    raise self._other_error(exc, "model list") from exc
+                    raise self._other_error(exc, "model list") from None
         except urllib.error.HTTPError as exc:
-            raise self._http_error(exc, "model list", redact=scrub_reply) from exc
+            raise self._http_error(exc, "model list", redact=scrub_reply) from None
         try:
             parsed = json.loads(payload.decode("utf-8", errors="replace"))
         except ValueError as exc:

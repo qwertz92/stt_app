@@ -3,6 +3,27 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Round 43 fixes recorded defects
+
+- A ModelScope file now has a deadline (300 s plus its remaining bytes at 50 kB/s) and the body
+  is read with `read1`: `read(1 MiB)` waits for all of it, so a host that drips one byte per
+  second never let the planned between-reads check run. A real local server dripping a byte per
+  0.25 s was ended in under 2 s against a 0.6 s test deadline, the partial kept for the resume.
+- A reply that writes the key HTML-escaped (`&amp;`, `&quot;`) is now hidden like the JSON
+  form. A key under eight characters stays unhidden on purpose: the app tells users of a server
+  without authentication to type `none`, and hiding that word as a word broke
+  `test_a_short_placeholder_key_is_not_scrubbed` ("none of the backends answered").
+- The custom endpoint's model-list errors no longer chain the raw error (`from None`). A full
+  cache drive at the final rename asks for free space instead of a closed program. A Gemini
+  text block without text no longer hides the text of its neighbours: the error names it. A
+  download worker that failed is shown as failed, not canceled, when Cancel lands while its
+  error text is read.
+- Left recorded, with reasons in `known-limitations.md`: the damaged-weight-file check (needs a
+  record of the verified files at install and touches `local_webgpu_asr.py`), the model lists
+  saved by older builds (a filter at load would read as an unsaved edit; the saved connection
+  status needed no change, a test now pins it) and the native file dialog under the overlay (the
+  change is small, but a real foreground window cannot be forced reliably on a shared desktop).
+
 ## 2026-12-09: A canceled load-path download keeps its finished staged files
 
 - The re-read of the cancel fix found that `_remove_canceled_partials` discarded finished

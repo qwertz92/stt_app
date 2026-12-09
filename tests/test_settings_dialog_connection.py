@@ -589,6 +589,33 @@ def test_save_can_clear_stored_provider_key(tmp_path):
     _ = app
 
 
+def test_a_status_saved_by_an_older_build_is_redacted_when_it_is_restored(tmp_path):
+    """The redaction at arrival does not cover a status a build before it saved:
+    the stored key is hidden again when the saved line is shown."""
+    key = "sk-live-0123456789abcdef"
+    connection_store = ProviderConnectionTestStore(
+        tmp_path / "provider_connection_tests.json"
+    )
+    dialog, app, _secret_store = _make_dialog(
+        AppSettings(),
+        {"openai": key},
+        connection_test_store=connection_store,
+    )
+    connection_store.save_result(
+        "openai",
+        ok=False,
+        message=f"Vendor rejected {key}",
+        checked_at="2026-06-19 17:30:00",
+    )
+
+    dialog._restore_provider_connection_test_labels()
+
+    shown = dialog._provider_test_marks["openai"].toolTip()
+    assert "Vendor rejected" in shown and key not in shown, shown
+    assert key not in dialog.test_conn_result.text()
+    _ = app
+
+
 def test_save_new_provider_key_clears_previous_connection_test(tmp_path):
     connection_store = ProviderConnectionTestStore(
         tmp_path / "provider_connection_tests.json"

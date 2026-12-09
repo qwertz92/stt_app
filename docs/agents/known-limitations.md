@@ -26,17 +26,6 @@ History layout and native runtime cleanup in its
   and runs. Fix sketch: let the inventory, or the start of a load, run
   `restore_interrupted_publication` when a `.ms-old` file sits in a pinned
   model's folder, under the download slot.
-- **A ModelScope transfer has no overall deadline** (2026-12-08, review of
-  round 41, P3, recorded only). A file from the mirror
-  (`modelscope_mirror._fetch_and_finish`) is bounded only by the socket's
-  120 s timeout per read, so a host that sends one byte every few seconds
-  keeps the download alive for as long as it likes: the progress bar creeps
-  and the user must press Cancel (killing the worker stops it at once).
-  Reproduced by the reviewer with a local socket that drips one byte per
-  second against a timeout scaled down to 2 s: the 12-byte file finished
-  after about 12 s without an error. Fix sketch: a deadline per file of its table size divided by a
-  minimum rate (say 50 kB/s) plus a constant, checked between reads, raising
-  `TransferInterrupted` so the next run resumes; about an hour with a test.
 - **A killed publication can leave verified files with optional files missing**
   (2026-12-09, P3). If publication finishes replacing existing files, then
   stops while adding files that had no old version, the next repair treats
@@ -48,12 +37,6 @@ History layout and native runtime cleanup in its
   remained present in the probe. A journal of the files in the publication
   and whether each had an old version would let recovery finish or undo
   the whole operation, about half a day including crash tests.
-- **A full cache drive can produce an incorrect local publication hint**
-  (2026-12-09, P4). If the final rename fails with a full-disk error, the
-  app includes the actual OS error but also suggests closing the program
-  using the file. The user needs free space on the cache drive. The reviewer
-  reproduced this with a simulated full-disk rename. Matching that OS error
-  to its own hint would take about half an hour with a regression test.
 - **A signal between "resource held" and "flag set" can strand it.**
   `incremented = True` in `_acquire_transcriber_runtime`, `acquired = True` in
   `_download_local_model_in_subprocess`, and the `try:` after
@@ -903,20 +886,29 @@ History layout and native runtime cleanup in its
     downloads without TLS and follows redirects; size and SHA-256 still decide
     whether a file is installed. An HTTPS-only policy for the Hub route: about
     half a day with tests.
-  - **A provider list or test status saved before 2026-12-09 is not
-    re-checked for an echoed key** (P3). The new redaction runs when a result
-    arrives; a list or status written by an older build stays as it is, and
-    after a failed settings write a restart can show the old list again.
-    Needs a provider that returns the caller's key in its answer, which none
-    of the supported ones was seen to do. A one-time migration and a durable
-    invalidation mark: about two hours.
-  - **A static key shorter than eight characters, or one a provider returns
-    HTML-escaped, is not masked** (P3). The masker treats very short values as
-    placeholders and compares before entity decoding. Real vendor keys are
-    longer; a custom endpoint's key can be anything. About one hour.
-  - **A malformed Gemini reply can hide its valid part** (P4). A reply whose
-    later block is malformed is reported as an error although an earlier
-    block held text. About one hour.
+  - **A model list saved before 2026-12-09 is not re-checked for an echoed
+    key** (P3, narrowed 2026-12-09: a saved connection-test status already is,
+    because `_restore_provider_connection_test_labels` redacts it with the
+    stored key when it is shown, test
+    `test_a_status_saved_by_an_older_build_is_redacted_when_it_is_restored`).
+    The redaction runs when a list arrives; a list in `settings.json` written
+    by an older build stays as it is, and after a failed settings write a
+    restart can show the old list again. Needs a provider that returns the
+    caller's key in its answer, which none of the supported ones was seen to
+    do. Filtering the lists when the dialog loads them (with the stored key) is
+    not enough alone: `_populated_settings` holds the unfiltered lists, so the
+    unsaved-changes check would read the filter as an edit at every open; the
+    baseline and a durable invalidation mark need a decision: about two hours.
+  - **A static key shorter than eight characters is not masked** (P3, kept as
+    decided: the HTML-escaped half of this entry was fixed on 2026-12-09). The
+    masker treats very short values as placeholders, because the app itself
+    tells a user of a server without authentication to type a placeholder such
+    as `none`, and as a word `none` would be cut out of every message
+    (`test_a_short_placeholder_key_is_not_scrubbed`). A whole-word match was
+    tried and breaks exactly that test ("none of the backends answered").
+    Real vendor keys are longer; a custom endpoint's real 4-7 character
+    password that its server echoes would show. Needs a decision between that
+    and a list of placeholders left alone.
   - **The Providers tab's Test thread holds the Settings dialog** (P4). Its
     thread target is a bound method of the dialog, against the rule that a
     worker never holds a widget. Harmless today, because the tray keeps the
@@ -937,12 +929,6 @@ History layout and native runtime cleanup in its
     counts as equal unless "exact" is ticked, because punctuation is dropped
     before words are compared. Keeping a unary sign without treating list
     dashes and ranges as signs: about two hours.
-  - **A failed download can be shown as canceled** (P4, final review by
-    another model family). When the download worker has already failed and
-    the user presses Cancel Downloads within the up to two seconds in which
-    its error text is read, the row says "canceled" and the error is only in
-    the log. Deciding the outcome from the worker's exit before looking at
-    the cancel flag: about one hour with tests.
   - **A retried save can keep a model list fetched with the old key** (P4,
     same review). It needs a first save that stored a new key and then failed
     to write `settings.json`, and another writer changing that engine's
@@ -955,11 +941,6 @@ History layout and native runtime cleanup in its
     characters before the tokens are masked, and a percent-encoded or
     lower-cased token is not matched. No such server is known. Masking every
     sent token in the redirect guard before clipping: about one hour.
-  - **A model-list HTTP error keeps the raw error as its cause** (P4, same
-    re-read). `_list_models_with_redactor` raises its redacted error
-    `from exc`; the app shows and logs only the redacted text, so a status
-    phrase containing a token would appear only if a caller logged the
-    traceback. `from None`, as the transcription path does: minutes.
   - **A refreshed list of another custom endpoint is dropped by an unrelated
     save** (P4, same re-read). Saved endpoint A with a list; Refresh on A,
     change the Base URL to B, Save API Keys, then save any other setting: A's

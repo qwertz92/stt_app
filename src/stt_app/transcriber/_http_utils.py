@@ -141,22 +141,34 @@ KEY_SCRUBBED_BLOCK = "█"
 _MIN_SECRET_CHARS = 8
 
 
+def _spellings(value: str) -> set[str]:
+    """`value` as a reply may write it: plain, as a JSON string body writes it
+    (`"` and a backslash escaped) and as an HTML-escaped text writes it
+    (`&amp;`, `&quot;`, with and without the quote entities)."""
+    return {
+        value,
+        json.dumps(value)[1:-1],
+        html.escape(value),
+        html.escape(value, quote=False),
+    }
+
+
 def key_redactor(
     *secrets: str,
     min_secret_chars: int = _MIN_SECRET_CHARS,
     replacement: str = KEY_SCRUBBED,
     short_secrets: Sequence[str] = (),
 ) -> Redactor:
-    """A redactor that replaces each secret, also as a JSON body writes it.
+    """A redactor that replaces each secret, also as a body writes it.
 
     A gateway may echo the credential it refused ("quota exceeded for <key>")
     in a 200 reply's `error` object or in a 4xx body; the text reaches the
-    overlay and the log. A key holding `"` or a backslash appears escaped in JSON,
-    so both forms go. A key stored with a leading or trailing blank is sent with
-    it, but a server or proxy trims header values (RFC 9110) and echoes the
-    trimmed key, so that form goes too. Every function below that quotes
-    server-supplied text requires one (`redact`), so an engine cannot forget its
-    key.
+    overlay and the log. A key holding `"`, a backslash, `&`, `<` or `>`
+    appears escaped in a JSON or an HTML-escaped body, so each spelling goes.
+    A key stored with a leading or trailing blank is sent with it, but a
+    server or proxy trims header values (RFC 9110) and echoes the trimmed
+    key, so that form goes too. Every function below that quotes server-supplied
+    text requires one (`redact`), so an engine cannot forget its key.
     """
     credentials = [(secret, min_secret_chars) for secret in secrets]
     credentials.extend((secret, 1) for secret in short_secrets)
@@ -165,7 +177,7 @@ def key_redactor(
         for secret, minimum in credentials
         for variant in (secret, secret.strip())
         if variant and len(variant) >= minimum
-        for form in (variant, json.dumps(variant)[1:-1])
+        for form in _spellings(variant)
     }
     if not forms:
         return _unredacted

@@ -441,8 +441,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   readers (`read_http_error_detail`, `http_error_suffix`, `reply_error_text`,
   `json_from_reply`, `missing_field_error`, `transcript_from_json`) now take a
   **required** `redact`, so an engine cannot forget it, and every engine builds
-  it with `_http_utils.key_redactor(api_key)` (replaces the key and its
-  JSON-escaped form by `[hidden]`, ignores values under 8 characters; Meta's
+  it with `_http_utils.key_redactor(api_key)` (replaces the key, its
+  JSON-escaped form and, since 2026-12-09, its HTML-escaped forms (`&amp;`,
+  `&quot;`, `&#x27;`) by `[hidden]`, ignores values under 8 characters; Meta's
   and the custom endpoint's copies were replaced by it). It also registers the
   key without a leading or trailing blank (final review of 2026-12-08): the
   engines send the key as stored (only the custom endpoint and the model list
@@ -461,7 +462,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   REST engine and the model list send through `open_request`, so the engines
   keep chaining `from exc` and the log keeps the frames below the raise;
   `from None` (as `errors_scrubbed` does for the SDK engines) would have lost
-  them. One place decides what a body-less error shows after its status:
+  them. The custom endpoint is the exception, in its model list as in its
+  transcription: it hides tokens that exist only per request (a key command's),
+  so no raw error stays as its cause (`from None`, since 2026-12-09; test
+  `test_a_model_list_error_does_not_chain_the_raw_http_error`). One place decides what a body-less error shows after its status:
   `http_error_suffix`, which Azure and ElevenLabs use too (they printed
   `exc.reason` themselves). It shows the standard phrase (": Bad Request"),
   and nothing for a status without one, so "(HTTP 522)" is not followed by
@@ -1067,7 +1071,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     "no 'steps' field"; an unreadable step does not hide the `error` or the
     status sentence of the same answer. Every one of these errors names the
     text found before it ("Received before the failure"), the unreadable-step
-    one included: that text may be cut short, so it is never returned.
+    and the text-block-without-text ones included (since 2026-12-09 a block
+    whose `text` is not a string is noted and skipped like an unreadable step,
+    so the blocks around it are still read and quoted): that text may be cut
+    short, so it is never returned.
   - **Test** is `GET /v1beta/models` with the key header (15 s): free, no
     audio, and it answers 400 "API key not valid" for a wrong key (live).
   - **No Refresh**: see "Model lists per vendor"; a newer id can be typed.

@@ -433,6 +433,43 @@ def test_an_unreadable_step_beside_text_reports_the_text_it_found(recorder):
     assert "unexpected" not in str(caught.value)
 
 
+def test_a_text_block_without_text_beside_text_reports_the_text_it_found(recorder):
+    """A later block that holds no string must not hide the text an earlier
+    block held: the error names it, as for an unreadable step."""
+    recorder.answer = json_response(
+        {
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [
+                        {"type": "text", "text": "hello there"},
+                        {"type": "text", "text": 5},
+                        {"type": "text", "text": "and goodbye"},
+                    ],
+                },
+            ],
+        }
+    )
+    with pytest.raises(TranscriptionError, match="text block without text") as caught:
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+    assert f'{RECEIVED_BEFORE_FAILURE}"hello there and goodbye"' in str(caught.value)
+
+
+def test_an_error_object_is_quoted_before_a_text_block_without_text(recorder):
+    recorder.answer = json_response(
+        {
+            "status": "completed",
+            "steps": [
+                {"type": "model_output", "content": [{"type": "text", "text": 5}]}
+            ],
+            "error": {"code": 500, "message": "Quota exceeded"},
+        }
+    )
+    with pytest.raises(TranscriptionError, match="Quota exceeded"):
+        GeminiTranscriber("k").transcribe_batch(wav_seconds(1.0))
+
+
 def test_the_error_of_an_answer_with_an_unreadable_step_is_quoted_first(recorder):
     recorder.answer = json_response(
         {

@@ -1447,6 +1447,50 @@ def _drain_one_canceled_download(monkeypatch, coordinator):
     return finished[-1][3], finished[-1][4], cleanups
 
 
+def test_a_worker_that_failed_is_not_reported_as_canceled_by_a_late_cancel(
+    monkeypatch,
+):
+    """The worker exits with an error and the user presses Cancel Downloads
+    while its error text is read (up to two seconds): the row said
+    "canceled" and the error reached only the log."""
+    import stt_app.settings_dialog_local as local_module
+    from stt_app.settings_dialog_local import _LocalModelsMixin
+
+    dialog, _emitted = _draining_dialog(monkeypatch)
+    cancel = dialog._local_model_download_cancel_event
+    cancel.clear()
+
+    class _Exited:
+        returncode = 1
+
+        @staticmethod
+        def poll():
+            return 1
+
+    class _Facade:
+        @staticmethod
+        def start_model_download_process(model_name, model_dir):
+            return _Exited()
+
+        @staticmethod
+        def cleanup_incomplete_model_download(model_name, model_dir):
+            return 0, 0, 0
+
+    def read_error(_process):
+        cancel.set()  # the Cancel lands while the text is read
+        return "Download failed: the cache drive is full."
+
+    monkeypatch.setattr(local_module, "_facade", lambda: _Facade)
+    monkeypatch.setattr(local_module, "model_download_process_error", read_error)
+
+    status, detail, _cleanup = _LocalModelsMixin._run_download_worker(
+        dialog, "large-v3", ""
+    )
+
+    assert status == "failed"
+    assert detail == "Download failed: the cache drive is full."
+
+
 def test_partials_kept_for_a_waiting_download_are_not_reported_as_absent(
     monkeypatch,
 ):
