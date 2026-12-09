@@ -1016,8 +1016,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     child without a presence deferred it in 0.83 s with no npm run.
 - **Python dependencies are exact pins, updated 2026-12-07 and measured
   through their code** (locked: onnxruntime 1.32.0, onnxruntime-genai 0.20.0,
-  huggingface-hub 2.6.0, hf-xet 1.8.0, ctranslate2 4.9.2, numpy 2.5.5,
+  huggingface-hub 2.6.0, hf-xet 1.8.2, ctranslate2 4.9.2, numpy 2.5.5,
   tokenizers 0.23.3, av 18.1.1; direct pins are in `pyproject.toml`).
+  2026-12-09: no direct pin but the held `av` had a newer release; the lock
+  moved four transitive packages (filelock 4.4.1, hf-xet 1.8.2, protobuf
+  7.37.0, pyinstaller-hooks-contrib 2026.11) and the suite ran on it in a
+  separate environment (7135 passed, 4 skipped, and one docs test that
+  failed for the clone list, fixed the same day).
   `uv lock --upgrade` moves only transitive packages; `uv tree --outdated
   --depth 1` shows stale direct pins; `requirements-win.txt` /
   `requirements-dev-win.txt` mirror them (a test compares). Evidence: suite,
