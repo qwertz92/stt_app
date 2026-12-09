@@ -685,10 +685,13 @@ def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
     assert "key [hidden] broke" in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("old_token", "new_token"),
+    [("synthetic-expired-token", "synthetic-current-token"), ("aa5_A", "bb5_B")],
+)
 def test_a_connection_test_hides_both_tokens_after_a_key_command_retry(
-    server, monkeypatch
+    server, monkeypatch, old_token, new_token
 ):
-    old_token, new_token = "synthetic-expired-token", "synthetic-current-token"
     replies = iter((old_token, new_token))
     monkeypatch.setattr(
         CustomEndpointTranscriber, "_run_key_command", lambda _self: next(replies)
@@ -702,6 +705,29 @@ def test_a_connection_test_hides_both_tokens_after_a_key_command_retry(
 
     assert not ok
     assert "[hidden] reissued as [hidden]" in message
+
+
+@pytest.mark.parametrize(
+    ("static_key", "issued_token"),
+    [
+        ("synthetic-prefix-aa5_A-synthetic-suffix", "aa5_A"),
+        ("synthetic-static-key", "prefix-synthetic-static-key-suffix"),
+    ],
+)
+def test_overlapping_credentials_are_hidden_in_full(
+    server, monkeypatch, static_key, issued_token
+):
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: issued_token
+    )
+    server(_http_error(500, json.dumps({"error": f"{static_key} / {issued_token}"})))
+
+    ok, message = _transcriber(
+        api_key=static_key, key_command="synthetic"
+    ).test_connection()
+
+    assert not ok
+    assert "[hidden] / [hidden]" in message
 
 
 def test_a_short_placeholder_key_is_not_scrubbed(server):

@@ -604,13 +604,10 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             request.add_header("Content-Type", content_type)
         return request
 
-    def _secrets(self) -> list[str]:
-        return [secret for secret in (self._cached_token, self._api_key) if secret]
-
-    def _scrub(self, text: str) -> str:
-        """`text` without the credentials, also as JSON writes them (a key
-        holding `"` or `\\` appears escaped in a JSON body)."""
-        return key_redactor(*self._secrets())(text)
+    def _scrub(self, text: str, *request_tokens: str) -> str:
+        # A key command issues an actual token, even if it is short.
+        tokens = (request_tokens or (self._cached_token,)) if self._key_command else ()
+        return key_redactor(self._api_key, short_secrets=tokens)(text)
 
     def _errors_scrubbed(self):
         """Lets no error raised inside show the token or the stored key (a
@@ -717,7 +714,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             return self._request(self._models_path, token, data=None)
 
         def scrub_reply(text: str) -> str:
-            return key_redactor(self._api_key, *request_tokens)(text)
+            return self._scrub(text, *request_tokens)
 
         with errors_scrubbed(scrub_reply):
             try:

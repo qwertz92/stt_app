@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 import urllib.response
 from collections.abc import Callable, Sequence
+from heapq import merge
 from pathlib import Path
 
 from ..config import APP_USER_AGENT, DOC_SSL_PROXY_PATH
@@ -143,6 +144,7 @@ def key_redactor(
     *secrets: str,
     min_secret_chars: int = _MIN_SECRET_CHARS,
     replacement: str = KEY_SCRUBBED,
+    short_secrets: Sequence[str] = (),
 ) -> Redactor:
     """A redactor that replaces each secret, also as a JSON body writes it.
 
@@ -155,22 +157,38 @@ def key_redactor(
     server-supplied text requires one (`redact`), so an engine cannot forget its
     key.
     """
-    forms = sorted(
-        {
-            form
-            for secret in secrets
-            for variant in (secret, secret.strip())
-            if variant and len(variant) >= min_secret_chars
-            for form in (variant, json.dumps(variant)[1:-1])
-        },
-        key=len,
-        reverse=True,
-    )
+    credentials = [(secret, min_secret_chars) for secret in secrets]
+    credentials.extend((secret, 1) for secret in short_secrets)
+    forms = {
+        form
+        for secret, minimum in credentials
+        for variant in (secret, secret.strip())
+        if variant and len(variant) >= minimum
+        for form in (variant, json.dumps(variant)[1:-1])
+    }
+    if not forms:
+        return _unredacted
+    marker = "█" if any(form in replacement for form in forms) else replacement
+
+    def occurrences(text: str, form: str):
+        start = text.find(form)
+        while start >= 0:
+            yield start, start + len(form)
+            start = text.find(form, start + 1)
 
     def redact(text: str) -> str:
-        for form in forms:
-            text = text.replace(form, replacement)
-        return text
+        # Match the original text so one replacement cannot hide part of
+        # another credential or cause a second replacement of the marker.
+        parts: list[str] = []
+        end = 0
+        for start, stop in merge(*(occurrences(text, form) for form in forms)):
+            if not parts or start > end:
+                parts.extend((text[end:start], marker))
+            end = max(end, stop)
+        if not parts:
+            return text
+        parts.append(text[end:])
+        return "".join(parts)
 
     return redact
 

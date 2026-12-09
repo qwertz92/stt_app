@@ -21,8 +21,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   every test result before publishing its summary and per-provider details.
   The shared model-list readers drop IDs containing the credential (including
   its JSON-escaped form). The custom endpoint applies both the initial and
-  replacement token to model IDs and errors from a key-command retry. A
-  modified ID would no longer identify the model.
+  replacement token to model IDs and errors from a key-command retry, even
+  if a command emits a short token. Overlapping credentials are covered
+  together. A modified ID would no longer identify the model.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads
