@@ -16,6 +16,16 @@ the date and tell Thomas in one or two sentences what changed. When a fix is rel
 upgrade if it is at least as fast as 1.29.0, and delete that entry. Delete the whole section once
 no entry is left, in this repository and in meeting-notes-recorder (same pin).
 
+Commented 2026-12-09 (evening, from Thomas's account, with the 2026-11-15 figures and a request
+for the `regression` label: [33855](https://github.com/microsoft/onnxruntime/issues/33855#issuecomment-7564286643),
+[33856](https://github.com/microsoft/onnxruntime/issues/33856#issuecomment-7564296384)). The
+repository's policy (`.github/policies/updateStaleIssues.yml`) removed `stale` on the comment. It
+applies `stale` after 30 days without activity to unassigned issues not labelled `regression` or
+`no stale`, and closes a stale issue after 30 more; only people with triage rights can set a
+label (Thomas's account has read access), so a comment within every 30 days keeps both open.
+#33856 has had maintainer replies since 2026-11-05 (Intel wrote both pull requests); #33855 has
+none.
+
 Last checked: 2026-12-09 (`gh` and `npm view`: nothing changed since 2026-12-07. Both issues are
 open and labelled `stale` with no maintainer comment, PR #34074 still waits for a review with no
 activity since 2026-11-11, PR #33913 is still a draft, npm still has latest 1.31.1 and dev
