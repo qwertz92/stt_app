@@ -26,7 +26,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   together, including in the selected model ID mentioned by Test. A
   modified listed ID would no longer identify the model. An HTTP error
   body above 64 KiB is omitted because clipping it can leave an incomplete
-  credential beside the HTTP status.
+  credential beside the HTTP status. A Custom 401 omits the reason when
+  the HTTP reader matched a credential before applying its text limit.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads

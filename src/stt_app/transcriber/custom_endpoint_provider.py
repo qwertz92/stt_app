@@ -664,7 +664,9 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             # one that echoes the key it refused is dropped, not masked: a
             # partly masked key is still part of the key. Read through the
             # scrub, so the credential is found before the reader cuts it.
-            if any(marker in reason for marker in (KEY_SCRUBBED, KEY_SCRUBBED_BLOCK)):
+            if getattr(exc, "stt_vendor_detail_redacted", False) or any(
+                marker in reason for marker in (KEY_SCRUBBED, KEY_SCRUBBED_BLOCK)
+            ):
                 reason = ""
             return TranscriptionError(
                 f"{self._name}: authentication failed (HTTP 401); the "

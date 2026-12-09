@@ -489,9 +489,18 @@ def read_http_error_detail(exc: urllib.error.HTTPError, redact: Redactor) -> str
     cached = getattr(exc, "stt_vendor_detail", None)
     if isinstance(cached, str):
         return cached
-    detail = _read_http_error_detail(exc, redact)
+    detail_redacted = False
+
+    def remember_redaction(text: str) -> str:
+        nonlocal detail_redacted
+        scrubbed = redact(text)
+        detail_redacted = detail_redacted or scrubbed != text
+        return scrubbed
+
+    detail = _read_http_error_detail(exc, remember_redaction)
     try:
         exc.stt_vendor_detail = detail  # type: ignore[attr-defined]
+        exc.stt_vendor_detail_redacted = detail_redacted  # type: ignore[attr-defined]
     except AttributeError:
         pass
     return detail

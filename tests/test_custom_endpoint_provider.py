@@ -764,6 +764,25 @@ def test_a_refused_short_token_is_omitted_from_the_authentication_reason(
     assert message.endswith("the endpoint refused the token the key command printed.")
 
 
+@pytest.mark.parametrize("full_echo_offset", [296, 310])
+def test_a_refused_token_is_omitted_even_if_its_mask_is_truncated(
+    server, monkeypatch, full_echo_offset
+):
+    first = "synthetic-expired-token-987654321"
+    tokens = iter((first, "synthetic-new-token-123456789"))
+    monkeypatch.setattr(
+        CustomEndpointTranscriber, "_run_key_command", lambda _self: next(tokens)
+    )
+    prefix = f"Authorization token {first[:17]}... has expired. "
+    detail = prefix.ljust(full_echo_offset, "x") + first
+    server(_http_error(401, "{}"), _http_error(401, json.dumps({"error": detail})))
+
+    ok, message = _transcriber(api_key="", key_command="synthetic").test_connection()
+
+    assert not ok
+    assert message.endswith("the endpoint refused the token the key command printed.")
+
+
 def test_a_short_placeholder_key_is_not_scrubbed(server):
     """`none` is a placeholder for a server without authentication, and as a
     word it would be cut out of every message."""
