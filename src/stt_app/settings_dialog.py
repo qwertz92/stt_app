@@ -296,6 +296,8 @@ class SettingsDialog(
         # note under the other's picker.
         self._models_fetch_engine = "custom"
         self._models_fetch_endpoint = ""
+        self._models_fetch_auth: tuple[str, str, str] | None = None
+        self._model_list_auth: dict[str, tuple[str, str, str]] = {}
         self._model_list_notes: dict[str, tuple[str, bool]] = {}
         self._models_fetch_id = 0
         self._active_models_fetch_thread: threading.Thread | None = None

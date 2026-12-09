@@ -628,6 +628,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     saved list and the unsaved-changes state untouched. A saved id that the
     stored list still holds keeps that label after a reopen; only an id
     found nowhere is "(not tested with this app version)".
+  - **A list belongs to the key and region used to fetch it** (2026-12-09).
+    When either changes, the previous list and its note disappear. A late
+    result for the previous configuration is ignored. The normal Refresh
+    button becomes available when the request ends. Save API Keys removes
+    the previous list from settings. A new list fetched with the new key
+    remains available in the dialog and is written by the main Save.
+    For a custom endpoint the key command is also part of this comparison.
   - **A typed retired id is named at once**: "'whisper-1' was retired;
     gpt-transcribe will be used instead." replaces the description, because
     Save writes the successor (review of 2026-12-08: it saved silently). The

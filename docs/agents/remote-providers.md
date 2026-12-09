@@ -151,8 +151,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   (per engine of `config.REMOTE_MODEL_LIST_ENGINES`, like
   `openrouter_models`), and a Save replaces only the engines this dialog
   refreshed, so a second instance's list for another engine survives; a
-  failed or empty Refresh keeps the previous list and says so in red under
-  the row. The worker gets plain data and a `GuiThreadReporter`, never the
+  failed or empty Refresh keeps the list for the same key and region and
+  says so in red under the row. Changing the key or region invalidates the
+  previous list and discards a late result. The worker gets plain data and a `GuiThreadReporter`, never the
   dialog (custom endpoint and OpenRouter alike).
   An engine without a list shows "<vendor> publishes no model list; a new
   model id can be typed." instead of the button. Per vendor:

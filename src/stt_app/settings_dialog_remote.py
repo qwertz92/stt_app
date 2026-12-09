@@ -698,6 +698,7 @@ class _RemoteProvidersMixin:
         key_field = self._provider_key_edits.get(provider)
         if key_field is not None and key_field.text().strip():
             self._provider_pending_clear.discard(provider)
+        self._invalidate_model_list_if_auth_changed(provider)
         self._hide_provider_connection_test(provider)
         self._refresh_provider_key_status(provider)
         self._update_import_engine_note()
@@ -947,6 +948,7 @@ class _RemoteProvidersMixin:
             return
         key_field.clear()
         self._provider_pending_clear.add(provider)
+        self._invalidate_model_list_if_auth_changed(provider)
         self._hide_provider_connection_test(provider)
         self._refresh_provider_key_status(provider)
         self._update_import_engine_note()

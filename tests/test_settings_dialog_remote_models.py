@@ -234,6 +234,119 @@ def test_soniox_lists_from_the_region_shown(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("engine", "change"),
+    [
+        *[
+            (engine, "key")
+            for engine in (*REMOTE_MODEL_LIST_ENGINES, "openrouter", "custom")
+        ],
+        ("deepgram", "region"),
+        ("soniox", "region"),
+    ],
+)
+def test_refresh_discards_an_old_request_and_clears_the_old_list(
+    monkeypatch, engine, change
+):
+    class PausedThread:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    custom_url = "https://gateway.example/v1"
+    dialog, _, _ = _dialog(
+        AppSettings(
+            engine=engine,
+            custom_endpoint=custom_url,
+            custom_models_endpoint=custom_url,
+            custom_models=("old-listed-id",),
+            openrouter_models=("old-listed-id",),
+            discovered_models={engine: ("old-listed-id",)},
+        ),
+        secrets={engine: "synthetic-old-key"},
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", PausedThread)
+        assert dialog._fetched_models_for(engine) == ("old-listed-id",)
+        dialog._fetch_models()
+        fetch_id = dialog._models_fetch_id
+
+        if change == "key":
+            dialog._provider_key_edits[engine].setText("synthetic-new-key")
+        else:
+            region = dialog._provider_region_combos[engine]
+            region.setCurrentIndex(region.findData("eu"))
+
+        cached_after_change = dialog._fetched_models_for(engine)
+        dialog._on_models_fetched(fetch_id, True, ("late-listed-id",))
+
+        assert not dialog._fetched_models_for(engine)
+        assert not cached_after_change
+        assert dialog.fetch_models_button.isEnabled()
+        assert "Fetching" not in _note(dialog)
+        assert "Could not" not in _note(dialog)
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_saving_a_region_and_replacement_key_removes_the_previous_lists(
+    no_listing, save_method
+):
+    dialog, store, _ = _dialog(
+        AppSettings(
+            engine="soniox",
+            discovered_models={
+                "soniox": ("old-soniox-id",),
+                "groq": ("old-groq-id",),
+                "openai": ("keep-openai-id",),
+            },
+        )
+    )
+    try:
+        region = dialog._provider_region_combos["soniox"]
+        region.setCurrentIndex(region.findData("eu"))
+        dialog.groq_key_edit.setText("synthetic-replacement-key")
+
+        getattr(dialog, save_method)()
+
+        assert store.saved.soniox_region == "eu"
+        assert store.saved.discovered_models == {"openai": ("keep-openai-id",)}
+        assert not dialog.has_unsaved_changes()
+    finally:
+        dialog.deleteLater()
+
+
+def test_key_only_save_leaves_a_list_for_the_replacement_key_ready_for_main_save(
+    monkeypatch,
+):
+    dialog, store, _ = _dialog(
+        AppSettings(engine="groq", discovered_models={"groq": ("old-groq-id",)})
+    )
+    try:
+        monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+        monkeypatch.setattr(
+            model_listing,
+            "list_engine_models",
+            lambda engine, api_key, region: ("whisper-new-id",),
+        )
+        dialog.groq_key_edit.setText("synthetic-replacement-key")
+        _fetch_and_deliver(dialog)
+        dialog._save_api_keys_only()
+
+        assert store.saved.discovered_models == {}
+        assert dialog._fetched_models_for("groq") == ("whisper-new-id",)
+        assert dialog.has_unsaved_changes()
+
+        dialog._save()
+        assert store.saved.discovered_models == {"groq": ("whisper-new-id",)}
+        assert not dialog.has_unsaved_changes()
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize(
     "engine",
     [
         engine

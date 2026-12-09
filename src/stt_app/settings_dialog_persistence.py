@@ -27,6 +27,7 @@ from .config import (
     DEFAULT_PASTE_MODE,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     DEFAULT_START_BEEP_TONE,
+    REMOTE_MODEL_LIST_ENGINES,
 )
 from .hotkey import parse_hotkey
 from .persistence import lock_for_path
@@ -40,6 +41,7 @@ from .settings_dialog_helpers import (
 )
 from .settings_store import (
     _REMOTE_REGION_FIELDS,
+    LISTED_MODEL_ENGINES,
     AppSettings,
     custom_endpoint_identity,
     listed_custom_models,
@@ -63,6 +65,30 @@ def _merged_lists(
         else:
             merged.pop(engine, None)
     return merged
+
+
+def _with_model_lists(
+    target: AppSettings, source: AppSettings | None, engines: set[str]
+) -> AppSettings:
+    """Copy or remove the saved list for each affected provider."""
+    updates = {}
+    roster = engines.intersection(REMOTE_MODEL_LIST_ENGINES)
+    if roster:
+        discovered = dict(target.discovered_models)
+        for engine in roster:
+            if source is not None and (models := source.discovered_models.get(engine)):
+                discovered[engine] = models
+            else:
+                discovered.pop(engine, None)
+        updates["discovered_models"] = discovered
+    if "openrouter" in engines:
+        updates["openrouter_models"] = source.openrouter_models if source else ()
+    if "custom" in engines:
+        updates["custom_models"] = source.custom_models if source else ()
+        updates["custom_models_endpoint"] = (
+            source.custom_models_endpoint if source else ""
+        )
+    return replace(target, **updates) if updates else target
 
 
 class _PersistenceMixin:
@@ -255,6 +281,13 @@ class _PersistenceMixin:
                 combo, getattr(settings, _REMOTE_REGION_FIELDS[provider])
             )
             del blocker
+        self._model_list_notes.clear()
+        self._model_list_auth = {
+            engine: self._model_list_auth_from(self._models_fetch_snapshot(engine))
+            for engine in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES
+            if self._fetched_models_for(engine)
+            or (engine == "custom" and self._custom_models_by_endpoint)
+        }
         self._update_remote_model_selector()
         self._update_engine_indicator()
         self._refresh_secret_store_options_ui()
@@ -476,6 +509,8 @@ class _PersistenceMixin:
                     errors.append(f"{label} delete: {exc}")
 
         states = self._stored_provider_key_states()
+        for provider in tuple(self._model_list_auth):
+            self._invalidate_model_list_if_auth_changed(provider)
         self._refresh_provider_key_statuses()
         self._update_import_engine_note()
         return states, errors, changed
@@ -513,17 +548,55 @@ class _PersistenceMixin:
         return load()
 
     def _commit_dialog_edits(
-        self, widget_settings: AppSettings
-    ) -> tuple[AppSettings, AppSettings, bool]:
+        self,
+        widget_settings: AppSettings,
+        key_changes: list[str],
+        *,
+        keys_only: bool = False,
+    ) -> tuple[AppSettings, AppSettings, bool, set[str]]:
         """Read, merge and write under the same in-process settings path lock."""
         path = getattr(self._settings_store, "path", None)
         with lock_for_path(path) if path is not None else nullcontext():
             stored_settings = self._load_settings_for_edit()
             updated = self._dialog_edits_over_stored(widget_settings, stored_settings)
+            changed_list_engines = set()
+            for engine in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
+                region = _REMOTE_REGION_FIELDS.get(engine)
+                routing_fields = [region] if region else []
+                if engine == "custom":
+                    routing_fields.append("custom_key_command")
+                key_flag = f"has_{engine}_key"
+                fallback_changed_key = (
+                    stored_settings.allow_insecure_key_storage
+                    != updated.allow_insecure_key_storage
+                    and getattr(stored_settings, key_flag) != getattr(updated, key_flag)
+                )
+                if (
+                    engine in key_changes
+                    or fallback_changed_key
+                    or any(
+                        getattr(stored_settings, field) != getattr(updated, field)
+                        for field in routing_fields
+                    )
+                ):
+                    source = widget_settings
+                    if keys_only or any(
+                        getattr(widget_settings, field) != getattr(updated, field)
+                        for field in routing_fields
+                    ):
+                        source = None
+                    updated = _with_model_lists(updated, source, {engine})
+                    changed_list_engines.add(engine)
+                elif region and (
+                    getattr(updated, region) != getattr(widget_settings, region)
+                ):
+                    # A different writer chose a new region while this dialog
+                    # was open. A Refresh of the old region cannot replace its list.
+                    updated = _with_model_lists(updated, stored_settings, {engine})
             changed = not self._settings_match_stored_values(updated, stored_settings)
             if changed:
                 self._settings_store.save(updated)
-        return stored_settings, updated, changed
+        return stored_settings, updated, changed, changed_list_engines
 
     def _save_api_keys_only(self) -> None:
         key_states, key_storage_errors, changed = self._persist_provider_key_changes()
@@ -583,8 +656,8 @@ class _PersistenceMixin:
             soniox_region=self._region_shown("soniox"),
         )
         try:
-            stored_settings, updated, settings_changed = self._commit_dialog_edits(
-                widget_settings
+            stored_settings, updated, settings_changed, cleared_lists = (
+                self._commit_dialog_edits(widget_settings, changed, keys_only=True)
             )
         except Exception as exc:
             self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
@@ -600,7 +673,9 @@ class _PersistenceMixin:
         if settings_changed:
             self._clear_changed_provider_connection_tests(stored_settings, updated)
         self._loaded_settings = updated
-        self._advance_populated_settings(widget_settings)
+        self._advance_populated_settings(
+            _with_model_lists(widget_settings, updated, cleared_lists)
+        )
         self._refresh_secret_store_options_ui()
         # Only what this path wrote is settled; an edit elsewhere in the
         # dialog is still unsaved and must stay marked as such.
@@ -614,7 +689,8 @@ class _PersistenceMixin:
                 self.custom_key_command_edit,
                 self.custom_api_mode_combo,
                 *self._provider_region_combos.values(),
-            )
+            ),
+            cleared_model_lists=cleared_lists,
         )
         if changed or settings_changed:
             self.settings_changed.emit()
@@ -1051,8 +1127,8 @@ class _PersistenceMixin:
         )
 
         try:
-            stored_settings, settings, settings_changed = self._commit_dialog_edits(
-                widget_settings
+            stored_settings, settings, settings_changed, _ = self._commit_dialog_edits(
+                widget_settings, key_storage_changed
             )
         except Exception as exc:
             logger = getattr(self, "_settings_perf_logger", None)

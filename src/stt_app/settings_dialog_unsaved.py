@@ -169,7 +169,9 @@ class _UnsavedChangesMixin:
         self._unsaved_baseline = self._unsaved_state_values()
         self._refresh_unsaved_changes_ui()
 
-    def _mark_widgets_clean(self, widgets: Iterable[object]) -> None:
+    def _mark_widgets_clean(
+        self, widgets: Iterable[object], *, cleared_model_lists: set[str] | None = None
+    ) -> None:
         """Settle only these entries, e.g. after a key-only save."""
         if not hasattr(self, "_unsaved_widgets"):
             return
@@ -178,6 +180,16 @@ class _UnsavedChangesMixin:
             key = id(widget)
             if key in current:
                 self._unsaved_baseline[key] = current[key]
+        # A key-only save removes incompatible persisted lists. A list
+        # freshly fetched with the new key still waits for the main Save.
+        if cleared_model_lists:
+            if "custom" in cleared_model_lists:
+                self._unsaved_baseline[self._CUSTOM_MODELS_KEY] = ()
+            if "openrouter" in cleared_model_lists:
+                self._unsaved_baseline[self._OPENROUTER_MODELS_KEY] = ()
+            self._unsaved_baseline["discovered_models"] = tuple(
+                sorted(self._populated_settings.discovered_models.items())
+            )
         self._refresh_unsaved_changes_ui()
 
     def _schedule_unsaved_changes_refresh(self, *_args: object) -> None:
