@@ -246,11 +246,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   silence-gate threshold is not linked** (rewritten 2026-12-08; the reader
   the old sentence named, Whisper streaming, is gone): see "Round 41" above
   for its two readers. The reason is on screen (2026-11-24): the Auto-Stop Level hint turns
-  into "Used only while auto-stop is on."; each tone picker sits beside its
-  checkbox, so a greyed picker explains itself and the tab needs no scrollbar at
-  860x960 or 801 wide (scroll range 41 and 71 px with the hints on their own
-  rows, 0 now). "Keep Recordings" joined them on 2026-12-08, with the same
-  reason-in-the-hint pattern.
+  into "Used only while auto-stop is on." Each tone picker sits beside its
+  checkbox. In the 2026-11-24 layout this reduced the scroll range from 41 px
+  at 860x960 and 71 px at 801 px wide to 0 at both sizes. "Keep Recordings"
+  joined them on 2026-12-08, with the same reason in its hint. With the new
+  speech detection row (2026-12-09), the default-height dialog still had a
+  vertical scroll range of 0 px at 9 pt. At 11.25 and 13.5 pt the new ranges
+  were 109 and 268 px, versus 73 and 233 px before the row was added. The
+  Audio tab had zero horizontal scroll at its minimum width at all three
+  font sizes, and the threshold rows stayed in place when toggled.
 - **Notes say facts in the neutral grey, problems in red** (2026-11-24): the
   Transcription tab's model note is red only for the `unavailable_reason`
   branch; "Batch mode only ..." (WebGPU) and the Nemotron chunk note are
