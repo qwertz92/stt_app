@@ -367,7 +367,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     - Kept for a resume (the copy is "interrupted", the next copy or the
       next run resumes it): fewer bytes than announced (a 200 or a 206 cut
       off), any HTTP error status but 404 and, on a resume, 416, a network
-      error or `http.client.HTTPException`. Also kept: a 404 for the file
+      error or `http.client.HTTPException`, and a file still unfinished at
+      its deadline (next bullet). Also kept: a 404 for the file
       (the copy "failed"; the prefix is still the commit's bytes).
     - Replaced by a fetch from byte 0 on the same copy, in the same attempt:
       a resume answered with a 416, or with a 206 whose Content-Range cannot
@@ -403,6 +404,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
       integers, checked on modelscope.cn 2026-12-08), and an `OSError` from
       the disk after the transfer (size check, hash, publication) is a
       `ModelScopeError` naming the file.
+  - **A file has a deadline** (2026-12-09, review of round 41). The socket's
+    120 s timeout bounds one wait, not the file: a host sending one byte every
+    few seconds kept the transfer alive as long as it liked (the reviewer's
+    local socket: a 12-byte file after about 12 s with its timeout scaled to
+    2 s). A fetch now gets `_FILE_DEADLINE_BASE_S` (300 s) plus its bytes still
+    to fetch at `_MIN_RATE_BYTES_PER_S` (50 kB/s, about 0.4 Mbit/s: 2 GB is
+    11 h, a bound for a stalled host, not a speed requirement), and the body
+    is read with `read1` (one receive per call, at most 16 KiB over TLS) so the
+    deadline is looked at after every arrival; `read(1 MiB)` waits for all of
+    it and never would. The progress hook now gets one call per receive
+    instead of one per MiB (the worker's `ProgressReporter` throttles it). Past the deadline the transfer is
+    "interrupted" ("is too slow", the bytes that arrived are kept), so the
+    next copy or run resumes it. No setting. A progress count that creeps
+    toward a file is therefore not a hang forever; Cancel still ends it at
+    once. Tests: `test_a_host_that_drips_bytes_ends_as_an_interrupted_transfer_with_its_partial`
+    (a real local server sending a byte per 0.25 s against a 0.6 s deadline:
+    ended in under 2 s with the partial kept) and
+    `test_a_slow_host_inside_the_deadline_still_finishes_the_file`.
   - **The work is bounded** (`MAX_FETCHES_PER_COPY` = 2, the bound of
     `_download_file`'s loop): per copy, one request that resumes and one
     from byte 0, over a finite list of copies walked once (two hosts times

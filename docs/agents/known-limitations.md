@@ -26,17 +26,6 @@ History layout and native runtime cleanup in its
   and runs. Fix sketch: let the inventory, or the start of a load, run
   `restore_interrupted_publication` when a `.ms-old` file sits in a pinned
   model's folder, under the download slot.
-- **A ModelScope transfer has no overall deadline** (2026-12-08, review of
-  round 41, P3, recorded only). A file from the mirror
-  (`modelscope_mirror._fetch_and_finish`) is bounded only by the socket's
-  120 s timeout per read, so a host that sends one byte every few seconds
-  keeps the download alive for as long as it likes: the progress bar creeps
-  and the user must press Cancel (killing the worker stops it at once).
-  Reproduced by the reviewer with a local socket that drips one byte per
-  second against a timeout scaled down to 2 s: the 12-byte file finished
-  after about 12 s without an error. Fix sketch: a deadline per file of its table size divided by a
-  minimum rate (say 50 kB/s) plus a constant, checked between reads, raising
-  `TransferInterrupted` so the next run resumes; about an hour with a test.
 - **A killed publication can leave verified files with optional files missing**
   (2026-12-09, P3). If publication finishes replacing existing files, then
   stops while adding files that had no old version, the next repair treats

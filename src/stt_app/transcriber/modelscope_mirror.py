@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,6 +49,13 @@ _ENDPOINT_RULE = (
 DEFAULT_REVISION = "master"
 
 _CHUNK_BYTES = 1 << 20
+# The socket's 120 s timeout bounds one wait, not a file: a host that sends a
+# byte every few seconds never trips it. A file gets this much time plus its
+# bytes still to fetch at the minimum rate (50 kB/s, about 0.4 Mbit/s: 2 GB
+# would be 11 h), and a transfer past that ends as interrupted, so the next
+# run resumes what arrived.
+_FILE_DEADLINE_BASE_S = 300.0
+_MIN_RATE_BYTES_PER_S = 50_000
 
 # Partial transfers get a suffix of our own. ``huggingface_hub`` uses
 # ``.incomplete`` for the very same destinations, and resuming one of those as
@@ -721,6 +729,8 @@ def _fetch_and_finish(
         on_bytes(have, 0)
     resuming = have > 0
     headers = {"Range": f"bytes={have}-"} if resuming else {}
+    budget_s = _FILE_DEADLINE_BASE_S + (expected_size - have) / _MIN_RATE_BYTES_PER_S
+    deadline = time.monotonic() + budget_s
     overflow = False
     announced: int | None = None
     received = 0
@@ -754,7 +764,10 @@ def _fetch_and_finish(
             with incomplete.open(mode) as handle:
                 written = have
                 while True:
-                    chunk = response.read(_CHUNK_BYTES)
+                    # `read1` is one receive, so the deadline is looked at after
+                    # every arrival; `read(n)` waits for all n bytes, which a host
+                    # that drips them never lets it.
+                    chunk = response.read1(_CHUNK_BYTES)
                     if not chunk:
                         break
                     if on_bytes is not None:
@@ -765,6 +778,14 @@ def _fetch_and_finish(
                     handle.write(chunk)
                     written += len(chunk)
                     received += len(chunk)
+                    if written < expected_size and time.monotonic() > deadline:
+                        raise TransferInterrupted(
+                            f"ModelScope download of '{path}' is too slow: "
+                            f"{written} of {expected_size} bytes in {budget_s:.0f} s "
+                            f"(a file is given {_FILE_DEADLINE_BASE_S:.0f} s and "
+                            f"{_MIN_RATE_BYTES_PER_S // 1000} kB/s for its bytes). "
+                            "What arrived is kept; the next run resumes it."
+                        )
                 handle.flush()
                 os.fsync(handle.fileno())
     except ModelScopeError:
@@ -1174,11 +1195,14 @@ def _publish_all(
             "model is incomplete until the next download, which repairs the "
             "folder first."
         )
+        what_to_do = (
+            f"could not be replaced ({_error_text(exc)}). It is most likely in "
+            "use: close what has the model loaded (a transcription, the "
+            "benchmark) and download again."
+        )
         raise PublishBlocked(
             f"Every file was downloaded and its SHA-256 matched, but '{current}' "
-            f"could not be replaced ({_error_text(exc)}). It is most likely in use: "
-            "close what has the model loaded (a transcription, the benchmark) and "
-            "download again. The verified files are kept, so nothing is fetched "
+            f"{what_to_do} The verified files are kept, so nothing is fetched "
             f"again{outcome}"
         ) from exc
     for aside, _target in set_aside:

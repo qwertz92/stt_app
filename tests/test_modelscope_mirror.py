@@ -46,6 +46,8 @@ class _FakeResponse:
             raise item
         return item
 
+    read1 = read
+
     def __enter__(self):
         return self
 

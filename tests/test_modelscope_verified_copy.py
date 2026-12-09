@@ -21,6 +21,7 @@ import shutil
 import socket
 import ssl
 import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -951,6 +952,9 @@ class _ResetMidBody(_Response):
             raise ConnectionResetError(10054, "connection reset by peer")
         return chunk
 
+    def read1(self, amt=-1):
+        return self.read(amt)
+
 
 @pytest.mark.parametrize("length", [False, True])
 def test_a_reset_mid_file_keeps_the_partial(monkeypatch, tmp_path, length):
@@ -1047,6 +1051,103 @@ def test_a_connection_closed_mid_file_over_a_real_socket_is_resumed(
 
     assert dest.with_name(dest.name + ms._PARTIAL_SUFFIX).read_bytes() == data
     assert server.ranges == ["", "bytes=30000-"]
+
+
+class _DrippingServer:
+    """A real local HTTP server that announces the whole file and then sends one
+    byte per `interval` seconds: every wait is short, so no socket timeout trips,
+    yet the file never finishes within any sensible time."""
+
+    def __init__(self, data: bytes, interval: float) -> None:
+        import http.server
+        import threading
+
+        outer = self
+        self.data, self.interval, self.ranges = data, interval, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                outer.ranges.append(self.headers.get("Range", ""))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(outer.data)))
+                self.end_headers()
+                try:
+                    for index in range(len(outer.data)):
+                        self.wfile.write(outer.data[index : index + 1])
+                        self.wfile.flush()
+                        time.sleep(outer.interval)
+                except OSError:
+                    pass  # the client gave up
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/f.bin"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def open(self, _url, headers=None, timeout=60):
+        request = urllib.request.Request(self.url, headers=headers or {})
+        return urllib.request.urlopen(request, timeout=timeout)
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_a_host_that_drips_bytes_ends_as_an_interrupted_transfer_with_its_partial(
+    monkeypatch, tmp_path
+):
+    """Each byte arrives well within the socket timeout, so only a deadline
+    per file ends the transfer; what arrived is kept for the next run."""
+    data = b"0123456789ab"
+    monkeypatch.setattr(ms, "_FILE_DEADLINE_BASE_S", 0.6)
+    monkeypatch.setattr(ms, "_MIN_RATE_BYTES_PER_S", 1_000_000)
+    server = _DrippingServer(data, interval=0.25)  # 3 s for the file
+    monkeypatch.setattr(ms, "_open", server.open)
+    began = time.monotonic()
+    try:
+        with pytest.raises(ms.TransferInterrupted, match="too slow") as caught:
+            ms._download_file(
+                "o/r",
+                "master",
+                "f.bin",
+                tmp_path / "f.bin",
+                len(data),
+                sha256=_sha256(data),
+            )
+    finally:
+        server.close()
+    elapsed = time.monotonic() - began
+
+    assert elapsed < 2.0, elapsed
+    kept = (tmp_path / "f.bin.ms-part").read_bytes()
+    assert kept and data.startswith(kept) and len(kept) < len(data)
+    assert f"{len(kept)} of {len(data)} bytes" in str(caught.value)
+
+
+def test_a_slow_host_inside_the_deadline_still_finishes_the_file(monkeypatch, tmp_path):
+    data = b"0123456789ab"
+    monkeypatch.setattr(ms, "_FILE_DEADLINE_BASE_S", 5.0)
+    server = _DrippingServer(data, interval=0.05)
+    monkeypatch.setattr(ms, "_open", server.open)
+    try:
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data),
+        )
+    finally:
+        server.close()
+
+    assert (tmp_path / "f.bin.ms-part").read_bytes() == data
 
 
 # --------------------------------------------------------------------------
