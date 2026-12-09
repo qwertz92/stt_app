@@ -11,6 +11,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Both models ran on WebGPU and CPU through the app and restarted after a
   canceled request. In the 318.6-second repeated-clip test, Nano preserved
   all 705 normalized words. 2B omitted five complete German repetitions.
+- The model-switch review found that Settings showed Auto while the runtime
+  received a remembered unsupported language. The controller now runs the
+  displayed Auto choice without overwriting the preference. Direct explicit
+  language arguments still validate before loading.
 - Cohere Transcribe 03-2026 stays selectable with its existing saved choices.
 
 ## 2026-12-09: A temporary Transformers.js package for Cohere Transcribe 2

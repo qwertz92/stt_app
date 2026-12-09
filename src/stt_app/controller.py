@@ -51,6 +51,7 @@ from .config import (
     HOTKEY_RECLAIM_INTERVAL_MS,
     INSERT_TARGET_CURRENT_WINDOW,
     LANGUAGE_MODE_LABELS,
+    LOCAL_COHERE_V2_MODEL_SIZES,
     LOCAL_GRANITE_CTC_MODEL_SIZES,
     LOCAL_INTERPRETER_HOLDING_DECODE_MODEL_SIZES,
     LOCAL_INTERPRETER_HOLDING_LOAD_MODEL_SIZES,
@@ -733,6 +734,18 @@ class _TranscriberRuntimeLease:
 
 _HOLDS_INTERPRETER_TO_LOAD = "load"
 _HOLDS_INTERPRETER_TO_DECODE = "decode"
+
+
+def _settings_with_displayed_local_language(settings: AppSettings) -> AppSettings:
+    """Apply the visible Auto choice while preserving a remembered language."""
+    if (
+        settings.engine == DEFAULT_ENGINE
+        and settings.model_size in LOCAL_COHERE_V2_MODEL_SIZES
+    ):
+        offered = language_modes_for_selection(settings.engine, settings.model_size)
+        if settings.language_mode not in offered:
+            return replace(settings, language_mode=offered[0])
+    return settings
 
 
 def _runtime_holds_interpreter(settings: AppSettings) -> str:
@@ -2529,7 +2542,9 @@ class DictationController(QtCore.QObject):
             self._logger.exception("Failed to open the microphone")
             self._overlay.set_state("Error", f"Failed to start recording: {exc}")
             return
-        self._active_batch_settings = settings_snapshot
+        self._active_batch_settings = _settings_with_displayed_local_language(
+            settings_snapshot
+        )
         self._active_session_mode = "batch"
         self._streaming_recording = False
         self._stream_text_state.reset()
@@ -4319,7 +4334,9 @@ class DictationController(QtCore.QObject):
             if self._streaming_recording
             else self._active_batch_settings
         )
-        return (snapshot or self._settings).language_mode
+        return _settings_with_displayed_local_language(
+            snapshot or self._settings
+        ).language_mode
 
     def _save_recording_artifacts(
         self,
@@ -4617,6 +4634,7 @@ class DictationController(QtCore.QObject):
         workers opt out and wait off-thread so a successful preload remains in
         the shared cache.
         """
+        settings = _settings_with_displayed_local_language(settings)
         owns_shared_lock = self._transcriber_runtime_lock.acquire(
             blocking=not allow_isolated
         )
@@ -11507,7 +11525,7 @@ class DictationController(QtCore.QObject):
         not offered either, the engine's first language
         (`_language_a_retry_runs_in`). The overlay says which applied.
         """
-        settings = replace(self._settings)
+        settings = replace(_settings_with_displayed_local_language(self._settings))
         recording_id = self._last_failed_recording_id
         recorded = self._recorded_language_by_recording_id.get(recording_id, "")
         if not recorded:
@@ -11851,7 +11869,9 @@ class DictationController(QtCore.QObject):
                         "(see the log). A newer dictation can replace its audio."
                     )
             base_settings = settings_override or self._settings
-            settings = replace(base_settings, mode="batch")
+            settings = replace(
+                _settings_with_displayed_local_language(base_settings), mode="batch"
+            )
             if managed_last_recording:
                 self._last_recording_store.mark_transcribing(
                     engine=settings.engine,

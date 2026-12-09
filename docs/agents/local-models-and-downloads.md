@@ -772,8 +772,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   encoder data shard. The public modelscope.cn listings matched all 14 Nano
   files and all 15 2B files on 2026-12-09. The existing verified download path
   handles them without a model-specific mirror mapping.
-  Both offer Auto and the 14 explicit languages of 03-2026. Reject unsupported
-  values before loading. For Auto, omit `language`. The app uses the export's
+  Both offer Auto and the 14 explicit languages of 03-2026. The direct
+  transcriber rejects unsupported explicit values before loading. App jobs
+  use the displayed Auto fallback while an unavailable preference stays saved.
+  For Auto, omit `language`. The app uses the export's
   verbatim style and 512-token generation limit. The pipeline splits at quiet
   points into parts of at most 35 seconds and can recognize different languages
   in different parts. A part that reaches the token limit returns the available
@@ -798,7 +800,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     transcripts were the reference. On WebGPU, Nano returned all 705
     normalized words in order in 115.69 s. 2B returned 575
     words in 173.05 s, omitting one full 26-word repeat in each
-    German group. Both models kept the English and German passage languages.
+    German group. The first 30.9 s cut held three intact copies. With that
+    single cut as the entire input, 2B again returned two copies, placing
+    the loss before the pipeline joins parts. Both models kept the English
+    and German passage languages.
   - Cancel during the long request killed each model's Node process. The
     subsequent owner-clip request started a new process and reproduced
     its earlier transcript.

@@ -2075,7 +2075,17 @@ def test_overlay_language_change_keeps_the_loaded_model():
     _ = app
 
 
-def test_language_change_reuses_the_cached_transcriber(monkeypatch):
+@pytest.mark.parametrize(
+    ("model", "stored_language", "runtime_language"),
+    [
+        ("small", "auto", "auto"),
+        ("cohere-transcribe-2.0-nano", "ru", "auto"),
+        ("cohere-transcribe-2.0", "ru", "auto"),
+    ],
+)
+def test_language_change_reuses_the_cached_transcriber(
+    monkeypatch, model, stored_language, runtime_language
+):
     """A language switch must apply to the cached runtime, not rebuild it."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
@@ -2096,8 +2106,9 @@ def test_language_change_reuses_the_cached_transcriber(monkeypatch):
     monkeypatch.setattr(controller_module, "create_transcriber", fake_create)
     settings = AppSettings(
         engine="local",
-        model_size="small",
-        language_mode="auto",
+        model_size=model,
+        language_mode=stored_language,
+        keep_onnx_model_loaded=True,
         hotkey=FALLBACK_HOTKEY,
     )
     controller = DictationController(
@@ -2111,9 +2122,15 @@ def test_language_change_reuses_the_cached_transcriber(monkeypatch):
     )
     controller._start_local_model_preload = lambda: None
 
-    first = controller._get_or_create_transcriber(controller.settings)
+    first_lease = controller._acquire_transcriber_runtime(controller.settings)
+    first = first_lease.transcriber
+    first_lease.release()
+    assert first.language_mode == runtime_language
+    assert controller.settings.language_mode == stored_language
     controller.set_language_mode("de")
-    second = controller._get_or_create_transcriber(controller.settings)
+    second_lease = controller._acquire_transcriber_runtime(controller.settings)
+    second = second_lease.transcriber
+    second_lease.release()
 
     assert second is first
     assert len(created) == 1
