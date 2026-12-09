@@ -410,7 +410,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     local socket: a 12-byte file after about 12 s with its timeout scaled to
     2 s). A fetch now gets `_FILE_DEADLINE_BASE_S` (300 s) plus its bytes still
     to fetch at `_MIN_RATE_BYTES_PER_S` (50 kB/s, about 0.4 Mbit/s: 2 GB is
-    11 h, a bound for a stalled host, not a speed requirement), and the body
+    11 h, a bound for a stalled host, not a speed requirement; a host that
+    answers a resume with the whole file gets the whole file's budget,
+    `_transfer_budget_s`, or it would be cut off after the rest's time on
+    every run), and the body
     is read with `read1` (one receive per call, at most 16 KiB over TLS) so the
     deadline is looked at after every arrival; `read(1 MiB)` waits for all of
     it and never would. The progress hook now gets one call per receive

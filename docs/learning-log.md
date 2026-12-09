@@ -18,6 +18,13 @@ Agents and developers: use this as a knowledge base for past issues and solution
   text block without text no longer hides the text of its neighbours: the error names it. A
   download worker that failed is shown as failed, not canceled, when Cancel lands while its
   error text is read.
+- The review of these fixes (Gemini 4 Neon) found no P1 or P2 and four smaller points, fixed
+  the same day: a host that answers a resume with the whole file (HTTP 200) kept the time
+  budget of the rest, so a 2 GB file with 1 MB missing would have been cut off after 320 s on
+  every run (`_transfer_budget_s`); the key is now also hidden with `&#39;`, `&apos;` or only
+  `"` escaped; the transport-error test passed without its fix, because the scrubbed message
+  already dropped the cause (its new "Invalid header" case does not); and a worker that
+  exits inside the 0.1 s Cancel wait is no longer stopped and called canceled.
 - Left recorded, with reasons in `known-limitations.md`: the damaged-weight-file check (needs a
   record of the verified files at install and touches `local_webgpu_asr.py`), the model lists
   saved by older builds (a filter at load would read as an unsaved edit; the saved connection

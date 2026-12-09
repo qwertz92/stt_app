@@ -144,12 +144,18 @@ _MIN_SECRET_CHARS = 8
 def _spellings(value: str) -> set[str]:
     """`value` as a reply may write it: plain, as a JSON string body writes it
     (`"` and a backslash escaped) and as an HTML-escaped text writes it
-    (`&amp;`, `&quot;`, with and without the quote entities)."""
+    (`&amp;`, `&lt;`, `&gt;`; the quotes left alone, both as entities with the
+    apostrophe as `&#x27;`, `&#39;` or `&apos;`, or only `"` as `&quot;`)."""
+    escaped = html.escape(value)
+    marks_only = html.escape(value, quote=False)
     return {
         value,
         json.dumps(value)[1:-1],
-        html.escape(value),
-        html.escape(value, quote=False),
+        escaped,
+        marks_only,
+        escaped.replace("&#x27;", "&#39;"),
+        escaped.replace("&#x27;", "&apos;"),
+        marks_only.replace('"', "&quot;"),
     }
 
 

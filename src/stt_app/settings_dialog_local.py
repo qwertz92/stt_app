@@ -1665,6 +1665,8 @@ class _LocalModelsMixin:
         try:
             while process.poll() is None:
                 if self._shutdown_started or cancel.wait(timeout=0.1):
+                    if process.poll() is not None:
+                        continue  # it ended on its own meanwhile: the `else`
                     terminate_model_download_process(process)
                     release_model_download_process(process)
                     if process.poll() is None:

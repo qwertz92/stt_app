@@ -1973,8 +1973,8 @@ def language_modes_for_selection(
 # multipart `prompt` (honoured by the providers behind it that support
 # contextual prompting, ignored by the rest), Soniox as `context.terms`,
 # Gemini as `transcription_config.custom_vocabulary`.
-# ElevenLabs, Azure LLM Speech and Fun-ASR expose no biasing input
-# at all.
+# ElevenLabs and Fun-ASR expose no biasing input at all; Azure's
+# `phraseList.phrases` is not wired (docs/agents/remote-providers.md).
 CUSTOM_VOCABULARY_ENGINES: tuple[str, ...] = (
     "assemblyai",
     "groq",

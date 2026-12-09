@@ -730,8 +730,8 @@ def _fetch_and_finish(
         on_bytes(have, 0)
     resuming = have > 0
     headers = {"Range": f"bytes={have}-"} if resuming else {}
-    budget_s = _FILE_DEADLINE_BASE_S + (expected_size - have) / _MIN_RATE_BYTES_PER_S
-    deadline = time.monotonic() + budget_s
+    started = time.monotonic()
+    budget_s = _transfer_budget_s(expected_size - have)
     overflow = False
     announced: int | None = None
     received = 0
@@ -749,6 +749,9 @@ def _fetch_and_finish(
                 # A whole object: a fresh fetch, or a server that ignored Range
                 # (start again through the partial instead of appending).
                 have, mode = 0, "wb"
+                # The whole file is fetched after all, so it gets the whole
+                # file's time, not the time of the rest that was asked for.
+                budget_s = _transfer_budget_s(expected_size)
                 announced = _content_length(response)
                 if announced is not None and announced != expected_size:
                     incomplete.unlink(missing_ok=True)
@@ -779,7 +782,10 @@ def _fetch_and_finish(
                     handle.write(chunk)
                     written += len(chunk)
                     received += len(chunk)
-                    if written < expected_size and time.monotonic() > deadline:
+                    if (
+                        written < expected_size
+                        and time.monotonic() - started > budget_s
+                    ):
                         raise TransferInterrupted(
                             f"ModelScope download of '{path}' is too slow: "
                             f"{written} of {expected_size} bytes in {budget_s:.0f} s "
@@ -824,6 +830,11 @@ def _fetch_and_finish(
         )
     _verify_download(incomplete, path, expected_size, sha256)
     return True
+
+
+def _transfer_budget_s(remaining_bytes: int) -> float:
+    """The seconds one file's transfer may take for the bytes still to fetch."""
+    return _FILE_DEADLINE_BASE_S + max(0, remaining_bytes) / _MIN_RATE_BYTES_PER_S
 
 
 def _content_length(response) -> int | None:

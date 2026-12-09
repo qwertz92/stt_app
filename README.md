@@ -210,7 +210,7 @@ uv run python -m pytest
 | Deepgram streaming | Experimental |
 | ElevenLabs cloud transcription (batch) | Stable |
 | ElevenLabs streaming (Scribe v3 Live) | Experimental, not yet verified against the live service |
-| Azure LLM Speech / MAI-Transcribe (batch) | Stable (model in public preview) |
+| Azure LLM Speech / MAI-Transcribe-2.5 (batch) | New model, not yet verified against the live service |
 | Fun-ASR / Alibaba (batch) | Stable |
 | Speechmatics (batch; EU, US or Australian region) | New, not yet verified against the live service |
 | Mistral Voxtral Mini / Small Transcribe 3 (batch) | New, not yet verified against the live service |

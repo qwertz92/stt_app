@@ -771,9 +771,18 @@ def test_a_model_list_error_does_not_chain_the_raw_http_error(server):
     assert secret not in shown, shown
 
 
-def test_a_model_list_transport_error_does_not_chain_the_raw_exception(server):
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "connection to {secret} reset",
+        # The message shown for this one is fixed and holds no key, so only
+        # the chained raw error could still show it.
+        "Invalid header value b'Bearer {secret}'",
+    ],
+)
+def test_a_model_list_transport_error_does_not_chain_the_raw_exception(server, raw):
     secret = "sk-secret-TOKEN-123"
-    server(OSError(f"connection to {secret} reset"))
+    server(OSError(raw.format(secret=secret)))
     with pytest.raises(TranscriptionError) as raised:
         _transcriber(api_key=secret).list_models()
     assert raised.value.__cause__ is None

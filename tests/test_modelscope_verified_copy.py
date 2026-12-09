@@ -1151,6 +1151,33 @@ def test_a_slow_host_inside_the_deadline_still_finishes_the_file(monkeypatch, tm
     assert (tmp_path / "f.bin.ms-part").read_bytes() == data
 
 
+def test_a_host_that_ignores_range_gets_the_whole_files_time(monkeypatch, tmp_path):
+    """All but one byte is on disk, so the time budget is the one for a single
+    byte; the host answers the Range request with the whole file (HTTP 200),
+    which then has to arrive inside the whole file's budget. It was cut off
+    as "too slow" after the single byte's time, on every later run again."""
+    data = b"0123456789ab"
+    (tmp_path / "f.bin.ms-part").write_bytes(data[:-1])
+    monkeypatch.setattr(ms, "_FILE_DEADLINE_BASE_S", 0.0)
+    monkeypatch.setattr(ms, "_MIN_RATE_BYTES_PER_S", 5)  # 0.2 s a byte, 2.4 s a file
+    server = _DrippingServer(data, interval=0.05)  # 0.6 s for the file
+    monkeypatch.setattr(ms, "_open", server.open)
+    try:
+        ms._download_file(
+            "o/r",
+            "master",
+            "f.bin",
+            tmp_path / "f.bin",
+            len(data),
+            sha256=_sha256(data),
+        )
+    finally:
+        server.close()
+
+    assert server.ranges == [f"bytes={len(data) - 1}-"]
+    assert (tmp_path / "f.bin.ms-part").read_bytes() == data
+
+
 # --------------------------------------------------------------------------
 # A transfer that fails on one copy of a pinned model moves on to the next,
 # keeping what arrived: every copy must hold the commit's bytes, so a prefix

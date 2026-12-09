@@ -849,6 +849,14 @@ History layout and native runtime cleanup in its
   themselves are right either way. Kept: a repeated notice is the safe side
   of "never silent", and a file the app cannot write already breaks every
   Save; a fix would need a second store of what was shown.
+- **One "Speech model updated" notice can list Azure twice** (recorded
+  2026-12-09, review of the MAI-Transcribe-2.5 move, P4; read from the code
+  by the reviewer, not reproduced). A settings file that still holds an
+  unshown move from `mai-transcribe-1.5` or `-1` to `mai-transcribe-2` gets a
+  second move, 2 to 2.5, at the next start, and the balloon lists both. The
+  model that is set is right. Hypothetical today: it needs a notice from
+  November that was never shown. A fix would merge the moves of one engine
+  in `retired_model_moves` (about an hour).
 - **Going back to 0.16.0 with a mode move still pending shows it as a model
   move** (recorded 2026-12-07, P4). The older build drops the move's
   `"kind": "mode"` key and words it with its model template: "streaming is

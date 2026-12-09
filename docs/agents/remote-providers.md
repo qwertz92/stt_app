@@ -465,8 +465,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   `from None` (as `errors_scrubbed` does for the SDK engines) would have lost
   them. The custom endpoint is the exception, in its model list as in its
   transcription: it hides tokens that exist only per request (a key command's),
-  so no raw error stays as its cause (`from None`, since 2026-12-09; test
-  `test_a_model_list_error_does_not_chain_the_raw_http_error`). One place decides what a body-less error shows after its status:
+  so the model list's HTTP and transport errors keep no raw error as their
+  cause (`from None`, since 2026-12-09; tests
+  `test_a_model_list_error_does_not_chain_the_raw_http_error` and
+  `test_a_model_list_transport_error_does_not_chain_the_raw_exception`, whose
+  "Invalid header" case fails without it). A reply that is not JSON and a
+  failed key command still chain their cause: neither text holds the reply
+  or a token. One place decides what a body-less error shows after its status:
   `http_error_suffix`, which Azure and ElevenLabs use too (they printed
   `exc.reason` themselves). It shows the standard phrase (": Bad Request"),
   and nothing for a status without one, so "(HTTP 522)" is not followed by

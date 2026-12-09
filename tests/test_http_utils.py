@@ -507,10 +507,17 @@ def test_key_redactor_also_hides_the_key_without_its_surrounding_blanks():
 
 def test_key_redactor_also_hides_the_key_as_html_writes_it():
     """A gateway that answers in an HTML-escaped text echoes `&` as `&amp;`,
-    `"` as `&quot;` and `'` as `&#x27;`."""
+    `"` as `&quot;` and `'` as `&#x27;`, `&#39;` or `&apos;`, or leaves the
+    apostrophe as it is."""
     key = "ab&cd<ef>\"gh'ij-0123456789"
     redact = key_redactor(key)
-    for spelled in (html.escape(key), html.escape(key, quote=False)):
+    for spelled in (
+        html.escape(key),
+        html.escape(key, quote=False),
+        html.escape(key).replace("&#x27;", "&#39;"),
+        html.escape(key).replace("&#x27;", "&apos;"),
+        html.escape(key, quote=False).replace('"', "&quot;"),
+    ):
         assert spelled != key
         assert redact(f"echo {spelled} again") == "echo [hidden] again", spelled
 

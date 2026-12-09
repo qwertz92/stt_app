@@ -1405,13 +1405,14 @@ class _CanceledProcess:
 
     def __init__(self, cancel_event):
         self._cancel_event = cancel_event
-        self._polls = 0
+        self.terminated = False
         self.returncode = 1
 
     def poll(self):
-        self._polls += 1
+        # It runs until the worker thread stops it: a process that ended on
+        # its own is judged by its exit code, not by the Cancel.
         self._cancel_event.set()
-        return None if self._polls < 2 else 1
+        return 1 if self.terminated else None
 
 
 def _drain_one_canceled_download(monkeypatch, coordinator):
@@ -1438,7 +1439,9 @@ def _drain_one_canceled_download(monkeypatch, coordinator):
     monkeypatch.setattr(local_module, "_facade", lambda: _Facade)
     monkeypatch.setattr(local_module, "model_download_process_error", lambda p: "")
     monkeypatch.setattr(
-        local_module, "terminate_model_download_process", lambda process: None
+        local_module,
+        "terminate_model_download_process",
+        lambda process: setattr(process, "terminated", True),
     )
 
     _LocalModelsMixin._drive_local_model_download_queue(dialog, 1)
@@ -1489,6 +1492,59 @@ def test_a_worker_that_failed_is_not_reported_as_canceled_by_a_late_cancel(
 
     assert status == "failed"
     assert detail == "Download failed: the cache drive is full."
+
+
+def test_a_worker_that_failed_during_the_cancel_wait_is_not_reported_as_canceled(
+    monkeypatch,
+):
+    """The worker exits with an error inside the 0.1 s in which this thread
+    waits for Cancel, and Cancel arrives in that same wait: nothing was
+    stopped by this thread, so the exit code decides here too."""
+    import stt_app.settings_dialog_local as local_module
+    from stt_app.settings_dialog_local import _LocalModelsMixin
+
+    dialog, _emitted = _draining_dialog(monkeypatch)
+    cancel = dialog._local_model_download_cancel_event
+    cancel.clear()
+    stopped = []
+
+    class _ExitsDuringTheWait:
+        returncode = 1
+        polls = 0
+
+        def poll(self):
+            self.polls += 1
+            if self.polls == 1:
+                cancel.set()  # the Cancel that ends the wait at once
+                return None
+            return 1
+
+    class _Facade:
+        @staticmethod
+        def start_model_download_process(model_name, model_dir):
+            return _ExitsDuringTheWait()
+
+        @staticmethod
+        def cleanup_incomplete_model_download(model_name, model_dir):
+            return 0, 0, 0
+
+    monkeypatch.setattr(local_module, "_facade", lambda: _Facade)
+    monkeypatch.setattr(
+        local_module, "terminate_model_download_process", stopped.append
+    )
+    monkeypatch.setattr(local_module, "release_model_download_process", stopped.append)
+    monkeypatch.setattr(
+        local_module,
+        "model_download_process_error",
+        lambda _process: "Download failed: no route to the host.",
+    )
+
+    status, detail, _cleanup = _LocalModelsMixin._run_download_worker(
+        dialog, "large-v3", ""
+    )
+
+    assert (status, detail) == ("failed", "Download failed: no route to the host.")
+    assert stopped == []
 
 
 def test_partials_kept_for_a_waiting_download_are_not_reported_as_absent(
