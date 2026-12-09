@@ -3,6 +3,39 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Make benchmark transcript comparison checkboxes readable and usable in groups
+
+- The Windows item delegate drew a low-contrast check indicator inside the
+  Model cell, and missing transcripts had no indicator. The Transcripts
+  table now draws a distinct check and an inactive dash in a dedicated
+  column. Its header and row shortcuts use the same check states, and a
+  batch adds newly checked runs to Compare in table order.
+- The transcript geometry test at 13.5 pt twice stalled in Qt's event wait
+  while the dialog was scanning installed models on a worker thread. The
+  test supplies a fixed local inventory and still checks the same window,
+  table and button rectangles on the Windows desktop.
+
+## 2026-12-09: Remember benchmark window sizes and column arrangement
+
+- When the font is enlarged, the results table's content-sized columns
+  need more room. At 13.5 pt the original 900x700 results window clipped
+  150 px of the sample results table horizontally. The 1100x870 default
+  fits it. With six transcripts, the 1100x720 Compare window needed 40 px
+  of horizontal scrolling at 9 pt and 400 px at 13.5 pt. The new
+  1520x720 window needed none. These measurements used the Windows Qt
+  style and the available size of a 1920x1080 display with a 48 px taskbar.
+- Window sizes and the last results-column arrangement now live in their
+  own JSON file. Fit-checking the restored normal size also guards restored
+  maximization when reopening on a smaller screen. Reset removes the
+  arrangement immediately, including any pending save from a header drag.
+- Qt's layout hint can exceed a dialog's explicit minimum. The results
+  window can be resized to 560x400, so the restore uses that explicit
+  minimum too. Comparison treats a whitespace-only historical transcript
+  as empty in both the check column and the preview.
+- On Qt shutdown the results panel can receive its final hide event
+  after Qt destroys the pending-save timer. Flush checks that the timer
+  still exists before asking if a save is pending.
+
 ## 2026-12-09: Compare transcripts wraps columns and computes missing pairs off the Qt thread
 
 - The word format at the editor cursor survived a render and could color all

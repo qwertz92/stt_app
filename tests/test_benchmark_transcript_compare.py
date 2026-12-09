@@ -97,12 +97,12 @@ def _view(cases: list[BenchmarkCase]) -> _BenchmarkDetailsView:
 
 def _tick(view: _BenchmarkDetailsView, *rows: int) -> None:
     for row in rows:
-        view.transcripts_table.item(row, 0).setCheckState(QtCore.Qt.Checked)
+        view.transcripts_table.check_item(row).setCheckState(QtCore.Qt.Checked)
 
 
 def _untick(view: _BenchmarkDetailsView, *rows: int) -> None:
     for row in rows:
-        view.transcripts_table.item(row, 0).setCheckState(QtCore.Qt.Unchecked)
+        view.transcripts_table.check_item(row).setCheckState(QtCore.Qt.Unchecked)
 
 
 def _compare(view: _BenchmarkDetailsView) -> TranscriptComparePane:
@@ -170,15 +170,15 @@ def test_rows_with_text_carry_a_visible_tick_box_and_the_others_say_why():
     )
     table = view.transcripts_table
 
-    assert table.item(0, 0).flags() & QtCore.Qt.ItemIsUserCheckable
-    assert table.item(0, 0).checkState() == QtCore.Qt.Unchecked
-    # A failed case has a row now, without a box, and the reason in view.
+    assert table.check_item(0).checkState() == QtCore.Qt.Unchecked
+    # A failed case has an inactive box and the reason in view.
     assert table.rowCount() == 4
-    assert not table.item(1, 0).flags() & QtCore.Qt.ItemIsUserCheckable
-    assert table.item(1, 0).data(QtCore.Qt.CheckStateRole) is None
+    assert table.check_item(1) is None
     assert table.item(1, 3).text() == "Failed"
     assert table.item(1, 5).text() == "Failed: Model load failed: out of memory"
-    assert not table.item(2, 0).flags() & QtCore.Qt.ItemIsUserCheckable
+    check_column = table.horizontalHeader().logicalIndex(0)
+    assert table.item(1, check_column).toolTip() == table.item(1, 5).text()
+    assert table.check_item(2) is None
     assert table.item(2, 5).text() == "No transcript text is available for this run."
     table.selectRow(1)
     assert "out of memory" in view.transcript_text.toPlainText()
@@ -534,17 +534,17 @@ def test_space_ticks_the_current_row_from_any_cell():
         table.setCurrentCell(row, column)
         QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
 
-    assert table.item(0, 0).checkState() == QtCore.Qt.Checked
-    assert table.item(1, 0).checkState() == QtCore.Qt.Checked
+    assert table.check_item(0).checkState() == QtCore.Qt.Checked
+    assert table.check_item(1).checkState() == QtCore.Qt.Checked
     assert view.compare_button.isEnabled() is True
     # Space again unticks, from another cell of the row.
     table.setCurrentCell(1, 3)
     QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
-    assert table.item(1, 0).checkState() == QtCore.Qt.Unchecked
-    # A row without text has no box, and Space leaves it so.
+    assert table.check_item(1).checkState() == QtCore.Qt.Unchecked
+    # Space leaves a row without text unavailable.
     table.setCurrentCell(2, 4)
     QtTest.QTest.keyClick(table, QtCore.Qt.Key_Space)
-    assert table.item(2, 0).data(QtCore.Qt.CheckStateRole) is None
+    assert table.check_item(2) is None
     assert view.compare_button.text() == "Compare (1)..."
     view.hide()
 
@@ -1185,7 +1185,11 @@ def _geometry(widget: QtWidgets.QWidget, ancestor: QtWidgets.QWidget):
 @pytest.mark.pixel_exact
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
 @pytest.mark.parametrize("place", ["settings", "window"])
-def test_ticking_moves_nothing_in_the_transcripts_tab(point_size: float, place: str):
+def test_ticking_moves_nothing_in_the_transcripts_tab(
+    point_size: float, place: str, monkeypatch
+):
+    # Give this geometry test a fixed inventory without a filesystem scan.
+    monkeypatch.setattr("stt_app.settings_dialog._scan_cached_models", lambda _dir: [])
     with _AppFont(point_size) as app:
         window, details = _owner_and_details(place, _thirteen_cases())
         button = details.compare_button

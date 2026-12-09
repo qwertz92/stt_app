@@ -25,6 +25,7 @@ from itertools import chain
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .benchmark_ui_state import RememberedBenchmarkWindow
 from .dialog_style import DIALOG_TEXT_COLOR, make_label_selectable
 from .gui_thread import GuiThreadReporter
 from .settings_dialog_helpers import (
@@ -66,7 +67,7 @@ COMPARE_READY_HINT = "Shows the ticked transcripts side by side in a window."
 COMPARE_WINDOW_HINT = (
     "Tick two or more rows in the Transcripts list to compare their transcripts here."
 )
-COMPARE_WINDOW_DEFAULT_SIZE = QtCore.QSize(1100, 720)
+COMPARE_WINDOW_DEFAULT_SIZE = QtCore.QSize(1520, 720)
 # The default size never exceeds this share of the screen's available area.
 COMPARE_WINDOW_SCREEN_SHARE = 0.85
 LEGEND_TEXT = (
@@ -857,7 +858,7 @@ class _CompareColumn:
         self.view.show_marked(self.transcript.text, spans, span_format, missing)
 
 
-class TranscriptCompareWindow(QtWidgets.QDialog):
+class TranscriptCompareWindow(RememberedBenchmarkWindow):
     """The ticked transcripts side by side, in a window of their own.
 
     Under the Transcripts list there was room for about four lines of each
@@ -868,7 +869,7 @@ class TranscriptCompareWindow(QtWidgets.QDialog):
     """
 
     def __init__(self, parent: QtWidgets.QWidget) -> None:
-        super().__init__(parent)
+        super().__init__("compare_window", parent)
         self.setModal(False)
         for flag in (
             QtCore.Qt.Window,
@@ -895,6 +896,7 @@ class TranscriptCompareWindow(QtWidgets.QDialog):
 
         self.setMinimumSize(self._minimum_size())
         self.resize(self._default_size())
+        self.restore_remembered_size()
 
     def set_run_title(self, title: str) -> None:
         """Name the run, as its results window does."""
