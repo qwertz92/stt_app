@@ -886,13 +886,19 @@ History layout and native runtime cleanup in its
     downloads without TLS and follows redirects; size and SHA-256 still decide
     whether a file is installed. An HTTPS-only policy for the Hub route: about
     half a day with tests.
-  - **A provider list or test status saved before 2026-12-09 is not
-    re-checked for an echoed key** (P3). The new redaction runs when a result
-    arrives; a list or status written by an older build stays as it is, and
-    after a failed settings write a restart can show the old list again.
-    Needs a provider that returns the caller's key in its answer, which none
-    of the supported ones was seen to do. A one-time migration and a durable
-    invalidation mark: about two hours.
+  - **A model list saved before 2026-12-09 is not re-checked for an echoed
+    key** (P3, narrowed 2026-12-09: a saved connection-test status already is,
+    because `_restore_provider_connection_test_labels` redacts it with the
+    stored key when it is shown, test
+    `test_a_status_saved_by_an_older_build_is_redacted_when_it_is_restored`).
+    The redaction runs when a list arrives; a list in `settings.json` written
+    by an older build stays as it is, and after a failed settings write a
+    restart can show the old list again. Needs a provider that returns the
+    caller's key in its answer, which none of the supported ones was seen to
+    do. Filtering the lists when the dialog loads them (with the stored key) is
+    not enough alone: `_populated_settings` holds the unfiltered lists, so the
+    unsaved-changes check would read the filter as an edit at every open; the
+    baseline and a durable invalidation mark need a decision: about two hours.
   - **A static key shorter than eight characters is not masked** (P3, kept as
     decided: the HTML-escaped half of this entry was fixed on 2026-12-09). The
     masker treats very short values as placeholders, because the app itself
