@@ -693,7 +693,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   `overlay_always_on_top`, `language_mode`, `input_device_name`) and
   `history_dialog._persist_limit` (`history_max_items`) write to the store
   while Settings is open. The change check compares with
-  `self._settings_store.load()`; `_dialog_edits_over_stored` applies only
+  `self._settings_store.load_for_edit()`; `_dialog_edits_over_stored` applies only
   fields differing from the baseline onto a fresh load, in both save paths;
   the trim uses the limit actually saved (writing the snapshot back once
   deleted 201 transcripts). A key replacement leaves `AppSettings` (and
@@ -720,14 +720,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   disk); the key-save path must not. `_language_mode_for_save`'s own read is
   masked by the diff (see its docstring). The key path uses one object for
   write and baseline.
-- **Three `settings_store.load()` calls decide one save**
-  (`_overlay_owned_settings`, `_stored_language_mode`, the change check),
-  safe only because nothing between them pumps the event loop: all writers
-  are main-thread slots (`controller.set_overlay_opacity_percent`,
-  `set_overlay_always_on_top`, `set_language_mode`, the History limit
-  writers), and `_construct_settings_from_widgets` has no `exec`,
-  `processEvents`, `QMessageBox` or `QFileDialog`. Never add one between the
-  reads; the history-trim prompt stays before all three.
+- **Finish key-store work and capture widget values before merging**
+  (2026-12-09). Save and Save API Keys hold the settings path lock across
+  one readable load, the edit merge and any write. The lock does not cover
+  the key store, UI updates, or other processes.
 - **"Use last recording" starts the Import language from the recording's own**
   (owner decision 2026-10-17: correcting a wrong language is "open Import,
   change the language, transcribe"). `_preselect_recorded_import_language`
