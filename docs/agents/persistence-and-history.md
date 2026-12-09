@@ -37,6 +37,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   Settings, both history surfaces and benchmark device updates require a
   readable merge base. Overlay setters write only their edited field under
   the settings lock.
+- **Split audio settings on load** (2026-12-09). When an older settings file
+  contains `vad_enabled` and lacks `model_speech_detection_enabled`, seed the
+  latter from the parsed auto-stop value. Store normalization writes the new
+  key. An explicit value wins, and both settings default off for a fresh
+  install. The schema version stays the same. The previous store ignores
+  the extra key when building app settings and preserves it when saving.
 
 - **`recordings_max_count` 0 means unlimited**
   (`RECORDINGS_MAX_COUNT_UNLIMITED`, ceiling `RECORDINGS_MAX_COUNT_CEILING`,

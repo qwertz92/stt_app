@@ -43,10 +43,8 @@ from .settings_dialog_helpers import (
 
 # The defaults come from `config`, formatted as the spin box shows them.
 _VAD_THRESHOLD_DEFAULT = f"Default: {DEFAULT_VAD_ENERGY_THRESHOLD:.3f}."
-_VAD_THRESHOLD_HINT = (
-    "Lower values detect quieter speech; higher values require louder audio. "
-    + _VAD_THRESHOLD_DEFAULT
-)
+_VAD_THRESHOLD_ADVICE = "Lower values let auto-stop detect quieter speech."
+_VAD_THRESHOLD_HINT = f"{_VAD_THRESHOLD_ADVICE} {_VAD_THRESHOLD_DEFAULT}"
 _VAD_THRESHOLD_REASON = "Used only while auto-stop is on. " + _VAD_THRESHOLD_DEFAULT
 
 
@@ -129,20 +127,32 @@ class _AudioTabMixin:
         self.vad_checkbox = QtWidgets.QCheckBox("Enable energy-based auto-stop")
         # The pause is a constant, not a setting: "the configured silence
         # period" sent the user looking for a field that does not exist.
-        # The same option also decides whether faster-whisper's `vad_filter`
-        # and Nemotron's `use_vad` run (`transcriber/factory.py`): said in the
-        # user's words, because the option is one setting, not two.
         self.vad_hint_label = QtWidgets.QLabel(
             "After speech starts, recording stops automatically after "
-            f"{VAD_MAX_SILENCE_MS / 1000:g} s of silence. With a Whisper model "
-            "or Nemotron it also switches on that model's own speech "
-            "detection, which skips silent stretches inside the audio."
+            f"{VAD_MAX_SILENCE_MS / 1000:g} s of silence. Default: Off."
         )
         self.vad_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.vad_hint_label)
         audio_form.addRow(
             unlabelled_row_label(),
             self._field_with_hint(self.vad_checkbox, self.vad_hint_label),
+        )
+
+        self.model_speech_detection_checkbox = QtWidgets.QCheckBox(
+            "Skip silence inside the recording (Whisper, Nemotron)"
+        )
+        self.model_speech_detection_hint_label = QtWidgets.QLabel(
+            "Whisper and Nemotron skip silent stretches during transcription. "
+            "Other models ignore this option. Default: Off."
+        )
+        self.model_speech_detection_hint_label.setWordWrap(True)
+        self._style_field_hint_label(self.model_speech_detection_hint_label)
+        audio_form.addRow(
+            unlabelled_row_label(),
+            self._field_with_hint(
+                self.model_speech_detection_checkbox,
+                self.model_speech_detection_hint_label,
+            ),
         )
 
         self.vad_threshold_spin = _WheelPassthroughDoubleSpinBox()
@@ -153,14 +163,12 @@ class _AudioTabMixin:
             VAD_ENERGY_THRESHOLD_MAX,
         )
         self.vad_threshold_spin.setValue(DEFAULT_VAD_ENERGY_THRESHOLD)
-        self.vad_threshold_spin.setToolTip(
-            "Lower value = more sensitive for quiet speech/whispering."
-        )
+        self.vad_threshold_spin.setToolTip(_VAD_THRESHOLD_ADVICE)
         self.vad_threshold_hint_label = QtWidgets.QLabel(_VAD_THRESHOLD_HINT)
         self.vad_threshold_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.vad_threshold_hint_label)
         audio_form.addRow(
-            "VAD Threshold",
+            "Auto-Stop Level",
             self._field_with_hint(
                 self.vad_threshold_spin, self.vad_threshold_hint_label
             ),

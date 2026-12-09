@@ -2005,7 +2005,7 @@ def test_the_three_form_tabs_share_label_column_width():
         labels_by_text["Recording Hotkey"],
         labels_by_text["Engine"],
         labels_by_text["Paste Mode"],
-        labels_by_text["VAD Threshold"],
+        labels_by_text["Auto-Stop Level"],
         labels_by_text["Recordings Folder"],
         labels_by_text["Overlay Corner"],
     ]
@@ -2731,7 +2731,8 @@ def test_download_selected_is_disabled_when_selection_is_cached(monkeypatch):
     _ = app
 
 
-def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
+@pytest.mark.parametrize("benchmark_vad", [False, True])
+def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path, benchmark_vad):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"RIFF")
@@ -2776,7 +2777,12 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
         _fake_run_benchmark_cases,
     )
 
-    store = _FakeSettingsStore(AppSettings())
+    store = _FakeSettingsStore(
+        AppSettings(
+            vad_enabled=not benchmark_vad,
+            model_speech_detection_enabled=not benchmark_vad,
+        )
+    )
     dialog = SettingsDialog(
         settings_store=store,
         secret_store=_FakeSecretStore(),
@@ -2789,6 +2795,7 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
     dialog.tabs.setCurrentIndex(dialog._benchmark_tab_index)
     _wait_for_the_deferred_local_refresh(dialog)
     dialog._set_benchmark_audio_path(str(audio_path))
+    dialog.benchmark_vad_checkbox.setChecked(benchmark_vad)
 
     assert dialog.benchmark_models_list.count() == 1
     assert dialog.run_benchmark_button.isEnabled() is True
@@ -2801,6 +2808,7 @@ def test_benchmark_tab_runs_for_installed_models(monkeypatch, tmp_path):
     assert dialog.benchmark_results_table.item(0, 1).text() == "large-v3"
     assert dialog.benchmark_results_table.item(0, 2).text() == "auto"
     assert captured_kwargs["webgpu_devices"] == ["auto"]
+    assert captured_kwargs["vad_filter"] is benchmark_vad
     assert dialog.benchmark_summary_text.toPlainText().startswith("Benchmark summary:")
     assert "Benchmark details:" in dialog.benchmark_summary_text.toPlainText()
     assert "System details:" in dialog.benchmark_summary_text.toPlainText()

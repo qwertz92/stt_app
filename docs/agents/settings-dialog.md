@@ -71,9 +71,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     a vertical one); `keep_minimum_width_without_mark` pins the minimum to what
     the entries need without the mark, called after every fill or relabel.
     Width given when there is room is unchanged.
-  - **Auto-stop, silence gate and personal corrections** each say what they
-    do in the hint: auto-stop also switches on Whisper's and Nemotron's own
-    speech detection; the gate applies to batch recordings only and skips
+  - **Auto-stop, model speech detection, silence gate and personal corrections**
+    each say what they do in the hint. Auto-stop ends recording after speech
+    and a quiet pause. The checkbox immediately below it, "Skip silence inside
+    the recording (Whisper, Nemotron)", enables those models' own speech
+    detection during transcription. It stays editable for other selections
+    because imports and history retranscriptions can pick their own model.
+    The silence gate applies to batch recordings only and skips
     those that are too quiet or in which the Silero check hears no speech,
     keeping them for a manual retry unless the microphone sent no signal at all
     (`controller._silence_gate_blocks`); "Keep Recordings" says nothing is
@@ -237,16 +241,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   and `ScrollPerPixel`; with defaults a separator left a blank strip of up to
   28 px. Not `setUniformItemSizes(True)` (separator becomes a full row).
 - **An Audio-tab value read only while its checkbox is on is disabled while
-  off** (VAD threshold, start and completion tone): `toggled` -> `setEnabled`,
+  off** (Auto-Stop Level, start and completion tone): `toggled` -> `setEnabled`,
   synced once at build (`setChecked(False)` emits nothing). **The
   silence-gate threshold is not linked** (rewritten 2026-12-08; the reader
   the old sentence named, Whisper streaming, is gone): see "Round 41" above
-  for its two readers. The reason is on screen (2026-11-24): the VAD hint turns
-  into "Used only while auto-stop is on."; each tone picker sits beside its
-  checkbox, so a greyed picker explains itself and the tab needs no scrollbar at
-  860x960 or 801 wide (scroll range 41 and 71 px with the hints on their own
-  rows, 0 now). "Keep Recordings" joined them on 2026-12-08, with the same
-  reason-in-the-hint pattern.
+  for its two readers. The reason is on screen (2026-11-24): the Auto-Stop Level hint turns
+  into "Used only while auto-stop is on." Each tone picker sits beside its
+  checkbox. In the 2026-11-24 layout this reduced the scroll range from 41 px
+  at 860x960 and 71 px at 801 px wide to 0 at both sizes. "Keep Recordings"
+  joined them on 2026-12-08, with the same reason in its hint. With the new
+  speech detection row (2026-12-09), the default-height dialog still had a
+  vertical scroll range of 0 px at 9 pt. At 11.25 and 13.5 pt the new ranges
+  were 109 and 268 px, versus 73 and 233 px before the row was added. The
+  Audio tab had zero horizontal scroll at its minimum width at all three
+  font sizes, and the threshold rows stayed in place when toggled.
 - **Notes say facts in the neutral grey, problems in red** (2026-11-24): the
   Transcription tab's model note is red only for the `unavailable_reason`
   branch; "Batch mode only ..." (WebGPU) and the Nemotron chunk note are

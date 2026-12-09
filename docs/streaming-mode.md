@@ -22,7 +22,7 @@ This document explains how streaming mode is implemented in this project, how it
 
 Flow:
 
-1. Record full utterance until stop hotkey (or VAD auto-stop).
+1. Record the full utterance until the stop hotkey or energy-based auto-stop ends recording.
 2. Run one transcription pass on the final WAV.
 3. Insert final text once.
 
@@ -41,11 +41,12 @@ Flow:
 3. The selected transcriber processes new audio on a worker and emits partial text.
 4. Nemotron and the remote providers emit incremental whole-session results.
 5. Controller inserts only stable append-only text deltas at the current caret.
-6. On stop hotkey, stream is finalized and only a safe remaining tail is appended.
+6. When the stop hotkey or energy-based auto-stop ends recording, the stream is finalized and only a safe remaining tail is appended.
 7. If the target window loses focus during streaming, the session keeps recording but stops pasting; everything captured meanwhile is inserted into the original window when the recording stops.
 
 Implementation detail:
 
+- In the Audio tab, **Skip silence inside the recording (Whisper, Nemotron)** controls Nemotron's speech detection while it transcribes. **Enable energy-based auto-stop** controls when microphone capture ends.
 - focus guard uses a focus signature `(foreground_window, focused_child_control, caret_window)` captured at stream start.
 - a 25ms poll timer checks for focus/cursor drift even between audio chunk callbacks.
 - abort beep is triggered immediately when abort is requested; teardown continues right after.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 
 import pytest
@@ -931,6 +932,9 @@ def test_audio_values_are_greyed_out_while_their_checkbox_is_off(
         assert checkbox.isChecked() is False
         assert dependent.isEnabled() is False
 
+    dialog.model_speech_detection_checkbox.setChecked(True)
+    assert dialog.vad_threshold_spin.isEnabled() is False
+
     for checkbox, dependent in links:
         checkbox.setChecked(True)
         assert dependent.isEnabled() is True
@@ -1643,6 +1647,85 @@ def _settle_layout(app: QtWidgets.QApplication) -> None:
     for _ in range(3):
         QtTest.QTest.qWait(30)
         app.processEvents()
+
+
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
+def test_audio_speech_detection_rows_fit_at_minimum_width(
+    point_size: float, monkeypatch, tmp_path
+) -> None:
+    with _AppFont(point_size) as app:
+        dialog = _dialog_at(monkeypatch, tmp_path)
+        try:
+            dialog.show()
+            _switch_to_tab(dialog, "Audio")
+            _settle_layout(app)
+            available = dialog._available_dialog_size().width()
+            if dialog.minimumWidth() >= available:
+                pytest.skip(
+                    f"this screen is {available} px wide, and the dialog needs "
+                    f"{dialog.minimumWidth()} px at {point_size} pt"
+                )
+            dialog.resize(dialog.minimumWidth(), dialog.height())
+            _settle_layout(app)
+            page = dialog.tabs.currentWidget()
+            content = page.widget()
+            assert dialog.width() == dialog.minimumWidth()
+            assert page.horizontalScrollBar().maximum() == 0
+
+            auto_stop = dialog.vad_checkbox
+            model_detection = dialog.model_speech_detection_checkbox
+            threshold = dialog.vad_threshold_spin
+            assert (
+                auto_stop.mapTo(content, QtCore.QPoint()).y()
+                < model_detection.mapTo(content, QtCore.QPoint()).y()
+                < threshold.mapTo(content, QtCore.QPoint()).y()
+            )
+            threshold_label = next(
+                label
+                for label in content.findChildren(QtWidgets.QLabel)
+                if label.text() == "Auto-Stop Level"
+            )
+            hints = (
+                dialog.vad_hint_label,
+                dialog.model_speech_detection_hint_label,
+                dialog.vad_threshold_hint_label,
+            )
+            other_row = dialog.silence_gate_checkbox
+            other_row_y = other_row.mapTo(content, QtCore.QPoint()).y()
+            for enabled in (False, True):
+                auto_stop.setChecked(enabled)
+                QtWidgets.QApplication.processEvents()
+                assert other_row.mapTo(content, QtCore.QPoint()).y() == other_row_y
+                assert page.horizontalScrollBar().maximum() == 0
+                for widget in (
+                    auto_stop,
+                    model_detection,
+                    threshold,
+                    threshold_label,
+                    *hints,
+                ):
+                    widget_rect = QtCore.QRect(
+                        widget.mapTo(content, QtCore.QPoint()), widget.size()
+                    )
+                    assert content.rect().contains(widget_rect), widget_rect
+                    assert widget.width() >= widget.minimumSizeHint().width()
+                for hint in hints:
+                    assert hint.height() >= hint.heightForWidth(hint.width()), (
+                        hint.text()
+                    )
+
+            logging.getLogger(__name__).info(
+                "Audio minimum dialog width %s px. Silence checkbox needs %s px and has %s px.",
+                dialog.width(),
+                model_detection.minimumSizeHint().width(),
+                model_detection.width(),
+            )
+
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            app.processEvents()
 
 
 @pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])

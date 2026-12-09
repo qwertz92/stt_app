@@ -67,6 +67,7 @@ def test_load_defaults_creates_file(tmp_path):
     assert settings.model_size == DEFAULT_MODEL_SIZE
     assert settings.language_mode == DEFAULT_LANGUAGE_MODE
     assert settings.vad_enabled is False
+    assert settings.model_speech_detection_enabled is False
     assert settings.vad_energy_threshold == DEFAULT_VAD_ENERGY_THRESHOLD
     assert settings.save_last_wav is False
     assert settings.save_all_recordings is False
@@ -94,6 +95,7 @@ def test_load_defaults_creates_file(tmp_path):
     assert settings_path.exists()
 
     raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert raw["model_speech_detection_enabled"] is False
     assert raw["schema_version"] == CURRENT_SCHEMA_VERSION
     assert "openai_api_key" not in raw
     assert "deepgram_api_key" not in raw
@@ -613,6 +615,37 @@ def test_string_false_never_enables_insecure_key_storage(tmp_path):
     assert settings.allow_insecure_key_storage is False
     assert settings.offline_mode is False
     assert settings.vad_enabled is True
+    assert settings.model_speech_detection_enabled is True
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_legacy_auto_stop_seeds_model_speech_detection(tmp_path, enabled):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"vad_enabled": enabled}), encoding="utf-8")
+    store = SettingsStore(path)
+
+    settings = store.load()
+
+    assert settings.vad_enabled is enabled
+    assert settings.model_speech_detection_enabled is enabled
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["model_speech_detection_enabled"] is enabled
+
+
+@pytest.mark.parametrize("auto_stop", [False, True])
+def test_explicit_model_speech_detection_stays_independent_of_auto_stop(
+    tmp_path, auto_stop
+):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(
+        AppSettings(vad_enabled=auto_stop, model_speech_detection_enabled=not auto_stop)
+    )
+
+    settings = SettingsStore(path).load()
+
+    assert settings.vad_enabled is auto_stop
+    assert settings.model_speech_detection_enabled is not auto_stop
 
 
 def test_invalid_boolean_values_fall_back_to_safe_defaults(tmp_path):

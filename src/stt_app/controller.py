@@ -786,7 +786,7 @@ class _TranscriberIdentity(NamedTuple):
 
     engine: str
     model_size: str = ""
-    vad_enabled: bool = False
+    model_speech_detection_enabled: bool = False
     offline_mode: bool = False
     model_dir: str = ""
     keep_onnx_model_loaded: bool = False
@@ -8189,7 +8189,7 @@ class DictationController(QtCore.QObject):
             if model_size in LOCAL_NEMOTRON_MODEL_SIZES:
                 return _TranscriberIdentity(
                     **common,
-                    vad_enabled=settings.vad_enabled,
+                    model_speech_detection_enabled=settings.model_speech_detection_enabled,
                     # The *resolved* provider order, not the raw policy: the
                     # factory passes `nemotron_provider_order(...)`, and ORT
                     # GenAI has no WebGPU provider, so `gpu`, `dml` and
@@ -8218,7 +8218,7 @@ class DictationController(QtCore.QObject):
                 )
             return _TranscriberIdentity(
                 **common,
-                vad_enabled=settings.vad_enabled,
+                model_speech_detection_enabled=settings.model_speech_detection_enabled,
                 custom_vocabulary=vocabulary,
             )
         custom_fields = (

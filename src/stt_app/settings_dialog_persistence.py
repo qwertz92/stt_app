@@ -114,6 +114,9 @@ class _PersistenceMixin:
         # empty list would take every checkmark off the downloaded models.
         self._refresh_model_combo(selected=settings.model_size)
         self.vad_checkbox.setChecked(settings.vad_enabled)
+        self.model_speech_detection_checkbox.setChecked(
+            settings.model_speech_detection_enabled
+        )
         self._populate_microphone_combo(
             str(getattr(settings, "input_device_name", "") or "")
         )
@@ -769,6 +772,7 @@ class _PersistenceMixin:
             custom_vocabulary=self.custom_vocabulary_edit.toPlainText(),
             personal_corrections=self._personal_corrections,
             vad_enabled=self.vad_checkbox.isChecked(),
+            model_speech_detection_enabled=self.model_speech_detection_checkbox.isChecked(),
             input_device_name=str(self.microphone_combo.currentData() or ""),
             keep_microphone_warm=(self.keep_microphone_warm_checkbox.isChecked()),
             silence_gate_enabled=self.silence_gate_checkbox.isChecked(),

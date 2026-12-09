@@ -285,17 +285,26 @@ def test_the_silence_hints_say_what_is_dropped_and_for_which_mode(
     assert "recording_peak_level" not in threshold
 
 
-# --- 1. The auto-stop hint names the second effect --------------------------
+# --- 1. Auto-stop and skipping silence have their own hints -----------------
 
 
-def test_the_auto_stop_hint_names_its_effect_on_whisper_and_nemotron(
+def test_audio_hints_explain_each_speech_detection_option(
     make_dialog,
 ) -> None:
-    hint = make_dialog().vad_hint_label.text()
-    assert "Whisper" in hint
-    assert "Nemotron" in hint
-    assert "vad_filter" not in hint
-    assert "use_vad" not in hint
+    dialog = make_dialog(AppSettings(model_speech_detection_enabled=True))
+    assert not dialog.vad_checkbox.isChecked()
+    auto_stop_hint = dialog.vad_hint_label.text()
+    assert "recording stops automatically" in auto_stop_hint
+    assert "Whisper" not in auto_stop_hint
+    assert "Nemotron" not in auto_stop_hint
+
+    checkbox = dialog.model_speech_detection_checkbox
+    assert checkbox.isEnabled()
+    assert checkbox.isChecked()
+    assert checkbox.text() == "Skip silence inside the recording (Whisper, Nemotron)"
+    hint = dialog.model_speech_detection_hint_label.text()
+    assert "skip silent stretches during transcription" in hint
+    assert "Other models ignore this option." in hint
 
 
 # --- 2. "Never download models" ---------------------------------------------

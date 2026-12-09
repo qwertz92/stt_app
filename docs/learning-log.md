@@ -3,6 +3,23 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-09: Auto-stop and model speech detection are independent
+
+- The Audio tab formerly used `vad_enabled` both to end a dictation after
+  700 ms of silence and to turn on Whisper's or Nemotron's speech detection.
+  Switching auto-stop also evicted an already loaded instance of either
+  runtime. The checkbox for skipping silent stretches now has its own setting
+  and only this setting changes the runtime identity. Auto-stop still owns
+  its threshold and uses the same pause length.
+- An older settings file starts the new option at its saved auto-stop value.
+  Both options start off on a fresh install. A new settings file leaves the
+  old reader with the auto-stop value it knows, and its normal saves preserve
+  the new key. The benchmark still uses its own checkbox.
+- The first caption, "Auto-Stop Threshold", widened the label column shared
+  with the Transcription tab. At a dialog width of 842 px, the vocabulary
+  note needed 45 px of height and had 40 px. "Auto-Stop Level" fits the shared
+  column. Its hint explains how the threshold affects quiet speech.
+
 ## 2026-12-09: All local model downloads verify pinned bytes
 
 - Whisper large-v3 and large-v3-turbo, Cohere Transcribe and Nemotron 3.5 now

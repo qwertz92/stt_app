@@ -28,12 +28,19 @@ from stt_app.transcriber.local_webgpu_asr import LocalOnnxWebGpuTranscriber
 from stt_app.transcriber.openai_provider import OpenAITranscriber
 
 
-def test_factory_local_returns_local_transcriber():
+@pytest.mark.parametrize("auto_stop", [False, True])
+def test_factory_local_returns_local_transcriber(auto_stop):
     # Explicit: the default local model is not a faster-whisper size, so
     # `AppSettings(engine="local")` alone no longer describes faster-whisper.
-    settings = AppSettings(engine="local", model_size="small")
+    settings = AppSettings(
+        engine="local",
+        model_size="small",
+        vad_enabled=auto_stop,
+        model_speech_detection_enabled=not auto_stop,
+    )
     t = create_transcriber(settings)
     assert isinstance(t, LocalFasterWhisperTranscriber)
+    assert t.vad_filter is not auto_stop
 
 
 def test_factory_local_webgpu_model_returns_onnx_webgpu_transcriber():
@@ -42,17 +49,19 @@ def test_factory_local_webgpu_model_returns_onnx_webgpu_transcriber():
     assert isinstance(t, LocalOnnxWebGpuTranscriber)
 
 
-def test_factory_local_nemotron_model_returns_nemotron_transcriber():
+@pytest.mark.parametrize("auto_stop", [False, True])
+def test_factory_local_nemotron_model_returns_nemotron_transcriber(auto_stop):
     settings = AppSettings(
         engine="local",
         model_size="nemotron-3.5-asr-streaming-0.6b-int4",
-        vad_enabled=True,
+        vad_enabled=auto_stop,
+        model_speech_detection_enabled=not auto_stop,
     )
 
     transcriber = create_transcriber(settings)
 
     assert isinstance(transcriber, LocalNemotronTranscriber)
-    assert transcriber.use_runtime_vad is True
+    assert transcriber.use_runtime_vad is not auto_stop
 
 
 def test_factory_assemblyai_returns_assemblyai_transcriber():
