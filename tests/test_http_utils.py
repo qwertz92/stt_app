@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import http.client
 import io
 import json
@@ -502,6 +503,16 @@ def test_key_redactor_also_hides_the_key_without_its_surrounding_blanks():
     assert redact(f"bad key{key}.") == "bad key[hidden]."
     # What is left once the blanks are gone is still too short to register.
     assert key_redactor("  short  ")("a short word") == "a short word"
+
+
+def test_key_redactor_also_hides_the_key_as_html_writes_it():
+    """A gateway that answers in an HTML-escaped text echoes `&` as `&amp;`,
+    `"` as `&quot;` and `'` as `&#x27;`."""
+    key = "ab&cd<ef>\"gh'ij-0123456789"
+    redact = key_redactor(key)
+    for spelled in (html.escape(key), html.escape(key, quote=False)):
+        assert spelled != key
+        assert redact(f"echo {spelled} again") == "echo [hidden] again", spelled
 
 
 def test_a_redirect_target_shows_no_percent_encoded_form_of_the_key():

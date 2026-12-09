@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import logging
@@ -746,6 +747,14 @@ def test_a_secret_is_scrubbed_from_the_model_list_error_too(server):
         _transcriber(api_key=secret).list_models()
     assert secret not in str(raised.value)
     assert "key [hidden] broke" in str(raised.value)
+
+
+def test_an_html_escaped_static_key_is_hidden_in_a_plain_text_reply(server):
+    key = "sk-a&b<c>-0123456789"
+    server(_http_error(500, f"quota exceeded for {html.escape(key)}"))
+    with pytest.raises(TranscriptionError) as raised:
+        _transcriber(api_key=key).list_models()
+    assert "quota exceeded for [hidden]" in str(raised.value)
 
 
 def test_a_model_list_error_does_not_chain_the_raw_http_error(server):

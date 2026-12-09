@@ -441,8 +441,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   readers (`read_http_error_detail`, `http_error_suffix`, `reply_error_text`,
   `json_from_reply`, `missing_field_error`, `transcript_from_json`) now take a
   **required** `redact`, so an engine cannot forget it, and every engine builds
-  it with `_http_utils.key_redactor(api_key)` (replaces the key and its
-  JSON-escaped form by `[hidden]`, ignores values under 8 characters; Meta's
+  it with `_http_utils.key_redactor(api_key)` (replaces the key, its
+  JSON-escaped form and, since 2026-12-09, its HTML-escaped forms (`&amp;`,
+  `&quot;`, `&#x27;`) by `[hidden]`, ignores values under 8 characters; Meta's
   and the custom endpoint's copies were replaced by it). It also registers the
   key without a leading or trailing blank (final review of 2026-12-08): the
   engines send the key as stored (only the custom endpoint and the model list

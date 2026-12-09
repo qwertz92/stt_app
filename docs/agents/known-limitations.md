@@ -910,10 +910,16 @@ History layout and native runtime cleanup in its
     Needs a provider that returns the caller's key in its answer, which none
     of the supported ones was seen to do. A one-time migration and a durable
     invalidation mark: about two hours.
-  - **A static key shorter than eight characters, or one a provider returns
-    HTML-escaped, is not masked** (P3). The masker treats very short values as
-    placeholders and compares before entity decoding. Real vendor keys are
-    longer; a custom endpoint's key can be anything. About one hour.
+  - **A static key shorter than eight characters is not masked** (P3, kept as
+    decided: the HTML-escaped half of this entry was fixed on 2026-12-09). The
+    masker treats very short values as placeholders, because the app itself
+    tells a user of a server without authentication to type a placeholder such
+    as `none`, and as a word `none` would be cut out of every message
+    (`test_a_short_placeholder_key_is_not_scrubbed`). A whole-word match was
+    tried and breaks exactly that test ("none of the backends answered").
+    Real vendor keys are longer; a custom endpoint's real 4-7 character
+    password that its server echoes would show. Needs a decision between that
+    and a list of placeholders left alone.
   - **A malformed Gemini reply can hide its valid part** (P4). A reply whose
     later block is malformed is reported as an error although an earlier
     block held text. About one hour.
