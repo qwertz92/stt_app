@@ -529,12 +529,16 @@ def test_run_benchmark_cases_can_cancel_between_cases(monkeypatch, tmp_path):
 
 
 def test_faster_whisper_case_reports_resolved_runtime_device(monkeypatch, tmp_path):
+    from stt_app.transcriber import local_faster_whisper
+
     audio_path = tmp_path / "sample.wav"
     audio_path.write_bytes(b"RIFF")
     progress: list[str] = []
 
     class FakeWhisperModel:
-        def __init__(self, _model_name, **_kwargs):
+        def __init__(self, model_path, **kwargs):
+            assert model_path == str(tmp_path.absolute())
+            assert kwargs["local_files_only"] is True
             self.model = SimpleNamespace(device="cpu")
 
         def transcribe(self, _audio_path, **_kwargs):
@@ -550,6 +554,9 @@ def test_faster_whisper_case_reports_resolved_runtime_device(monkeypatch, tmp_pa
         sys.modules,
         "faster_whisper",
         SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+    monkeypatch.setattr(
+        local_faster_whisper, "resolve_cached_whisper_snapshot", lambda *_a: tmp_path
     )
     monkeypatch.setattr(local_benchmark, "_audio_duration_seconds", lambda _path: 2.0)
 
@@ -990,6 +997,11 @@ def test_a_long_faster_whisper_run_can_be_canceled_between_segments(
         sys.modules,
         "faster_whisper",
         types.SimpleNamespace(WhisperModel=FakeWhisperModel),
+    )
+    from stt_app.transcriber import local_faster_whisper
+
+    monkeypatch.setattr(
+        local_faster_whisper, "resolve_cached_whisper_snapshot", lambda *_a: tmp_path
     )
 
     with pytest.raises(local_benchmark.BenchmarkCancelled):

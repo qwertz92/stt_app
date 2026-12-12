@@ -5,9 +5,11 @@ import io
 import json
 import queue
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -158,6 +160,92 @@ def test_runtime_failure_stays_failed_through_worker_history_and_export(
     assert (row["device_used"], row["compute_type_used"]) == ("", "")
 
 
+def test_worker_reports_a_missing_cohere_model_without_downloading(monkeypatch, capsys):
+    from stt_app.transcriber import local_webgpu_asr
+
+    model = "cohere-transcribe-2.0-nano"
+    downloads = []
+    runtime = local_webgpu_asr.LocalOnnxWebGpuTranscriber
+    monkeypatch.setattr(runtime, "_node_executable", lambda _self: "node")
+    monkeypatch.setattr(runtime, "_runner_file", lambda _self: Path("runner.mjs"))
+    monkeypatch.setattr(
+        local_webgpu_asr, "resolve_cached_webgpu_model_path", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        local_webgpu_asr,
+        "run_coordinated_download",
+        lambda *_a, **_kw: downloads.append(model),
+    )
+    monkeypatch.setattr(
+        local_benchmark, "open_cpu_clock_monitor", lambda: CpuClockMonitor(None)
+    )
+
+    assert benchmark_worker.run_from_options({"model_names": [model]}) == 0
+
+    events = [
+        json.loads(line.removeprefix(benchmark_worker.BENCHMARK_EVENT_PREFIX))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(benchmark_worker.BENCHMARK_EVENT_PREFIX)
+    ]
+    case = next(event["case"] for event in events if event["event"] == "case")
+    assert not downloads
+    assert case["model"] == model
+    assert "not cached locally" in case["error"]
+    assert events[-1]["event"] == "done"
+
+
+def test_worker_refuses_whisper_snapshot_after_tokenizer_disappears(
+    monkeypatch, tmp_path, capsys
+):
+    from stt_app.transcriber import local_faster_whisper
+
+    model = "large-v3-turbo"
+    cache = tmp_path / "cache"
+    snapshot = cache / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    for name in (
+        "config.json",
+        "model.bin",
+        "vocabulary.json",
+        "preprocessor_config.json",
+    ):
+        (snapshot / name).write_bytes(b"dummy")
+    tokenizer = snapshot / "tokenizer.json"
+    tokenizer.write_bytes(b"dummy")
+    monkeypatch.setattr(
+        local_faster_whisper, "download_destination_dir", lambda *_a: cache
+    )
+    monkeypatch.setattr(
+        local_benchmark.local_runtime_support, "unavailable_reason", lambda _m: None
+    )
+    monkeypatch.setattr(
+        local_benchmark, "open_cpu_clock_monitor", lambda: CpuClockMonitor(None)
+    )
+    loads = []
+    monkeypatch.setitem(
+        sys.modules,
+        "faster_whisper",
+        SimpleNamespace(
+            WhisperModel=lambda *args, **kwargs: loads.append((args, kwargs))
+        ),
+    )
+
+    assert local_faster_whisper.resolve_cached_whisper_snapshot(model) == snapshot
+    tokenizer.unlink()
+    assert benchmark_worker.run_from_options({"model_names": [model]}) == 0
+
+    events = [
+        json.loads(line.removeprefix(benchmark_worker.BENCHMARK_EVENT_PREFIX))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(benchmark_worker.BENCHMARK_EVENT_PREFIX)
+    ]
+    case = next(event["case"] for event in events if event["event"] == "case")
+    assert not loads
+    assert case["model"] == model
+    assert "not cached locally" in case["error"]
+    assert events[-1]["event"] == "done"
+
+
 def test_worker_parses_explicit_string_booleans(monkeypatch, capsys):
     captured = {}
 
@@ -306,6 +394,37 @@ def test_nonzero_exit_is_error_even_after_streamed_case(monkeypatch, tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    ("done", "return_code", "message"),
+    [
+        (False, 0, "without reporting completion"),
+        (True, None, "did not exit"),
+    ],
+)
+def test_benchmark_requires_done_and_confirmed_exit(
+    monkeypatch, tmp_path, done, return_code, message
+):
+    lines = [_event_line({"event": "case", "case": _case_payload()})]
+    if done:
+        lines.append(_event_line({"event": "done"}))
+    process = _FakeProcess(lines, return_code=return_code)
+    monkeypatch.setattr(
+        benchmark_process, "start_benchmark_process", lambda _p: process
+    )
+    monkeypatch.setattr(benchmark_process, "_terminate_process_tree", lambda _p: None)
+    delivered = []
+
+    with pytest.raises(RuntimeError, match=message):
+        benchmark_process._stream_benchmark_process(
+            tmp_path / "options.json",
+            progress_callback=None,
+            case_callback=delivered.append,
+            cancel_check=None,
+        )
+
+    assert [case.model for case in delivered] == ["small"]
+
+
 def _event_bytes(**payload) -> bytes:
     line = benchmark_worker.BENCHMARK_EVENT_PREFIX + json.dumps(payload) + "\n"
     return line.encode("utf-8")
@@ -349,8 +468,9 @@ def test_one_undecodable_byte_does_not_discard_the_rest_of_the_run():
     ]
 
 
-def test_the_benchmark_child_pipe_is_utf8_on_both_ends(monkeypatch, tmp_path):
+def test_the_benchmark_child_uses_utf8_and_offline_hub(monkeypatch, tmp_path):
     captured = {}
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
     monkeypatch.setattr(benchmark_process, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(
         benchmark_process,
@@ -368,6 +488,7 @@ def test_the_benchmark_child_pipe_is_utf8_on_both_ends(monkeypatch, tmp_path):
     assert captured["kwargs"]["encoding"] == "utf-8"
     assert captured["kwargs"]["errors"] == "replace"
     assert captured["kwargs"]["env"]["PYTHONIOENCODING"] == "utf-8"
+    assert captured["kwargs"]["env"]["HF_HUB_OFFLINE"] == "1"
 
 
 def test_start_process_creates_posix_process_group(monkeypatch, tmp_path):
@@ -645,6 +766,7 @@ def test_a_case_event_without_a_case_is_skipped_not_fatal(monkeypatch, caplog):
     def stdout_lines():
         yield _case_event_line("odd", payload=5) + "\n"
         yield _case_event_line("small") + "\n"
+        yield _event_line({"event": "done"})
 
     monkeypatch.setattr(
         benchmark_process,

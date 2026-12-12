@@ -168,6 +168,7 @@ def parse_benchmark_events(
                 {
                     "model": case.get("model"),
                     "device": case.get("device"),
+                    "requested_device": case.get("requested_device"),
                     "error": case.get("error"),
                     "load_seconds": round(case.get("load_seconds") or 0.0, 2),
                     "rtf": [round(run.get("real_time_factor", 0.0), 3) for run in runs],
@@ -210,7 +211,10 @@ def run_benchmark_pass(
     seconds = round(time.perf_counter() - started, 2)
     checks.verdict(
         f"frozen.{label}.worker_exits_cleanly",
-        completed.returncode == 0 and not errors,
+        completed.returncode == 0
+        and "done" in kinds
+        and "canceled" not in kinds
+        and not errors,
         f"exit={completed.returncode} {seconds}s events={sorted(set(kinds))} "
         f"worker_errors={[common.ascii_safe(item)[:160] for item in errors]}",
     )
@@ -221,17 +225,42 @@ def run_benchmark_pass(
         measured >= set(requested),
         f"requested={requested} measured={sorted(measured)}",
     )
+    verify_devices = label == "node"
+    if verify_devices:
+        expected_devices = {
+            (model, device) for model in requested for device in NODE_DEVICES
+        }
+        measured_devices = {
+            (str(case["model"]), str(case["requested_device"]))
+            for case in cases
+            if case["device"] == case["requested_device"]
+            and not case["error"]
+            and str(case["transcript"]).strip()
+        }
+        missing_devices = expected_devices - measured_devices
+        checks.verdict(
+            f"frozen.{label}.every_requested_device_was_measured",
+            not missing_devices,
+            f"requested={sorted(expected_devices)} missing={sorted(missing_devices)}",
+        )
     for case in cases:
         text = str(case["transcript"])
+        requested_device = case["requested_device"]
+        actual_device = case["device"]
         detail = (
             f"rtf={case['rtf']} load={case['load_seconds']}s chars={len(text)} "
             f'text="{common.ascii_safe(" ".join(text.split()))[:60]}"'
         )
         if case["error"]:
             detail = f"error={common.ascii_safe(case['error'])[:200]}"
+        if verify_devices:
+            detail = f"requested={requested_device} actual={actual_device} {detail}"
+        case_device = requested_device if verify_devices else actual_device
         checks.verdict(
-            f"frozen.{label}.{case['model']}.{case['device']}",
-            not case["error"] and bool(text.strip()),
+            f"frozen.{label}.{case['model']}.{case_device}",
+            not case["error"]
+            and bool(text.strip())
+            and (not verify_devices or actual_device == requested_device),
             detail,
         )
     return {
@@ -417,10 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--node-models",
         action="store_true",
-        help=(
-            "Add a pass over all three Node.js models on webgpu and on cpu "
-            "(about a minute)."
-        ),
+        help="Run each cached Node.js model on WebGPU and CPU (about a minute).",
     )
     common.add_report_argument(parser)
     return parser
@@ -460,6 +486,12 @@ def main() -> int:
 
     if args.node_models:
         node_models = [name for name in NODE_MODELS if name in cached]
+        for name in NODE_MODELS:
+            if name not in cached:
+                for device in NODE_DEVICES:
+                    checks.skipped(
+                        f"frozen.node.{name}.{device}", f"{name} is not on this PC"
+                    )
         if not node_models:
             checks.skipped(
                 "frozen.node.worker_exits_cleanly",

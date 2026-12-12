@@ -416,14 +416,22 @@ def _run_case(
     reason = local_runtime_support.unavailable_reason(model_name)
     if reason:
         raise RuntimeError(reason)
-    from faster_whisper import WhisperModel
 
+    from .transcriber.base import ModelNotCachedError
     from .transcriber.local_faster_whisper import resolve_cached_whisper_snapshot
+
+    _raise_if_canceled(cancel_check)
+    snapshot = resolve_cached_whisper_snapshot(model_name, model_dir)
+    if snapshot is None:
+        raise ModelNotCachedError(
+            f"Whisper model '{model_name}' is not cached locally. "
+            "Download the model before benchmarking."
+        )
+    from faster_whisper import WhisperModel
 
     total_steps = runs + (1 if warmup else 0)
     step = 0
 
-    _raise_if_canceled(cancel_check)
     if progress_callback is not None:
         progress_callback("Loading model...")
     model_start = time.perf_counter()
@@ -433,11 +441,7 @@ def _run_case(
         "cpu_threads": threads if threads > 0 else 0,
         "local_files_only": True,
     }
-    if model_dir:
-        model_kwargs["download_root"] = model_dir
-    snapshot = resolve_cached_whisper_snapshot(model_name, model_dir)
-    model_path = str(snapshot.absolute()) if snapshot is not None else model_name
-    model = WhisperModel(model_path, **model_kwargs)
+    model = WhisperModel(str(snapshot.absolute()), **model_kwargs)
     load_seconds = time.perf_counter() - model_start
     # CTranslate2's own answer: `auto` resolved to a device, and the compute
     # type it really runs (on a CPU, int8 is int8_float32: int8 weights with

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -98,6 +100,101 @@ def test_a_missing_default_model_is_reported_and_not_silently_dropped(
     ]
     assert "frozen.benchmark.granite-5.0-470m-turboctc-multi" in skipped
     assert "frozen.benchmark.large-v3-turbo" not in skipped
+
+
+def test_uncached_node_models_are_reported_for_each_device(monkeypatch, tmp_path):
+    model = "cohere-transcribe-2.0-nano"
+    exe = tmp_path / "stt_app.exe"
+    exe.touch()
+    clip = tmp_path / "clip.wav"
+    clip.touch()
+    report = tmp_path / "report.json"
+    measured = []
+
+    def run_pass(checks, name, _exe, _sandbox, options):
+        measured.append((name, options["model_names"], options["webgpu_devices"]))
+        checks.passed("synthetic measurement")
+
+    monkeypatch.setattr(script.common, "make_sandbox", lambda _prefix: tmp_path)
+    monkeypatch.setattr(script, "scan_pass", lambda *_a, **_kw: [model])
+    monkeypatch.setattr(script, "run_benchmark_pass", run_pass)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "release_check_frozen_bundle.py",
+            "--exe",
+            str(exe),
+            "--clip",
+            str(clip),
+            "--no-gui",
+            "--node-models",
+            "--report",
+            str(report),
+        ],
+    )
+
+    assert script.main() == 0
+
+    assert measured == [("node", [model], ["webgpu", "cpu"])]
+    skipped = {
+        item["name"]
+        for item in json.loads(report.read_text(encoding="utf-8"))["checks"]
+        if item["ok"] is None and item["name"].startswith("frozen.node.")
+    }
+    assert skipped == {
+        f"frozen.node.{name}.{device}"
+        for name in script.NODE_MODELS
+        if name != model
+        for device in script.NODE_DEVICES
+    }
+
+
+@pytest.mark.parametrize(
+    ("webgpu_device", "done", "expected"),
+    [("webgpu", True, 0), (None, True, 1), ("cpu", True, 1), ("webgpu", False, 1)],
+)
+def test_frozen_node_check_requires_both_actual_devices_and_completion(
+    monkeypatch, tmp_path, webgpu_device, done, expected
+):
+    model = "cohere-transcribe-2.0-nano"
+
+    def case(requested_device, actual_device):
+        return {
+            "event": "case",
+            "case": {
+                "model": model,
+                "requested_device": requested_device,
+                "device": actual_device,
+                "runs": [{"transcript": "Synthetic result"}],
+            },
+        }
+
+    events = [case("cpu", "cpu")]
+    if webgpu_device:
+        events.append(case("webgpu", webgpu_device))
+    if done:
+        events.append({"event": "done"})
+    stdout = "\n".join(script.EVENT_PREFIX + json.dumps(event) for event in events)
+    monkeypatch.setattr(
+        script.common,
+        "run_child",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=stdout, stderr=""),
+    )
+    monkeypatch.setattr(script.common.Checks, "current", None)
+    checks = script.common.Checks("test")
+
+    report = script.run_benchmark_pass(
+        checks, "node", tmp_path / "stt_app.exe", tmp_path, {"model_names": [model]}
+    )
+
+    verdicts = {item["name"]: item["ok"] for item in checks.items}
+    assert verdicts["frozen.node.worker_exits_cleanly"] is done
+    assert verdicts["frozen.node.every_requested_device_was_measured"] is (
+        webgpu_device == "webgpu"
+    )
+    assert report["cases"][0]["requested_device"] == "cpu"
+    assert checks.finish() == expected
 
 
 def test_gui_smoke_pass_disables_the_apps_startup_update_timer(monkeypatch, tmp_path):

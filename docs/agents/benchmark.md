@@ -11,7 +11,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 
 - **Benchmark choices and reports describe the execution** (2026-12-02).
   CLI model downloads require `y` or `yes` and take the shared download
-  slot. Nemotron follows the CLI device choice. Granite uses real automatic
+  slot. The benchmark worker measures installed models only. A model
+  removed after inventory is reported as missing without downloading it.
+  Whisper requires a complete snapshot and passes its absolute path to
+  faster-whisper. The GUI launches the worker with `HF_HUB_OFFLINE=1` so a
+  tokenizer removed during construction cannot trigger a Hub request.
+  Nemotron follows the CLI device choice. Granite uses real automatic
   language detection. Cases measured across devices are labeled mixed and
   cannot choose the automatic device for later dictation. Exports keep
   unavailable values empty (JSON `null`) and confirm an existing path
@@ -272,6 +277,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   first error is raised on both roads (`_error_message_to_keep`,
   `benchmark_error_event_after_the_first`); a child surviving the kill is
   logged (`benchmark_worker_survived_termination`).
+- **A successful worker run requires a `done` event and exit code zero.**
+  EOF alone does not confirm completion. Cases streamed before a failure
+  remain available to the history and export paths.
 - **A stored run is read by declared type.** `_run_from_dict` coerces each
   `BenchmarkRun` field to its annotation, NaN/0/"" as empty (a `null` broke
   `SettingsDialog.__init__`); a test pins that every annotation is in
