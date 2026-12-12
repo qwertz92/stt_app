@@ -199,7 +199,7 @@ def create_release(
             ],
             root=worktree,
         )
-        tag_object = _release_tag_object(version.tag, candidate, root=worktree)
+        tag_object, _ = _release_tag_object(version.tag, candidate, root=worktree)
         _push_release_tag(version, tag_object, remote=remote, root=worktree)
 
 
@@ -276,7 +276,9 @@ def resume_release_tag(
         )
 
     tag_ref = f"refs/tags/{version.tag}"
-    tag_object = _release_tag_object(version.tag, head, root=root)
+    tag_object, target = _release_tag_object(
+        version.tag, head, root=root, allow_ancestor=True
+    )
     remote_tag = remote_refs.get(tag_ref)
     if remote_tag is not None and remote_tag != tag_object:
         raise CreateReleaseError(
@@ -289,7 +291,7 @@ def resume_release_tag(
         for ref in remote_refs
         if ref.startswith("refs/tags/")
     ]
-    with _release_worktree(head, root=root) as worktree:
+    with _release_worktree(target, root=root) as worktree:
         _ensure_no_tracked_changes(root=worktree)
         verify_release(
             version.tag,
@@ -306,7 +308,9 @@ def resume_release_tag(
     print(f"Release tag {version.tag} was pushed. GitHub Actions will publish assets.")
 
 
-def _release_tag_object(tag: str, head: str, *, root: Path) -> str:
+def _release_tag_object(
+    tag: str, head: str, *, root: Path, allow_ancestor: bool = False
+) -> tuple[str, str]:
     try:
         tag_object = _git_stdout(
             ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{tag}}"], root=root
@@ -316,12 +320,33 @@ def _release_tag_object(tag: str, head: str, *, root: Path) -> str:
             f"Release requires the local signed annotated tag {tag}."
         ) from exc
     payload = _git_stdout(["git", "cat-file", "tag", tag_object], root=root)
-    if not payload.startswith(f"object {head}\ntype commit\ntag {tag}\n"):
+    first, _, rest = payload.partition("\n")
+    target = first.removeprefix("object ")
+    if (
+        not first.startswith("object ")
+        or len(target) != len(head)
+        or any(char not in "0123456789abcdef" for char in target)
+        or not rest.startswith(f"type commit\ntag {tag}\n")
+        or (not allow_ancestor and target != head)
+    ):
         raise CreateReleaseError(
-            f"The existing tag must be named {tag} and point directly at {head}."
+            f"The existing tag must be named {tag} and point directly at "
+            + ("a commit on main." if allow_ancestor else f"{head}.")
         )
     _run(["git", "verify-tag", tag_object], root=root)
-    return tag_object
+    if target != head:
+        # During recovery main may have advanced since the signed release.
+        # Never move the tag or check the newer tree in place of its target.
+        result = _run(
+            ["git", "merge-base", "--is-ancestor", target, head],
+            root=root,
+            check=False,
+        )
+        if result.returncode:
+            raise CreateReleaseError(
+                f"Release tag {tag} is not on main or its ancestry could not be verified."
+            )
+    return tag_object, target
 
 
 def _remote_release_refs(remote: str, *, root: Path) -> dict[str, str]:

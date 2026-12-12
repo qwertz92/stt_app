@@ -736,9 +736,12 @@ def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
         ("same", "valid", None),
         ("different", "valid", "different object"),
         ("advanced_main", "valid", "Remote main"),
+        ("synced_descendant", "ancestor", None),
+        ("synced_descendant", "off_main", "not on main"),
+        ("synced_descendant", "ancestor_query_error", "not on main"),
         ("newer_tag", "valid", "older than existing release"),
         ("missing", "unsigned", "verify-tag"),
-        ("missing", "different_commit", "point directly at"),
+        ("missing", "different_commit", "not on main"),
         ("missing", "different_name", "point directly at"),
         ("missing", "lightweight", "signed annotated tag"),
         ("multiple_urls", "valid", "exactly one push URL"),
@@ -759,7 +762,11 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
         remote_refs += f"{remote_tag}\t{ref}\n"
     if remote_state == "newer_tag":
         remote_refs += f"{other_object}\trefs/tags/v0.12.5\n"
-    tagged_commit = other_object if tag_state == "different_commit" else head
+    tagged_commit = (
+        other_object
+        if tag_state == "different_commit" or remote_state == "synced_descendant"
+        else head
+    )
     tag_name = "v0.12.3" if tag_state == "different_name" else version.tag
     calls = []
     worktree = None
@@ -809,9 +816,14 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
             return subprocess.CompletedProcess(command, int(fails))
         if command[1:2] == ["ls-remote"] and remote_state == "operator_edit":
             (tmp_path / "package-lock.json").write_text("edited", encoding="utf-8")
+        if command[:3] == ["git", "merge-base", "--is-ancestor"]:
+            assert command[3:] == [tagged_commit, head]
+            assert ["git", "verify-tag", tag_object] in calls
+            code = {"ancestor": 0, "ancestor_query_error": 128}.get(tag_state, 1)
+            return subprocess.CompletedProcess(command, code)
         outputs = {
             ("git", "branch", "--show-current"): "main" if cwd == tmp_path else "",
-            ("git", "rev-parse", "HEAD"): head,
+            ("git", "rev-parse", "HEAD"): head if cwd == tmp_path else tagged_commit,
             ("git", "rev-parse", "--show-toplevel"): str(worktree),
             (
                 "git",
@@ -874,7 +886,13 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
         assert expected_error in str(raised.value)
 
     pushes = [command for command in calls if command[:2] == ["git", "push"]]
-    if remote_state == "missing" and tag_state == "valid":
+    if (remote_state, tag_state) in {
+        ("missing", "valid"),
+        ("synced_descendant", "ancestor"),
+    }:
+        if tag_state == "ancestor":
+            assert ["git", "merge-base", "--is-ancestor", tagged_commit, head] in calls
+            assert worktree is not None
         assert pushes == [
             ["git", "push", "--no-follow-tags", "origin", f"{tag_object}:{ref}"]
         ]

@@ -211,9 +211,10 @@ python .\scripts\create_release.py --resume-tag --version 0.7.0
 ```
 
 The retry verifies the local tag's signature and target commit and checks
-remote `main`. It reads release metadata from a detached worktree at the
-signed commit. If the tag is missing upstream, it audits the lockfile in that
-worktree and pushes the verified tag. If the remote already has the same tag
+that local and remote `main` match. If other commits have landed, the signed
+commit must still be reachable from the updated `main`. The retry reads
+release metadata from a detached worktree at that signed commit.
+If the tag is missing upstream, it audits the lockfile in that worktree and pushes the verified tag. If the remote already has the same tag
 object, the script reports that it is present. A conflicting tag stops the
 retry and leaves both tags available for inspection. If signing failed before
 creating the local tag, fix signing and use the regular release command with

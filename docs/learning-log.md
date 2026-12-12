@@ -159,6 +159,10 @@ already holds a lease.
   different tree. A retry now verifies metadata and audits the signed commit
   in a detached worktree. Git's UTF-8 path is decoded explicitly so an
   accented Windows temporary path can pass the worktree identity check.
+- After an interrupted tag push, updating main could bring in an unrelated
+  follow-up commit. Retry accepts a verified signed ancestor and still
+  tests its own metadata and lockfile. An ordinary release continues to
+  require the exact checked commit.
 - The GitHub workflow's tag comparison is a point-in-time check. Server
   rules must prevent tag moves and deletions to protect the interval before
   publication.

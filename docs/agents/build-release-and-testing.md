@@ -108,9 +108,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     from a WebGPU request does not establish WebGPU coverage. Every uncached
     Node model gets separate `SKIP` rows for WebGPU and CPU.
   - If pushing a signed tag failed, first fast-forward the clean local `main`
-    to the published commit. `create_release.py --resume-tag --version`
-    verifies the tag's identity and signature and compares it to the actual
-    push destination. An installer built with `-SkipBundleBuild` requires the
+    to match the actual push destination. `create_release.py --resume-tag --version`
+    verifies the tag's identity and signature. During recovery only, a
+    signed target may be an ancestor of the synchronized main commit.
+    Audit that target even when other work landed after the interrupted push.
+    A failure to establish reachability stops recovery.
+    An installer built with `-SkipBundleBuild` requires the
     bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
     on, and `create_release.py` then adds the bump commit (`pyproject.toml`,
