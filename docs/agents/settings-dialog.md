@@ -688,8 +688,22 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **Saves are explicit and failure-safe**: the insecure-storage checkbox is
   pending until Save/Save API Keys; a failed key operation keeps the typed
   value or pending delete and stops unrelated mutations; a provider changed
-  before a later failure still emits `settings_changed` (backends are not
-  transactional); settings are persisted before history is trimmed.
+  before a later failure still emits `provider_keys_changed` and
+  `settings_changed` (backends are not transactional). When a store reports
+  that a write or delete took effect before cleanup failed, the dialog also
+  invalidates that provider's runtime, connection test and model list while
+  keeping the failed edit available for retry. A pending fallback choice is
+  scoped to credential operations on the saving thread under the store's
+  lock. Other threads use the committed mode, and an untouched checkbox in
+  a stale dialog uses that mode for any key writes. Keys newly eligible for
+  plaintext are staged in memory while the opt-in alone commits, including
+  invalidation of model lists affected by newly usable existing keys. The
+  remaining settings commit after the staged keys reach storage. A failed
+  key write preserves pending edits and never trims history. An unverified
+  secure write invalidates the cached runtime even if the opt-in fails.
+  A notification after a partial key change preserves the running controller
+  and overlay settings when the current settings cannot be read. Settings are
+  persisted before history is trimmed.
 - **Error text must be selectable.** One app-wide event filter,
   `dialog_style.install_selectable_message_text`, is the only way to reach
   the `QMessageBox.critical`-style statics; keep it unless every static is

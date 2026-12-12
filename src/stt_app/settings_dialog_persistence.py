@@ -31,6 +31,7 @@ from .config import (
 )
 from .hotkey import parse_hotkey
 from .persistence import lock_for_path
+from .secret_store import PartialCredentialChangeError
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_IMMEDIATE_UI_VALUE,
     _REMOTE_API_KEY_PROVIDERS,
@@ -48,6 +49,11 @@ from .settings_store import (
     listed_models,
     normalize_local_onnx_device,
 )
+from .transcriber._http_utils import key_redactor
+
+
+class _StagedFallbackWriteError(RuntimeError):
+    """The opt-in committed, but the staged keys could not be stored."""
 
 
 def _merged_lists(
@@ -449,96 +455,133 @@ class _PersistenceMixin:
             )
         self._refresh_provider_key_statuses()
 
-    def _apply_secret_store_options(self) -> str | None:
-        """Apply the selected storage mode as part of an explicit save."""
-        enabled = self.insecure_key_storage_checkbox.isChecked()
-        setter = getattr(self._secret_store, "set_insecure_fallback_enabled", None)
-        if callable(setter):
-            try:
-                setter(enabled)
-            except Exception as exc:
-                return f"Storage mode: {exc}"
-        self._refresh_secret_store_options_ui()
-        return None
+    def _active_insecure_key_storage(self) -> bool:
+        return bool(
+            getattr(
+                self._secret_store,
+                "insecure_fallback_enabled",
+                self._loaded_settings.allow_insecure_key_storage,
+            )
+        )
 
-    def _stored_provider_key_states(self) -> dict[str, bool]:
-        states: dict[str, bool] = {}
+    def _apply_committed_secret_store_options(self, enabled: bool) -> None:
+        """Publish the merged option to credential readers after settings commit."""
+        setter = getattr(self._secret_store, "set_insecure_fallback_enabled", None)
+        if callable(setter) and enabled != self._active_insecure_key_storage():
+            setter(enabled)
+
+    def _stored_provider_keys(self) -> dict[str, str]:
+        keys: dict[str, str] = {}
         key_getter = getattr(self._secret_store, "get_api_key", None)
         for provider in _REMOTE_API_KEY_PROVIDERS:
             if not callable(key_getter):
-                states[provider] = False
+                keys[provider] = ""
                 continue
             try:
-                states[provider] = bool(key_getter(provider))
+                keys[provider] = str(key_getter(provider) or "")
             except Exception:
-                states[provider] = False
-        return states
+                keys[provider] = ""
+        return keys
 
     def _persist_provider_key_changes(
         self,
-    ) -> tuple[dict[str, bool], list[str], list[str]]:
+    ) -> tuple[dict[str, bool], list[str], list[str], dict[str, str]]:
         """Persist pending key edits and report which providers changed.
 
         The provider names matter, not just "something changed": the controller
         only has to rebuild a runtime that actually uses the changed key.
         """
         errors: list[str] = []
-        option_error = self._apply_secret_store_options()
-        if option_error is not None:
-            errors.append(option_error)
-            states = self._stored_provider_key_states()
-            self._refresh_provider_key_statuses()
-            self._update_import_engine_note()
-            return states, errors, []
         changed: list[str] = []
-        pending_clear = set(self._provider_pending_clear)
-
+        completed: set[str] = set()
+        edits: dict[str, tuple[str, str]] = {}
         for provider in _REMOTE_API_KEY_PROVIDERS:
             key_field = self._provider_key_edits.get(provider)
             if key_field is None:
                 continue
-            label = self._provider_label(provider)
             value = key_field.text().strip()
-            if value:
+            if value or provider in self._provider_pending_clear:
+                edits[provider] = (self._provider_label(provider), value)
+
+        enabled = self.insecure_key_storage_checkbox.isChecked()
+        if enabled == self._populated_settings.allow_insecure_key_storage:
+            # This dialog may have opened before another save disabled fallback.
+            # Saving a key alone must use the active mode in that case.
+            enabled = self._active_insecure_key_storage()
+        use_for_save = getattr(
+            self._secret_store, "use_insecure_fallback_for_save", None
+        )
+        with (
+            use_for_save(enabled)
+            if callable(use_for_save)
+            else nullcontext({}) as staged
+        ):
+            for provider, (label, value) in edits.items():
+                possibly_changed = False
                 try:
-                    self._secret_store.set_api_key(provider, value)
-                    changed.append(provider)
-                    key_field.clear()
-                    self._provider_pending_clear.discard(provider)
-                    self._clear_provider_connection_test(provider)
+                    if value:
+                        possibly_changed = self._secret_store.set_api_key(
+                            provider, value
+                        )
+                    else:
+                        self._secret_store.delete_api_key(provider)
                 except Exception as exc:
-                    errors.append(f"{label}: {exc}")
-            elif provider in pending_clear:
-                try:
-                    self._secret_store.delete_api_key(provider)
-                    changed.append(provider)
-                    self._provider_pending_clear.discard(provider)
-                    self._clear_provider_connection_test(provider)
-                except Exception as exc:
-                    errors.append(f"{label} delete: {exc}")
+                    action = label if value else f"{label} delete"
+                    redact = key_redactor(short_secrets=(value,))
+                    errors.append(f"{action}: {redact(str(exc))}")
+                    if not isinstance(exc, PartialCredentialChangeError):
+                        continue
+                else:
+                    if provider in staged:
+                        if possibly_changed:
+                            changed.append(provider)
+                        continue
+                    completed.add(provider)
+                changed.append(provider)
+            keys = self._stored_provider_keys()
+
+        for provider in changed:
+            label, value = edits[provider]
+            if provider in completed:
+                if value:
+                    key_field = self._provider_key_edits[provider]
+                    with QtCore.QSignalBlocker(key_field):
+                        key_field.clear()
+                self._provider_pending_clear.discard(provider)
+            try:
+                self._clear_provider_connection_test(provider)
+            except Exception:
+                errors.append(f"{label}: Could not reset the connection test status.")
 
         self._pending_model_list_key_changes.update(
             set(changed).intersection(LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES)
         )
-        states = self._stored_provider_key_states()
         for provider in tuple(self._model_list_auth):
-            self._invalidate_model_list_if_auth_changed(provider)
+            key_field = self._provider_key_edits.get(provider)
+            typed = key_field.text().strip() if key_field is not None else ""
+            api_key = typed or (
+                ""
+                if provider in self._provider_pending_clear
+                else keys.get(provider, "")
+            )
+            self._invalidate_model_list_if_auth_changed(provider, api_key=api_key)
         self._refresh_provider_key_statuses()
         self._update_import_engine_note()
-        return states, errors, changed
+        return (
+            {provider: bool(key) for provider, key in keys.items()},
+            errors,
+            changed,
+            staged,
+        )
 
     def _show_key_storage_result(self, errors: list[str], changed: bool) -> None:
         if errors:
             self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
-            # The store's fallback flag was applied from this checkbox before
-            # the writes ran (`_apply_secret_store_options`), so the checkbox
-            # says whether the fallback was already on. With it on, the errors
-            # are the ones the fallback cannot absorb -- a keyring that still
-            # holds the previous key, a damaged fallback file -- and advising
-            # to enable it named a switch that was already set.
+            # Suggest checking the box only while it is unchecked. A failed
+            # save leaves the committed storage mode in effect.
             advice = (
-                "The insecure fallback is already enabled; each key's detail "
-                "says what happened. "
+                "Insecure fallback was selected for this save; each key's "
+                "detail says what happened. "
                 if self.insecure_key_storage_checkbox.isChecked()
                 else "Enable insecure fallback storage or retry. "
             )
@@ -563,10 +606,19 @@ class _PersistenceMixin:
         self,
         widget_settings: AppSettings,
         key_changes: list[str],
+        staged_keys: dict[str, str],
         *,
         keys_only: bool = False,
     ) -> tuple[AppSettings, AppSettings, bool, set[str]]:
         """Read, merge and write under the same in-process settings path lock."""
+        if staged_keys:
+            self._commit_insecure_storage_opt_in(
+                widget_settings, staged_keys, key_changes
+            )
+            widget_settings = replace(
+                widget_settings,
+                **{f"has_{provider}_key": True for provider in staged_keys},
+            )
         path = getattr(self._settings_store, "path", None)
         with lock_for_path(path) if path is not None else nullcontext():
             stored_settings = self._load_settings_for_edit()
@@ -624,11 +676,109 @@ class _PersistenceMixin:
             changed = not self._settings_match_stored_values(updated, stored_settings)
             if changed:
                 self._settings_store.save(updated)
+        self._apply_committed_secret_store_options(updated.allow_insecure_key_storage)
         self._pending_model_list_key_changes.clear()
         return stored_settings, updated, changed, changed_list_engines
 
+    def _commit_insecure_storage_opt_in(
+        self,
+        widget_settings: AppSettings,
+        staged: dict[str, str],
+        key_changes: list[str],
+    ) -> None:
+        """Accept only the opt-in before writing staged plaintext credentials."""
+        # Do not ask the keyring while the settings lock is held. This covers
+        # only credentials the opt-in makes usable, not secure edits made
+        # independently during this save.
+        existing_fallback = {
+            provider
+            for provider in _REMOTE_API_KEY_PROVIDERS
+            if getattr(widget_settings, f"has_{provider}_key")
+            and self._secret_store.get_api_key_source(provider) == "insecure-disabled"
+        }
+        path = getattr(self._settings_store, "path", None)
+        affected: set[str] = set()
+        with lock_for_path(path) if path is not None else nullcontext():
+            stored = self._load_settings_for_edit()
+            consent = stored
+            if not stored.allow_insecure_key_storage:
+                # These keys already exist and become usable as soon as the
+                # option takes effect. Staged keys are absent from this read.
+                newly_available = {
+                    provider
+                    for provider in existing_fallback
+                    if not getattr(stored, f"has_{provider}_key")
+                }
+                affected = newly_available.intersection(
+                    LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES
+                )
+                consent = replace(
+                    stored,
+                    allow_insecure_key_storage=True,
+                    **{f"has_{provider}_key": True for provider in newly_available},
+                )
+                consent = _with_model_lists(consent, None, affected)
+                self._settings_store.save(consent)
+
+        self._apply_committed_secret_store_options(consent.allow_insecure_key_storage)
+        self._loaded_settings = consent
+        self._populated_settings = replace(
+            self._populated_settings, allow_insecure_key_storage=True
+        )
+        self._mark_widgets_clean((self.insecure_key_storage_checkbox,))
+        self._pending_model_list_key_changes.update(affected)
+        redact = key_redactor(short_secrets=tuple(staged.values()))
+        try:
+            self._secret_store.commit_staged_fallback_keys(staged)
+        except Exception as exc:
+            if not key_changes:
+                # With other key changes the save handler sends this signal.
+                self.settings_changed.emit()
+            raise _StagedFallbackWriteError(
+                "Insecure storage was enabled, but API keys could not be stored. "
+                f"Retry to save the remaining changes. {redact(str(exc))}"
+            ) from None
+        key_changes.extend(
+            provider for provider in staged if provider not in key_changes
+        )
+        self.provider_keys_changed.emit(list(staged))
+        self._pending_model_list_key_changes.update(
+            set(staged).intersection(LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES)
+        )
+        for provider in staged:
+            with QtCore.QSignalBlocker(self._provider_key_edits[provider]):
+                self._provider_key_edits[provider].clear()
+            self._provider_pending_clear.discard(provider)
+            try:
+                self._clear_provider_connection_test(provider)
+            except Exception:
+                # The credential has already been published.
+                self._settings_perf_logger.warning(
+                    "A provider connection test status could not be reset"
+                )
+        self._refresh_provider_key_statuses()
+        self._update_import_engine_note()
+
+    @staticmethod
+    def _settle_staged_key_flags(
+        widget_settings: AppSettings, committed: AppSettings, staged: dict[str, str]
+    ) -> AppSettings:
+        return (
+            replace(
+                widget_settings,
+                **{
+                    f"has_{provider}_key": getattr(committed, f"has_{provider}_key")
+                    for provider in staged
+                },
+            )
+            if staged
+            else widget_settings
+        )
+
     def _save_api_keys_only(self) -> None:
-        key_states, key_storage_errors, changed = self._persist_provider_key_changes()
+        key_states, key_storage_errors, changed, staged = (
+            self._persist_provider_key_changes()
+        )
         if changed:
             # Report the credential change before any settings signal below, so
             # the controller drops a transcriber holding the previous key even
@@ -686,22 +836,30 @@ class _PersistenceMixin:
         )
         try:
             stored_settings, updated, settings_changed, cleared_lists = (
-                self._commit_dialog_edits(widget_settings, changed, keys_only=True)
+                self._commit_dialog_edits(
+                    widget_settings, changed, staged, keys_only=True
+                )
             )
         except Exception as exc:
             self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
-            failure = (
-                "API keys were saved, but key metadata could not be persisted"
-                if changed
-                else "Could not save provider settings"
-            )
-            self.key_storage_status_label.setText(f"{failure}: {exc}")
+            if isinstance(exc, _StagedFallbackWriteError):
+                self.key_storage_status_label.setText(str(exc))
+            else:
+                failure = (
+                    "API keys may have changed, but key metadata could not be persisted"
+                    if changed
+                    else "Could not save provider settings"
+                )
+                self.key_storage_status_label.setText(f"{failure}: {exc}")
             if changed:
                 self.settings_changed.emit()
             return
         if settings_changed:
             self._clear_changed_provider_connection_tests(stored_settings, updated)
         self._loaded_settings = updated
+        widget_settings = self._settle_staged_key_flags(
+            widget_settings, updated, staged
+        )
         self._advance_populated_settings(
             _with_model_lists(widget_settings, updated, cleared_lists)
         )
@@ -1143,7 +1301,7 @@ class _PersistenceMixin:
             if answer != QtWidgets.QMessageBox.Yes:
                 return
 
-        key_states, key_storage_errors, key_storage_changed = (
+        key_states, key_storage_errors, key_storage_changed, staged = (
             self._persist_provider_key_changes()
         )
         if key_storage_changed:
@@ -1168,7 +1326,7 @@ class _PersistenceMixin:
 
         try:
             stored_settings, settings, settings_changed, _ = self._commit_dialog_edits(
-                widget_settings, key_storage_changed
+                widget_settings, key_storage_changed, staged
             )
         except Exception as exc:
             logger = getattr(self, "_settings_perf_logger", None)
@@ -1199,6 +1357,9 @@ class _PersistenceMixin:
             # The bar's "Active" half reads `_loaded_settings`; what was
             # pending until now is what runs.
             self._update_engine_indicator()
+        widget_settings = self._settle_staged_key_flags(
+            widget_settings, settings, staged
+        )
         # Both a settings write and a key-only change settle these inputs.
         self._advance_populated_settings(widget_settings)
         # Trim to the limit that was actually saved, not to the spin box, so

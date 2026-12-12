@@ -2055,9 +2055,22 @@ class DictationController(QtCore.QObject):
         )
         self._invalidate_transcriber_runtime()
 
-    def reload_settings(self, re_register_hotkey: bool = True) -> None:
+    def reload_settings(
+        self, re_register_hotkey: bool = True, *, require_readable: bool = False
+    ) -> bool:
         previous_settings = self._settings
-        self._settings = self._settings_store.load()
+        load = self._settings_store.load
+        if require_readable:
+            load = getattr(self._settings_store, "load_for_edit", load)
+        try:
+            self._settings = load()
+        except OSError:
+            if not require_readable:
+                raise
+            self._logger.warning(
+                "Settings are unavailable; keeping the running configuration"
+            )
+            return False
         setter = getattr(self._secret_store, "set_insecure_fallback_enabled", None)
         if callable(setter):
             try:
@@ -2100,6 +2113,7 @@ class DictationController(QtCore.QObject):
             # The badge names the re-paste hotkey, which this reload may
             # change (`_register_all_global_hotkeys` refreshes it otherwise).
             self._update_not_inserted_badge()
+        return True
 
     def on_settings_changed(self) -> None:
         """Reload settings after user applies changes in the settings dialog.
@@ -2108,7 +2122,11 @@ class DictationController(QtCore.QObject):
         settings describe a runtime that is not already loaded, triggers a
         background model preload so the first transcription is instant.
         """
-        self.reload_settings(re_register_hotkey=True)
+        if (
+            self.reload_settings(re_register_hotkey=True, require_readable=True)
+            is False
+        ):
+            return
         if self._settings.engine == DEFAULT_ENGINE:
             if self._local_model_preload_needed(self._settings):
                 self._start_local_model_preload()

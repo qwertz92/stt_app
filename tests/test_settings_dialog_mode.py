@@ -36,6 +36,7 @@ from stt_app.config import (
 from stt_app.last_recording_store import LastRecordingStore
 from stt_app.local_benchmark import BenchmarkCase, BenchmarkRun
 from stt_app.persistence import backup_path
+from stt_app.secret_store import KeyringSecretStore, PartialCredentialChangeError
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import local_model_short_label
 from stt_app.settings_store import CURRENT_SCHEMA_VERSION, AppSettings
@@ -3475,19 +3476,262 @@ def test_failed_key_set_and_delete_are_not_reported_as_changes():
     )
     dialog.openai_key_edit.setText("new-key")
 
-    _states, errors, changed = dialog._persist_provider_key_changes()
+    _states, errors, changed, staged = dialog._persist_provider_key_changes()
 
     assert changed == []
+    assert staged == {}
     assert errors == ["OpenAI: set blocked"]
     assert dialog.openai_key_edit.text() == "new-key"
 
     dialog.openai_key_edit.clear()
     dialog._mark_provider_key_for_clear("groq")
-    _states, errors, changed = dialog._persist_provider_key_changes()
+    _states, errors, changed, staged = dialog._persist_provider_key_changes()
 
     assert changed == []
+    assert staged == {}
     assert errors == ["Groq delete: delete blocked"]
     assert "groq" in dialog._provider_pending_clear
+    _ = app
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("committed_mode", [False, True])
+def test_failed_storage_mode_save_retains_committed_key_access(
+    tmp_path, monkeypatch, save_method, committed_mode
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class _ReadOnlySettings(_FakeSettingsStore):
+        def save(self, _settings):
+            raise PermissionError("settings are read-only")
+
+    store = _ReadOnlySettings(AppSettings(allow_insecure_key_storage=committed_mode))
+    secrets = KeyringSecretStore(
+        keyring_backend=SimpleNamespace(get_password=lambda *_: None),
+        legacy_service_names=(),
+    )
+    secrets._write_insecure_store({"groq": "fallback-key"})
+    secrets.set_insecure_fallback_enabled(committed_mode)
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    dialog.insecure_key_storage_checkbox.setChecked(not committed_mode)
+
+    getattr(dialog, save_method)()
+
+    assert dialog.insecure_key_storage_checkbox.isChecked() is not committed_mode
+    assert store.load().allow_insecure_key_storage is committed_mode
+    assert secrets.insecure_fallback_enabled is committed_mode
+    assert secrets.get_api_key("groq") == ("fallback-key" if committed_mode else None)
+    _ = app
+
+
+def _refusing_keyring():
+    def refuse(_service, _provider, value):
+        raise PermissionError(f"The vault refused to save {value}")
+
+    return SimpleNamespace(get_password=lambda *_: None, set_password=refuse)
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_new_plaintext_key_is_written_only_after_the_opt_in_commits(
+    tmp_path, monkeypatch, save_method
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    secrets = KeyringSecretStore(
+        keyring_backend=_refusing_keyring(), legacy_service_names=()
+    )
+
+    class _SettingsWithRetry(_FakeSettingsStore):
+        reject = True
+
+        def save(self, settings):
+            if self.reject:
+                assert not secrets._insecure_path.exists()
+                raise PermissionError("settings are read-only")
+            super().save(settings)
+
+    store = _SettingsWithRetry(AppSettings())
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    dialog.insecure_key_storage_checkbox.setChecked(True)
+    field = dialog._provider_key_edits["groq"]
+    field.setText("synthetic-key")
+    emitted = []
+    dialog.provider_keys_changed.connect(lambda providers: emitted.append(providers))
+
+    getattr(dialog, save_method)()
+
+    assert not secrets.insecure_fallback_enabled
+    assert not secrets._insecure_path.exists()
+    assert field.text() == "synthetic-key"
+    assert emitted == []
+    assert not store.load().has_groq_key
+
+    store.reject = False
+    getattr(dialog, save_method)()
+
+    assert secrets.insecure_fallback_enabled
+    assert secrets.get_api_key("groq") == "synthetic-key"
+    assert field.text() == ""
+    assert emitted == [["groq"]]
+    assert store.load().allow_insecure_key_storage and store.load().has_groq_key
+    assert not dialog.has_unsaved_changes()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_failed_plaintext_publish_after_opt_in_keeps_the_key_pending(
+    tmp_path, monkeypatch, save_method
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    secrets = KeyringSecretStore(
+        keyring_backend=_refusing_keyring(), legacy_service_names=()
+    )
+    secrets._write_insecure_store({"openai": "existing-fallback"})
+    store = _FakeSettingsStore(AppSettings(discovered_models={"openai": ("old-list",)}))
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_history_entry("first"), _history_entry("second")])
+    dialog._history_store = history
+    dialog.history_max_spin.setValue(1)
+    dialog.azure_endpoint_edit.setText("https://example.invalid/speech")
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "question", lambda *_: QtWidgets.QMessageBox.Yes
+    )
+    dialog.insecure_key_storage_checkbox.setChecked(True)
+    field = dialog._provider_key_edits["groq"]
+    field.setText("synthetic-key")
+
+    def refuse(_payload):
+        assert store.load().allow_insecure_key_storage
+        raise PermissionError("fallback file is locked")
+
+    with monkeypatch.context() as locked:
+        locked.setattr(secrets, "_write_insecure_store", refuse)
+        getattr(dialog, save_method)()
+
+    assert secrets.insecure_fallback_enabled
+    assert secrets.get_api_key("groq") is None
+    assert not store.load().has_groq_key
+    assert secrets.get_api_key("openai") == "existing-fallback"
+    assert store.load().has_openai_key
+    assert "openai" not in store.load().discovered_models
+    assert store.load().history_max_items == AppSettings().history_max_items
+    assert store.load().azure_endpoint == AppSettings().azure_endpoint
+    assert history.count() == 2
+    assert field.text() == "synthetic-key"
+    assert dialog.has_unsaved_changes()
+
+    getattr(dialog, save_method)()
+
+    assert secrets.get_api_key("groq") == "synthetic-key"
+    assert store.load().azure_endpoint == "https://example.invalid/speech"
+    assert history.count() == (1 if save_method == "_save" else 2)
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_unverified_secure_replacement_invalidates_even_if_opt_in_cannot_save(
+    tmp_path, monkeypatch, save_method
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    class _UnverifiedKeyring:
+        value = "old-key"
+        readable = True
+
+        def set_password(self, _service, _provider, value):
+            self.value = value
+            self.readable = False
+            raise PermissionError("keyring lost access during replacement")
+
+        def get_password(self, _service, provider):
+            if provider != "groq":
+                return None
+            if not self.readable:
+                raise PermissionError("keyring readback is unavailable")
+            return self.value
+
+    class _ReadOnlySettings(_FakeSettingsStore):
+        def save(self, _settings):
+            raise PermissionError("settings are read-only")
+
+    backend = _UnverifiedKeyring()
+    secrets = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    store = _ReadOnlySettings(AppSettings())
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    dialog.insecure_key_storage_checkbox.setChecked(True)
+    field = dialog._provider_key_edits["groq"]
+    field.setText("new-key")
+    emitted = []
+    dialog.provider_keys_changed.connect(lambda providers: emitted.append(providers))
+
+    getattr(dialog, save_method)()
+
+    assert emitted == [["groq"]]
+    assert backend.value == "new-key"
+    assert not secrets._insecure_path.exists()
+    assert not secrets.insecure_fallback_enabled
+    assert field.text() == "new-key"
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_untouched_storage_checkbox_cannot_reenable_a_stale_plaintext_mode(
+    tmp_path, monkeypatch, save_method
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = _FakeSettingsStore(AppSettings(allow_insecure_key_storage=True))
+    secrets = KeyringSecretStore(
+        keyring_backend=_refusing_keyring(), legacy_service_names=()
+    )
+    secrets.set_insecure_fallback_enabled(True)
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    store.save(AppSettings(allow_insecure_key_storage=False))
+    secrets.set_insecure_fallback_enabled(False)
+    dialog._provider_key_edits["groq"].setText("synthetic-secret")
+
+    getattr(dialog, save_method)()
+
+    assert dialog.insecure_key_storage_checkbox.isChecked()
+    assert dialog._provider_key_edits["groq"].text() == "synthetic-secret"
+    assert "synthetic-secret" not in dialog.key_storage_status_label.text()
+    assert "vault refused" in dialog.key_storage_status_label.text()
+    assert not secrets.insecure_fallback_enabled
+    assert not secrets._insecure_path.exists()
+    assert not store.load().allow_insecure_key_storage
+    _ = app
+
+
+def test_main_save_preserves_a_model_list_fetched_with_new_plaintext_key(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = _FakeSettingsStore(AppSettings())
+    secrets = KeyringSecretStore(
+        keyring_backend=_refusing_keyring(), legacy_service_names=()
+    )
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    dialog.insecure_key_storage_checkbox.setChecked(True)
+    dialog._provider_key_edits["groq"].setText("synthetic-key")
+    dialog._discovered_models["groq"] = ("new-model",)
+    dialog._model_list_auth["groq"] = ("synthetic-key", "", "")
+
+    dialog._save()
+
+    assert secrets.insecure_fallback_enabled
+    assert secrets.get_api_key("groq") == "synthetic-key"
+    assert store.load().discovered_models["groq"] == ("new-model",)
     _ = app
 
 
@@ -3566,6 +3810,50 @@ def test_partial_key_save_error_invalidates_cached_transcribers():
     assert settings_store.saved is None
     assert emitted == [True]
     assert "Could not store" in dialog.key_storage_status_label.text()
+    _ = app
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("operation", ["replace", "delete"])
+def test_single_partial_credential_change_invalidates_runtime_and_model_list(
+    save_method, operation
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class _PartialSecretStore(_FakeSecretStore):
+        def set_api_key(self, provider: str, key: str) -> None:
+            super().set_api_key(provider, key)
+            raise PartialCredentialChangeError("fallback cleanup blocked")
+
+        def delete_api_key(self, provider: str) -> None:
+            del self._values[provider]
+            raise PartialCredentialChangeError("fallback cleanup blocked")
+
+    secrets = _PartialSecretStore("groq")
+    settings_store = _FakeSettingsStore(AppSettings())
+    dialog = SettingsDialog(
+        settings_store=settings_store,
+        secret_store=secrets,
+        app_logger=_FakeLogger(),
+    )
+    if operation == "replace":
+        dialog._provider_key_edits["groq"].setText("new-key")
+    else:
+        dialog._mark_provider_key_for_clear("groq")
+    emitted = []
+    dialog.provider_keys_changed.connect(lambda providers: emitted.append(providers))
+    dialog.settings_changed.connect(lambda: emitted.append("settings"))
+
+    getattr(dialog, save_method)()
+
+    assert emitted == [["groq"], "settings"]
+    assert settings_store.saved is None
+    assert "groq" in dialog._pending_model_list_key_changes
+    assert "fallback cleanup blocked" in dialog.key_storage_status_label.text()
+    if operation == "replace":
+        assert dialog._provider_key_edits["groq"].text() == "new-key"
+    else:
+        assert "groq" in dialog._provider_pending_clear
     _ = app
 
 

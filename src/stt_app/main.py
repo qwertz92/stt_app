@@ -1019,7 +1019,11 @@ def _restore_overlay_after_settings_save(
     overlay: OverlayUI,
     settings_store: SettingsStore,
 ) -> None:
-    settings = settings_store.load()
+    load = getattr(settings_store, "load_for_edit", settings_store.load)
+    try:
+        settings = load()
+    except OSError:
+        return
     overlay.set_always_on_top(settings.overlay_always_on_top)
     overlay.apply_corner_setting(settings.overlay_corner)
     # Not `ensure_compact_size`: saving settings while a transcript is on the

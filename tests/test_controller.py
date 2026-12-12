@@ -1940,6 +1940,29 @@ def test_on_settings_changed_preloads_for_local_engine():
     _ = app
 
 
+def test_settings_change_notice_keeps_running_settings_when_primary_is_unreadable():
+    class _SettingsWithUnreadablePrimary(FakeSettingsStore):
+        def load_for_edit(self):
+            raise PermissionError("primary settings are locked")
+
+    running = AppSettings(engine="groq", allow_insecure_key_storage=True)
+    store = _SettingsWithUnreadablePrimary(running)
+    hotkeys = FakeHotkeyManager()
+    overlay = FakeOverlay()
+    controller, app = make_controller(
+        settings_store=store, hotkey_manager=hotkeys, overlay=overlay
+    )
+    store.save(AppSettings())
+
+    controller.on_settings_changed()
+
+    assert controller.settings == running
+    assert hotkeys.calls == []
+    assert overlay.always_on_top_values == []
+    controller.shutdown()
+    _ = app
+
+
 def test_on_settings_changed_skips_preload_for_remote_engine():
     """on_settings_changed() should show idle for remote engines."""
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

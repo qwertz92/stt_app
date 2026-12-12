@@ -121,7 +121,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   `local_model_scan` catch `(OSError, ValueError)`;
   `transcript_history.import_from_file` has a user-facing arm.
 - **An unreadable insecure key file is not empty**: `_load_insecure_payload`
-  returns `(payload, damaged)`; `_set_insecure_api_key` and
+  returns `(payload, damaged)`; `_save_insecure_api_keys` and
   `delete_api_key(provider, strict=True)` raise `RuntimeError` naming the path
   rather than overwrite every other key. The stale-copy cleanup after a
   successful keyring write stays tolerant.

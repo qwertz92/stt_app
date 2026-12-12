@@ -1022,6 +1022,17 @@ def test_restore_overlay_after_settings_save_applies_corner_and_compacts():
     assert overlay.compact_calls == 0, "the save path compacts unconditionally again"
 
 
+def test_restore_overlay_after_settings_save_keeps_readable_running_settings():
+    class _LockedSettings(FakeSettingsStore):
+        def load_for_edit(self):
+            raise PermissionError("primary settings are locked")
+
+    overlay = FakeOverlay()
+    _restore_overlay_after_settings_save(overlay, _LockedSettings())
+    assert overlay.always_on_top_values == []
+    assert overlay.compact_policy_calls == 0
+
+
 def test_restore_after_system_resume_refreshes_hotkeys_and_overlay():
     controller = FakeController()
     overlay = FakeOverlay()

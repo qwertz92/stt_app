@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
 from .app_paths import insecure_keys_path
 from .config import KEYRING_SERVICE_NAME, LEGACY_KEYRING_SERVICE_NAMES
 from .persistence import atomic_write_json, lock_for_path
+from .transcriber._http_utils import key_redactor
 
 logger = logging.getLogger(__name__)
 
 
+class PartialCredentialChangeError(RuntimeError):
+    """A credential changed or could not be confirmed after a failed edit."""
+
+
 class SecretStore(Protocol):
-    def set_api_key(self, provider: str, api_key: str) -> None: ...
+    def set_api_key(self, provider: str, api_key: str) -> bool | None: ...
 
     def get_api_key(self, provider: str) -> str | None: ...
 
@@ -50,6 +57,7 @@ class KeyringSecretStore:
             and name.strip() != self._service_name
         )
         self._insecure_fallback_enabled = False
+        self._staged_fallback_keys: dict[str, str] | None = None
         self._migrate_legacy_keys = migrate_legacy_keys
         self._insecure_path: Path = insecure_keys_path()
         # Share the lock across stores for this profile. A legacy read can
@@ -58,7 +66,28 @@ class KeyringSecretStore:
         self._reported_damaged_insecure_store = False
 
     def set_insecure_fallback_enabled(self, enabled: bool) -> None:
-        self._insecure_fallback_enabled = bool(enabled)
+        with self._lock:
+            self._insecure_fallback_enabled = bool(enabled)
+
+    @property
+    def insecure_fallback_enabled(self) -> bool:
+        with self._lock:
+            return self._insecure_fallback_enabled
+
+    @contextmanager
+    def use_insecure_fallback_for_save(self, enabled: bool) -> Iterator[dict[str, str]]:
+        """Stage newly permitted plaintext keys in memory until settings commit."""
+        with self._lock:
+            previous = self._insecure_fallback_enabled
+            previous_staged = self._staged_fallback_keys
+            staged: dict[str, str] = {}
+            self._staged_fallback_keys = staged if enabled and not previous else None
+            self._insecure_fallback_enabled = bool(enabled)
+            try:
+                yield staged
+            finally:
+                self._insecure_fallback_enabled = previous
+                self._staged_fallback_keys = previous_staged
 
     def _load_insecure_payload(self) -> tuple[dict[str, str], bool]:
         """Return the readable keys plus whether the file is present but unusable.
@@ -108,7 +137,7 @@ class KeyringSecretStore:
             keep_backup=False,
         )
 
-    def _set_insecure_api_key(self, provider: str, api_key: str) -> None:
+    def _save_insecure_api_keys(self, edits: dict[str, str]) -> None:
         with self._lock:
             payload, damaged = self._load_insecure_payload()
             if damaged:
@@ -118,8 +147,27 @@ class KeyringSecretStore:
                     f"holds. Repair or remove {self._insecure_path} and try "
                     "again."
                 )
-            payload[provider] = api_key
-            self._write_insecure_store(payload)
+            if self._staged_fallback_keys is not None:
+                self._staged_fallback_keys.update(edits)
+            else:
+                payload.update(edits)
+                self._write_insecure_store(payload)
+
+    def commit_staged_fallback_keys(self, staged: dict[str, str]) -> None:
+        with self._lock:
+            if not self._insecure_fallback_enabled:
+                raise RuntimeError(
+                    "Insecure storage was not enabled by the settings save."
+                )
+            plaintext = {}
+            for provider, value in staged.items():
+                confirmed, _ = self._refuse_a_fallback_the_keyring_would_shadow(
+                    provider, value, None
+                )
+                if not confirmed:
+                    plaintext[provider] = value
+            if plaintext:
+                self._save_insecure_api_keys(plaintext)
 
     def _get_insecure_api_key(self, provider: str) -> str | None:
         payload = self._read_insecure_store()
@@ -128,7 +176,7 @@ class KeyringSecretStore:
             return None
         return str(value)
 
-    def _delete_insecure_api_key(self, provider: str, *, strict: bool = False) -> None:
+    def _delete_insecure_api_key(self, provider: str, *, strict: bool = False) -> bool:
         """Remove one provider's plaintext copy.
 
         `strict` is for the explicit user-facing delete, which must not report
@@ -146,16 +194,21 @@ class KeyringSecretStore:
                         f"{self._insecure_path} exists but cannot be read, so "
                         "a plaintext copy of this key may still be on disk."
                     )
-                return
+                return False
             if provider not in payload:
-                return
+                return False
             payload.pop(provider, None)
             self._write_insecure_store(payload)
+            return True
 
-    def _get_keyring_value(self, service_name: str, provider: str) -> str | None:
+    def _get_keyring_value(
+        self, service_name: str, provider: str, *, verify: bool = False
+    ) -> str | None:
         try:
             value = self._keyring.get_password(service_name, provider)
         except Exception:
+            if verify:
+                raise
             # keyring backends can fail with FileNotFoundError, OSError,
             # or backend-specific errors on misconfigured systems.
             return None
@@ -170,8 +223,8 @@ class KeyringSecretStore:
         return str(value) or None
 
     def _refuse_a_fallback_the_keyring_would_shadow(
-        self, provider: str, api_key: str, cause: BaseException
-    ) -> None:
+        self, provider: str, api_key: str, cause: BaseException | None
+    ) -> tuple[bool, bool]:
         """Refuse the fallback write while the keyring still answers an old key.
 
         `get_api_key` and `get_api_key_source` read the keyring before the
@@ -197,19 +250,32 @@ class KeyringSecretStore:
         legacy name stays there and keeps being returned first.
         """
         stored = None
+        unverified = False
         for service_name in (self._service_name, *self._legacy_service_names):
-            stored = self._get_keyring_value(service_name, provider)
+            try:
+                stored = self._get_keyring_value(service_name, provider, verify=True)
+            except Exception:
+                if service_name == self._service_name:
+                    unverified = True
+                continue
             if stored is not None:
                 break
-        if stored is None or stored == api_key:
-            return
+        if stored is None:
+            return False, unverified
+        if stored == api_key:
+            return True, unverified
+        if unverified:
+            raise PartialCredentialChangeError(
+                f"The new {provider} API key could not be verified and an older key is still stored."
+            ) from cause
         raise RuntimeError(
             f"The keyring refused the new {provider} API key and still holds "
             "the previous one, which every read returns first, so nothing was "
             "changed."
         ) from cause
 
-    def set_api_key(self, provider: str, api_key: str) -> None:
+    def set_api_key(self, provider: str, api_key: str) -> bool:
+        """Write or stage a key. Return whether a secure write is unverified."""
         with self._lock:
             try:
                 self._keyring.set_password(self._service_name, provider, api_key)
@@ -220,8 +286,20 @@ class KeyringSecretStore:
                         pass
             except Exception as exc:
                 if not self._insecure_fallback_enabled:
+                    try:
+                        stored = self._get_keyring_value(
+                            self._service_name, provider, verify=True
+                        )
+                    except Exception:
+                        raise PartialCredentialChangeError(str(exc)) from exc
+                    if stored == api_key:
+                        raise PartialCredentialChangeError(str(exc)) from exc
                     raise
-                self._refuse_a_fallback_the_keyring_would_shadow(provider, api_key, exc)
+                secure_key_installed, unverified = (
+                    self._refuse_a_fallback_the_keyring_would_shadow(
+                        provider, api_key, exc
+                    )
+                )
             else:
                 # Keyring write succeeded: remove stale insecure fallback copy.
                 # A failure here must NOT fall through to the insecure write below;
@@ -230,12 +308,21 @@ class KeyringSecretStore:
                 try:
                     self._delete_insecure_api_key(provider)
                 except Exception as exc:
-                    raise RuntimeError(
+                    raise PartialCredentialChangeError(
                         "The API key was stored securely, but its stale insecure "
                         "fallback copy could not be removed."
                     ) from exc
-                return
-            self._set_insecure_api_key(provider, api_key)
+                return False
+            try:
+                if not (
+                    secure_key_installed and self._staged_fallback_keys is not None
+                ):
+                    self._save_insecure_api_keys({provider: api_key})
+            except Exception as exc:
+                if secure_key_installed or unverified:
+                    raise PartialCredentialChangeError(str(exc)) from exc
+                raise
+            return unverified
 
     def get_api_key(self, provider: str) -> str | None:
         with self._lock:
@@ -283,6 +370,7 @@ class KeyringSecretStore:
     def delete_api_key(self, provider: str) -> None:
         with self._lock:
             errors: list[str] = []
+            changed = False
             for service_name in (self._service_name, *self._legacy_service_names):
                 try:
                     existing = self._keyring.get_password(service_name, provider)
@@ -294,13 +382,26 @@ class KeyringSecretStore:
                 try:
                     self._keyring.delete_password(service_name, provider)
                 except Exception as exc:
-                    errors.append(f"{service_name}: {exc}")
+                    redact = key_redactor(short_secrets=(str(existing),))
+                    errors.append(f"{service_name}: {redact(str(exc))}")
+                    # Some backends raise after the deletion has taken effect.
+                    try:
+                        remaining = self._keyring.get_password(service_name, provider)
+                    except Exception:
+                        # The pre-delete read proved a key existed. A failing
+                        # verification cannot prove that it is still usable.
+                        changed = True
+                    else:
+                        changed |= remaining != existing
+                else:
+                    changed |= bool(existing)
             try:
-                self._delete_insecure_api_key(provider, strict=True)
+                changed |= self._delete_insecure_api_key(provider, strict=True)
             except Exception as exc:
                 errors.append(f"insecure fallback: {exc}")
             if errors:
-                raise RuntimeError(
+                error_type = PartialCredentialChangeError if changed else RuntimeError
+                raise error_type(
                     "Could not confirm deletion from all credential stores: "
                     + " | ".join(errors)
                 )
