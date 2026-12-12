@@ -113,7 +113,7 @@ def test_a_damaged_legacy_key_binding_does_not_enable_a_release_request(
         "stt_app",
         {"custom_endpoint": endpoint, "custom_legacy_key_digest": damaged},
     )
-    routing = plan.real_settings_fields(str(tmp_path), ("stt_app",))
+    routing = plan.real_settings_fields(tmp_path)
     settings = replace(AppSettings(), **routing)
     assert not settings.allows_legacy_endpoint_key("custom", endpoint)
 
@@ -134,7 +134,7 @@ def test_only_the_named_routing_fields_are_read_from_the_real_settings(tmp_path)
     )
     before = path.read_bytes()
 
-    fields = plan.real_settings_fields(str(tmp_path), ("stt_app", "tts_app"))
+    fields = plan.real_settings_fields(tmp_path)
 
     assert fields == {
         "azure_endpoint": "https://res.cognitiveservices.azure.com",
@@ -146,7 +146,7 @@ def test_only_the_named_routing_fields_are_read_from_the_real_settings(tmp_path)
 def test_the_legacy_folder_is_read_without_being_renamed(tmp_path):
     _write_settings(tmp_path, "tts_app", {"deepgram_region": "eu"})
 
-    fields = plan.real_settings_fields(str(tmp_path), ("stt_app", "tts_app"))
+    fields = plan.real_settings_fields(tmp_path)
 
     assert fields == {"deepgram_region": "eu"}
     assert (tmp_path / "tts_app").is_dir()
@@ -175,19 +175,52 @@ def test_soniox_is_called_in_batch_and_realtime_in_the_saved_region(tmp_path):
         {"soniox_region": "eu", "soniox_api_key": "must-not-be-read"},
     )
 
-    fields = plan.real_settings_fields(str(tmp_path), ("stt_app",))
+    fields = plan.real_settings_fields(tmp_path)
 
     assert fields == {"soniox_region": "eu"}
     assert replace(AppSettings(), **fields).soniox_region == "eu"
 
 
-@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"text"'])
-def test_a_missing_or_damaged_settings_file_gives_the_defaults(tmp_path, content):
-    assert plan.real_settings_fields(None, ("stt_app",)) == {}
-    assert plan.real_settings_fields(str(tmp_path), ("stt_app",)) == {}
+def test_an_unsaved_current_profile_does_not_use_stale_legacy_routes(tmp_path):
+    assert plan.real_settings_fields(tmp_path) == {}
+    _write_settings(tmp_path, "tts_app", {"soniox_region": "jp"})
     (tmp_path / "stt_app").mkdir()
-    (tmp_path / "stt_app" / "settings.json").write_text(content, encoding="utf-8")
-    assert plan.real_settings_fields(str(tmp_path), ("stt_app",)) == {}
+
+    assert plan.real_settings_fields(tmp_path) == {}
+
+
+@pytest.mark.parametrize("primary", [None, "{not json", "[1, 2]", "{}"])
+def test_the_backup_supplies_routes_without_republishing_settings(tmp_path, primary):
+    legacy = _write_settings(tmp_path, "tts_app", {"soniox_region": "jp"})
+    path = _write_settings(tmp_path, "stt_app", {"soniox_region": "eu"})
+    backup = path.with_suffix(".json.bak")
+    path.rename(backup)
+    if primary is not None:
+        path.write_text(primary, encoding="utf-8")
+    assert plan.real_settings_fields(tmp_path) == {"soniox_region": "eu"}
+    assert backup.read_bytes() == b'{"soniox_region": "eu"}'
+    assert (path.read_bytes().decode() if path.exists() else None) == primary
+    assert legacy.exists()
+
+
+def test_a_locked_primary_cannot_use_a_possibly_stale_route(tmp_path, monkeypatch):
+    path = _write_settings(tmp_path, "stt_app", {"soniox_region": "eu"})
+    backup = path.with_suffix(".json.bak")
+    backup.write_text('{"soniox_region": "us"}', encoding="utf-8")
+    read_text = Path.read_text
+
+    def simulate_locked_settings(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("exclusive file lock")
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", simulate_locked_settings)
+
+    with pytest.raises(ValueError, match="saved provider routes"):
+        plan.real_settings_fields(tmp_path)
+
+    assert path.read_bytes() == b'{"soniox_region": "eu"}'
+    assert backup.read_bytes() == b'{"soniox_region": "us"}'
 
 
 def test_every_routing_field_is_an_app_setting():

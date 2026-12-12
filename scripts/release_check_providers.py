@@ -56,14 +56,15 @@ WHAT IT TOUCHES
 * The API keys: read by the app's own `KeyringSecretStore` from the Windows
   credential manager and handed straight to `create_transcriber`. They are
   never printed, never logged and never written to the report.
-* The user's real `settings.json`, READ-ONLY and only for the non-secret
+* The user's saved settings, READ-ONLY and only for the non-secret
   routing fields in `_release_check_provider_plan.REAL_SETTINGS_FIELDS`: the
   AssemblyAI, Deepgram, Speechmatics and Soniox regions, the Azure endpoint and the
   custom endpoint with its model and API style. A check against another host
-  than the one the user's keys work on would prove nothing, and the Azure
-  endpoint and the custom base URL exist nowhere else. The file is read
-  before the redirect below, nothing is written to it, and the custom key
-  command is not read (it would run a command).
+  than the one the user's keys work on would prove nothing. The saved
+  settings are read from the active profile without changing any files. A
+  missing or damaged primary can use its backup. A primary that cannot be
+  opened, or saved settings without a usable snapshot, stops the check
+  before reading keys or making requests. The custom key command is not used.
 * Nothing else. `APPDATA` and `LOCALAPPDATA` point at a throwaway folder
   under %TEMP% before the first `stt_app` import, so the real history and
   recordings are unreachable.
@@ -110,20 +111,19 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _release_check_common as common
-import _release_check_provider_plan as plan
 
 # The real APPDATA, before the redirect below replaces it: the saved routing
 # settings are read from there (read-only).
-REAL_APPDATA = os.environ.get("APPDATA")
+REAL_APPDATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
 SANDBOX = common.make_sandbox("stt_release_providers_")
 common.redirect_this_process_to(SANDBOX)
 common.add_src_to_sys_path()
 
+import _release_check_provider_plan as plan  # noqa: E402
+
 from stt_app.config import (  # noqa: E402
-    APP_NAME,
     DEFAULT_ENGINE,
     DEFAULT_REMOTE_MODELS,
-    LEGACY_APP_NAME,
     REMOTE_MODEL_LIST_ENGINES,
     REMOTE_MODEL_ROSTERS,
     STREAMING_ENGINES,
@@ -554,7 +554,13 @@ def main() -> int:
     except ValueError as exc:
         raise common.MissingPrerequisite(str(exc)) from exc
 
-    routing = plan.real_settings_fields(REAL_APPDATA, (APP_NAME, LEGACY_APP_NAME))
+    try:
+        routing = plan.real_settings_fields(REAL_APPDATA)
+    except (OSError, ValueError) as exc:
+        raise common.MissingPrerequisite(
+            "Cannot read the saved provider routes from settings.json or its backup. "
+            "Verify the active profile's routes in Settings before retrying."
+        ) from exc
     # Which fields were found, never their values: an endpoint can name a
     # private resource.
     checks.details["saved_routing_fields_used"] = sorted(routing)

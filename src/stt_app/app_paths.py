@@ -39,7 +39,7 @@ def appdata_root() -> Path:
     return path
 
 
-def existing_appdata_root() -> Path | None:
+def existing_appdata_root(*, base: Path | None = None) -> Path | None:
     """The data folder as it is on disk right now, creating and moving nothing.
 
     `appdata_root` is a *setup* call, not a lookup: it creates the folder, and
@@ -52,8 +52,9 @@ def existing_appdata_root() -> Path | None:
 
     Returns `None` when neither folder exists, because "there is nothing to
     read" is a different answer from "here is where it would go".
+    A diagnostic can supply its original profile base after redirecting APPDATA.
     """
-    root = _appdata_base_root()
+    root = _appdata_base_root() if base is None else base
     path = root / APP_NAME
     if path.is_dir():
         return path

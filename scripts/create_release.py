@@ -305,6 +305,11 @@ def resume_release_tag(
 
         _ensure_javascript_audit_passes(root=worktree)
         _ensure_no_tracked_changes(root=worktree)
+    if _remote_release_refs(remote, root=root) != remote_refs:
+        raise CreateReleaseError(
+            f"Remote release refs changed during the audit at {remote}. "
+            f"Reconcile main and retry --resume-tag --version {version.text}."
+        )
     _push_release_tag(version, tag_object, remote=remote, root=root)
     print(f"Release tag {version.tag} was pushed. GitHub Actions will publish assets.")
 

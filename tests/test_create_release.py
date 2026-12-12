@@ -744,6 +744,9 @@ def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
         ("synced_descendant", "off_main", "not on main"),
         ("synced_descendant", "ancestor_query_error", "not on main"),
         ("newer_tag", "valid", "older than existing release"),
+        ("newer_tag_during_audit", "valid", "Remote release refs changed"),
+        ("main_changed_during_audit", "valid", "Remote release refs changed"),
+        ("same_tag_during_audit", "valid", "Remote release refs changed"),
         ("missing", "unsigned", "verify-tag"),
         ("missing", "different_commit", "not on main"),
         ("missing", "different_name", "point directly at"),
@@ -791,7 +794,7 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
     )
 
     def fake_run(command, **kwargs):
-        nonlocal worktree
+        nonlocal remote_refs, worktree
         calls.append(command)
         cwd = kwargs["cwd"]
         if command[:3] == ["git", "worktree", "add"]:
@@ -820,6 +823,12 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
             # An edit made while the remote is checked removes an advisory
             # from the operator's lockfile but changes nothing in the tag.
             fails = remote_state == "operator_edit" and lock == "committed"
+            if remote_state == "newer_tag_during_audit":
+                remote_refs += f"{other_object}\trefs/tags/v0.12.5\n"
+            elif remote_state == "main_changed_during_audit":
+                remote_refs = f"{other_object}\trefs/heads/main\n"
+            elif remote_state == "same_tag_during_audit":
+                remote_refs += f"{tag_object}\t{ref}\n"
             return subprocess.CompletedProcess(command, int(fails))
         if command[1:2] == ["ls-remote"] and remote_state == "operator_edit":
             (tmp_path / "package-lock.json").write_text("edited", encoding="utf-8")

@@ -1,14 +1,19 @@
 """Which engines `release_check_providers.py` calls, and with which settings.
 
-Pure standard-library helpers, kept apart from the script so that a unit test
-can import them: the script itself redirects `APPDATA` and creates a sandbox
-the moment it is imported, which a test must never do.
+Keep these read-only helpers separate from the script, which redirects
+`APPDATA` and creates a sandbox on import.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from stt_app.app_paths import existing_appdata_root
+from stt_app.persistence import (
+    SOURCE_BACKUP_PRIMARY_UNREADABLE,
+    backup_path,
+    load_json_with_backup,
+)
 
 # The only fields read from the user's real settings file. Regions and the
 # Azure and custom endpoints decide WHERE a request goes, so a check against
@@ -34,41 +39,34 @@ _MISSING_ENDPOINT_REASONS = {
 }
 
 
-def real_settings_fields(
-    appdata: str | None, app_folder_names: tuple[str, ...]
-) -> dict[str, str]:
+def real_settings_fields(appdata: Path) -> dict[str, str]:
     """The non-secret routing fields of the user's saved settings, read-only.
 
-    `appdata` is the real `APPDATA` as it was before the sandbox redirect.
-    Nothing is created, moved or written (the app's own path helpers are not
-    used because they migrate a legacy folder). A missing, unreadable or
-    malformed file gives an empty dict, so the check then runs with the app's
-    defaults.
+    Resolve the same profile and use the same backup read as the app, without
+    republishing a backup or migrating the profile. A brand-new profile can
+    use defaults. A temporarily unreadable primary can hold newer routes than
+    its backup, so it cannot authorize diagnostic uploads.
     """
-    if not appdata:
+    profile = existing_appdata_root(base=appdata)
+    if profile is None:
         return {}
-    for name in app_folder_names:
-        path = Path(appdata) / name / "settings.json"
-        if not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        routing = {
-            field: data[field].strip()
-            for field in REAL_SETTINGS_FIELDS
-            if isinstance(data.get(field), str) and data[field].strip()
-        }
-        for field in LEGACY_KEY_DIGEST_FIELDS:
-            if field in data:
-                # Absence means an unchanged legacy profile. Damage to an
-                # existing binding cannot make an unbound key usable again.
-                routing.setdefault(field, "invalid")
-        return routing
-    return {}
+    path = profile / "settings.json"
+    if not path.exists() and not backup_path(path).exists():
+        return {}
+    data, source = load_json_with_backup(path, expected_type=dict, is_usable=bool)
+    if data is None or source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
+        raise ValueError("The saved provider routes could not be verified.")
+    routing = {
+        field: data[field].strip()
+        for field in REAL_SETTINGS_FIELDS
+        if isinstance(data.get(field), str) and data[field].strip()
+    }
+    for field in LEGACY_KEY_DIGEST_FIELDS:
+        if field in data:
+            # Absence means an unchanged legacy profile. Damage to an
+            # existing binding cannot make an unbound key usable again.
+            routing.setdefault(field, "invalid")
+    return routing
 
 
 def skip_reason(engine: str, has_key: bool, fields: dict[str, str]) -> str | None:

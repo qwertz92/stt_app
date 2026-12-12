@@ -113,8 +113,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     signed target may be an ancestor of the synchronized main commit.
     A failure to establish reachability stops recovery. When the remote is
     missing the tag, reject superseded versions and audit that target before
-    pushing. An identical remote tag can be confirmed even after a newer tag
-    lands, after the signature, ancestry and metadata checks pass.
+    pushing. Read the push destination again after the audit and stop if
+    `main` or the release refs changed. An identical remote tag can be
+    confirmed even after a newer tag lands, after the signature, ancestry and
+    metadata checks pass.
     An installer built with `-SkipBundleBuild` requires the
     bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
@@ -147,8 +149,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     every remote streaming engine, and `SKIPPED` for an engine without a key.
     Azure and custom checks distinguish a missing endpoint from an unavailable
     key for the saved endpoint. `--engine NAME` limits the run. It uses paid
-    quota and reads the user's regions and endpoints without changing
-    `settings.json`. The owner decides when to run it.
+    quota and reads the user's regions and endpoints from the active profile.
+    A missing or damaged primary can use the settings backup. If the primary
+    cannot be opened, it may have newer routes, so the check stops before
+    reading keys or making requests. The check also stops if neither saved
+    snapshot is usable. It does not change either settings file. The owner
+    decides when to run it.
     `--no-shutdown-probe` skips the separate AssemblyAI upload used to
     check quitting during a batch poll. The diagnostic reads existing
     keyring credentials without migrating them.

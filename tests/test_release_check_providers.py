@@ -235,6 +235,62 @@ def test_soniox_lists_from_the_saved_region(script, monkeypatch):
     assert calls == ["eu"]
 
 
+def test_damaged_settings_stop_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    profile = tmp_path / "stt_app"
+    profile.mkdir()
+    (profile / "settings.json").write_text("{damaged", encoding="utf-8")
+    (profile / "settings.json.bak").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["release_check_providers.py", "--clip", str(clip)]
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+
+def test_the_provider_check_uses_the_recovered_region(script, monkeypatch, tmp_path):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    profile = tmp_path / "stt_app"
+    profile.mkdir()
+    (profile / "settings.json.bak").write_text(
+        '{"soniox_region":"eu"}', encoding="utf-8"
+    )
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "soniox", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script,
+        "KeyringSecretStore",
+        lambda **_: SimpleNamespace(has_api_key=lambda engine: engine == "soniox"),
+    )
+    calls = []
+
+    def fake_case(checks, engine, *args):
+        settings = script.settings_for(engine, "de", args[-1])
+        calls.append(settings.soniox_region)
+        checks.passed(engine)
+        return {}
+
+    for name in ("batch_case", "streaming_case", "listing_case"):
+        monkeypatch.setattr(script, name, fake_case)
+
+    assert script.main() == 0
+    assert calls == ["eu", "eu", "eu"]
+    assert not (profile / "settings.json").exists()
+
+
 @pytest.mark.parametrize("has_key", [True, False])
 def test_the_model_list_check_runs_once_per_engine_with_a_key(
     script, monkeypatch, tmp_path, capsys, has_key

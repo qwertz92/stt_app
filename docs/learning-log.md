@@ -23,6 +23,16 @@ teardown can block. The later shutdown phase releases the native handles.
 Tests inject a late microphone block during clipboard restoration and read
 the history and recovery files while the native close is still waiting.
 
+## 2026-12-12: Recheck release destination and provider routes
+
+An interrupted tag push retried with the first snapshot of the destination
+even if `main` or a release tag changed during the audit. It now compares a
+fresh snapshot before pushing. The provider diagnostic uses the active
+profile's settings backup when the primary is missing or damaged. A locked
+primary may have newer routes, so the diagnostic stops before it reads keys
+or uploads audio. It also stops if neither saved snapshot is usable. A
+leftover legacy profile cannot supply routes for a current profile.
+
 ## 2026-12-12: Validate model names in scan results
 
 Blank and unknown names passed the worker output check and could overwrite
