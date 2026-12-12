@@ -38,6 +38,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   thread sends nothing for seconds, and a warm stream silent at the attach is
   stalled or dead. A streaming session is published before `start()` so a
   first callback inside it is kept.
+  A refused warm-open helper is logged and settings initialization continues
+  through hotkey registration. The microphone opens on demand until the next
+  successful warm open. A settings reload can retry the idle warm stream.
 - **Device selection and changes**:
   - `input_device_name` (empty = default) resolves to an index only at open
     (`audio_devices.resolve_input_device`); a missing selected microphone

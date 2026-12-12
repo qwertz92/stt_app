@@ -34,6 +34,15 @@ rows from such a snapshot and preserves both files until repair. An intact
 backup may be older than the surviving primary rows, so the store avoids
 guessing which backup-only rows belong to the current history.
 
+## 2026-12-12: Keep hotkeys working when the warm microphone helper cannot start
+
+A refused warm-open thread stopped settings initialization before the
+recording and Cancel hotkeys could register. The controller logs this
+failure and lets initialization finish. A hotkey recording can open the
+microphone on demand, and a settings reload can retry the warm open.
+The regression test forces both thread-start errors and checks hotkey
+registration, cold capture, and the later warm open.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields

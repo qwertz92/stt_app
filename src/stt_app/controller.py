@@ -3734,11 +3734,18 @@ class DictationController(QtCore.QObject):
         stream = self._warm_mic_stream
         if stream is None:
             return
-        threading.Thread(
-            target=stream.ensure_started,
-            name="stt_app_warm_mic",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=stream.ensure_started,
+                name="stt_app_warm_mic",
+                daemon=True,
+            ).start()
+        except (RuntimeError, MemoryError) as exc:
+            self._logger.warning(
+                "Warm microphone worker could not start (%s). "
+                "Recordings can still open the microphone on demand.",
+                exc,
+            )
 
     def _restart_warm_microphone_stream_after_resume(self) -> None:
         stream = self._warm_mic_stream

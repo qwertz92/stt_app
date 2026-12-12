@@ -5,7 +5,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from conftest import FakeCapture, make_controller
+from conftest import FakeCapture, FakeSettingsStore, make_controller
 
 import stt_app.controller as controller_module
 from stt_app.audio_capture import WarmMicrophoneStream
@@ -15,6 +15,8 @@ from stt_app.audio_device_listener import (
     CHANGE_TOPOLOGY,
 )
 from stt_app.audio_devices import InputDeviceNotFoundError
+from stt_app.config import DEFAULT_CANCEL_HOTKEY, FALLBACK_HOTKEY
+from stt_app.settings_store import AppSettings
 
 
 class _StubWarmStream:
@@ -478,6 +480,66 @@ class _FakeStream:
             _FakeStream.closing.set()
         if _FakeStream.block_close is not None:
             assert _FakeStream.block_close.wait(timeout=5)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, MemoryError])
+def test_a_refused_warm_worker_leaves_hotkeys_and_cold_capture_available(
+    monkeypatch, caplog, failure
+):
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(
+                engine="openai",
+                mode="batch",
+                keep_microphone_warm=True,
+                hotkey=FALLBACK_HOTKEY,
+                cancel_hotkey=DEFAULT_CANCEL_HOTKEY,
+            )
+        )
+    )
+    monkeypatch.setattr(controller, "_start_audio_device_listener", lambda: None)
+    monkeypatch.setattr(
+        controller_module.audio_devices, "resolve_input_device", lambda _: None
+    )
+    opened = []
+
+    def open_stream(**kwargs):
+        opened.append(_FakeStream(**kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+    start = threading.Thread.start
+    warm_attempts = []
+
+    def refuse_first_warm_open(thread):
+        if thread.name == "stt_app_warm_mic":
+            warm_attempts.append(thread)
+            if len(warm_attempts) == 1:
+                raise failure("can't start new thread")
+        return start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse_first_warm_open)
+    try:
+        controller.initialize()
+
+        assert controller._hotkey_manager.calls == [FALLBACK_HOTKEY]
+        assert controller._cancel_hotkey_manager.calls == [DEFAULT_CANCEL_HOTKEY]
+        assert not opened
+        assert "Warm microphone worker could not start" in caplog.text
+        controller.toggle_recording_from_hotkey(1)
+        assert controller._audio_capture is not None
+        assert not controller._audio_capture.uses_warm_stream
+        assert len(opened) == 1
+
+        controller.cancel_current_action()
+        assert controller.reload_settings()
+        assert len(warm_attempts) == 2
+        warm_attempts[-1].join(timeout=2)
+        assert controller._warm_mic_stream.is_running
+        assert len(opened) == 2
+    finally:
+        controller.shutdown()
+    _ = app
 
 
 def _wait_until(condition, timeout=2.0):
