@@ -1892,13 +1892,10 @@ class TextInserter:
         # transcript is on the clipboard and only one "previous clipboard" is
         # the user's.
         self._pending_restore: _PendingRestore | None = None
-        # Clock reading of the last SendInput paste keystroke, or None after a
-        # WM_PASTE (synchronous: the target has read the clipboard when the
-        # call returns) and before any paste. Written under `_insert_lock` as
-        # one assignment, so `paste_pace_remaining_s` reads it without the
-        # lock -- a deferred restore holding the lock on its timer thread must
-        # not stall the Qt thread asking this.
-        self._last_paste_keystroke_at: float | None = None
+        # Timestamp and, for an ambiguous send, the released offer's ID.
+        # A successful WM_PASTE needs no pace. Assign the pair together so
+        # `paste_pace_remaining_s` can read it without blocking on a restore.
+        self._last_async_paste: tuple[float, int | None] | None = None
 
     def set_restore_failure_handler(self, handler) -> None:
         """Who hears of a clipboard restore that failed for good."""
@@ -2047,18 +2044,18 @@ class TextInserter:
         A transcript no program has fetched yet keeps the window open until
         `receipt_wait_s`: its late reader is still to come.
 
-        Answers 0.0 before any paste, after a WM_PASTE and once the window
-        has passed.
+        Answers 0.0 before any paste, after a completed WM_PASTE and once
+        the window has passed.
         """
-        pasted_at = self._last_paste_keystroke_at
-        if pasted_at is None:
+        last_paste = self._last_async_paste
+        if last_paste is None:
             return 0.0
-        elapsed = self._clock() - pasted_at
-        remaining = self._restore_delay_s - elapsed
+        pasted_at, released_offer = last_paste
+        remaining = self._restore_delay_s - (self._clock() - pasted_at)
         record = self._pending_restore
-        if record is not None and self._receipt_wait_remaining_s(record) > 0.0:
-            remaining = max(remaining, self._receipt_wait_s - elapsed)
-        return max(0.0, remaining)
+        if record is not None:
+            remaining = max(remaining, self._receipt_wait_remaining_s(record))
+        return max(remaining, self._unread_offer_wait_s(released_offer, pasted_at))
 
     def _paste_text_with_options(
         self,
@@ -2320,10 +2317,9 @@ class TextInserter:
         except Exception as exc:
             paste_error = exc
             if not paste_sent and isinstance(exc, TextMayHaveBeenPastedError):
-                # A partial SendInput from inside the send itself: two of the
-                # four events went out, so the target may read the clipboard
-                # late exactly as after a whole keystroke.
-                self._note_paste_keystroke("send_input")
+                # A short SendInput or a WM_PASTE timeout can still leave the
+                # target waiting to read. Keep the offer ID for pacing only.
+                self._note_paste_keystroke("send_input", released_offer=self._offer)
             if isinstance(exc, (ClipboardContentionError, TextMayHaveBeenPastedError)):
                 # Contention: leave the user's clipboard alone. A paste that
                 # may already be in flight: restoring now would make its late
@@ -2528,7 +2524,9 @@ class TextInserter:
         self._backend.send_ctrl_v()
         return "send_input"
 
-    def _note_paste_keystroke(self, actual_mode: str) -> None:
+    def _note_paste_keystroke(
+        self, actual_mode: str, *, released_offer: int | None = None
+    ) -> None:
         """Remember when a target may still read the clipboard late.
 
         The caller holds `_insert_lock`. A WM_PASTE clears the record rather
@@ -2537,9 +2535,9 @@ class TextInserter:
         late reader of the paste before it would have found.
         """
         if actual_mode == "send_input":
-            self._last_paste_keystroke_at = self._clock()
+            self._last_async_paste = (self._clock(), released_offer)
         else:
-            self._last_paste_keystroke_at = None
+            self._last_async_paste = None
 
     def _write_transcript(
         self,
@@ -2580,15 +2578,20 @@ class TextInserter:
         0.0 once someone fetched it, and once it is no longer there to be
         fetched (the user copied something else).
         """
-        if record.offer is None or record.receipt_reported:
+        if record.receipt_reported:
             return 0.0
-        remaining = record.armed_at + self._receipt_wait_s - self._clock()
+        return self._unread_offer_wait_s(record.offer, record.armed_at)
+
+    def _unread_offer_wait_s(self, offer: int | None, started_at: float) -> float:
+        if offer is None:
+            return 0.0
+        remaining = started_at + self._receipt_wait_s - self._clock()
         if remaining <= 0.0:
             return 0.0
-        if self._paste_receipt(record.offer).verdict != RECEIPT_UNREAD:
+        if self._paste_receipt(offer).verdict != RECEIPT_UNREAD:
             return 0.0
         try:
-            intact = self._backend.offer_intact(record.offer)
+            intact = self._backend.offer_intact(offer)
         except Exception:
             intact = False
         return remaining if intact else 0.0

@@ -405,8 +405,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   `existing_settings_path`. `SettingsStore` is the one legitimate caller.
 - **Concurrent launches use the migrated profile once it exists.** If
   renaming the legacy folder fails, recheck the current folder before
-  falling back. Another launch may already have moved the data and taken
-  the instance lock there.
+  falling back. The fallback never recreates the legacy folder. Startup
+  checks the profile again after attempting the legacy lock because another
+  launch may have moved the data and taken the current lock in the meantime.
 - **`file_lock` writes `_held_key` before registering in `_HELD_RESOURCES`,
   and every exit goes through `_close_handle`** (the only remover, also from
   `release()`'s early return); the reverse order stranded the key, so every

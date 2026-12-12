@@ -15,7 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import __version__, dependency_check
 from .app_icon import load_app_icon
-from .app_paths import appdata_root, resolve_recordings_dir
+from .app_paths import appdata_root, existing_appdata_root, resolve_recordings_dir
 from .clipboard_copy import copy_text, set_text_writer
 from .clipboard_owner import ClipboardOwner
 from .config import (
@@ -26,6 +26,7 @@ from .config import (
     DEFAULT_ENGINE,
     DEFAULT_REPASTE_HOTKEY_ID,
     DEFAULT_SHOW_OVERLAY_HOTKEY_ID,
+    LEGACY_APP_NAME,
     QUIT_WATCHDOG_TIMEOUT_S,
     SESSION_START_LOG_MARKER,
     TRAY_CANCEL_ACTION_LABEL,
@@ -226,12 +227,18 @@ def _report_profile_failure(location: str) -> None:
         icon=QtWidgets.QMessageBox.Critical,
         title=APP_DISPLAY_NAME,
         text=(
-            f"{APP_DISPLAY_NAME} could not open or lock its settings folder. "
+            f"{APP_DISPLAY_NAME} could not open its settings folder, lock, or log. "
             f"Check that you can write to this location and try again.\n\n{location}"
         ),
         buttons=QtWidgets.QMessageBox.Ok,
         default_button=QtWidgets.QMessageBox.Ok,
     ).exec()
+
+
+def _try_profile_lock(profile: Path) -> tuple[QtCore.QLockFile, bool]:
+    instance_lock = QtCore.QLockFile(str(profile / "stt_app.lock"))
+    instance_lock.setStaleLockTime(0)
+    return instance_lock, instance_lock.tryLock(0)
 
 
 def run() -> int:
@@ -253,12 +260,20 @@ def run() -> int:
 
     try:
         profile = appdata_root()
+        instance_lock, acquired = _try_profile_lock(profile)
+        if profile.name == LEGACY_APP_NAME:
+            # A launch may have migrated the directory between discovering
+            # it and taking this lock. The current profile must share one lock.
+            current_profile = existing_appdata_root()
+            if current_profile is not None and current_profile != profile:
+                if acquired:
+                    instance_lock.unlock()
+                profile = current_profile
+                instance_lock, acquired = _try_profile_lock(profile)
     except OSError as exc:
         _report_profile_failure(exc.filename or str(exc))
         return 1
-    instance_lock = QtCore.QLockFile(str(profile / "stt_app.lock"))
-    instance_lock.setStaleLockTime(0)
-    if not instance_lock.tryLock(0):
+    if not acquired:
         if instance_lock.error() != QtCore.QLockFile.LockError.LockFailedError:
             _report_profile_failure(str(profile))
             return 1
@@ -271,7 +286,11 @@ def run() -> int:
         ).exec()
         return 0
 
-    app_logger = AppLogger()
+    try:
+        app_logger = AppLogger()
+    except OSError as exc:
+        _report_profile_failure(exc.filename or str(profile))
+        return 1
     logger = app_logger.get_logger(APP_LOGGER_NAME)
     # Marks where a session begins. "Copy diagnostics" cuts here so the copied
     # text covers exactly the current run instead of an arbitrary line count.

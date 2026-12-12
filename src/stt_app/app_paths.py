@@ -31,8 +31,8 @@ def appdata_root() -> Path:
             # Both launches must use the same profile and instance lock.
             if path.is_dir():
                 return path
-            # If atomic move fails, continue using legacy location.
-            legacy_path.mkdir(parents=True, exist_ok=True)
+            # Use the existing legacy location on a transient failure. Never
+            # recreate it if another launch moves it after the check above.
             return legacy_path
 
     path.mkdir(parents=True, exist_ok=True)

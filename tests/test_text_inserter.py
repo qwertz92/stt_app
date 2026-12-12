@@ -7,6 +7,7 @@ import pytest
 from conftest import FakeSettingsStore, FakeWindowFocusHelper, make_controller
 
 import stt_app.text_inserter as text_inserter
+from stt_app.clipboard_owner import RECEIPT_READ, RECEIPT_UNREAD, PasteReceipt
 from stt_app.config import (
     CLIPBOARD_RESTORE_RETRY_ATTEMPTS,
     CLIPBOARD_RESTORE_RETRY_DELAY_S,
@@ -4994,6 +4995,65 @@ def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
         )
 
     assert inserter.paste_pace_remaining_s() == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
+@pytest.mark.parametrize("ends_with", ["read", "copy", "deadline"])
+def test_a_possibly_sent_unread_offer_keeps_the_receipt_pace(mode, ends_with):
+    clock = FakeClock(100.0)
+    backend = SequencedGatedBackend()
+    scheduler = RecordingScheduler()
+    released = []
+    offered_sequence = None
+    verdict = RECEIPT_UNREAD
+
+    def offer(text, target_hwnd):
+        nonlocal offered_sequence
+        backend.set_clipboard_text(text)
+        offered_sequence = backend.get_clipboard_sequence_number()
+        return text_inserter.ClipboardMarker(sequence=offered_sequence, offer=1)
+
+    def ambiguous_send(mode, target_hwnd=None):
+        raise TextMayHaveBeenPastedError("the target may still paste the transcript")
+
+    backend.offer_clipboard_text = offer
+    backend.note_paste_keystroke = lambda _offer: None
+    backend.offer_intact = lambda _offer: (
+        backend.get_clipboard_sequence_number() == offered_sequence
+    )
+    backend.paste_receipt = lambda _offer: PasteReceipt(verdict, "test")
+    backend.release_offer = released.append
+    backend.send_paste_with_mode = ambiguous_send
+    inserter = TextInserter(
+        backend=backend,
+        sleep_fn=lambda _s: None,
+        schedule_fn=scheduler,
+        clock=clock,
+        restore_delay_s=1.5,
+        receipt_wait_s=3.0,
+    )
+
+    with pytest.raises(TextMayHaveBeenPastedError):
+        inserter.insert_text_with_options(
+            "transcript A", target_hwnd=321, paste_mode=mode
+        )
+
+    assert released == [1]
+    assert scheduler.calls == []
+    assert inserter.pending_receipt_id() is None
+    clock.advance(2.0)
+    assert inserter.paste_pace_remaining_s() == pytest.approx(1.0)
+
+    if ends_with == "read":
+        assert backend.get_clipboard_text() == "transcript A"
+        verdict = RECEIPT_READ
+    elif ends_with == "copy":
+        inserter.copy_text("explicit copy")
+        assert backend.get_clipboard_text() == "explicit copy"
+    else:
+        clock.advance(1.0)
+    assert inserter.paste_pace_remaining_s() == 0.0
+    assert scheduler.calls == []
 
 
 def test_paste_pace_ignores_a_transaction_that_never_sent_a_keystroke():

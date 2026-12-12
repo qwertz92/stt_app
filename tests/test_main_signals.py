@@ -2055,12 +2055,8 @@ def test_a_mode_only_notice_is_titled_for_the_mode(monkeypatch):
     assert titles == ["Dictation mode changed", "Speech model updated"]
 
 
-@pytest.mark.parametrize(
-    "failure", ["LockFailedError", "PermissionError", "UnknownError", "profile"]
-)
-def test_startup_distinguishes_instance_from_profile_failure(
-    monkeypatch, tmp_path, failure
-):
+@pytest.fixture
+def startup_messages(monkeypatch):
     app = SimpleNamespace(
         setApplicationName=lambda _: None,
         setWindowIcon=lambda _: None,
@@ -2081,32 +2077,98 @@ def test_startup_distinguishes_instance_from_profile_failure(
         monkeypatch.setattr(main_module, name, lambda *_: None)
     messages = []
 
+    def show(**options):
+        messages.append(options)
+        return SimpleNamespace(exec=lambda: None)
+
+    monkeypatch.setattr(main_module, "styled_message_box", show)
+    return messages
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["LockFailedError", "PermissionError", "UnknownError", "profile", "logs"],
+)
+def test_startup_distinguishes_instance_from_profile_failure(
+    monkeypatch, tmp_path, failure, startup_messages
+):
     def profile():
         if failure == "profile":
             raise PermissionError(13, "Access denied", str(tmp_path))
         return tmp_path
 
+    def logger():
+        raise PermissionError(13, "Access denied", str(tmp_path / "logs"))
+
     class RefusedLock(QtCore.QLockFile):
         def tryLock(self, timeout):
-            return False
+            return failure == "logs"
 
         def error(self):
             return getattr(self.LockError, failure)
 
-    def show(**options):
-        messages.append(options)
-        return SimpleNamespace(exec=lambda: None)
-
     monkeypatch.setattr(main_module, "appdata_root", profile)
+    monkeypatch.setattr(main_module, "AppLogger", logger)
     monkeypatch.setattr(QtCore, "QLockFile", RefusedLock)
-    monkeypatch.setattr(main_module, "styled_message_box", show)
     result = main_module.run()
-    assert len(messages) == 1
+    assert len(startup_messages) == 1
+    message = startup_messages[0]
     if failure == "LockFailedError":
         assert result == 0
-        assert "already running" in messages[0]["text"]
+        assert "already running" in message["text"]
     else:
         assert result != 0
-        assert "already running" not in messages[0]["text"]
-        assert str(tmp_path) in messages[0]["text"]
-        assert messages[0]["icon"] == QtWidgets.QMessageBox.Critical
+        assert "already running" not in message["text"]
+        assert str(tmp_path) in message["text"]
+        assert message["icon"] == QtWidgets.QMessageBox.Critical
+    if failure == "logs":
+        assert str(tmp_path / "logs") in message["text"]
+
+
+@pytest.mark.parametrize("locked_legacy", [False, True])
+def test_startup_follows_the_migrated_profile_before_starting_services(
+    monkeypatch, tmp_path, locked_legacy, startup_messages
+):
+    legacy = tmp_path / "tts_app"
+    canonical = tmp_path / "stt_app"
+    legacy.mkdir()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(main_module, "appdata_root", lambda: legacy)
+    events = []
+
+    def unexpected_logger():
+        pytest.fail("only the process locking the canonical profile may start")
+
+    class RaceLock(QtCore.QLockFile):
+        def __init__(self, name):
+            super().__init__(name)
+            self.profile = Path(name).parent
+
+        def tryLock(self, timeout):
+            events.append(("lock", self.profile))
+            if self.profile == legacy:
+                legacy.replace(canonical)
+                return locked_legacy
+            return False
+
+        def unlock(self):
+            events.append(("unlock", self.profile))
+
+        def error(self):
+            # The original lock attempt may be refused because the containing
+            # directory just moved. The other process now holds the new lock.
+            if self.profile == legacy:
+                return self.LockError.PermissionError
+            return self.LockError.LockFailedError
+
+    monkeypatch.setattr(main_module, "AppLogger", unexpected_logger)
+    monkeypatch.setattr(QtCore, "QLockFile", RaceLock)
+
+    assert main_module.run() == 0
+    expected = [("lock", legacy)]
+    if locked_legacy:
+        expected.append(("unlock", legacy))
+    expected.append(("lock", canonical))
+    assert events == expected
+    assert len(startup_messages) == 1
+    assert "already running" in startup_messages[0]["text"]

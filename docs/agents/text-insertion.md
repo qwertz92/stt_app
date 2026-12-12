@@ -324,7 +324,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     is no longer intact (the user copied something else). A target still
     busy at `CLIPBOARD_RESTORE_MAX_WAIT_S` keeps the transcript as before;
     its receipt is then `unknown reason=transcript_stays` and the offer is
-    released.
+    released. After a short SendInput that may have pasted or a WM_PASTE
+    timeout, the released offer still informs the next queued paste's pace
+    until a program reads it, a copy replaces it, or the receipt window
+    ends. This does not schedule a restore or report a paste receipt.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no

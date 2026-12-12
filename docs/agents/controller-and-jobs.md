@@ -11,8 +11,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 
 - **Startup reports lock contention separately from profile errors.**
   Only `QLockFile.LockFailedError` indicates another instance. If creating
-  the profile or opening its lock fails, surface the location before the
-  logger is available and return a failure code.
+  the profile, opening its lock or opening the startup log fails, surface
+  the location and return a failure code. After a legacy lock attempt,
+  check whether a concurrent launch moved the profile and take the lock at
+  its current location before starting services.
 - **A failed submit cannot run later.** All three controller executors
   publish a callable to their worker only after the pool accepts it. A
   refused thread start can leave a queue entry behind. A later successful

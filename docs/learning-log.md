@@ -294,6 +294,12 @@ overwriting the store or its backup with an earlier snapshot.
 - A simultaneous launch could finish moving the legacy profile while the
   first launch was about to rename it. The failed rename now checks the
   current folder again so both launches find the same instance lock.
+- A migration could also finish after that recheck. A failed rename no longer
+  recreates the legacy directory. Startup checks the current folder again
+  after trying the legacy lock, and reports a failed log open before exiting.
+- An ambiguous send kept the transcript but dropped the pending receipt pace.
+  Its released clipboard offer now keeps the full unread window for the next
+  queued paste without scheduling a restore.
 - Explicit history deletion must retire the old backup before publishing the
   new history. This includes deletions confirmed when reducing the history
   limit. An empty settings object must not override unlimited retention.
