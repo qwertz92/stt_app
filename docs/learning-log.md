@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep Retry when a streaming write fails after Cancel
+
+Cancel can interrupt a graceful Stop while the socket sender is still inside
+a write. If that write then fails, the provider's stop can return a socket
+error even though the recording was already canceled. The finalizer uses the
+session's failure latch to decide the outcome. Any available partial text
+still reaches History with its recording. An earlier failure still follows
+its usual error path, including a local worker's callback before its stop
+returns. The regressions force the write to fail after Cancel for Deepgram,
+Soniox and ElevenLabs, with and without known text.
+
 ## 2026-12-12. Remember an uncertain whole-transcript re-paste
 
 An F10 that dispatched its keystroke before failing could still send the

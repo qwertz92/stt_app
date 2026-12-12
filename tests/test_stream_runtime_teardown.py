@@ -105,6 +105,51 @@ def test_cancel_before_failed_finalizer_cleanup_keeps_its_audio(monkeypatch, tmp
         controller.shutdown()
 
 
+def test_cancel_keeps_a_failure_reported_by_a_running_local_finalizer(monkeypatch):
+    reported = Event()
+    return_error = Event()
+
+    class Provider:
+        def start_stream(self, *, on_error, **kwargs):
+            self.on_error = on_error
+
+        def stop_stream_cancellable(self, is_canceled):
+            self.on_error("Local inference failed during Stop.")
+            reported.set()
+            assert return_error.wait(5)
+            raise TranscriptionError("Local inference failed during Stop.")
+
+        def abort_stream(self):
+            pass
+
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *args, **kwargs: Provider()
+    )
+    controller, app = _make_streaming_controller()
+    failures = []
+    controller.transcription_failed.connect(
+        lambda _token, error: failures.append(error)
+    )
+    wav = b"RIFF captured synthetic audio"
+    try:
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=3)
+        controller._audio_capture._wav_bytes = wav
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert reported.wait(3)
+        controller.cancel_current_action()
+        return_error.set()
+        job.future.result(timeout=3)
+        app.processEvents()
+        assert failures == ["Local inference failed during Stop."]
+        assert controller._last_failed_wav_bytes == wav
+    finally:
+        return_error.set()
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("end_recording", ["cancel", "provider failure"])
 def test_a_live_teardown_does_not_send_old_buffered_audio_into_the_next_stream(
     monkeypatch, end_recording
@@ -344,6 +389,8 @@ def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeyp
         ("cancel", "empty"),
         ("cancel", "partial"),
         ("cancel", "provider-error"),
+        ("cancel", "late-sender-error"),
+        ("cancel", "late-sender-error-with-partial"),
         ("quit", "partial"),
         ("cancel-and-quit", "empty"),
         ("cancel-and-quit", "provider-error"),
@@ -364,6 +411,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
     sent_audio = []
     controls = []
     socket = None
+    late_sender_error = outcome.startswith("late-sender-error")
+    has_partial = outcome in {"partial", "late-sender-error-with-partial"}
 
     class Socket:
         def __init__(self, url, header, on_open, on_message, on_error, on_close):
@@ -396,6 +445,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 return
             entered_send.set()
             assert release_send.wait(5)
+            if late_sender_error:
+                raise OSError("the socket write timed out after Cancel")
 
         def deliver(self, message):
             self.on_message(self, json.dumps(message))
@@ -454,7 +505,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         controller._stream_connect_thread.join(timeout=3)
         assert socket is not None
         controls.clear()  # exclude Soniox's handshake from the Stop assertions
-        if outcome == "partial":
+        if has_partial:
             partials = {
                 "deepgram": {
                     "channel": {"alternatives": [{"transcript": "known text"}]}
@@ -474,8 +525,10 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
 
         if engine == "deepgram":
             drain_owner, drain_name = provider, "_drain_stream_sender"
+            sender = provider._stream_send_thread
         else:
             drain_owner, drain_name = provider._stream_session, "_drain_sender"
+            sender = drain_owner._sender
         drain = getattr(drain_owner, drain_name)
 
         def pause_drain(*args, **kwargs):
@@ -508,6 +561,10 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             socket.on_error(socket, OSError("connection broke during Stop"))
         if ending in {"cancel", "cancel-and-quit"}:
             controller.cancel_current_action()
+        if late_sender_error:
+            release_send.set()
+            sender.join(timeout=3)
+            assert not sender.is_alive()
         if ending == "cancel-and-quit":
             _quit_after_replacing_canceled_recording(
                 controller,
@@ -528,7 +585,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         assert len(sent_audio) == (2 if outcome == "control-error" else 1)
         assert len(controls) == (1 if outcome == "control-error" else 0)
         assert controller._text_inserter.calls == []
-        if outcome == "partial":
+        if has_partial:
             [entry] = history.load()
             assert entry.text == "known text"
             assert Path(entry.source_audio_path).read_bytes() == wav
