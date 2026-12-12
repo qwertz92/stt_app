@@ -30,6 +30,7 @@ from stt_app.config import (
     OVERLAY_ERROR_ACTION_INSERT,
     OVERLAY_WARNING_NOT_INSERTED,
     PARAKEET_MODEL_SIZE,
+    PASTE_READ_RECEIPT_WAIT_S,
 )
 from stt_app.paste_target_check import VERDICT_NOT_TEXT_FIELD, VERDICT_TEXT_FIELD
 from stt_app.settings_store import AppSettings
@@ -305,6 +306,61 @@ def test_a_paced_f10_supersedes_the_doubtful_overlay_insert(
             assert '"doubtful words"' in rows[0]
         else:
             assert rows == []
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("retry_receipt", [RECEIPT_READ, RECEIPT_UNREAD])
+def test_joined_f10_retires_old_receipts_for_the_rows_it_retries(
+    monkeypatch, tmp_path, retry_receipt
+):
+    check = FakePasteTargetCheck()
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, check, immediate_insert=True
+    )
+    try:
+        _queue_two(controller, "first", "second")
+        check.answer(VERDICT_NOT_TEXT_FIELD)
+        check.answer(VERDICT_NOT_TEXT_FIELD)
+        inserter.settle(app, 101, RECEIPT_READ)
+        assert len(_rows(overlay)) == 2
+        assert all(row.startswith("Not in a text field") for row in _rows(overlay))
+
+        wait_s = PASTE_READ_RECEIPT_WAIT_S
+        monkeypatch.setattr(controller, "_paste_pace_wait_s", lambda: wait_s)
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == ["first", "second"]
+
+        send = inserter.insert_text_with_options
+
+        def send_with_inherited_receipt(text, **kwargs):
+            old_id = inserter.pending
+            result = send(text, **kwargs)
+            assert old_id == 102
+            # The new paste replaces the old clipboard announcement. The
+            # inserter reports its receipt inside the call, and the Qt slot
+            # applies it after the re-paste has retired both rows.
+            inserter.handler(old_id, RECEIPT_UNREAD, EVIDENCE)
+            return result
+
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", send_with_inherited_receipt
+        )
+        wait_s = 0.0
+        controller._on_paste_pace_timeout()
+        assert [call[0] for call in inserter.calls] == [
+            "first",
+            "second",
+            "first second",
+        ]
+        assert _rows(overlay) == []
+        app.processEvents()
+        assert _rows(overlay) == []
+
+        inserter.settle(app, 103, retry_receipt)
+        assert [row.text for row in controller._insertable_undelivered()] == (
+            ["first second"] if retry_receipt == RECEIPT_UNREAD else []
+        )
     finally:
         controller.shutdown()
 

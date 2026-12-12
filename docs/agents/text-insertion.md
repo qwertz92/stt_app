@@ -853,8 +853,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   target check had already listed for the same paste becomes that failed
   row without a second report. `read` and `unknown` change nothing (see the
   receipt entry: a fetched transcript says nothing about the element). A
-  re-paste drops waiting receipts of the same text
-  (`_drop_receipts_of_repeated_text`): the user is dealing with it. The
+  re-paste drops waiting receipts for rows it actually sent, by row
+  identity, even when the new paste joins several rows. The new paste has
+  its own receipt for all those rows. A re-paste of the complete result
+  also drops that result's old receipt (`_drop_receipts_of_repeated_text`). The
   same words dictated again into the same window drop an earlier target
   check only while it still runs (`caret_verdict is None`); an entry that
   waits for its receipt alone stays, because that receipt is about the

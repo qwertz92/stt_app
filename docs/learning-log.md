@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Retire old receipts after a successful joined retry
+
+When F10 joined multiple doubtful rows, an old unread receipt could
+arrive during the joined paste and list one of its parts as missing
+again. A successful retry now retires the old receipts attached to the
+rows it sent. The new paste has its own receipt for the joined text, and
+an older row superseded by unrelated text can still recover on an unread
+receipt. The controller regression queues the old receipt from inside
+the new clipboard write and checks both outcomes of the new paste.
+
 ## 2026-12-12. Identify archived audio after a streaming failure
 
 A live provider failure or a failed audio push during Stop could archive a

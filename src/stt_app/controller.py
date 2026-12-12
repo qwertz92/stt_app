@@ -6527,13 +6527,19 @@ class DictationController(QtCore.QObject):
         insertable = self._insertable_undelivered()
         return tuple(row for row in rows if any(row is entry for entry in insertable))
 
-    def _retire_undelivered(self, entries: Sequence[_UndeliveredInsert]) -> None:
-        """Drop exactly the rows a successful paste was built from.
+    def _retire_undelivered(
+        self, entries: Sequence[_UndeliveredInsert], *, retire_receipts: bool = False
+    ) -> None:
+        """Drop exactly the given rows.
 
         By identity, never by text: two dictations of "okay." are two rows,
         and the overlay's Insert on one of them retired both (the 2026-10-01
-        review). A "possibly inserted" row is never among them -- nothing
-        pastes it -- so it stays listed until the user dismisses it.
+        review). A successful retry only retires insertable rows. Dismiss
+        can also retire a "possibly inserted" row.
+
+        Dismissal and a successful retry also retire the old read receipts
+        for those rows. A superseding paste that sent other text keeps the
+        receipts: an unread verdict can still recover that older paste.
         """
         delivered = {id(entry) for entry in entries}
         before = len(self._undelivered_inserts)
@@ -6542,6 +6548,10 @@ class DictationController(QtCore.QObject):
         ]
         if len(self._undelivered_inserts) != before:
             self._update_queue_overlay()
+        if retire_receipts and delivered:
+            for key, check in list(self._paste_checks.items()):
+                if id(check.doubtful_row) in delivered:
+                    del self._paste_checks[key]
 
     def _dismiss_undelivered(self, row_id: int | None = None) -> bool:
         """Dismiss one listed row, or every row when ``row_id`` is None."""
@@ -6552,12 +6562,7 @@ class DictationController(QtCore.QObject):
         ]
         if not removed:
             return False
-        self._retire_undelivered(removed)
-        # Explicit dismissal also retires any pending read verdict for
-        # that row. Automatic supersession still permits an unread report.
-        for key, check in list(self._paste_checks.items()):
-            if any(check.doubtful_row is row for row in removed):
-                del self._paste_checks[key]
+        self._retire_undelivered(removed, retire_receipts=True)
         self._remove_insert_offer_rows(removed)
         self._logger.info("undelivered_insert_dismissed rows=%d", len(removed))
         return True
@@ -12106,7 +12111,7 @@ class DictationController(QtCore.QObject):
                 self._reveal_overlay_result(is_error=True)
             return
         displayed = append.whole if append else text
-        self._retire_undelivered(rows)
+        self._retire_undelivered(rows, retire_receipts=True)
         if carried:
             self._retire_insert_offer()
         # Each pasted row's results with their entries, for a doubtful row
