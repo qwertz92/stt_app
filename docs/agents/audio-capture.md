@@ -66,6 +66,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
     triggers the coalesced close-idle / re-enumerate / reopen; during a
     recording it defers to stop/abort. Without COM: Settings "Refresh" and
     the watchdog self-heal.
+  - A Windows default-input notification immediately makes an earlier warm
+    default open ineligible for new recordings, including an open still
+    finishing when the notification arrives. The listener publishes a new
+    epoch before it queues the Qt slot. A notification during the blocking
+    start tone therefore takes effect before the warm attach. Publishing
+    the epoch does not wait on the warm stream's lock or call PortAudio.
+    The existing capture keeps its stream. A new capture during the settle
+    window opens cold through the Windows default sound mapper. A named
+    microphone is still eligible.
+    If the settle timer fires during a start that then fails, the controller
+    schedules the deferred refresh as soon as that start returns.
   - **Only capture endpoints start that refresh.** A default-device change
     refreshes only for `eCapture` (the callback's `flow`); an endpoint
     added, removed or changing state is looked up (`GetDevice`, then
@@ -145,6 +156,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
 - **`AudioCapture.start()` re-arms `_callback_failed`** (log once per
   capture). A first-callback watchdog timeout on a warm capture restarts the
   warm stream.
+- A warm stream that PortAudio already reports inactive refuses attachment.
+  The capture opens cold, and the warm stream retries after the cold stop
+  or a failed cold open. If the warm reopen also fails, the next successful
+  cold stop retries it while the warm stream is idle. Device refresh and
+  shutdown own their subsequent open decision.
+- **Cancel during recording start belongs to the new recording.** The
+  start's Qt event drain can dispatch Cancel while the microphone has not
+  opened and an earlier transcription is still pending. The controller
+  latches the request, skips opening the microphone, and leaves the earlier
+  work alone. If startup has already published a capture, the controller
+  cancels that capture as soon as the startup unwinds.
 - **A warm open queues behind the device refresh**:
   - **`ensure_started` takes the PortAudio guard before its gate** (opens on
     the fresh list).
@@ -157,7 +179,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   - **`_pending_audio_device_refresh` is discharged by the worker as it
     starts and re-armed by its refusals** (cleared by
     `_maybe_resume_pending_audio_device_refresh` too). A worker whose
-    `Thread.start` raises re-arms and logs it.
+    `Thread.start` raises re-arms and logs it. If the recording released the
+    microphone during a refresh that later refused, the worker asks Qt to
+    check for a retry, covering a refusal published after the stop's check.
+    A failure with no intervening recording release waits for another
+    trigger.
   - **`close` is terminal** (`_closed`, checked in the gate under the lock),
     or an open parked behind the guard opened an unreferenced microphone.
   - **`detach` does the restart bookkeeping under the hold that released the
@@ -337,8 +363,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   seconds of the recording (`level_dbfs_by_second`, by audio position;
   `zero` for a second of digital zeros only, which a driver inserts and a
   microphone never produces; `invalid` for one with a NaN or infinite
-  sample, which must not raise inside `stop()` -- the WAV conversion maps
-  such samples to silence or full scale; added 2026-10-23 so "my voice
+  sample, which must not raise inside `stop()` -- invalid samples become
+  silence in the WAV; added 2026-10-23 so "my voice
   starts 2 s in" reads from the log: quiet seconds that arrived, against
   seconds that did not -- the deficit), `warm_attach_gap_ms` (time since
   the warm
@@ -473,7 +499,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
     dead recordings measured below 0.00005 (about -97 dBFS per second,
     sub-LSB noise the 16-bit WAV turns into zeros). Two live recordings had a
     first second at -96/-97 dBFS and signal in the second; the hint shows
-    briefly there, which is true.
+    briefly there, which is true. Non-finite samples are counted as silence
+    by the live signal check, energy VAD, recorded WAV and streaming PCM.
+    Capture statistics retain the invalid energy diagnostic.
   - **No reopen on no signal** (judged 2026-11-24): the owner's dead
     endpoint had no input-topology event and the default device did not
     change, so a reopen would open the same endpoint; nothing measured shows

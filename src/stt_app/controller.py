@@ -20,7 +20,11 @@ from PySide6 import QtCore, QtGui
 from . import audio_devices, local_runtime_support, silero_vad
 from .app_paths import ARCHIVED_RECORDING_NAME_RE, resolve_recordings_dir
 from .audio_capture import AudioCapture, AudioCaptureError, WarmMicrophoneStream
-from .audio_device_listener import CHANGE_OUTPUT, AudioDeviceChangeListener
+from .audio_device_listener import (
+    CHANGE_DEFAULT_DEVICE,
+    CHANGE_OUTPUT,
+    AudioDeviceChangeListener,
+)
 from .clipboard_copy import copy_text
 from .clipboard_owner import RECEIPT_UNREAD
 from .config import (
@@ -879,6 +883,7 @@ class DictationController(QtCore.QObject):
     # Emitted from the device-refresh worker once PortAudio re-enumerated, so
     # the overlay's microphone caption names the current default device.
     audio_devices_refreshed = QtCore.Signal()
+    audio_device_refresh_missed_recording_end = QtCore.Signal()
     # A recording started while the quit window waited ("Wait and insert"):
     # the quit is called off (owner decision 2026-10-09), and the quit window
     # (`quit_dialog.QuitCoordinator`) closes.
@@ -964,6 +969,7 @@ class DictationController(QtCore.QObject):
         self._warm_mic_stream: WarmMicrophoneStream | None = None
         self._audio_device_listener: AudioDeviceChangeListener | None = None
         self._pending_audio_device_refresh = False
+        self._microphone_release_revision = 0
         self._audio_device_refresh_lock = threading.Lock()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         # Remote streaming finalizes get their own worker. `_executor` is
@@ -1179,6 +1185,7 @@ class DictationController(QtCore.QObject):
             revision_word_window=STREAMING_REVISION_WORD_WINDOW,
         )
         self._recording_start_in_progress = False
+        self._cancel_recording_start_requested = False
         self._recording_stop_in_progress = False
         self._pending_toggle_after_start_count = 0
         self._pending_toggle_after_stop_count = 0
@@ -1327,6 +1334,10 @@ class DictationController(QtCore.QObject):
             self._on_paste_receipt, QtCore.Qt.ConnectionType.QueuedConnection
         )
         self.audio_devices_refreshed.connect(self.refresh_overlay_microphone_options)
+        self.audio_device_refresh_missed_recording_end.connect(
+            self._resume_missed_audio_device_refresh,
+            QtCore.Qt.ConnectionType.QueuedConnection,
+        )
         self.unfinished_transcript_saved.connect(self._list_unfinished_transcript)
         self.capture_audio_started.connect(self._on_capture_audio_started)
 
@@ -2441,6 +2452,8 @@ class DictationController(QtCore.QObject):
                 QtCore.QEventLoop.ExcludeUserInputEvents,
                 25,
             )
+            if self._cancel_recording_start_requested or self._shutdown_started:
+                return
             # Qt can settle pending stylesheet/layout work while events drain.
             self._overlay.ensure_compact_size()
 
@@ -2468,7 +2481,10 @@ class DictationController(QtCore.QObject):
                     waiting_for_model=preload_running,
                     preload_phase_word=self._preload_phase_word(),
                 )
-            if self._audio_capture is not None:
+            if (
+                self._audio_capture is not None
+                and not self._cancel_recording_start_requested
+            ):
                 # The microphone is open: only now does this recording take
                 # the place of the transcriptions in flight. Applied at the top
                 # of this method it met every refused start (a model still
@@ -2480,11 +2496,24 @@ class DictationController(QtCore.QObject):
         finally:
             self._start_press_ms = None
             self._start_handled_ms = None
+            cancel_start = self._cancel_recording_start_requested
+            self._cancel_recording_start_requested = False
             pending_toggles = self._pending_toggle_after_start_count
             self._pending_toggle_after_start_count = 0
             self._recording_start_in_progress = False
+            if cancel_start and not self._shutdown_started:
+                if self._audio_capture is not None:
+                    self.cancel_current_action()
+                else:
+                    self._paint_status_keeping_offer("Done", "Recording canceled.")
             self._flush_deferred_background_results()
-            if pending_toggles % 2 == 1 and self._audio_capture is not None:
+            if self._audio_capture is None:
+                self._recording_released_microphone()
+            if (
+                not cancel_start
+                and pending_toggles % 2 == 1
+                and self._audio_capture is not None
+            ):
                 self._logger.info(
                     "Applying queued hotkey stop after recording start completed."
                 )
@@ -3286,7 +3315,7 @@ class DictationController(QtCore.QObject):
         if warm_stream:
             self.request_audio_device_refresh()
         else:
-            self._maybe_resume_pending_audio_device_refresh()
+            self._recording_released_microphone()
 
     def _arm_capture_health(self, capture: AudioCapture) -> None:
         now = _health_clock()
@@ -3624,7 +3653,7 @@ class DictationController(QtCore.QObject):
         if self._audio_device_listener is not None:
             return
         listener = AudioDeviceChangeListener(
-            on_change=self.audio_devices_changed.emit,
+            on_change=self._notify_audio_devices_changed,
             logger=self._logger,
         )
         if listener.start():
@@ -3635,6 +3664,15 @@ class DictationController(QtCore.QObject):
                 "hot-plug and default-device switches need a manual refresh "
                 "from Settings or an app restart."
             )
+
+    def _notify_audio_devices_changed(self, kind: str) -> None:
+        # This can run in the native listener. Invalidate before queuing the
+        # Qt work so a capture already starting cannot attach to the old
+        # default while a start tone or other Qt work delays the slot.
+        warm = self._warm_mic_stream
+        if kind == CHANGE_DEFAULT_DEVICE and warm is not None:
+            warm.invalidate_default_device()
+        self.audio_devices_changed.emit(kind)
 
     def _on_audio_devices_changed(self, kind: str) -> None:
         # Runs on the Qt thread via the queued signal connection. One physical
@@ -3726,10 +3764,11 @@ class DictationController(QtCore.QObject):
         # deferred on the Qt thread while this runs (a recording started
         # meanwhile) is not discharged by an enumeration that may predate
         # it.
+        release_revision = self._microphone_release_revision
         self._pending_audio_device_refresh = False
         warm = self._warm_mic_stream
         if warm is not None and not warm.close_if_idle():
-            self._pending_audio_device_refresh = True
+            self._defer_audio_device_refresh(release_revision)
             return
         refreshed = audio_devices.try_refresh_input_devices(self._logger)
         if not refreshed:
@@ -3751,7 +3790,7 @@ class DictationController(QtCore.QObject):
             if warm is not None and warm.close_if_idle():
                 refreshed = audio_devices.try_refresh_input_devices(self._logger)
         if not refreshed:
-            self._pending_audio_device_refresh = True
+            self._defer_audio_device_refresh(release_revision)
         if self._shutdown_started:
             return
         warm = self._warm_mic_stream
@@ -3759,6 +3798,22 @@ class DictationController(QtCore.QObject):
             warm.ensure_started()
         if refreshed and not self._shutdown_started:
             self.audio_devices_refreshed.emit()
+
+    def _defer_audio_device_refresh(self, release_revision: int) -> None:
+        self._pending_audio_device_refresh = True
+        # The recording's stop normally resumes this. If it already did its
+        # check, notify Qt instead. No recording end means no immediate retry,
+        # so a persistent native failure cannot keep starting refresh workers.
+        if release_revision != self._microphone_release_revision:
+            self.audio_device_refresh_missed_recording_end.emit()
+
+    def _resume_missed_audio_device_refresh(self) -> None:
+        if not self._capture_owns_the_microphone():
+            self._maybe_resume_pending_audio_device_refresh()
+
+    def _recording_released_microphone(self) -> None:
+        self._microphone_release_revision += 1
+        self._maybe_resume_pending_audio_device_refresh()
 
     def _maybe_resume_pending_audio_device_refresh(self) -> None:
         if self._pending_audio_device_refresh and not self._shutdown_started:
@@ -3926,7 +3981,7 @@ class DictationController(QtCore.QObject):
             self._pending_toggle_after_stop_count = 0
             self._recording_stop_in_progress = False
             self._flush_deferred_background_results()
-            self._maybe_resume_pending_audio_device_refresh()
+            self._recording_released_microphone()
             if waits:
                 # Taken when the whole stop has returned, not when the wait
                 # did: the persist, the artifacts, the silence scan and the
@@ -10391,7 +10446,7 @@ class DictationController(QtCore.QObject):
         # deferred background inserts; deliver every completed one now — even if
         # another transcription is still running — instead of leaving them stuck.
         self._flush_deferred_background_results(ignore_active_transcription=True)
-        self._maybe_resume_pending_audio_device_refresh()
+        self._recording_released_microphone()
 
     def _play_abort_beep(self) -> None:
         try:
@@ -12120,6 +12175,9 @@ class DictationController(QtCore.QObject):
             setter(cancel_check)
 
     def cancel_current_action(self) -> None:
+        if self._recording_start_in_progress:
+            self._cancel_recording_start_requested = True
+            return
         # Cancel active recording first.
         if self._audio_capture is not None:
             if self._streaming_recording:
@@ -12170,6 +12228,7 @@ class DictationController(QtCore.QObject):
             # them stuck as "Insert Pending" behind a transcription that can take
             # a minute (which reads as "deleted, only in history").
             self._flush_deferred_background_results(ignore_active_transcription=True)
+            self._recording_released_microphone()
             return
 
         request_token = self._active_request_token

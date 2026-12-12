@@ -239,8 +239,10 @@ class _CaptureTiming:
         self.signal_seen = False
         self.frames_without_signal = 0
 
-    def record_block(self, now: float, frames: int, status, energy: float) -> None:
-        """Account one block; `energy` is the sum of its squared samples."""
+    def record_block(
+        self, now: float, frames: int, status, energy: float, signal_energy: float
+    ) -> None:
+        """Account one block with separate diagnostic and usable energies."""
         elapsed = 0.0 if self.anchor is None else now - self.anchor
         for index, mark in enumerate(_EARLY_AUDIO_MARKS_S):
             if self.early_audio_s[index] is None and elapsed >= mark:
@@ -257,8 +259,7 @@ class _CaptureTiming:
                 self._loss_evidence += 1
         self.last_block_at = now
         self.blocks += 1
-        # A non-finite energy is not "no signal": the comparison is False.
-        if frames > 0 and not energy < (AUDIO_NO_SIGNAL_LEVEL**2) * frames:
+        if frames > 0 and signal_energy >= (AUDIO_NO_SIGNAL_LEVEL**2) * frames:
             self.signal_seen = True
             self.frames_without_signal = 0
         else:
@@ -489,11 +490,14 @@ class WarmMicrophoneStream:
         self._starting = False
         self._generation = 0
         self._opened_device_key: str | None = None
+        self._default_device_epoch = object()
+        self._opened_default_device_epoch: object | None = None
         # The key the open in flight resolved, so a settings save can tell
         # "still opening the microphone I selected" from "opening another".
         self._opening_device_key: str | None = None
         self._pending_restart = False
         self._pending_close = False
+        self._retry_dead_stream = False
         # Set by `close` and never cleared: the controller drops its
         # reference to a stream it closes and builds a fresh one when the
         # feature returns, so an open that passed its gate after `close`
@@ -631,6 +635,7 @@ class WarmMicrophoneStream:
                 self._starting = True
                 self._opening_device_key = None
                 generation = self._generation
+                default_device_epoch = self._default_device_epoch
             try:
                 if self._selected_key_provider is not None:
                     selected = self._selected_key_provider()
@@ -679,6 +684,8 @@ class WarmMicrophoneStream:
                     if accepted:
                         self._stream = stream
                         self._opened_device_key = opened_key
+                        self._opened_default_device_epoch = default_device_epoch
+                        self._retry_dead_stream = False
                         self._stream_callback_token = callback_token
                         self._last_callback_at = None
                         self._buffer_s = buffer_s
@@ -727,10 +734,8 @@ class WarmMicrophoneStream:
         """Attach and snapshot the running stream's timing under one lock.
 
         ``expected_device_key`` is required, and checked here rather than by
-        the caller. A warm stream still open on a different device -- a
-        previous selection, or a stale default -- must not serve this
-        recording, because "never silently record from another device" is the
-        rule the whole device-resolution path exists for. `AudioCapture.start`
+        the caller. A warm stream still open on a different device must not
+        serve this recording. `AudioCapture.start`
         used to read `opened_device_key` and then call `attach`, two separate
         acquisitions of this lock with a gap between them; the gap is
         microseconds against a device open that takes milliseconds to seconds,
@@ -753,6 +758,8 @@ class WarmMicrophoneStream:
                 refusal = "restarting"
             elif self._opened_device_key != expected_device_key:
                 refusal = "other_device"
+            elif _stream_is_active(self._stream) is False:
+                refusal = "inactive"
             else:
                 # Snapshot before publishing the consumer. Its first block
                 # may arrive with audio buffered during the gap, and updating
@@ -761,19 +768,36 @@ class WarmMicrophoneStream:
                 last = self._last_callback_at
                 gap = float("inf") if last is None else anchor - last
                 timing = _WarmAttachment(anchor, gap, self._buffer_s)
-                self._consumer = consumer
-                return timing
+                # This last epoch read commits the attachment. The native
+                # callback cannot observe the consumer until we release the
+                # stream lock, and a later invalidation preserves it.
+                if (
+                    expected_device_key == SYSTEM_DEFAULT_INPUT_DEVICE
+                    and self._opened_default_device_epoch
+                    is not self._default_device_epoch
+                ):
+                    refusal = "stale_default"
+                else:
+                    self._consumer = consumer
+                    return timing
         # The recording now cold-opens, which on the stacks this stream exists
         # for takes seconds; the log says why the warm stream did not serve it.
         if self._logger is not None:
             self._logger.info("warm_microphone_attach_refused reason=%s", refusal)
         return None
 
+    def invalidate_default_device(self) -> None:
+        """Refuse new attachments to a default opened before a device change."""
+        # One reference assignment on CPython. MMDevice's notification
+        # callback must never wait for the stream lock or its native query.
+        self._default_device_epoch = object()
+
     def stream_is_active(self) -> bool | None:
         """PortAudio's answer whether the running stream still runs."""
         with self._lock:
-            stream = self._stream
-        return _stream_is_active(stream)
+            # Keep the queried handle from being retired and closed. This
+            # checks status only; close itself runs outside the state lock.
+            return _stream_is_active(self._stream)
 
     def detach(self, consumer: Callable) -> None:
         action = None
@@ -807,8 +831,7 @@ class WarmMicrophoneStream:
     def request_restart(self) -> None:
         """Close and reopen with a freshly resolved device.
 
-        While a recording is attached the restart is deferred until ``detach``
-        so an active capture never loses its audio source mid-recording.
+        A restart waits until ``detach`` if a recording is using the stream.
 
         The stream being retired stays reachable in `_retiring` until a closer
         has actually closed it. It used to be handed to the helper's closure
@@ -821,6 +844,26 @@ class WarmMicrophoneStream:
         recording's chunks were drained, so the whole recording was lost.
         """
         with self._lock:
+            restart = self._restart_locked()
+        if restart is not None:
+            restart()
+
+    def recover_inactive_stream(self, *, cold_succeeded: bool = False) -> None:
+        """Recover a dead stream, retrying a failed reopen after a cold stop."""
+        with self._lock:
+            if (
+                self._closed
+                or self._starting
+                or self._retiring
+                or self._closes_in_flight
+            ):
+                return
+            if self._stream is None:
+                if not (cold_succeeded and self._retry_dead_stream):
+                    return
+            elif _stream_is_active(self._stream) is not False:
+                return
+            self._retry_dead_stream = True
             restart = self._restart_locked()
         if restart is not None:
             restart()
@@ -958,6 +1001,7 @@ class WarmMicrophoneStream:
             # stream opened behind the caller's re-enumeration, which the
             # bump exists to make impossible. The deferred refresh reopens.
             self._pending_restart = False
+            self._retry_dead_stream = False
         while True:
             with self._idle:
                 if self._consumer is not None:
@@ -1346,6 +1390,9 @@ class AudioCapture:
             raise AudioCaptureError(
                 f"Failed to start microphone capture: {exc}"
             ) from exc
+        finally:
+            if self._stream is None and warm is not None:
+                warm.recover_inactive_stream()
 
     def backlog_wait_expected(self) -> bool:
         """Whether `stop()` would wait for a backlog if called now.
@@ -1398,6 +1445,11 @@ class AudioCapture:
                 logger=self._logger,
                 context="audio capture stream",
             )
+            warm = self._warm_stream
+            if warm is not None:
+                # The cold capture was able to open. Try the warm stream
+                # again if it died, after the cold recording releases it.
+                warm.recover_inactive_stream(cold_succeeded=True)
 
         with self._lock:
             if not self._chunks:
@@ -1627,9 +1679,14 @@ class AudioCapture:
                         "are counted in the stop's capture stats)",
                         status,
                     )
-                self._timing.record_block(
-                    now, mono.size, status, float(np.dot(mono, mono))
-                )
+                energy = float(np.dot(mono, mono))
+                signal_energy = energy
+                if not math.isfinite(energy):
+                    # Keep the block's invalid diagnostic and replace invalid
+                    # samples before VAD, streaming, and WAV encoding.
+                    mono = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0)
+                    signal_energy = float(np.dot(mono, mono))
+                self._timing.record_block(now, mono.size, status, energy, signal_energy)
                 if self._drain_owed_s is not None:
                     # The deficit may have settled with this block.
                     self._drain_cutoff_frames = self._drain_cutoff_locked()
@@ -1693,11 +1750,8 @@ class AudioCapture:
         return buffer.getvalue()
 
     def _to_pcm16_array(self, audio: np.ndarray) -> np.ndarray:
-        # A NaN cast to int16 is undefined (a click at full scale, and a
-        # RuntimeWarning); a driver's non-finite sample becomes silence or
-        # full scale instead.
-        finite = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
-        clipped = np.clip(finite, -1.0, 1.0)
+        # The capture callback already replaces non-finite input with zero.
+        clipped = np.clip(audio, -1.0, 1.0)
         return (clipped * 32767.0).astype(np.int16)
 
     def _to_pcm16_bytes(self, audio: np.ndarray) -> bytes:
