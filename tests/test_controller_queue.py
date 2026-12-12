@@ -56,7 +56,7 @@ from stt_app.controller import _join_transcripts, _TranscriptionJob
 from stt_app.history_audio import resolve_history_audio_path
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
-from stt_app.transcriber.base import IncompleteStreamError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 from stt_app.transcript_history import TranscriptHistoryStore
 from stt_app.vad import measure_peak_windowed_rms
 
@@ -6285,6 +6285,71 @@ def test_stream_ending_keeps_latest_provider_partial_before_qt_dispatch(
         controller.shutdown()
 
 
+@pytest.mark.parametrize("ending", ["finalizer-failure", "quit"])
+def test_canceled_finalize_keeps_the_partial_sealed_at_cancel(
+    monkeypatch, tmp_path, ending
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "live words", finalize=False
+        )
+    )
+    entered_stop = threading.Event()
+    finish_stop = threading.Event()
+    finalizer = None
+
+    def stop_stream_cancellable(_cancel_check):
+        entered_stop.set()
+        assert finish_stop.wait(3)
+        raise TranscriptionError("inference failed while finalizing")
+
+    try:
+        controller._stream_connect_thread.join(3)
+        runtime = controller._active_stream_transcriber
+        assert runtime.on_partial is not None
+        monkeypatch.setattr(
+            runtime, "stop_stream_cancellable", stop_stream_cancellable, raising=False
+        )
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        worker_fn, args, kwargs = controller._executor.calls[0]
+        finalizer = threading.Thread(target=worker_fn, args=args, kwargs=kwargs)
+        finalizer.start()
+        assert entered_stop.wait(3)
+        runtime.on_partial("older post-stop words")
+        assert job.post_stop_partial == "older post-stop words"
+
+        latest = "newer post-stop words waiting in Qt"
+        publisher = threading.Thread(target=runtime.on_partial, args=(latest,))
+        publisher.start()
+        publisher.join(3)
+        assert not publisher.is_alive()
+        controller.cancel_current_action()
+        assert history.load() == []
+
+        if ending == "quit":
+            controller.shutdown()
+        else:
+            controller.start_recording()
+            next_capture = controller._audio_capture
+            assert next_capture is not None
+        finish_stop.set()
+        finalizer.join(3)
+        assert not finalizer.is_alive()
+        app.processEvents()
+
+        assert [entry.text for entry in history.load()] == [latest]
+        assert not inserter.calls
+        if ending == "finalizer-failure":
+            assert controller._audio_capture is next_capture
+            assert controller._last_transcript == ""
+    finally:
+        finish_stop.set()
+        if finalizer is not None:
+            finalizer.join(3)
+        controller.shutdown()
+
+
 def test_canceled_stream_ready_result_wins_without_touching_the_next_stream(
     monkeypatch, tmp_path
 ):
@@ -6299,6 +6364,7 @@ def test_canceled_stream_ready_result_wins_without_touching_the_next_stream(
         assert old_partial is not None
         controller.stop_recording()
         old_request = controller._active_request_token
+        old_partial("first delivered preview")
 
         worker = threading.Thread(target=old_partial, args=("first queued preview",))
         worker.start()

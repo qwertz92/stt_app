@@ -15,6 +15,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   its token is retired. A provider failure that closed the microphone now
   re-arms a deferred device refresh, including a refusal published after it
   closed.
+- Quit and finalizer failure could both overwrite the partial sealed at
+  Cancel with an older Qt delivery. The handoff now moves the text to the
+  job's terminal fallback and clears the older snapshot. A completed final
+  still takes precedence and gets one history entry.
 - Clipboard verification can fail after a successful write. The restore must
   retry without repeating a paste. A failed Copy needs the snapshot from the
   same clipboard opening, and SendInput needs the selected top-level window

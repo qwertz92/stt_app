@@ -45,7 +45,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   revision without replacing the queued paste identities.
   The callback keeps the latest nonempty partial with its session token
   until the session ends. An earlier delivery of the same words cannot
-  retire a later revision in the Qt queue.
+  retire a later revision in the Qt queue. When the callback handoff is
+  sealed, the job takes ownership of that partial and clears the older Qt
+  fallback. Quit and a late finalizer failure keep the sealed text.
 - **AssemblyAI realtime (v3)**: never reintroduce v2 realtime or
   earlier Universal-Streaming. `assemblyai.streaming.v3.StreamingClient`,
   model `ASSEMBLYAI_STREAMING_MODEL` (`assemblyai-stt-3-7-realtime` since

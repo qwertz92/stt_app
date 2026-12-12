@@ -448,15 +448,10 @@ class _TranscriptionJob:
     insertion_deferred: bool = False
     runtime_transcriber: object | None = None
     runtime_lease: object | None = None
-    # The live streaming transcript as it stood when this finalize was
-    # submitted. It is the only in-app copy while the finalize is in
-    # flight, and the finalize can end without producing text at all --
-    # a cancel aborts the stream instead of stopping it, and both
-    # AssemblyAI and Deepgram can return an empty string after a socket
-    # problem. Cleared by whoever delivers real text; written to history
-    # by `_finish_transcription_job` if nobody did.
+    # The partial sealed when the session's callback handoff closed. Saved
+    # if the finalizer does not return text and cleared by successful delivery.
     stashed_partial: str = ""
-    # The latest matching callback received while the microphone was closed.
+    # The latest matching Qt delivery after Stop, until the partial is sealed.
     post_stop_partial: str = ""
     # Published before queuing the terminal signal so Quit can save the
     # finished result even if the Qt event loop cannot deliver that signal.
@@ -478,6 +473,13 @@ class _TranscriptionJob:
     # list it and Clear queue or its Cancel cannot drop it. Cleared when a
     # recording or a window defers it again, which lists it as before.
     pace_held: bool = False
+
+    def seal_stream_partial(self, published: str = "", live: str = "") -> None:
+        """Move the best known partial to the job's terminal fallback."""
+        self.stashed_partial = (
+            published or self.stashed_partial or self.post_stop_partial or live
+        )
+        self.post_stop_partial = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1513,12 +1515,10 @@ class DictationController(QtCore.QObject):
                 continue
             text = job.stream_final_text
             if not text:
-                job.stashed_partial = (
-                    (queued if job is active_job else "")
-                    or job.post_stop_partial
-                    or (live_partial if job is active_job else "")
-                    or job.stashed_partial
-                )
+                if job is active_job:
+                    job.seal_stream_partial(queued, live_partial)
+                else:
+                    job.seal_stream_partial()
                 self._save_stashed_streaming_partial(job)
                 continue
 
@@ -6344,11 +6344,9 @@ class DictationController(QtCore.QObject):
             # history-only in the background. Take the live transcript with
             # it: the reset below is what used to destroy the only in-app
             # copy, and the aborted stream returns none of its own.
-            job.stashed_partial = (
-                self._retire_published_stream_partial()
-                or job.post_stop_partial
-                or self._current_streaming_partial_text()
-                or job.stashed_partial
+            job.seal_stream_partial(
+                self._retire_published_stream_partial(),
+                self._current_streaming_partial_text(),
             )
             self._active_stream_settings = None
             self._reset_streaming_state()
@@ -8561,6 +8559,11 @@ class DictationController(QtCore.QObject):
             self._active_request_token = None
             self._retire_retry_audio_delivered_by(request_token, job)
 
+        job_partial = ""
+        if job is not None and job.mode == "streaming":
+            job.seal_stream_partial()
+            # This foreground delivery owns the history write below.
+            job_partial, job.stashed_partial = job.stashed_partial, ""
         self._finish_transcription_job(request_token)
         # A batch result with a job may join the deferred results bound for
         # its own window: the flush below holds that group back instead of
@@ -8627,7 +8630,7 @@ class DictationController(QtCore.QObject):
             # "keeping the live transcript (0 chars)".
             rescued = (
                 self._retire_published_stream_partial()
-                or (job.post_stop_partial if job is not None else "")
+                or job_partial
                 or self._current_streaming_partial_text()
             )
             if rescued:
@@ -8951,7 +8954,10 @@ class DictationController(QtCore.QObject):
         and history-only / canceled jobs are not re-inserted. The live overlay
         state is left untouched for the active session.
         """
-        if job is None or not text.strip():
+        if job is None:
+            return True
+        if not text.strip():
+            job.seal_stream_partial()
             # The stash stays set, so `_finish_transcription_job` writes it.
             return True
         job.stashed_partial = ""
@@ -10065,15 +10071,16 @@ class DictationController(QtCore.QObject):
         # failure (the wave-16 reach lens).
         preserved_audio = False
         job: _TranscriptionJob | None = None
+        job_partial = ""
         if request_token is not None:
             job = self._jobs.get(request_token)
-            if job is not None and job.post_stop_partial:
-                # The closed microphone cannot supply the WAV again. Keep the
-                # job's full recording before the failure moves it to Retry.
-                self._keep_audio_of_a_delivery(job)
+            if job is not None and job.mode == "streaming":
+                job.seal_stream_partial()
+                job_partial = job.stashed_partial
+                if job_partial:
+                    # Keep the full recording before the failure moves it to Retry.
+                    self._keep_audio_of_a_delivery(job)
             if not self._is_foreground_transcription(request_token, job):
-                if job is not None and job.post_stop_partial:
-                    job.stashed_partial = job.post_stop_partial
                 # A queued transcription failed while a newer session is
                 # active. Keep the live session's overlay state untouched and
                 # keep the audio for a manual retry, but never let the failure
@@ -10124,8 +10131,8 @@ class DictationController(QtCore.QObject):
         # Whether the store's last recording is this session's: the job's
         # own answer, and for the live stream's death the persist below.
         owns_last_recording = job is not None and job.marks_last_recording
-        if job is not None and job.post_stop_partial:
-            # The foreground error will save and show the newer partial below.
+        if job is not None:
+            # The foreground error saves and shows any partial below.
             job.stashed_partial = ""
         self._finish_transcription_job(request_token)
         self._focus_poll_timer.stop()
@@ -10139,11 +10146,10 @@ class DictationController(QtCore.QObject):
         # part already pasted into the target window, with nothing in history and
         # nothing for the overlay Copy action. Read before the reset below wipes
         # the streaming text state.
-        partial_transcript = ""
+        partial_transcript = job_partial
         partial_source_audio_path = ""
         partial_settings = self._active_stream_settings or replace(self._settings)
-        if job is not None and job.post_stop_partial:
-            partial_transcript = job.post_stop_partial
+        if job is not None and job_partial:
             partial_source_audio_path = job.source_audio_path
             partial_settings = job.settings
         pending_finalize = None
@@ -10177,11 +10183,8 @@ class DictationController(QtCore.QObject):
                 # stash that nothing cleared, and every path that delivers real
                 # text clears it first. Exactly what `_request_job_stop` does
                 # in the same situation.
-                pending_finalize.stashed_partial = (
-                    queued_partial
-                    or pending_finalize.post_stop_partial
-                    or self._current_streaming_partial_text()
-                    or pending_finalize.stashed_partial
+                pending_finalize.seal_stream_partial(
+                    queued_partial, self._current_streaming_partial_text()
                 )
             if live_source_audio_path:
                 partial_source_audio_path = live_source_audio_path
