@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
 
@@ -169,6 +170,28 @@ def test_a_file_a_history_entry_points_at_is_not_deleted(app, stores, tmp_path):
 
     assert _offer(stores, tmp_path) is None
     assert linked.path.exists()
+
+
+def test_partial_history_keeps_linked_audio_out_of_the_startup_notice(
+    app, stores, tmp_path
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "linked1")
+    matched = _keep(unfinished, "matched1")
+    pending = _keep(unfinished, "pending1")
+    linked_entry = _history_entry("Partial transcript with retained audio", "linked1")
+    linked_entry.source_audio_path = str(linked.path)
+    history.save([linked_entry, _history_entry("Already transcribed", "matched1")])
+    intact = json.loads(history.path.read_text(encoding="utf-8"))
+    history.path.write_text(json.dumps([*intact, {"text": None}]), encoding="utf-8")
+
+    dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    assert dialog._recordings == [matched, pending]
+    assert linked.path.exists()
+    assert matched.path.exists()
+    dialog.close()
 
 
 def test_nothing_unfinished_shows_nothing(app, stores, tmp_path):

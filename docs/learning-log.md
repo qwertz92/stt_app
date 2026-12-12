@@ -43,6 +43,18 @@ EOF test on Windows waited the ten-minute inference timeout because
 runner, check process retirement and keep the actual descriptor close as a
 second POSIX case. The test now bounds each request to eight seconds.
 
+## 2026-12-12: Confirm history retention changes against a complete count
+
+Both history controls could save a lower limit while a partial or locked
+history hid the entries that needed a deletion prompt. A later append could
+then discard transcripts as soon as the history was restored. Both controls
+now check the readable history before saving a reduction and repeat the
+check after confirmation in case a job added rows. Raising the limit or
+switching to unlimited can still be saved while the history is unavailable.
+Startup also protects audio explicitly linked from readable history rows
+and keeps a matching gap transcript's last recording in its slot. Automatic
+cleanup waits for complete history.
+
 ## 2026-12-12: Validate model names in scan results
 
 Blank and unknown names passed the worker output check and could overwrite

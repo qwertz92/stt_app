@@ -59,6 +59,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   and audio import read the committed retention when ready to write under
   that same lock. Unreadable settings let a finished transcript be saved
   without trimming until the actual limit can be read.
+- **A lower history limit requires a readable history count.** Both history
+  controls compare the requested value with the committed limit. A partial
+  or unreadable history blocks a reduction before the setting is published,
+  so a later dictation cannot apply an unconfirmed trim after recovery.
+  They recheck the committed limit and count under the history lock before
+  saving, in case a background job completed during the confirmation.
+  Raising the limit or switching to unlimited does not trim existing rows.
 - **An empty settings object cannot supersede a usable backup.** The app
   always writes fields. Normalizing `{}` to defaults would replace both
   copies, resetting unlimited history to the default limit. Partial legacy
@@ -159,8 +166,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   rows shows its valid rows and refuses writes. It leaves both snapshots
   intact because the valid primary rows can be newer and backup-only rows
   can represent edits or deletions. Settings recovery treats the count as
-  unknown. An imported timestamp outside the display timezone's supported
-  range is shown as stored.
+  unknown. Startup preserves audio explicitly linked from readable rows and
+  keeps the last recording of a matching gap transcript in its slot.
+  Automatic cleanup by recording ID requires complete history. An imported
+  timestamp outside the display timezone's supported range is shown as stored.
 - **`quarantine_corrupt_file(include_backup=True)` only for a backup known
   unusable** (the `payload is None` arm); a parsed payload of the wrong shape
   quarantines only its `source` file (`ProviderConnectionTestStore` lost both).

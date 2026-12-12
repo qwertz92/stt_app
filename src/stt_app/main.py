@@ -1272,14 +1272,16 @@ def _without_transcribed_recordings(
     any entry links, whatever its mode, is neither offered nor deleted: a
     dictation's gap copy whose move failed stays in this folder as the only
     audio of its entry (review 2026-11-25), and the notice's Delete or
-    Transcribe would remove or move it under that entry. An unreadable
-    history answers no entries, and every recording is offered: nothing is
-    deleted on a guess.
+    Transcribe would remove or move it under that entry. Readable links in a
+    partial history still protect their audio. Only a complete history can
+    authorize automated cleanup of files matched by recording ID alone.
     """
+    if history_store is None:
+        return recordings
     try:
-        entries = history_store.load_for_edit() if history_store is not None else []
+        entries, can_discard = history_store.load_for_recording_recovery()
     except Exception:
-        entries = []
+        return recordings
     texts_by_id: dict[str, list[str]] = {}
     linked_audio: set[str] = set()
     for entry in entries:
@@ -1287,7 +1289,11 @@ def _without_transcribed_recordings(
         if audio:
             linked_audio.add(_path_key(audio))
         recording_id = str(getattr(entry, "source_recording_id", "") or "").strip()
-        if recording_id and str(getattr(entry, "mode", "") or "") == "import":
+        if (
+            can_discard
+            and recording_id
+            and str(getattr(entry, "mode", "") or "") == "import"
+        ):
             texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
     offered = []
     for recording in recordings:
@@ -1316,8 +1322,8 @@ def _last_recording_already_transcribed(
     state=None,
 ) -> bool:
     """Whether the managed last recording's transcript is in History, told
-    by its recording id alone; a match completes the slot (unless the
-    transcript has a gap marker).
+    by its recording id alone. A match in complete history can complete the
+    slot. A gap marker protects its audio even in a partial history.
 
     No id, or no entry with it, answers False, and the caller offers the
     recording in the unfinished-recordings notice: a second transcript costs
@@ -1340,7 +1346,7 @@ def _last_recording_already_transcribed(
         or getattr(current_state, "created_at", "")
     ).strip()
     try:
-        entries = history_store.load_for_edit()
+        entries, can_discard = history_store.load_for_recording_recovery()
     except OSError:
         return False
     matching = [
@@ -1354,6 +1360,8 @@ def _last_recording_already_transcribed(
         return False
     if any(transcript_has_gap(entry.text) for entry in matching):
         return True
+    if not can_discard:
+        return False
     if getattr(current_state, "status", "") == "failed":
         # A failed slot can hold the only audio of a fallback-language
         # transcript. Only a successful completion may release it.

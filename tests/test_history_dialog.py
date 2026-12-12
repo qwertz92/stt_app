@@ -228,6 +228,28 @@ def test_reducing_limit_confirms_and_trims(monkeypatch, tmp_path):
     _ = app
 
 
+def test_reducing_limit_rechecks_the_count_after_confirmation(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_entry("one"), _entry("two"), _entry("three")])
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.save(AppSettings(history_max_items=20))
+    dialog = HistoryDialog(history, settings)
+    warnings = _record_message_boxes(monkeypatch)
+
+    def confirm(*_args):
+        history.add_entry(_entry("finished during confirmation"), max_items=20)
+        return QtWidgets.QMessageBox.Yes
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    dialog._max_items_spin.setValue(2)
+
+    assert settings.load().history_max_items == dialog._max_items_spin.value() == 20
+    assert history.count() == 4
+    assert "History changed" in warnings[0][1]
+    _ = app
+
+
 def test_a_recovered_history_can_be_reduced_to_the_default_after_confirmation(
     monkeypatch, tmp_path
 ):
@@ -993,19 +1015,15 @@ def test_a_delete_is_refused_when_the_history_cannot_be_read(
     _ = app
 
 
-def test_a_lowered_limit_reports_a_history_it_cannot_trim(
-    monkeypatch, tmp_path, files_no_read_gets_past
+@pytest.mark.parametrize("unreadable", [True, False])
+@pytest.mark.parametrize("new_limit", [1, 30, 0])
+def test_limit_changes_with_an_unavailable_history(
+    monkeypatch, tmp_path, files_no_read_gets_past, unreadable, new_limit
 ):
-    """The limit is saved and the trim is not, so both have to be reported.
-
-    `_persist_limit` writes `settings.json`, which is readable here; the trim
-    that follows it reads the history and refuses. The spin box keeps the new
-    limit because the setting really was stored -- only the deletion behind it
-    did not happen.
-    """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     history_store = TranscriptHistoryStore(path=tmp_path / "history.json")
     history_store.save([_entry("alpha"), _entry("beta"), _entry("gamma")])
+    intact = history_store.path.read_bytes()
     settings_store = SettingsStore(tmp_path / "settings.json")
     settings_store.save(AppSettings(history_max_items=20))
     dialog = HistoryDialog(
@@ -1013,14 +1031,31 @@ def test_a_lowered_limit_reports_a_history_it_cannot_trim(
         settings_store=settings_store,
     )
     shown = _record_message_boxes(monkeypatch)
+    if unreadable:
+        locked_paths = (history_store.path, backup_path(history_store.path))
+    else:
+        history_store.path.write_text(
+            json.dumps([json.loads(intact)[0], {"text": None}]), encoding="utf-8"
+        )
+        locked_paths = ()
 
-    with files_no_read_gets_past(history_store.path, backup_path(history_store.path)):
-        dialog._max_items_spin.setValue(1)
+    with files_no_read_gets_past(*locked_paths):
+        dialog._max_items_spin.setValue(new_limit)
 
-    assert [title for title, _text in shown] == ["History not trimmed"]
-    assert "could not be read" in shown[0][1]
-    assert settings_store.load().history_max_items == 1
-    assert history_store.count() == 3
+    if not unreadable:
+        assert backup_path(history_store.path).read_bytes() == intact
+        history_store.path.write_bytes(intact)
+    saved_limit = settings_store.load().history_max_items
+    assert history_store.add_entry(_entry("delta"), max_items=saved_limit)
+    assert history_store.count() == 4
+    expected_limit = 20 if new_limit == 1 else new_limit
+    assert saved_limit == dialog._max_items_spin.value() == expected_limit
+    if new_limit == 1:
+        assert [title for title, _text in shown] == ["History limit unchanged"]
+        reason = "could not be read" if unreadable else "partially damaged"
+        assert reason in shown[0][1]
+    else:
+        assert shown == []
     _ = app
 
 

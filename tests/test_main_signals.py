@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import threading
@@ -1462,8 +1463,9 @@ def test_an_error_the_overlay_cannot_show_reaches_the_tray(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("partial_history", [False, True])
 def test_a_transcript_with_a_gap_does_not_complete_its_recording_at_startup(
-    tmp_path,
+    tmp_path, partial_history
 ):
     """The controller keeps the recording of a transcript with a gap marker
     (marked failed), and the startup check must not undo that: it finds the
@@ -1487,6 +1489,11 @@ def test_a_transcript_with_a_gap_does_not_complete_its_recording_at_startup(
         ),
         max_items=20,
     )
+    if partial_history:
+        entries = json.loads(history.path.read_text(encoding="utf-8"))
+        history.path.write_text(
+            json.dumps([*entries, {"text": None}]), encoding="utf-8"
+        )
 
     assert _last_recording_already_transcribed(store, history) is True
     assert store.audio_path.is_file()

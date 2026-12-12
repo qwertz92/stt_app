@@ -4274,6 +4274,9 @@ def test_save_with_key_error_does_not_mutate_settings_history_or_emit_signal():
         def count(self) -> int:
             return 0
 
+        def load_for_edit(self) -> list[TranscriptHistoryEntry]:
+            return []
+
         def recent_entries_with_count(self, _limit: int):
             return [], 0
 
@@ -4395,6 +4398,9 @@ def test_settings_save_failure_does_not_trim_history_or_emit_signal():
         def count(self) -> int:
             return 0
 
+        def load_for_edit(self) -> list[TranscriptHistoryEntry]:
+            return []
+
         def recent_entries_with_count(self, _limit: int):
             return [], 0
 
@@ -4427,6 +4433,9 @@ def test_history_cleanup_failure_keeps_saved_settings_and_reports_error():
     class _FailingHistoryStore:
         def count(self) -> int:
             return 0
+
+        def load_for_edit(self) -> list[TranscriptHistoryEntry]:
+            return []
 
         def recent_entries_with_count(self, _limit: int):
             return [], 0
@@ -7064,6 +7073,9 @@ class _CountingHistoryStore:
     def count(self) -> int:
         return self._count
 
+    def load_for_edit(self) -> list[None]:
+        return [None] * self._count
+
     def apply_max_items(self, limit: int) -> None:
         self.trimmed_to.append(int(limit))
         if limit > 0:
@@ -7368,6 +7380,99 @@ def test_a_limit_the_user_really_changed_still_wins_and_still_trims(monkeypatch)
     assert store.saved is not None
     assert store.saved.history_max_items == 600
     assert history.trimmed_to == [600]
+    dialog.deleteLater()
+    _ = app
+
+
+@pytest.mark.parametrize("append_during_confirmation", [True, False])
+def test_settings_recheck_the_count_after_confirming_a_reduction(
+    monkeypatch, tmp_path, append_during_confirmation
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_history_entry(text) for text in ("one", "two", "three")])
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.save(AppSettings(history_max_items=20))
+    dialog = SettingsDialog(
+        settings_store=settings,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    dialog._history_store = history
+    dialog.history_max_spin.setValue(2)
+
+    def confirm(*_args):
+        if append_during_confirmation:
+            history.add_entry(
+                _history_entry("finished during confirmation"), max_items=20
+            )
+        return QtWidgets.QMessageBox.Yes
+
+    persist_keys = dialog._persist_provider_key_changes
+
+    def save_keys():
+        assert not append_during_confirmation
+        history.add_entry(_history_entry("finished while saving keys"), max_items=20)
+        return persist_keys()
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    monkeypatch.setattr(dialog, "_persist_provider_key_changes", save_keys)
+    dialog._save()
+
+    assert settings.load().history_max_items == 20
+    assert history.count() == 4
+    assert dialog.has_unsaved_changes()
+    assert "History changed" in dialog._save_status_label.text()
+    dialog.deleteLater()
+    _ = app
+
+
+@pytest.mark.parametrize("unreadable", [True, False])
+@pytest.mark.parametrize("new_limit", [1, 30, 0, 20])
+def test_settings_save_with_an_unavailable_history(
+    monkeypatch, tmp_path, files_no_read_gets_past, unreadable, new_limit
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(AppSettings(history_max_items=20, completion_beep_enabled=False))
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_history_entry(text) for text in ("first", "second", "third")])
+    intact = history.path.read_bytes()
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=_FakeSecretStore(), app_logger=_FakeLogger()
+    )
+    dialog._history_store = history
+    dialog._refresh_history_list(force=True)
+    dialog.history_max_spin.setValue(new_limit)
+    dialog.completion_beep_checkbox.setChecked(True)
+    if unreadable:
+        locked_paths = (history.path, backup_path(history.path))
+    else:
+        history.path.write_text(
+            json.dumps([json.loads(intact)[0], {"text": None}]), encoding="utf-8"
+        )
+        locked_paths = ()
+
+    with files_no_read_gets_past(*locked_paths):
+        dialog._save()
+
+    if not unreadable:
+        assert backup_path(history.path).read_bytes() == intact
+        history.path.write_bytes(intact)
+    saved = store.load()
+    assert history.add_entry(
+        _history_entry("fourth"), max_items=saved.history_max_items
+    )
+    assert history.count() == 4
+    if new_limit == 1:
+        assert saved.history_max_items == 20
+        assert dialog.has_unsaved_changes()
+        reason = "could not be read" if unreadable else "partially damaged"
+        assert reason in dialog._save_status_label.text()
+    else:
+        assert saved.history_max_items == new_limit
+        assert saved.completion_beep_enabled
+        assert dialog._save_status_label.text() == "✓ Settings saved"
     dialog.deleteLater()
     _ = app
 

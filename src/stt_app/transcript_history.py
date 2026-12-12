@@ -173,11 +173,20 @@ class TranscriptHistoryStore:
             return entries
 
     def load_for_edit(self) -> list[TranscriptHistoryEntry]:
-        """Read history for a decision that could delete stored audio."""
+        """Require a complete history for a decision that could delete data."""
         with self._lock:
             entries = self.load()
             self._refuse_after_read()
             return entries
+
+    def load_for_recording_recovery(self) -> tuple[list[TranscriptHistoryEntry], bool]:
+        """Return rows used to protect audio and whether they can authorize cleanup."""
+        with self._lock:
+            entries = self.load()
+            if self._last_read_source == _SOURCE_PARTIAL:
+                return entries, False
+            self._refuse_after_read()
+            return entries, True
 
     def _refuse_after_read(self) -> None:
         self._require_writable_source(self._last_read_source)

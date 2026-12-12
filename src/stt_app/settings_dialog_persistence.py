@@ -29,6 +29,11 @@ from .config import (
     DEFAULT_START_BEEP_TONE,
     REMOTE_MODEL_LIST_ENGINES,
 )
+from .history_ui_actions import (
+    confirm_history_limit_reduction,
+    history_limit_is_reduced,
+    require_confirmed_history_reduction,
+)
 from .hotkey import parse_hotkey
 from .persistence import lock_for_path
 from .secret_store import (
@@ -650,6 +655,7 @@ class _PersistenceMixin:
         endpoint_key_routes: dict[str, str],
         *,
         keys_only: bool = False,
+        confirmed_history_count: int | None = None,
     ) -> tuple[AppSettings, AppSettings, bool, set[str]]:
         """Read, merge and write under the same in-process settings path lock."""
         if staged_keys:
@@ -660,12 +666,34 @@ class _PersistenceMixin:
                 widget_settings,
                 **{f"has_{provider}_key": True for provider in staged_keys},
             )
-        path = getattr(self._settings_store, "path", None)
-        with lock_for_path(path) if path is not None else nullcontext():
+        edits_finite_limit = (
+            widget_settings.history_max_items > 0
+            and widget_settings.history_max_items
+            != self._populated_settings.history_max_items
+        )
+        history_path = (
+            getattr(self._history_store, "path", None) if edits_finite_limit else None
+        )
+        settings_path = getattr(self._settings_store, "path", None)
+        history_lock = (
+            lock_for_path(history_path) if history_path is not None else nullcontext()
+        )
+        settings_lock = (
+            lock_for_path(settings_path) if settings_path is not None else nullcontext()
+        )
+        # Audio imports hold the history lock while reading the committed limit.
+        with history_lock, settings_lock:
             stored_settings = self._load_settings_for_edit()
             updated = self._dialog_edits_over_stored(
                 widget_settings, stored_settings
             ).with_legacy_key_routes(stored_settings)
+            if edits_finite_limit:
+                require_confirmed_history_reduction(
+                    self._history_store,
+                    stored_settings.history_max_items,
+                    updated.history_max_items,
+                    confirmed_history_count,
+                )
             # Endpoint and helper fields can merge independently. A command
             # may only go to the route approved in one complete configuration.
             merged_pair = self._custom_key_command_pair(
@@ -1382,28 +1410,31 @@ class _PersistenceMixin:
             return
 
         requested_history_limit = int(self.history_max_spin.value())
-        current_history_count = self._history_store.count()
         history_limit_changed = requested_history_limit != int(
             self._populated_settings.history_max_items
         )
-        if (
-            history_limit_changed
-            and requested_history_limit > 0
-            and current_history_count > requested_history_limit
-        ):
-            to_delete = current_history_count - requested_history_limit
-            answer = QtWidgets.QMessageBox.question(
-                self,
-                "Reduce history size",
-                (
-                    f"Reducing the history limit to {requested_history_limit} will "
-                    f"delete {to_delete} oldest entr{'y' if to_delete == 1 else 'ies'}.\n\n"
-                    "Do you want to continue?"
-                ),
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No,
-            )
-            if answer != QtWidgets.QMessageBox.Yes:
+        confirmed_history_count = None
+        if history_limit_changed and requested_history_limit > 0:
+            try:
+                committed_limit = self._load_settings_for_edit().history_max_items
+                if history_limit_is_reduced(committed_limit, requested_history_limit):
+                    confirmed_history_count = confirm_history_limit_reduction(
+                        self, self._history_store, requested_history_limit
+                    )
+                    if confirmed_history_count is None:
+                        return
+                    if confirmed_history_count > requested_history_limit:
+                        # The confirmation runs a nested UI loop. Before touching
+                        # credentials, check if another job filled history meanwhile.
+                        require_confirmed_history_reduction(
+                            self._history_store,
+                            committed_limit,
+                            requested_history_limit,
+                            confirmed_history_count,
+                        )
+            except OSError as exc:
+                self._set_bottom_status(f"History limit unchanged: {exc}")
+                self._save_status_timer.start()
                 return
 
         (
@@ -1435,7 +1466,11 @@ class _PersistenceMixin:
 
         try:
             stored_settings, settings, settings_changed, _ = self._commit_dialog_edits(
-                widget_settings, key_storage_changed, staged, endpoint_key_routes
+                widget_settings,
+                key_storage_changed,
+                staged,
+                endpoint_key_routes,
+                confirmed_history_count=confirmed_history_count,
             )
         except Exception as exc:
             logger = getattr(self, "_settings_perf_logger", None)
@@ -1483,8 +1518,8 @@ class _PersistenceMixin:
         # says otherwise. `test_the_merge_still_holds_on_the_second_save_of_one
         # _session` fails on exactly that substitution.
         saved_history_limit = int(settings.history_max_items)
-        if saved_history_limit != int(stored_settings.history_max_items) and (
-            saved_history_limit > 0
+        if history_limit_is_reduced(
+            stored_settings.history_max_items, saved_history_limit
         ):
             try:
                 self._history_store.apply_max_items(saved_history_limit)
