@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from PySide6 import QtCore, QtWidgets
@@ -275,6 +276,81 @@ def test_notice_rechecks_history_before_changing_a_recording(
 
         assert linked.path.read_bytes() == b"RIFF"
         assert "linked" in dialog.status_label.text().lower()
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+@pytest.fixture
+def aliased_recordings(stores, tmp_path):
+    last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    alias = tmp_path / "aliased"
+    try:
+        alias.symlink_to(unfinished.directory, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory links are unavailable: {exc}")
+    return (last, history, UnfinishedRecordingStore(alias)), recording
+
+
+def test_startup_preserves_audio_linked_through_a_directory_alias(
+    app, aliased_recordings, tmp_path
+):
+    stores, recording = aliased_recordings
+    _last, history, _unfinished = stores
+    entry = _history_entry("A language fallback retained audio", recording.recording_id)
+    entry.source_audio_path = str(recording.path)
+    history.save([entry])
+
+    assert _offer(stores, tmp_path) is None
+    assert recording.path.read_bytes() == b"RIFF"
+
+
+@pytest.mark.parametrize("operation", ["delete", "move"])
+def test_notice_retires_a_row_linked_through_a_directory_alias(
+    app, aliased_recordings, tmp_path, monkeypatch, operation
+):
+    stores, recording = aliased_recordings
+    _last, history, _unfinished = stores
+    dialog = _offer(stores, tmp_path)
+    assert dialog is not None
+    try:
+        entry = _history_entry("Imported after the dialog opened", "")
+        entry.source_audio_path = str(recording.path)
+        history.save([entry])
+        dialog.table.selectRow(0)
+        monkeypatch.setattr(dialog, "_confirm_delete", lambda *_args: True)
+        button = dialog.delete_button if operation == "delete" else dialog.keep_button
+        button.click()
+
+        assert recording.path.read_bytes() == b"RIFF"
+        assert "linked" in dialog.table.item(0, 3).text().lower()
+        assert not dialog.transcribe_all_button.isEnabled()
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_startup_leaves_audio_when_its_identity_cannot_be_checked(
+    app, stores, tmp_path, monkeypatch
+):
+    _last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    history.save(
+        [_history_entry("A matching ID is only a hint", recording.recording_id)]
+    )
+    resolve = Path.resolve
+
+    def _resolve(path, *args, **kwargs):
+        if path == recording.path:
+            raise PermissionError("The original path is temporarily unavailable")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _resolve)
+    dialog = _offer(stores, tmp_path)
+    assert dialog is not None
+    try:
+        assert recording.path.read_bytes() == b"RIFF"
         assert dialog.reveal_button.isEnabled()
     finally:
         dialog.close()

@@ -1983,6 +1983,24 @@ class DictationController(QtCore.QObject):
         path = str(recording.path)
         if not os.path.isfile(path):
             return False, "The recording is no longer available."
+        try:
+            with self._history_store.reserve_recording_audio(
+                recording.path, recovery=True
+            ):
+                # The notice is modeless. A stale row may already have linked
+                # audio in History, so refuse before submitting provider work.
+                with self._history_store.guard_recovery_audio(recording.path):
+                    pass
+                return self._transcribe_reserved_recovery(recording, progress_callback)
+        except OSError as exc:
+            return False, str(exc)
+
+    def _transcribe_reserved_recovery(
+        self,
+        recording: UnfinishedRecording,
+        progress_callback: Callable[[str], None] | None,
+    ) -> tuple[bool, str]:
+        path = str(recording.path)
         settings = replace(self._settings, mode="batch")
         fell_back = False
         if recording.language_mode:
@@ -12627,10 +12645,20 @@ class DictationController(QtCore.QObject):
         with self._audio_file_in_use(path):
             ok = False
             try:
-                ok, text = self._transcribe_audio_file_in_use(
-                    path, settings_override, progress_callback, expected_recording_id
-                )
+                with self._history_store.reserve_recording_audio(path):
+                    ok, text = self._transcribe_audio_file_in_use(
+                        path,
+                        settings_override,
+                        progress_callback,
+                        expected_recording_id,
+                    )
                 return ok, text
+            except (FileNotFoundError, NotADirectoryError):
+                if expected_recording_id is not None:
+                    return False, SELECTED_RECORDING_UNAVAILABLE
+                return False, "Selected file does not exist."
+            except OSError as exc:
+                return False, str(exc)
             finally:
                 if not ok:
                     with self._audio_files_in_use_lock:
@@ -12688,6 +12716,7 @@ class DictationController(QtCore.QObject):
         )
         created_recovery_copy: Path | None = None
         recovery_path: Path | None = None
+        recovery_reservation = contextlib.ExitStack()
         try:
             if (
                 managed_snapshot is not None
@@ -12718,6 +12747,18 @@ class DictationController(QtCore.QObject):
                         "A recovery copy of the imported last recording could not be saved "
                         "(see the log). A newer dictation can replace its audio."
                     )
+                else:
+                    # The modeless notice can already list this copy if
+                    # startup adopted the slot but could not mark it completed.
+                    # Import may link or discard the copy after its provider call.
+                    try:
+                        recovery_reservation.enter_context(
+                            self._history_store.reserve_recording_audio(
+                                recovery_path, recovery=True
+                            )
+                        )
+                    except OSError as exc:
+                        return False, str(exc)
             base_settings = settings_override or self._settings
             settings = replace(
                 _settings_with_displayed_local_language(base_settings), mode="batch"
@@ -12812,7 +12853,10 @@ class DictationController(QtCore.QObject):
                 and recording_id not in self._secured_recordings
             ):
                 try:
-                    created_recovery_copy.unlink(missing_ok=True)
+                    with self._history_store.guard_recovery_audio(
+                        created_recovery_copy
+                    ):
+                        created_recovery_copy.unlink(missing_ok=True)
                 except OSError:
                     self._logger.exception(
                         "Failed to remove a completed import's recovery copy"
@@ -12841,6 +12885,8 @@ class DictationController(QtCore.QObject):
                         "Failed to persist imported recording failure state"
                     )
             return False, str(exc)
+        finally:
+            recovery_reservation.close()
 
     def _keep_audio_of_an_imported_last_recording(
         self, audio_source: str | bytes, recording_id: str

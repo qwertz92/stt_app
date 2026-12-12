@@ -3561,7 +3561,7 @@ def test_a_background_failure_marks_its_own_recording_failed(known):
     _ = app
 
 
-class _HistoryStoreThatRefuses:
+class _HistoryStoreThatRefuses(TranscriptHistoryStore):
     """A history write that raises -- a locked file, a full disk."""
 
     def add_entry(self, _entry, _limit):
@@ -3605,13 +3605,14 @@ def test_a_canceled_jobs_late_end_keeps_the_cancels_mark(road):
     _ = app
 
 
-def test_a_background_success_whose_history_write_failed_keeps_its_audio():
+def test_a_background_success_whose_history_write_failed_keeps_its_audio(tmp_path):
     """With `save_last_wav` off the completion mark deletes the recording, and
     after a refused history write that audio is the transcript's only copy:
     the mark is skipped, and the refusal is logged where it happened."""
     store = _StoreWithIds("rec-A")
     controller, app = _make_controller(
-        last_recording_store=store, history_store=_HistoryStoreThatRefuses()
+        last_recording_store=store,
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
     controller._executor = ImmediateExecutor()
     controller._transcribe_worker = (  # type: ignore[method-assign]
@@ -4714,7 +4715,7 @@ def test_a_transcribed_file_history_refused_is_a_failure_that_keeps_the_text(
     last_recording_store._available = True
     controller, app = _make_controller(
         last_recording_store=last_recording_store,
-        history_store=_HistoryStoreThatRefuses(),
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
 
     class _FakeTranscriber:
@@ -4759,7 +4760,7 @@ def test_a_refused_history_write_keeps_the_text_when_the_failure_mark_fails(
     last_recording_store._available = True
     controller, app = _make_controller(
         last_recording_store=last_recording_store,
-        history_store=_HistoryStoreThatRefuses(),
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
 
     class _FakeTranscriber:

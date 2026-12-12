@@ -14078,3 +14078,20 @@ All five pass on the development PC and fail on the runner's 1028x749 desktop;
   runner the result label makes the Models tab scroll, and the scroll bar
   moves the right-aligned button by its 12 px. The test now asserts exactly
   that movement and nothing else.
+
+## 2026-12-12: Recovery and Import share unfinished audio
+
+The modeless recovery notice and the Import tab could act on the same WAV.
+Import read the bytes before recovery checked History, and its History entry
+could then point to the original after Delete or Keep files had removed it.
+Following Show in folder also exposed the resolved path, which the lexical
+History check treated as a second file. Use the resolved WAV to coordinate
+the actions before provider work, keep the reservation until the History
+commit, and preserve the separate History check against existing links.
+Startup cleanup uses the same path identity, and a path that cannot be
+checked stays available for recovery. A stale row with a confirmed link is
+resolved without starting another transcription.
+
+Regression cases drive stale and busy rows through the notice buttons,
+exercise both directions of the transcription race with synthetic WAV bytes,
+and check a resolved directory alias and an unavailable identity at startup.

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -63,6 +65,64 @@ def failure_reason(message: str) -> str:
 
 def recording_audio_path_key(path: Path | str) -> str:
     return os.path.normcase(os.path.abspath(path))
+
+
+def _resolved_recording_audio_key(path: Path | str) -> str:
+    try:
+        return recording_audio_path_key(Path(path).resolve(strict=True))
+    except (RuntimeError, ValueError) as exc:
+        raise StoreUnavailableError(
+            f"The audio path could not be checked: {path}"
+        ) from exc
+
+
+class RecoveryAudioLinkedError(StoreUnavailableError):
+    """History already owns the audio of a stale recovery row."""
+
+    def __init__(self) -> None:
+        super().__init__("A transcript in History is linked to this recording.")
+
+
+class RecoveryAudioLinks:
+    """Look up recovery audio while avoiding unrelated History filesystem paths."""
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        self._paths_by_name: dict[str, set[str]] = {}
+        self._short_paths: set[str] = set()
+        for path in paths:
+            if not path:
+                continue
+            key = recording_audio_path_key(path)
+            name = os.path.basename(key)
+            self._paths_by_name.setdefault(name, set()).add(key)
+            if os.name == "nt" and re.fullmatch(r"[^~]+~[0-9]+\.wav", name):
+                self._short_paths.add(key)
+
+    def contains(self, path: Path) -> bool:
+        key = recording_audio_path_key(path)
+        named = self._paths_by_name.get(os.path.basename(key), ())
+        if key in named:
+            return True
+        # Reveal resolves the recovery path before opening Explorer. A History
+        # import of that path can spell a junction or a file link differently.
+        resolved = _resolved_recording_audio_key(path)
+        real_named = self._paths_by_name.get(os.path.basename(resolved), ())
+        if resolved in real_named:
+            return True
+        for candidate in {*named, *real_named, *self._short_paths}:
+            try:
+                if _resolved_recording_audio_key(candidate) == resolved:
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                # History can retain entries whose audio was removed.
+                continue
+        return False
+
+
+@dataclass(slots=True)
+class _AudioReservation:
+    recovery: bool
+    count: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +217,8 @@ class TranscriptHistoryStore:
         self._path = path or transcript_history_path()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = lock_for_path(self._path)
+        self._audio_reservations: dict[str, _AudioReservation] = {}
+        self._audio_reservation_lock = threading.Lock()
         # Read-modify-write callers hold the path lock across both steps.
         self._last_read_source = "missing"
 
@@ -198,19 +260,47 @@ class TranscriptHistoryStore:
             return entries, True
 
     @contextmanager
+    def reserve_recording_audio(
+        self, path: Path | str, *, recovery: bool = False
+    ) -> Iterator[None]:
+        """Keep Import and recovery from acting on the same WAV at once."""
+        key = _resolved_recording_audio_key(path)
+        with self._audio_reservation_lock:
+            reservation = self._audio_reservations.get(key)
+            if reservation is None:
+                reservation = _AudioReservation(recovery)
+                self._audio_reservations[key] = reservation
+            elif recovery or reservation.recovery:
+                raise StoreUnavailableError(
+                    "This recording is in use by another transcription or recovery action."
+                )
+            else:
+                reservation.count += 1
+        try:
+            yield
+        finally:
+            with self._audio_reservation_lock:
+                reservation.count -= 1
+                if reservation.count == 0:
+                    del self._audio_reservations[key]
+
+    @contextmanager
+    def change_recovery_audio(self, path: Path) -> Iterator[None]:
+        """Reserve a recovery WAV and prevent new links during a move or delete."""
+        with (
+            self.reserve_recording_audio(path, recovery=True),
+            self.guard_recovery_audio(path),
+        ):
+            yield
+
+    @contextmanager
     def guard_recovery_audio(self, path: Path) -> Iterator[None]:
         """Prevent a recovery action from removing or moving linked audio."""
         with self._lock:
             entries = self.load_for_edit()
-            key = recording_audio_path_key(path)
-            if any(
-                entry.source_audio_path
-                and recording_audio_path_key(entry.source_audio_path) == key
-                for entry in entries
-            ):
-                raise StoreUnavailableError(
-                    "A transcript in History is linked to this recording."
-                )
+            links = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
+            if links.contains(path):
+                raise RecoveryAudioLinkedError()
             # A different app worker cannot link the path until the action ends.
             yield
 

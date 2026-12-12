@@ -361,13 +361,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   only a partial history or a backup of a locked primary, explicit links
   still hide their audio from the notice and matches by ID alone never delete it.
   A listed row might still be linked by a transcript absent from that snapshot.
-  Delete, Keep files and the recovery worker's History commit each recheck the
-  current complete History before changing the original. If the check fails,
-  the file stays in place and Show in folder remains available. The History
-  lock covers this check and the change, so another History write cannot link
-  the original between them. Startup resolves the archive destination without
-  opening or creating it. Keep files reports an unavailable archive if chosen,
-  while the notice can still show or transcribe the original recordings.
+  Delete, Keep files and the recovery worker check the current complete History
+  before touching audio, and recovery checks again under the History lock at its
+  commit. A confirmed link retires a stale row and leaves Show in folder
+  available. A failed check leaves the original untouched. Check lexical and
+  resolved paths, since Show in folder resolves the WAV before opening Explorer
+  and Import can save that spelling of a junction path. Startup limits physical
+  lookup to the recovery WAV and plausible History links, and uncertainty
+  prevents automatic removal by recording ID. Import and recovery also reserve
+  the resolved WAV through the History commit, so an in-progress Import cannot
+  link a file that recovery just moved or deleted. A busy refusal is retryable.
+  Import of the managed last recording also reserves its unfinished copy
+  when it may need that copy for a gap in the transcript.
+  Startup resolves the archive destination without opening or creating it. Keep
+  files reports an unavailable archive if chosen, while the notice can still
+  show or transcribe the original recordings.
   `transcribe_unfinished_recording` keeps the file as the recording settings
   keep a dictation's audio (owner's request 2026-10-09): with "Archive every
   recording" it copies to the archive as

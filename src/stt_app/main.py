@@ -56,7 +56,11 @@ from .transcriber.local_webgpu_asr import (
     NODE_PACKAGES_NOTICE_TITLE,
     set_node_packages_notice_handler,
 )
-from .transcript_history import TranscriptHistoryStore, recording_audio_path_key
+from .transcript_history import (
+    RecoveryAudioLinkedError,
+    RecoveryAudioLinks,
+    TranscriptHistoryStore,
+)
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from .update_checker import (
@@ -1178,7 +1182,7 @@ def _offer_unfinished_recordings(
         ),
         language_note=language_note,
         guard_recovery_audio=(
-            history_store.guard_recovery_audio if history_store is not None else None
+            history_store.change_recovery_audio if history_store is not None else None
         ),
     )
     if problems:
@@ -1284,11 +1288,8 @@ def _without_transcribed_recordings(
     except Exception:
         return recordings
     texts_by_id: dict[str, list[str]] = {}
-    linked_audio: set[str] = set()
+    linked_audio = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
     for entry in entries:
-        audio = str(getattr(entry, "source_audio_path", "") or "").strip()
-        if audio:
-            linked_audio.add(recording_audio_path_key(audio))
         recording_id = str(getattr(entry, "source_recording_id", "") or "").strip()
         if (
             can_discard
@@ -1298,9 +1299,12 @@ def _without_transcribed_recordings(
             texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
     offered = []
     for recording in recordings:
-        if recording_audio_path_key(recording.path) in linked_audio:
-            # An entry links to this very file (a gap transcript, or one whose
-            # move to the recordings folder failed): the only audio.
+        try:
+            if linked_audio.contains(recording.path):
+                continue
+        except OSError:
+            # An uncertain path identity can never authorize startup cleanup.
+            offered.append(recording)
             continue
         texts = texts_by_id.get(recording.recording_id)
         if texts is None:
@@ -1308,11 +1312,15 @@ def _without_transcribed_recordings(
             continue
         if not any(transcript_has_gap(text) for text in texts):
             try:
-                unfinished_store.discard(recording)
+                with history_store.change_recovery_audio(recording.path):
+                    unfinished_store.discard(recording)
+            except RecoveryAudioLinkedError:
+                continue
             except OSError:
                 logging.getLogger(APP_LOGGER_NAME).exception(
                     "Failed to delete a transcribed recording"
                 )
+                offered.append(recording)
     return offered
 
 

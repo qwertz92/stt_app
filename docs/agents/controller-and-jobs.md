@@ -27,8 +27,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **Keep audio until a durable transcript exists.** Quiet captured audio
   and a managed file import can outlive the last-recording slot. The
   unfinished store holds them until a successful result is saved. Startup
-  recovery keeps the original until the history append succeeds. The
-  archive can temporarily exceed its quota while an older file is in use.
+  recovery keeps the original until the history append succeeds. The archive
+  can temporarily exceed its quota while an older file is in use.
+- **A recovery WAV has one owner during transcription or a file action.**
+  The History store coordinates access between the modeless recovery
+  notice and Import. Its short reservation lock is released before file I/O,
+  History operations and provider work. Recovery holds its reservation from
+  preflight through commit; a stale row with a confirmed History link never
+  submits another provider call. See `persistence-and-history.md` for alias
+  handling and cleanup.
 - **File jobs count towards Quit.** An audio import or retranscription
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
