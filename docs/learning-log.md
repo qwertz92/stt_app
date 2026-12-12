@@ -19,6 +19,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   retry without repeating a paste. A failed Copy needs the snapshot from the
   same clipboard opening, and SendInput needs the selected top-level window
   as well as the caret child used by WM_PASTE.
+- A failed explicit Copy can be followed by a rich-text copy with the same
+  plain text. Its restore uses the sequence verified inside the original write,
+  both on the timer and when a later paste takes over.
 - Match each hotkey message against the active chord. Until Explorer accepts
   version four, handle the tray icon's legacy mouse releases.
 - A warm default microphone can be active and stale at the same time. Invalidate

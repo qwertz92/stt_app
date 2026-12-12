@@ -174,9 +174,9 @@ class _ClipboardWriteUnconfirmedError(ClipboardContentionError):
     """Our write finished and its close was lost, and it could not be read back.
 
     Contention for the paste: nothing may go out. But the transcript is most
-    likely on the clipboard in place of the user's content, so the transaction
-    hands `marker` (the counter read before the failed read-back) to a later
-    restore, which runs only while the clipboard still holds the transcript.
+    likely on the clipboard in place of the user's content. For a paste the
+    retry checks its text. For an explicit Copy the marker comes from inside
+    the write, and the retry requires the same sequence.
     """
 
     def __init__(self, message: str, marker: int | None) -> None:
@@ -296,12 +296,11 @@ class _PendingRestore:
 
     transaction_id: int
     previous_state: object
-    # The clipboard's sequence counter right after our last write to it: the
-    # transcript, or a restore attempt that failed after its `EmptyClipboard`.
+    # The clipboard's sequence counter right after our last write to it.
     # An unchanged counter is how a retry knows nobody wrote since.
     marker: int | None
-    # What our write left on the clipboard, or None when it left it emptied
-    # or holding a partial restore: then only the counter can say "ours".
+    # What our paste left on the clipboard. None requires the same sequence,
+    # as after a partial mutation or an unconfirmed explicit Copy.
     text: str | None
     target_hwnd: int | None
     armed_at: float
@@ -851,6 +850,7 @@ class Win32ClipboardBackend:
         # retry must not empty a clipboard someone else has written to since.
         emptied = False
         mutation_sequence: int | None = None
+        copy_sequence: int | None = None
         # Registering needs no open clipboard, so it stays out of the open.
         exclusion_format_ids = (
             self._history_exclusion_format_ids() if exclude_from_history else []
@@ -859,6 +859,7 @@ class Win32ClipboardBackend:
 
         def _write_into_open_clipboard() -> None:
             nonlocal emptied, exclusion_failures, mutation_sequence, offer
+            nonlocal copy_sequence
             if emptied:
                 if mutation_sequence is None:
                     raise _spent()
@@ -907,6 +908,8 @@ class Win32ClipboardBackend:
                 exclusion_failures = self._set_history_exclusion_formats(
                     exclusion_format_ids
                 )
+            if before_write is not None:
+                copy_sequence = self._sequence_of_open_copy()
 
         def _spent() -> TextInsertionError:
             message = (
@@ -930,7 +933,12 @@ class Win32ClipboardBackend:
         )
         _log_history_exclusion_failures("write", exclusion_failures)
         if lost_close and owner is None:
-            return self._confirm_write_landed(text)
+            sequence = (
+                copy_sequence
+                if before_write is not None
+                else self.get_clipboard_sequence_number()
+            )
+            return self._confirm_write_landed(text, sequence)
         if lost_close:
             # Reading the text back would fetch it from our own window and
             # use the receipt up; the window still owning the clipboard says
@@ -1110,7 +1118,21 @@ class Win32ClipboardBackend:
                 "writing to it; left the current clipboard untouched."
             )
 
-    def _confirm_write_landed(self, text: str) -> ClipboardMarker:
+    def _sequence_of_open_copy(self) -> int | None:
+        # Read the eager write's counter before CloseClipboard. The counter
+        # alone can still be read if a manager takes our open away, so verify
+        # that we still have it with a call that requires an open clipboard.
+        sequence = self._sequence_after_mutation()
+        try:
+            if win32clipboard.EnumClipboardFormats(0) == win32con.CF_UNICODETEXT:
+                return sequence
+        except Exception:
+            _LOGGER.debug(
+                "Could not verify the explicit copy's sequence", exc_info=True
+            )
+        return None
+
+    def _confirm_write_landed(self, text: str, sequence: int | None) -> ClipboardMarker:
         """Our write finished, but another program closed the clipboard first.
 
         `SetClipboardData` handed the data over and only `CloseClipboard` was
@@ -1119,20 +1141,17 @@ class Win32ClipboardBackend:
         the handle: exactly our text means the write landed and the paste may
         go on; anything else is contention.
 
-        The counter is read BEFORE the text. Read after it, a foreign write
-        between the two reads would become "our" marker -- the gap
-        `ClipboardMarker` exists to close. Read before, the marker can only
-        describe a state at or before the one whose text was confirmed.
+        The caller sampled the counter before the read-back. For an explicit
+        Copy it sampled the counter before closing the original write.
         """
-        sequence = self.get_clipboard_sequence_number()
         try:
             current = self.get_clipboard_text()
         except Exception as exc:
-            # Most likely our transcript is there and the user's content is
-            # gone: the caller restores it later, once it can be read.
+            # Our text most likely replaced the user's content. Hand the
+            # caller the evidence it can use to restore the old clipboard.
             raise _ClipboardWriteUnconfirmedError(
                 "The clipboard was closed by another program during the write "
-                "and could not be read back; it is put back once it can be read.",
+                "and could not be read back.",
                 marker=sequence,
             ) from exc
         if current != text:
@@ -1935,16 +1954,19 @@ class TextInserter:
                     backend.set_clipboard_text(text, before_write=capture_before_copy)
                 except (ClipboardEmptiedError, _ClipboardWriteUnconfirmedError) as exc:
                     self._settle_restore_after_copy(record)
-                    emptied = isinstance(exc, ClipboardEmptiedError)
-                    marker = exc.sequence if emptied else exc.marker
-                    if emptied and marker is None:
+                    marker = (
+                        exc.sequence
+                        if isinstance(exc, ClipboardEmptiedError)
+                        else exc.marker
+                    )
+                    if marker is None:
                         self._report_restore_failure()
                     else:
                         self._arm_restore_retry(
                             transaction_id=next(_PASTE_TRANSACTION_IDS),
                             previous_state=previous_state,
                             marker=marker,
-                            text=None if emptied else text,
+                            text=None,
                             target_hwnd=None,
                             failed_attempts=0,
                         )
@@ -2939,12 +2961,13 @@ class TextInserter:
         reads exactly that text -- a clipboard manager may set the same
         content again, which moves the counter but changes nothing -- and
         changed when it reads anything else. A record whose clipboard was
-        emptied, or holds a partial restore of ours, has no content to
-        recognise: it is ours while Windows' sequence counter still reads
-        what it read right after our last write (`_PendingRestore.marker`),
-        and changed once it has moved. An empty clipboard is therefore never
-        evidence on its own: a Win+V "Clear all" or a password manager's clear
-        moves the counter, and a restore must not write over it.
+        emptied, holds a partial restore, or holds an unconfirmed explicit
+        Copy requires Windows' sequence counter to still read what it read
+        right after our last write (`_PendingRestore.marker`). An empty
+        clipboard is therefore never evidence on its own: a Win+V "Clear all"
+        or a password manager's clear moves the counter, and a restore must not
+        write over it. Copy recovery also preserves a newer copy of the same
+        text, which can have different formatting.
 
         A clipboard that cannot be read is busy, never changed: another
         program holds it, and dropping the record then lost the user's content

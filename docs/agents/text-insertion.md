@@ -379,10 +379,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     plain transcript, the sequence and the text must both match under the
     open clipboard. A sequence read after closing the earlier write could
     already describe a foreign copy. A write that fails before modifying the
-    clipboard leaves the pending restore alone. If the copy empties it or its
-    completed write cannot be verified, the retry puts back the saved contents
-    only while a verified sequence or the copied text still identifies the
-    app's mutation. A later copy by another program takes precedence.
+    clipboard leaves the pending restore alone. A destructive or unconfirmed
+    copy retries from the saved contents only while the sequence observed
+    inside its original write still matches. After an eager write, verify the
+    clipboard is still open before trusting that sequence. This protects a
+    later copy of identical text with different formatting, whether the retry
+    timer fires or another paste takes over the restore. Without a verified
+    sequence, report the failure and leave the current clipboard alone.
   - `copy_text` answers False instead of raising, and a caller shows
     "Copied" only for True (the clipboard can be held by another program).
   - Gate: `tests/test_clipboard_copy.py` parses every module of the package

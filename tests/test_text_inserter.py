@@ -3282,10 +3282,107 @@ def test_an_unconfirmed_app_copy_restores_the_contents_it_replaced(monkeypatch):
         inserter.copy_text("copy from app")
 
     assert clipboard.text == "copy from app"
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "copy from app"
+    assert len(scheduler.pending) == 1
     held["on"] = False
     assert scheduler.fire_pending() == 1
     assert clipboard.text == "Guten Tag"
     assert reports == []
+
+
+@pytest.mark.parametrize("foreign_on_close", [False, True])
+@pytest.mark.parametrize("paste_again", [False, True])
+def test_an_unconfirmed_app_copy_leaves_a_newer_formatted_copy_alone(
+    monkeypatch, foreign_on_close, paste_again
+):
+    copied_text = "copy from app"
+    html = b"<b>copy from app</b>"
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+    close = clipboard.CloseClipboard
+
+    def foreign_copy():
+        clipboard.EmptyClipboard()
+        write_text(copied_text, CF_UNICODETEXT)
+        clipboard.order.append(HTML_FORMAT)
+        clipboard.payloads[HTML_FORMAT] = html
+
+    def close_with_foreign_copy():
+        clipboard.CloseClipboard = close
+        try:
+            close()
+        finally:
+            foreign_copy()
+
+    def lose_close(text, format_id):
+        clipboard.SetClipboardText = write_text
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+        if foreign_on_close:
+            clipboard.CloseClipboard = close_with_foreign_copy
+
+    clipboard.SetClipboardText = lose_close
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text(copied_text)
+
+    held["on"] = False
+    if not foreign_on_close:
+        foreign_copy()
+
+    (old_restore,) = scheduler.pending
+    if paste_again:
+        assert inserter.insert_text_with_options("next transcript")
+        old_restore.run()
+        assert clipboard.text == "next transcript"
+
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == copied_text
+    assert clipboard.payloads[HTML_FORMAT] == html
+    assert scheduler.pending == []
+    assert reports == []
+
+
+def test_an_unconfirmed_app_copy_does_not_use_a_counter_sampled_after_losing_the_open(
+    monkeypatch,
+):
+    copied_text = "copy from app"
+    html = b"<b>copy from app</b>"
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+
+    def lost_open(_format_id):
+        raise _PywintypesError(ERROR_CLIPBOARD_NOT_OPEN, "EnumClipboardFormats", "")
+
+    def lose_open_during_write(text, format_id):
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+        clipboard.EmptyClipboard()
+        write_text(copied_text, CF_UNICODETEXT)
+        clipboard.order.append(HTML_FORMAT)
+        clipboard.payloads[HTML_FORMAT] = html
+        clipboard.EnumClipboardFormats = lost_open
+
+    clipboard.SetClipboardText = lose_open_during_write
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text(copied_text)
+
+    assert clipboard.text == copied_text
+    assert clipboard.payloads[HTML_FORMAT] == html
+    assert scheduler.pending == []
+    assert len(reports) == 1
 
 
 @pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
