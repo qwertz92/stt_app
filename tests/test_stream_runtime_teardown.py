@@ -293,9 +293,9 @@ def test_stream_audio_cancel_is_published_before_recording_cleanup(
         else:
             monkeypatch.setattr(
                 controller,
-                "_save_recording_artifacts",
+                "_persist_last_recording_audio",
                 lambda *_a: (
-                    while_saving.append(provider.cancellation.requested()) or ""
+                    while_saving.append(provider.cancellation.requested()) or False
                 ),
             )
 

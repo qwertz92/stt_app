@@ -3586,14 +3586,14 @@ class DictationController(QtCore.QObject):
         # would then submit those late bytes for transcription and show an Error
         # at the same time. Preserve any late bytes for Retry, but never submit
         # them automatically from the timeout path.
-        wav_bytes, _ = self._stop_active_capture()
+        capture, wav_bytes = self._stop_active_capture()
         if wav_bytes:
             # Late bytes replace the slot; none leave the older failure it
             # holds retryable, as the dying stream's road does. Written
             # unconditionally, a timeout with no late bytes emptied that
             # failure's only copy.
-            persisted = self._persist_last_recording_audio(
-                wav_bytes, self._open_recording_language()
+            persisted, _ = self._persist_and_archive_recording(
+                capture, wav_bytes, self._open_recording_language()
             )
             self._hold_failed_audio_for_retry(
                 wav_bytes, self._last_persisted_recording_id if persisted else ""
@@ -4197,8 +4197,13 @@ class DictationController(QtCore.QObject):
             # Its Qt signal cannot run until this method returns. Finish the
             # failure here with the WAV we collected and retire that signal.
             stream_push_failure = self._stream_chunk_push_failure
-            persisted = not stream_push_failure and self._persist_last_recording_audio(
-                wav_bytes, self._open_recording_language()
+            if stream_push_failure:
+                self._on_transcription_failed(
+                    stream_push_failure, stopped_audio=(capture, wav_bytes)
+                )
+                return
+            persisted, source_audio_path = self._persist_and_archive_recording(
+                capture, wav_bytes, self._open_recording_language()
             )
             # The job's recording is the one this persist wrote, under the
             # id the write handed back. Registered from the store's slot, a
@@ -4216,14 +4221,6 @@ class DictationController(QtCore.QObject):
             # deleted that recording's audio and state (the wave-18 reach
             # lens, on the real store).
             source_recording_id = self._last_persisted_recording_id if persisted else ""
-            source_audio_path = self._save_recording_artifacts(
-                capture, wav_bytes, recording_id=source_recording_id
-            )
-            if stream_push_failure:
-                self._on_transcription_failed(
-                    stream_push_failure, stopped_audio=(wav_bytes, source_audio_path)
-                )
-                return
 
             if self._streaming_recording:
                 self._focus_poll_timer.stop()
@@ -4731,6 +4728,25 @@ class DictationController(QtCore.QObject):
         return _settings_with_displayed_local_language(
             snapshot or self._settings
         ).language_mode
+
+    def _persist_and_archive_recording(
+        self,
+        capture: AudioCapture | None,
+        wav_bytes: bytes,
+        language_mode: str,
+        *,
+        persist_audio: bool = True,
+    ) -> tuple[bool, str]:
+        """Give the archive the managed ID whenever these bytes reach the slot."""
+        persisted = persist_audio and self._persist_last_recording_audio(
+            wav_bytes, language_mode
+        )
+        if capture is None or not wav_bytes:
+            return persisted, ""
+        recording_id = self._last_persisted_recording_id if persisted else ""
+        return persisted, self._save_recording_artifacts(
+            capture, wav_bytes, recording_id=recording_id
+        )
 
     def _save_recording_artifacts(
         self,
@@ -8581,18 +8597,13 @@ class DictationController(QtCore.QObject):
             return normalize_stream_text(pending[1])
         return ""
 
-    def _stop_active_capture(self) -> tuple[bytes, str]:
-        """Stop the active capture and return its audio plus the retained path.
-
-        The caller persists the audio: it is the one that has to know
-        whether that write happened, because the store's slot is the
-        previous recording's when it did not.
-        """
+    def _stop_active_capture(self) -> tuple[AudioCapture | None, bytes]:
+        """Detach the capture and return it with the audio to persist and archive."""
         capture = self._audio_capture
         self._audio_capture = None
         self._cancel_audio_callback_watchdog(capture)
         if capture is None:
-            return b"", ""
+            return None, b""
 
         wav_bytes = b""
         try:
@@ -8601,18 +8612,17 @@ class DictationController(QtCore.QObject):
         except Exception:
             self._logger.exception("Failed to stop active audio capture")
 
-        source_audio_path = self._save_recording_artifacts(capture, wav_bytes)
-        return wav_bytes, source_audio_path
+        return capture, wav_bytes
 
-    def _teardown_active_stream_runtime(self) -> tuple[bytes, str, str]:
-        """Return the stopped stream's audio, retained path and queued partial."""
+    def _teardown_active_stream_runtime(self) -> tuple[AudioCapture | None, bytes, str]:
+        """Return the stopped stream's capture, audio and queued partial."""
         self._stream_abort_requested = True
         self._cancel_active_stream_audio()
         capture_was_open = self._audio_capture is not None
         try:
-            wav_bytes, source_audio_path = self._stop_active_capture()
+            capture, wav_bytes = self._stop_active_capture()
             partial = self._retire_active_stream_runtime()
-            return wav_bytes, source_audio_path, partial
+            return capture, wav_bytes, partial
         finally:
             if capture_was_open:
                 self._recording_released_microphone()
@@ -10677,7 +10687,7 @@ class DictationController(QtCore.QObject):
         error_text: str,
         *,
         request_token: int | None = None,
-        stopped_audio: tuple[bytes, str] | None = None,
+        stopped_audio: tuple[AudioCapture, bytes] | None = None,
         flush_deferred: bool = True,
     ) -> None:
         # Whether this failure's own audio is in the retry slot, which is
@@ -10776,12 +10786,10 @@ class DictationController(QtCore.QObject):
             # its runtime lease, so the microphone kept recording after the
             # overlay already said Error.
             pending_finalize = self._pending_streaming_job()
-            wav_bytes, live_source_audio_path, queued_partial = (
-                self._teardown_active_stream_runtime()
-            )
+            capture, wav_bytes, queued_partial = self._teardown_active_stream_runtime()
             if stopped_audio is not None:
-                # The user's Stop already collected and archived the capture.
-                wav_bytes, live_source_audio_path = stopped_audio
+                # The user's Stop already collected the capture.
+                capture, wav_bytes = stopped_audio
             if pending_finalize is None:
                 partial_transcript = (
                     queued_partial
@@ -10806,15 +10814,17 @@ class DictationController(QtCore.QObject):
                 pending_finalize.seal_stream_partial(
                     queued_partial, self._current_streaming_partial_text()
                 )
-            if live_source_audio_path:
-                partial_source_audio_path = live_source_audio_path
             if wav_bytes:
                 # "" when this write failed, and a retry of these bytes then
                 # marks nothing; the store then holds the previous recording,
                 # which this session does not own.
-                owns_last_recording = self._persist_last_recording_audio(
-                    wav_bytes, partial_settings.language_mode
+                owns_last_recording, live_source_audio_path = (
+                    self._persist_and_archive_recording(
+                        capture, wav_bytes, partial_settings.language_mode
+                    )
                 )
+                if live_source_audio_path:
+                    partial_source_audio_path = live_source_audio_path
                 self._hold_failed_audio_for_retry(
                     wav_bytes, self._last_persisted_recording_id
                 )
@@ -11151,21 +11161,17 @@ class DictationController(QtCore.QObject):
                 wav_bytes = capture.stop(drain=False)
             except Exception:
                 self._logger.exception("Failed to stop audio capture during abort")
-        source_audio_path = ""
-        if capture is not None:
-            source_audio_path = self._save_recording_artifacts(capture, wav_bytes)
         # The recording this session owns in the store: the one this persist
         # writes, keyed by the id it hands back; "" when nothing is persisted
         # or the write failed, where the slot is the previous recording's --
         # which the unkeyed mark relabelled canceled and the history entry
         # below named as its audio.
         session_recording_id = ""
-        persisted = (
-            preserve_audio
-            and bool(wav_bytes)
-            and self._persist_last_recording_audio(
-                wav_bytes, partial_settings.language_mode
-            )
+        persisted, source_audio_path = self._persist_and_archive_recording(
+            capture,
+            wav_bytes,
+            partial_settings.language_mode,
+            persist_audio=preserve_audio and bool(wav_bytes),
         )
         if persisted:
             session_recording_id = self._last_persisted_recording_id
@@ -13371,7 +13377,7 @@ class DictationController(QtCore.QObject):
             # worth the most -- a long one that no longer fits in memory -- and
             # the very next log line then reported `audio_bytes=0`, which is
             # what an instant cancel looks like.
-            wav_bytes, _source_audio_path = self._stop_active_capture()
+            capture, wav_bytes = self._stop_active_capture()
             self._logger.info(
                 "recording_canceled_before_transcription audio_bytes=%d",
                 len(wav_bytes),
@@ -13380,8 +13386,11 @@ class DictationController(QtCore.QObject):
             # persist writes, keyed by the id handed back. A refused write
             # leaves the slot to the previous recording, which the unkeyed
             # mark relabelled canceled and the text called "this recording".
-            persisted = bool(wav_bytes) and self._persist_last_recording_audio(
-                wav_bytes, self._open_recording_language()
+            persisted, _ = self._persist_and_archive_recording(
+                capture,
+                wav_bytes,
+                self._open_recording_language(),
+                persist_audio=bool(wav_bytes),
             )
             if persisted:
                 try:

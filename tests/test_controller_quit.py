@@ -15,6 +15,7 @@ import wave
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -33,6 +34,7 @@ from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
 from stt_app.history_audio import resolve_history_audio_path
 from stt_app.main import _offer_unfinished_recordings, _without_transcribed_recordings
+from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
 from stt_app.transcriber.base import (
@@ -1678,7 +1680,7 @@ def test_managed_import_retires_an_open_recovery_row_by_recording_id(
 
 
 @pytest.fixture
-def archived_capture_recovery(monkeypatch, tmp_path):
+def archived_capture_recovery(monkeypatch, tmp_path, request):
     archive = tmp_path / "recordings"
     settings = {
         "save_last_wav": False,
@@ -1691,7 +1693,32 @@ def archived_capture_recovery(monkeypatch, tmp_path):
     )
     audio = b"RIFF-archived-speech"
     try:
-        _record(original, audio)
+        ending = getattr(request, "param", "stop")
+        if ending == "stop":
+            _record(original, audio)
+        else:
+            original._settings = replace(
+                original.settings, mode="streaming", engine="soniox"
+            )
+            original.start_recording()
+            capture = FakeCapture.instances[-1]
+            capture._wav_bytes = audio
+            assert original._streaming_recording
+            if ending == "live_provider_failure":
+                original._on_stream_runtime_failed(
+                    original._stream_session_token, "Connection lost"
+                )
+            else:
+
+                def stop_with_push_failure(*, drain):
+                    original._stream_chunk_push_failure = (
+                        "Streaming chunk push failed: Connection lost"
+                    )
+                    return FakeCapture.stop(capture, drain=drain)
+
+                monkeypatch.setattr(capture, "stop", stop_with_push_failure)
+                original.stop_recording()
+            assert original._last_failed_wav_bytes == audio
     finally:
         original.shutdown()
         reset_transcription_shutdown_for_tests()
@@ -1784,6 +1811,65 @@ def test_importing_an_archive_with_a_gap_preserves_its_audio(
                 assert retained == source
     finally:
         controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "archived_capture_recovery, selection",
+    [("live_provider_failure", "use_last"), ("push_failure_during_stop", "picker")],
+    indirect=["archived_capture_recovery"],
+)
+def test_archive_import_retires_recovery_after_streaming_failure(
+    monkeypatch, archived_capture_recovery, selection
+):
+    controller, app, recovery_dialog, _recovery, archived, history, audio = (
+        archived_capture_recovery
+    )
+    sources = []
+
+    def transcribe(audio_source, *_args):
+        sources.append(Path(audio_source).read_bytes())
+        return "Imported transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    settings = SettingsDialog(
+        settings_store=FakeSettingsStore(controller.settings),
+        secret_store=SimpleNamespace(
+            get_api_key=lambda _provider: None,
+            get_api_key_source=lambda _provider: "none",
+            has_api_key=lambda _provider: False,
+        ),
+        app_logger=None,
+        controller=controller,
+        last_recording_store=controller._last_recording_store,
+    )
+    settings._history_store = history
+    try:
+        settings.tabs.setCurrentWidget(settings._import_tab)
+        if selection == "use_last":
+            settings.import_last_recording_button.click()
+        else:
+            settings.import_file_button.click()
+            assert settings._import_file_dialog is not None
+            settings._import_file_dialog.fileSelected.emit(str(archived))
+        assert settings._selected_import_file_path == str(archived)
+        assert settings.import_start_button.isEnabled()
+        settings.import_start_button.click()
+        deadline = time.monotonic() + 5
+        while (
+            settings._import_progress_started_at is not None
+            and time.monotonic() < deadline
+        ):
+            app.processEvents()
+            time.sleep(0.01)
+        assert settings.import_result_label.text() == "Transcription finished."
+
+        recovery_dialog.transcribe_all_button.click()
+        _wait_for_archive_recovery_notice(app, recovery_dialog)
+        assert sources == [audio]
+        assert len(history.load()) == 1
+        assert "History" in recovery_dialog.table.item(0, 3).text()
+    finally:
+        settings.close()
 
 
 @pytest.mark.parametrize(

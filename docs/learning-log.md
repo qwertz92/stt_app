@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Identify archived audio after a streaming failure
+
+A live provider failure or a failed audio push during Stop could archive a
+WAV before the managed store assigned its ID. Once the app restarted, Import
+and the unfinished-recordings notice could transcribe the same capture twice.
+Both paths now persist the stopped audio before naming its archive, through
+the same code as an ordinary Stop. The regressions drive Use last recording
+and the Settings file picker against a real recovery notice and count
+submissions to a simulated provider.
+
 ## 2026-12-12. Preserve the audio of incomplete archive imports
 
 An archived recording could be the only audio left after a successful

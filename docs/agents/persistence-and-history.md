@@ -384,7 +384,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   WAV. If a move is refused, a gap transcript can link the original. History
   checks that an unfinished path exists through its commit. Managed Import
   can reconstruct a missing recovery copy from the original slot snapshot.
-  A WAV archived on Stop carries the managed recording UUID when available.
+  A WAV archived when a capture ends carries the UUID returned by its own
+  managed write, including when a streaming provider fails while recording
+  or while Stop collects the last microphone blocks. If the write fails or
+  the path does not persist audio, the archive uses the timestamp alone.
   The archive picker and retention count still recognize older names. Import
   claims a recovery identity only when the file is in the configured archive,
   has the UUID of a current unfinished recording and matches its WAV byte for
