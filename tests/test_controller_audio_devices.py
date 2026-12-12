@@ -1017,3 +1017,27 @@ def test_a_device_refresh_renews_the_overlay_microphone_menu(monkeypatch):
     assert len(controller._overlay.microphone_options) == before + 1
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize("worker_refusal_arrives_late", [False, True])
+def test_provider_failure_rearms_deferred_device_refresh(worker_refusal_arrives_late):
+    controller, app = make_controller()
+    controller._audio_capture = FakeCapture()
+    controller._streaming_recording = True
+    token = controller._stream_session_token = object()
+    timer = controller._audio_device_change_timer
+    revision = controller._microphone_release_revision
+    try:
+        if not worker_refusal_arrives_late:
+            controller._on_audio_device_change_settled()
+            assert controller._pending_audio_device_refresh
+        controller._on_stream_runtime_failed(token, "the socket died")
+        assert controller._audio_capture is None
+        if worker_refusal_arrives_late:
+            controller._defer_audio_device_refresh(revision)
+            app.processEvents()
+
+        assert timer.isActive()
+        assert not controller._pending_audio_device_refresh
+    finally:
+        controller.shutdown()

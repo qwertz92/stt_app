@@ -10,7 +10,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   prefix of consecutive hypotheses advances live typing.
 - A canceled finalizer preserves text without replacing a newer Copy, Edit
   or re-paste target. A completed result or the last partial can still be
-  waiting in the Qt queue on Quit, so the worker publishes it before signalling.
+  waiting in the Qt queue, so the worker publishes it before signalling.
+  Cancel, provider error and an empty finalize also rescue that partial before
+  its token is retired. A provider failure that closed the microphone now
+  re-arms a deferred device refresh, including a refusal published after it
+  closed.
 - Clipboard verification can fail after a successful write. The restore must
   retry without repeating a paste. A failed Copy needs the snapshot from the
   same clipboard opening, and SendInput needs the selected top-level window

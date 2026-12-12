@@ -6240,3 +6240,86 @@ def test_quit_keeps_a_provider_partial_before_qt_dispatch(
         assert len(controller._unfinished_recording_store.list_recordings()) == 1
     finally:
         controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "ending", ["cancel-live", "cancel-finalize", "runtime-error", "empty-final"]
+)
+def test_stream_ending_keeps_latest_provider_partial_before_qt_dispatch(
+    monkeypatch, tmp_path, ending
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "earlier words", engine="soniox", finalize=False
+        )
+    )
+    try:
+        runtime = controller._active_stream_transcriber
+        controller._stream_connect_thread.join(3)
+        assert runtime.on_partial is not None
+        if ending in {"cancel-finalize", "empty-final"}:
+            controller.stop_recording()
+        request = controller._active_request_token
+        session = controller._stream_session_token
+
+        worker = threading.Thread(target=runtime.on_partial, args=("newest words",))
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive()
+        assert controller._current_streaming_partial_text() == "earlier words"
+
+        if ending == "runtime-error":
+            controller._on_stream_runtime_failed(session, "the socket died")
+        elif ending == "empty-final":
+            controller._on_transcription_ready_result(request, "")
+        else:
+            controller.cancel_current_action()
+            if ending == "cancel-finalize":
+                controller._on_transcription_canceled_result(request)
+        app.processEvents()
+
+        assert [entry.text for entry in history.load()] == ["newest words"]
+        expected_pastes = ["newest words"] if ending == "empty-final" else []
+        assert [call[0] for call in inserter.calls] == expected_pastes
+    finally:
+        controller.shutdown()
+
+
+def test_canceled_stream_ready_result_wins_without_touching_the_next_stream(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "first preview", engine="soniox", finalize=False
+        )
+    )
+    try:
+        controller._stream_connect_thread.join(3)
+        old_partial = controller._active_stream_transcriber.on_partial
+        assert old_partial is not None
+        controller.stop_recording()
+        old_request = controller._active_request_token
+
+        worker = threading.Thread(target=old_partial, args=("first queued preview",))
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive()
+        controller.cancel_current_action()
+
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        next_capture = controller._audio_capture
+        next_runtime = controller._active_stream_transcriber
+        assert next_capture is not None
+        assert next_runtime.on_partial is not None
+        next_runtime.on_partial("second preview")
+        old_partial("retired stream preview")
+        controller._on_transcription_ready_result(old_request, "first final")
+        app.processEvents()
+
+        assert controller._audio_capture is next_capture
+        assert controller._current_streaming_partial_text() == "second preview"
+        assert [entry.text for entry in history.load()] == ["first final"]
+        assert not inserter.calls
+    finally:
+        controller.shutdown()

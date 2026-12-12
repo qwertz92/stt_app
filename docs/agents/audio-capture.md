@@ -182,8 +182,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
     `Thread.start` raises re-arms and logs it. If the recording released the
     microphone during a refresh that later refused, the worker asks Qt to
     check for a retry, covering a refusal published after the stop's check.
-    A failure with no intervening recording release waits for another
-    trigger.
+    A live streaming provider failure that stops the capture counts as a
+    release even if it produces no text. A failure with no intervening
+    recording release waits for another trigger.
   - **`close` is terminal** (`_closed`, checked in the gate under the lock),
     or an open parked behind the guard opened an unreferenced microphone.
   - **`detach` does the restart bookkeeping under the hold that released the

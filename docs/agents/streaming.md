@@ -16,9 +16,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   scoped to its session. It stops before the next decode operation and
   keeps the runtime leased until that worker returns.
 
-- **No streaming road loses transcribed text**; all read the one reader
-  `_current_streaming_partial_text()` before `_reset_streaming_state()`
-  wipes it. Abort (`_abort_streaming_session`): history, last transcript for
+- **When a stream ends, rescue the last published partial before resetting
+  its state.** Cancel, runtime failure and an empty finalize take the current
+  session's partial and retire its token under the publication lock. The
+  partial may still be waiting in Qt's event queue. Post-stop text already
+  delivered to Qt and then the displayed live text are fallbacks. A nonempty
+  final result wins over every partial. Abort (`_abort_streaming_session`):
+  history, last transcript for
   Copy, shown, overlay revealed. Dying runtime (`_on_transcription_failed`):
   history with the retained audio path, `_last_transcript`, the Error's
   `copy_text`. Empty finalize (`_on_transcription_ready`; AssemblyAI can

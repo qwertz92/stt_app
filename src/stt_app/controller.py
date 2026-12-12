@@ -3133,9 +3133,7 @@ class DictationController(QtCore.QObject):
         # matching here too. `_stream_connect_token` is deliberately NOT
         # cleared: the detached aborter below reads it to tell a newer
         # handshake from its own.
-        with self._stream_finalize_result_lock:
-            self._stream_session_token = None
-            self._published_stream_partial = None
+        self._retire_published_stream_partial()
         with self._stream_preconnect_lock:
             self._stream_preconnect_chunks = None
 
@@ -4668,9 +4666,7 @@ class DictationController(QtCore.QObject):
         self._stream_finalize_pending = False
         # The session is over, so its identity stops matching: a provider that
         # fires `on_error` from here on is answering for a session nobody owns.
-        with self._stream_finalize_result_lock:
-            self._stream_session_token = None
-            self._published_stream_partial = None
+        self._retire_published_stream_partial()
         with self._stream_preconnect_lock:
             self._stream_preconnect_chunks = None
             self._stream_preconnect_dropped = False
@@ -6349,7 +6345,8 @@ class DictationController(QtCore.QObject):
             # it: the reset below is what used to destroy the only in-app
             # copy, and the aborted stream returns none of its own.
             job.stashed_partial = (
-                job.post_stop_partial
+                self._retire_published_stream_partial()
+                or job.post_stop_partial
                 or self._current_streaming_partial_text()
                 or job.stashed_partial
             )
@@ -8192,6 +8189,17 @@ class DictationController(QtCore.QObject):
             or self._stream_text_state.last_partial_text
         )
 
+    def _retire_published_stream_partial(self) -> str:
+        """Take the last partial for the live token and close its handoff."""
+        with self._stream_finalize_result_lock:
+            pending = self._published_stream_partial
+            token = self._stream_session_token
+            self._stream_session_token = None
+            self._published_stream_partial = None
+        if pending is not None and pending[0] is token:
+            return normalize_stream_text(pending[1])
+        return ""
+
     def _stop_active_capture(self) -> tuple[bytes, str]:
         """Stop the active capture and return its audio plus the retained path.
 
@@ -8215,17 +8223,19 @@ class DictationController(QtCore.QObject):
         source_audio_path = self._save_recording_artifacts(capture, wav_bytes)
         return wav_bytes, source_audio_path
 
-    def _teardown_active_stream_runtime(self) -> tuple[bytes, str]:
-        """Stop the live stream's capture and abort its transcriber. The
-        caller persists the audio handed back: it is the one that has to
-        know whether that write happened."""
-        wav_bytes, source_audio_path = self._stop_active_capture()
+    def _teardown_active_stream_runtime(self) -> tuple[bytes, str, str]:
+        """Return the stopped stream's audio, retained path and queued partial."""
+        capture_was_open = self._audio_capture is not None
+        try:
+            wav_bytes, source_audio_path = self._stop_active_capture()
+            partial = self._retire_active_stream_runtime()
+            return wav_bytes, source_audio_path, partial
+        finally:
+            if capture_was_open:
+                self._recording_released_microphone()
 
-        self._retire_active_stream_runtime()
-
-        return wav_bytes, source_audio_path
-
-    def _retire_active_stream_runtime(self, *, finalize: bool = False) -> None:
+    def _retire_active_stream_runtime(self, *, finalize: bool = False) -> str:
+        partial = self._retire_published_stream_partial()
         transcriber = self._active_stream_transcriber
         runtime_lease = self._active_stream_runtime_lease
         self._active_stream_transcriber = None
@@ -8242,6 +8252,7 @@ class DictationController(QtCore.QObject):
             self._abandon_leased_stream(runtime_lease)
         elif transcriber is not None:
             self._teardown_pending_stream_connect(transcriber)
+        return partial
 
     def _on_stream_audio_chunk(self, chunk: bytes) -> None:
         """Called from the PortAudio callback thread — must be lightweight.
@@ -8614,7 +8625,11 @@ class DictationController(QtCore.QObject):
             # Already normalized, so no strip is needed. The branch exists for
             # the log line: a session that really said nothing must not report
             # "keeping the live transcript (0 chars)".
-            rescued = self._current_streaming_partial_text()
+            rescued = (
+                self._retire_published_stream_partial()
+                or (job.post_stop_partial if job is not None else "")
+                or self._current_streaming_partial_text()
+            )
             if rescued:
                 self._logger.info(
                     "streaming_finalize_empty: keeping the live transcript (%d chars).",
@@ -10138,9 +10153,14 @@ class DictationController(QtCore.QObject):
             # its runtime lease, so the microphone kept recording after the
             # overlay already said Error.
             pending_finalize = self._pending_streaming_job()
+            wav_bytes, live_source_audio_path, queued_partial = (
+                self._teardown_active_stream_runtime()
+            )
             if pending_finalize is None:
                 partial_transcript = (
-                    partial_transcript or self._current_streaming_partial_text()
+                    queued_partial
+                    or partial_transcript
+                    or self._current_streaming_partial_text()
                 )
             else:
                 # A finalize already in flight will deliver this session's text
@@ -10158,10 +10178,11 @@ class DictationController(QtCore.QObject):
                 # text clears it first. Exactly what `_request_job_stop` does
                 # in the same situation.
                 pending_finalize.stashed_partial = (
-                    self._current_streaming_partial_text()
+                    queued_partial
+                    or pending_finalize.post_stop_partial
+                    or self._current_streaming_partial_text()
                     or pending_finalize.stashed_partial
                 )
-            wav_bytes, live_source_audio_path = self._teardown_active_stream_runtime()
             if live_source_audio_path:
                 partial_source_audio_path = live_source_audio_path
             if wav_bytes:
@@ -10476,12 +10497,6 @@ class DictationController(QtCore.QObject):
         if beep:
             self._play_abort_beep()
 
-        # Capture the best-known live transcript before the state reset wipes
-        # it: an aborted stream used to lose everything already transcribed
-        # from the UI and history (only the text pasted so far survived in
-        # the target window). A finished transcription is never discarded —
-        # the same applies to an aborted one's partial text.
-        partial_transcript = self._current_streaming_partial_text()
         partial_settings = self._active_stream_settings or replace(self._settings)
 
         self._focus_poll_timer.stop()
@@ -10520,7 +10535,12 @@ class DictationController(QtCore.QObject):
             except Exception:
                 self._logger.exception("Failed to persist aborted streaming recording")
 
-        self._retire_active_stream_runtime(finalize=finalize_stream)
+        # Seal the partial handoff before resetting the displayed text. Its
+        # last provider update can still be waiting in the Qt queue.
+        partial_transcript = (
+            self._retire_active_stream_runtime(finalize=finalize_stream)
+            or self._current_streaming_partial_text()
+        )
 
         self._streaming_recording = False
         self._active_stream_settings = None
