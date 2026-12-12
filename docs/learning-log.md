@@ -15,12 +15,17 @@ for both recovery paths and check that a backup match by ID alone keeps its WAV.
 ## 2026-12-12. Keep canceled sender drains out of Retry
 
 Cancel during a running WebSocket finalizer can discard queued audio before
-the provider has produced any text. The sender now records the reason it
-exited. A drain interrupted by cancellation saves any partial text and its
-WAV. An interruption with no text follows the ordinary Cancel path, leaving
-any earlier Retry recording in place. An actual send error still follows the
-failure path. The controller's recorded-audio test covers all three outcomes
-with an in-flight ElevenLabs send and a second block waiting behind it.
+the provider has produced any text. A drain interrupted by cancellation saves
+any partial text and its WAV. An interruption with no text leaves any earlier
+Retry recording in place. The first version waited for the sender to record
+the cancellation. A blocked socket write could outlast the drain deadline and
+let a timeout replace the Retry target with the canceled recording. The
+Deepgram, Soniox and ElevenLabs finalizers now check cancellation at the
+unacknowledged drain boundary. A transport error already recorded stays visible.
+The same cancellation check covers a preconnect push or connect join that
+runs out of time after the job was retired. Simulated sockets keep the writer
+blocked through the deadline and exercise Stop, Cancel, Quit, partial text
+and a genuine provider error. Separate tests exercise both preconnect waits.
 
 ## 2026-12-12. Follow a delayed stream append through the read receipt
 

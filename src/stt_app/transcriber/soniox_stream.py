@@ -505,7 +505,7 @@ class SonioxStreamSession:
                 self._sender_drained.set()
                 return
             if self._audio_cancellation.requested():
-                break
+                return
             with self._lock:
                 if self._state not in ("active", "ending"):
                     return
@@ -536,14 +536,12 @@ class SonioxStreamSession:
                     ws.send(_KEEPALIVE_MESSAGE)
                 else:
                     if self._audio_cancellation.requested():
-                        break
+                        return
                     ws.send(item, opcode=self._websocket.ABNF.OPCODE_BINARY)
                     idle_s = 0.0
             except Exception as exc:
                 self._record_error(exc, notify=True)
                 return
-
-        self._record_error(StreamDrainCanceled(), notify=False)
 
     def _drain_sender(self) -> bool:
         sender = self._sender
@@ -652,10 +650,12 @@ class SonioxStreamSession:
             ws, thread, sender = self._ws, self._thread, self._sender
         try:
             if self._error is None and not self._drain_sender():
-                self._record_error(
-                    RuntimeError("timed out while draining queued streaming audio"),
-                    notify=False,
+                error = (
+                    StreamDrainCanceled()
+                    if self._audio_cancellation.requested()
+                    else RuntimeError("timed out while draining queued streaming audio")
                 )
+                self._record_error(error, notify=False)
             elif self._error is None:
                 error = self._send_end_of_stream(ws)
                 if error is not None:

@@ -179,7 +179,7 @@ class ElevenLabsRealtimeSession:
         self._answered = False
         self._last_transcript_at = 0.0
         self._started = False
-        self._error: str | StreamDrainCanceled | None = None
+        self._error: str | None = None
         self._error_reported = False
         self._finals: list[str] = []
         self._partial_text = ""
@@ -513,7 +513,7 @@ class ElevenLabsRealtimeSession:
                 self._sender_drained.set()
                 return
             if self._audio_cancellation.requested():
-                break
+                return
             # Not the state: a stop retires the session first and still needs
             # every queued chunk written before its final commit.
             if self._halted.is_set():
@@ -535,15 +535,13 @@ class ElevenLabsRealtimeSession:
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
             if self._audio_cancellation.requested():
-                break
+                return
             try:
                 ws.send(message)
             except Exception as exc:
                 self._fail(self._describe_socket_error(exc))
                 return
             idle_s = idle_s_next
-
-        self._keep_error(StreamDrainCanceled())
 
     # -- stop and abort -----------------------------------------------------------
 
@@ -561,6 +559,7 @@ class ElevenLabsRealtimeSession:
             # A normal close after the commit is not a runtime failure.
             self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+        drain_interrupted = False
         try:
             if self._failed_or_closed():
                 self._keep_error(
@@ -588,13 +587,18 @@ class ElevenLabsRealtimeSession:
                         "the last words may be missing from the text."
                     )
             else:
-                self._keep_error(
-                    f"{_PROVIDER} failed: queued audio could not be sent in time."
-                )
-                logger.warning(
-                    "ElevenLabs streaming: queued audio could not be sent before the "
-                    "stop; the last words may be missing from the text."
-                )
+                with self._lock:
+                    drain_interrupted = (
+                        self._error is None and self._audio_cancellation.requested()
+                    )
+                if not drain_interrupted:
+                    self._keep_error(
+                        f"{_PROVIDER} failed: queued audio could not be sent in time."
+                    )
+                    logger.warning(
+                        "ElevenLabs streaming: queued audio could not be sent before "
+                        "the stop; the last words may be missing from the text."
+                    )
         finally:
             self._close_socket()
             if sender is not None and sender.is_alive():
@@ -605,8 +609,8 @@ class ElevenLabsRealtimeSession:
             text = self._combined_locked()
             error = self._error
             self._on_partial = None
-        if isinstance(error, StreamDrainCanceled):
-            error.raise_with_partial(text)
+        if drain_interrupted:
+            StreamDrainCanceled().raise_with_partial(text)
         if error is not None:
             if text:
                 raise IncompleteStreamError(error, text)
@@ -634,10 +638,10 @@ class ElevenLabsRealtimeSession:
         with self._lock:
             return self._error is not None or self._closed.is_set()
 
-    def _keep_error(self, error: str | StreamDrainCanceled) -> None:
+    def _keep_error(self, message: str) -> None:
         with self._lock:
             if self._error is None:
-                self._error = error
+                self._error = message
 
     def _drain_sender(self, sender: threading.Thread | None) -> bool:
         """Put the sentinel behind every queued chunk; true once the sender is done."""

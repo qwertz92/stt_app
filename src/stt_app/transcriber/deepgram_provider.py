@@ -278,6 +278,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         self._stream_thread: threading.Thread | None = None
         self._stream_send_queue: queue.Queue | None = None
         self._stream_send_thread: threading.Thread | None = None
+        self._stream_audio_cancellation: StreamAudioCancellation | None = None
         self._stream_sender_drained = threading.Event()
         self._stream_ws_module = None
         self._stream_connected = threading.Event()
@@ -548,6 +549,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         self._stream_thread = None
         self._stream_send_queue = None
         self._stream_send_thread = None
+        self._stream_audio_cancellation = None
         self._stream_on_partial = None
         self._stream_on_error = None
         self._stream_finals = []
@@ -726,6 +728,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             daemon=True,
         )
         send_queue: queue.Queue = queue.Queue(maxsize=_STREAM_AUDIO_QUEUE_MAX_CHUNKS)
+        audio_cancellation = self._take_stream_audio_cancellation()
         send_thread = threading.Thread(
             target=self._stream_send_worker,
             args=(
@@ -734,7 +737,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 send_queue,
                 sender_drained,
                 websocket,
-                self._take_stream_audio_cancellation(),
+                audio_cancellation,
             ),
             name="stt_app_deepgram_send",
             daemon=True,
@@ -749,6 +752,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 self._stream_thread = thread
                 self._stream_send_queue = send_queue
                 self._stream_send_thread = send_thread
+                self._stream_audio_cancellation = audio_cancellation
         if session_was_stopped:
             self._close_streaming_socket(ws)
             raise TranscriptionError(
@@ -921,7 +925,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 sender_drained.set()
                 return
             if audio_cancellation.requested():
-                break
+                return
             with self._stream_lock:
                 if (
                     not self._stream_session_matches_locked(generation, ws)
@@ -973,7 +977,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     ws.send(_control_message("KeepAlive"))
                 else:
                     if audio_cancellation.requested():
-                        break
+                        return
                     ws.send(item, opcode=websocket.ABNF.OPCODE_BINARY)
                     audio_sent = True
                     idle_s = 0.0
@@ -985,8 +989,6 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     notify=True,
                 )
                 return
-
-        self._record_stream_error(generation, ws, StreamDrainCanceled(), notify=False)
 
     @staticmethod
     def _drain_stream_sender(
@@ -1237,14 +1239,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             sender_drained,
             timeout_s=_STREAM_SENDER_DRAIN_TIMEOUT_S,
         )
-        if not drained:
-            self._record_stream_error(
-                generation,
-                ws,
-                RuntimeError("timed out while draining queued streaming audio"),
-                notify=False,
-            )
-        else:
+        if drained:
             control_error = self._send_stream_control(ws, "Finalize")
             if control_error is not None:
                 self._record_stream_error(
@@ -1293,7 +1288,15 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 raise TranscriptionError("Streaming session is not active.")
             text = self._stream_combined_text_locked()
             error = self._stream_error
-            if error is None and self._stream_close_metadata_pending:
+            if error is None and not drained:
+                cancellation = self._stream_audio_cancellation
+                if cancellation is not None and cancellation.requested():
+                    error = StreamDrainCanceled()
+                else:
+                    error = RuntimeError(
+                        "timed out while draining queued streaming audio"
+                    )
+            elif error is None and self._stream_close_metadata_pending:
                 error = RuntimeError(
                     "the service closed the stream without sending its final Metadata message"
                 )

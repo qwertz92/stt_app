@@ -1,7 +1,11 @@
 """Ownership of a streaming provider during abort and failed microphone start."""
 
+import json
 from concurrent.futures import Future
+from pathlib import Path
+from queue import Full
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from conftest import FakeCapture, FakeSettingsStore, make_controller
@@ -9,6 +13,11 @@ from conftest import FakeCapture, FakeSettingsStore, make_controller
 from stt_app.audio_capture import AudioCaptureError
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.settings_store import AppSettings
+from stt_app.transcriber import deepgram_provider, elevenlabs_realtime, soniox_stream
+from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
+from stt_app.transcriber.soniox_provider import SonioxTranscriber
+from stt_app.transcript_history import TranscriptHistoryStore
 
 
 def _make_streaming_controller():
@@ -246,3 +255,254 @@ def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeyp
         assert controller._audio_capture is not None
     finally:
         controller.shutdown()
+
+
+@pytest.mark.parametrize("engine", ["deepgram", "soniox", "elevenlabs"])
+@pytest.mark.parametrize(
+    ("ending", "outcome"),
+    [
+        ("cancel", "empty"),
+        ("cancel", "partial"),
+        ("cancel", "provider-error"),
+        ("quit", "partial"),
+        ("stop", "empty"),
+    ],
+)
+def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
+    monkeypatch, tmp_path, engine, ending, outcome
+):
+    entered_send = Event()
+    release_send = Event()
+    entered_drain = Event()
+    allow_drain = Event()
+    sent_audio = []
+    controls = []
+    socket = None
+
+    class Socket:
+        def __init__(self, url, header, on_open, on_message, on_error, on_close):
+            nonlocal socket
+            socket = self
+            self.on_open = on_open
+            self.on_message = on_message
+            self.on_error = on_error
+            self.on_close = on_close
+
+        def run_forever(self):
+            if engine == "elevenlabs":
+                self.deliver({"message_type": "session_started"})
+            else:
+                self.on_open(self)
+
+        def send(self, payload, opcode=None):
+            is_audio = opcode == 2 or (
+                engine == "elevenlabs" and json.loads(payload)["audio_base_64"]
+            )
+            if is_audio:
+                sent_audio.append(payload)
+            else:
+                controls.append(payload)
+                return
+            entered_send.set()
+            assert release_send.wait(5)
+
+        def deliver(self, message):
+            self.on_message(self, json.dumps(message))
+
+        def close(self):
+            self.on_close(self, 1000, "")
+
+    providers = {
+        "deepgram": deepgram_provider.DeepgramTranscriber,
+        "soniox": SonioxTranscriber,
+        "elevenlabs": ElevenLabsTranscriber,
+    }
+    limits = {
+        "deepgram": (deepgram_provider, "_STREAM_SENDER_DRAIN_TIMEOUT_S"),
+        "soniox": (soniox_stream, "_SENDER_DRAIN_TIMEOUT_S"),
+        "elevenlabs": (elevenlabs_realtime, "_DRAIN_TIMEOUT_S"),
+    }
+    provider = providers[engine](api_key="synthetic")
+    module = SimpleNamespace(WebSocketApp=Socket, ABNF=SimpleNamespace(OPCODE_BINARY=2))
+    monkeypatch.setattr(provider, "_get_websocket_module", lambda: module)
+    timeout_module, timeout_name = limits[engine]
+    monkeypatch.setattr(timeout_module, timeout_name, 0.1)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    settings = AppSettings(
+        engine=engine, mode="streaming", **{f"has_{engine}_key": True}
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(settings), history_store=history
+    )
+    failures = []
+    controller.transcription_failed.connect(
+        lambda _token, error: failures.append(error)
+    )
+    previous_retry = b"RIFF separate failed recording"
+    wav = b"RIFF captured synthetic audio"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        assert socket is not None
+        controls.clear()  # exclude Soniox's handshake from the Stop assertions
+        if outcome == "partial":
+            partials = {
+                "deepgram": {
+                    "channel": {"alternatives": [{"transcript": "known text"}]}
+                },
+                "soniox": {"tokens": [{"text": "known text", "is_final": False}]},
+                "elevenlabs": {
+                    "message_type": "partial_transcript",
+                    "text": "known text",
+                },
+            }
+            socket.deliver(partials[engine])
+        capture = controller._audio_capture
+        capture._wav_bytes = wav
+        capture.chunk_callback(b"first frame")
+        assert entered_send.wait(3)
+        capture.chunk_callback(b"second frame")
+
+        if engine == "deepgram":
+            drain_owner, drain_name = provider, "_drain_stream_sender"
+        else:
+            drain_owner, drain_name = provider._stream_session, "_drain_sender"
+        drain = getattr(drain_owner, drain_name)
+
+        def pause_drain(*args, **kwargs):
+            entered_drain.set()
+            assert allow_drain.wait(3)
+            return drain(*args, **kwargs)
+
+        monkeypatch.setattr(drain_owner, drain_name, pause_drain)
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert entered_drain.wait(3)
+        if outcome == "provider-error":
+            socket.on_error(socket, OSError("connection broke during Stop"))
+        if ending == "cancel":
+            controller.cancel_current_action()
+        elif ending == "quit":
+            controller.begin_transcription_shutdown()
+        allow_drain.set()
+        job.future.result(timeout=3)
+        if ending == "quit":
+            controller.shutdown()
+        else:
+            app.processEvents()
+        assert len(sent_audio) == 1
+        assert controls == []
+        assert controller._text_inserter.calls == []
+        if outcome == "partial":
+            [entry] = history.load()
+            assert entry.text == "known text"
+            assert Path(entry.source_audio_path).read_bytes() == wav
+            assert job.stream_incomplete_reason == (
+                "Streaming stopped before queued audio could be sent."
+            )
+        else:
+            assert history.load() == []
+        if outcome == "provider-error":
+            assert failures and all(
+                "connection broke during Stop" in f for f in failures
+            )
+            assert controller._last_failed_wav_bytes == wav
+        elif ending == "stop":
+            assert failures and (
+                "could not be sent" in failures[0]
+                or "draining queued streaming audio" in failures[0]
+            )
+            assert controller._last_failed_wav_bytes == wav
+        else:
+            assert failures == []
+            assert controller._last_failed_wav_bytes == previous_retry
+    finally:
+        allow_drain.set()
+        release_send.set()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("outcome", ["queue push times out", "connect join times out"])
+def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
+    monkeypatch, outcome
+):
+    entered_connect = Event()
+    allow_connect = Event()
+    entered_push = Event()
+    release_push = Event()
+    entered_join = Event()
+    allow_join = Event()
+    aborted = Event()
+
+    class Provider:
+        def start_stream(self, *, on_partial, on_error):
+            entered_connect.set()
+            assert allow_connect.wait(3)
+
+        def push_audio_chunk(self, chunk, *, block_timeout_s=None):
+            assert block_timeout_s is not None
+            entered_push.set()
+            assert release_push.wait(5)
+            raise TranscriptionError(
+                "The audio queue could not take the data."
+            ) from Full()
+
+        def abort_stream(self):
+            aborted.set()
+
+    provider = Provider()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    monkeypatch.setattr("stt_app.controller.STREAMING_CONNECT_JOIN_TIMEOUT_S", 0.1)
+    controller, app = _make_streaming_controller()
+    failures = []
+    controller.transcription_failed.connect(
+        lambda _token, error: failures.append(error)
+    )
+    previous_retry = b"RIFF separate failed recording"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    original_await = controller._await_stream_connect
+
+    def pause_connect_join(job):
+        entered_join.set()
+        assert allow_join.wait(3)
+        return original_await(job)
+
+    monkeypatch.setattr(controller, "_await_stream_connect", pause_connect_join)
+    connect_thread = None
+    try:
+        controller.start_recording()
+        connect_thread = controller._stream_connect_thread
+        assert entered_connect.wait(3)
+        controller._audio_capture._wav_bytes = b"RIFF captured synthetic audio"
+        controller._audio_capture.chunk_callback(b"buffered frame")
+        allow_connect.set()
+        assert entered_push.wait(3)
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert entered_join.wait(3)
+        controller.cancel_current_action()
+        if outcome == "queue push times out":
+            release_push.set()
+            connect_thread.join(timeout=3)
+            assert not connect_thread.is_alive()
+        allow_join.set()
+        job.future.result(timeout=3)
+        app.processEvents()
+        assert failures == []
+        assert controller._last_failed_wav_bytes == previous_retry
+    finally:
+        allow_connect.set()
+        allow_join.set()
+        release_push.set()
+        if connect_thread is not None:
+            connect_thread.join(timeout=3)
+        controller.shutdown()
+    assert aborted.is_set()

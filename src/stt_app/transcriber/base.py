@@ -140,7 +140,7 @@ class TranscriptionCanceled(Exception):
 
 
 class StreamDrainCanceled(TranscriptionCanceled):
-    """The socket sender left before acknowledging the Stop barrier."""
+    """Stop reached the drain boundary without an acknowledgment after Cancel."""
 
     def __init__(self) -> None:
         super().__init__("Streaming stopped before queued audio could be sent.")

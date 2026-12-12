@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from queue import Full
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -2983,6 +2984,13 @@ class DictationController(QtCore.QObject):
                         block_timeout_s=STREAMING_PRECONNECT_FLUSH_PUT_TIMEOUT_S,
                     )
                 except Exception as exc:
+                    # Cancel or Quit can stop the sender while this push is
+                    # waiting for a queue slot. Its timeout then belongs to
+                    # the interrupted handoff, not to a new provider failure.
+                    if isinstance(exc.__cause__, Full) and self._stream_audio_retired(
+                        generation
+                    ):
+                        return None
                     self._logger.exception("Failed to flush buffered stream audio")
                     return f"Streaming chunk push failed: {exc}"
         if dropped:
@@ -8171,14 +8179,7 @@ class DictationController(QtCore.QObject):
             return True
         self._logger.info("Waiting for the streaming handshake before stopping it.")
         thread.join(timeout=STREAMING_CONNECT_JOIN_TIMEOUT_S)
-        if thread.is_alive():
-            self._logger.warning(
-                "The streaming handshake did not finish within %.1fs; aborting "
-                "the stream.",
-                STREAMING_CONNECT_JOIN_TIMEOUT_S,
-            )
-            return False
-        return True
+        return not thread.is_alive()
 
     @staticmethod
     def _stream_handshake_outlived_the_stop_text() -> str:
@@ -8213,21 +8214,21 @@ class DictationController(QtCore.QObject):
                 raise TranscriptionCanceled()
             if transcriber is None:
                 raise TranscriptionError("Streaming session was not initialized.")
-            if not self._await_stream_connect(job):
-                # The stop is bounded, but the provider must remain leased
-                # until the older handshake or buffered audio push returns.
-                interrupt_connect = True
-                raise TranscriptionError(
-                    self._stream_handshake_outlived_the_stop_text()
-                )
+            # A provider that outlived the join remains leased until the
+            # handshake or buffered audio push returns, including on Cancel.
+            interrupt_connect = not self._await_stream_connect(job)
             connect_failure = self._stream_connect_failure_for(job)
             if connect_failure is not None:
                 raise TranscriptionError(connect_failure)
-            stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
             # A successful handshake can return after Cancel or Quit.
             # Do not start draining the provider in that case.
             if transcription_shutdown_requested() or (job is not None and job.aborting):
                 raise TranscriptionCanceled()
+            if interrupt_connect:
+                raise TranscriptionError(
+                    self._stream_handshake_outlived_the_stop_text()
+                )
+            stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
             abort = False
             if job is not None and callable(stop_cancellable):
                 text = stop_cancellable(lambda: job.aborting)
