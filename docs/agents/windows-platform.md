@@ -50,6 +50,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/windows-platform.m
   `_hotkey_registration_state()` changed**: always repainting put "Idle" over
   Done and over an Error whose Insert was the only recovery; a real change
   must be shown (Retry stays in the tray, same `_last_failed_wav_bytes`).
+- **Dispatch only the active shortcut.** The action ID survives a rebind.
+  Match the virtual key and modifiers in the queued
+  [WM_HOTKEY](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-hotkey)
+  against the current registration. A press queued during a settings save
+  must not fire a disabled or replaced action.
 - **AltGr**: reported as Ctrl+Alt; Ctrl+Alt hotkey messages are ignored while
   right Alt is down.
 - **A record-hotkey press made while a stop held the Qt thread is dropped**
@@ -112,7 +117,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/windows-platform.m
   - **A retry carries its generation** (no double `NIM_ADD` after
     `hide()`/`show()`).
   - **`SetIconVersionError` keeps the icon and reports** (the add succeeded);
-    without version 4 `_handle_message` misdecodes lParam.
+    decode [legacy mouse releases](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-notifyicondataw)
+    with the native cursor position while the icon uses the legacy protocol.
+    Switch back on a successful re-add so a click cannot act twice.
   `RegisterWindowMessageW` returning 0 (= `WM_NULL`) is stored as `None`.
   Unshowable notifications are logged. `scripts/diagnose_tray_flyout.py` and
   `scripts/experiment_native_tray_icon.py` reproduce the measurements.
