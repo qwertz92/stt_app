@@ -30,10 +30,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   relabelled history and muted the beep.)
 - **Shutdown aborts a live stream, never stops it**: `shutdown()` runs on the
   Qt thread (`app.aboutToQuit`) and `stop_stream()` joins without timeout;
-  teardowns prefer `abort_stream()`. Only the partial's history write is
-  skipped while `_has_pending_streaming_job()` (excludes `aborting`), since
-  the finalize delivers it; `_teardown_active_stream_runtime` itself always
-  runs, or the mic keeps recording under an Error.
+  teardowns prefer `abort_stream()`. The finalize worker publishes its ready
+  text on the job before emitting its Qt signal. Quit closes publication and
+  saves the finished text once even if the signal is still queued, including
+  after Cancel. If the worker has not published text, Quit saves the latest
+  known live or post-stop partial and keeps any unfinished audio for recovery.
+  The quit path writes to History without pasting. A canceled finalize's
+  late partial can move the shown transcript only when the delivery revision
+  is still current. An edit of the shown or last-delivered text advances that
+  revision without replacing the queued paste identities.
+  The callback keeps the latest nonempty partial with its session token
+  until the session ends. An earlier delivery of the same words cannot
+  retire a later revision in the Qt queue.
 - **AssemblyAI realtime (v3)**: never reintroduce v2 realtime or
   earlier Universal-Streaming. `assemblyai.streaming.v3.StreamingClient`,
   model `ASSEMBLYAI_STREAMING_MODEL` (`assemblyai-stt-3-7-realtime` since
@@ -162,9 +170,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   the next Save wrote Batch over a stored Streaming.
 - **Streaming text state**: reconciliation lives in `streaming_text.py`; the
   controller only orchestrates. Insertion is append-only.
-  - Nemotron and the remote providers hand over whole-session text, which
-    `append_only_stream_partial_candidate` reconciles. The rolling-window
-    merge went with Whisper streaming ("Whisper does not stream" above).
+  - Nemotron and the remote providers hand over whole-session text.
+    `StreamingTextState.apply_partial_append_only` compares each new
+    hypothesis with the previous one at the beginning of the session. A
+    repeated phrase can make the previous hypothesis's end match the new
+    one's beginning even when the provider retracted the provisional tail.
+    Joining them falsely confirmed the retracted words and could block the
+    correct final text from reaching the document.
   - **`StreamingTextState` never joins a candidate that lost the
     `committed_text` prefix** (`compute_stream_locked_prefix` then stays
     frozen): joining re-pasted the dictation on a provider revision (86
@@ -187,25 +199,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     clips (document WER 34.6 % against 10.5 % for its own final text); with
     the word test, 0 words and 10.5 %. A different word still ends the
     prefix (test `test_a_revised_word_still_freezes_live_insertion`).
-  - **A partial that only adds marks or casing replaces the candidate**
-    (2026-11-25, review finding): in `append_only_stream_partial_candidate`,
-    whole-session text whose words equal the previous text's
-    (`_same_words_prefix_len`) is taken as it stands; the overlap branch
-    kept the previous text and dropped the mark before its word was
-    inserted. Measured by replaying the 11 clips: Nemotron's document
-    carries 32 of the final's 32 marks and equals the final in 11 of 11
-    clips (before: 11 marks and 2 clips; after the word-prefix fix alone:
-    17 and 2). A mark added to a word already inserted stays lost: that is
-    the append-only price.
-- **Punctuation is not corroboration**: `_stream_word_key` strips
-  `_WORD_EDGE_MARKS` (sentence marks, the ellipsis, brackets, the German,
-  English and French quotation marks, inverted ? and !) at both edges of a
-  word, never inside it, so marks match each other. An overlap of
-  whole-session text therefore counts real words
-  (`_substantive_word_count` >= `min_overlap_words`), not tokens: accepting
-  one real word plus a mark welded a revised-away mark in and froze live
-  insertion (`append_only_stream_partial_candidate`'s docstring). Do not
-  make marks non-matching in `_stream_words_match` ("hallo ... welt").
+  - **The latest hypothesis carries its current punctuation and casing.**
+    A mark added to a word before it is inserted goes out with that word.
+    Marks added to words already inserted cannot be applied by the
+    append-only insertion. `_stream_word_key` strips edge punctuation when
+    comparing the committed words to a newer hypothesis.
 - **A focus change suspends live insertion, it does not abort**:
   `_on_stream_focus_poll` sets `_stream_insertion_suspended`; the tail past
   `committed_text` is inserted when the target returns or at stop (with

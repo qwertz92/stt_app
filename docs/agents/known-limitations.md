@@ -748,11 +748,6 @@ History layout and native runtime cleanup in its
   - Constructed, not seen from a real model: a mark that flickers on an
     early word in every chunk keeps live typing at zero words until the
     final, which then inserts everything.
-  - The wider edge marks extend the known coincidental-overlap case to the
-    ellipsis, quotes and brackets: partials `["der is is…", "is is"]` with
-    the final "is is is" type "der" and then freeze (the same input with "."
-    already did before). It needs a partial that drops the dictation's
-    head, which providers that send the whole session's text do not send.
 - **Edge cases of the move from a retired local model to its successor**
   (accepted 2026-11-26 after five review rounds, P3/P4, `controller.py`,
   `settings_dialog_local.py`):

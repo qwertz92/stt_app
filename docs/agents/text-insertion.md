@@ -988,3 +988,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   stopping it diverted the newest dictation to history only. The retry stops
   only the jobs of its own recording (`_live_jobs_of_the_slot`), never another
   dictation's.
+- **Retry snapshots the focused window when it is requested.** The shared
+  recording target can still belong to an unrelated batch job, so each retry
+  captures its own target in `_register_transcription_job`. With the
+  current-window setting, the insertion still uses the window focused at
+  delivery when available.

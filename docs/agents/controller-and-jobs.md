@@ -80,6 +80,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     clears `_delivered_after_shown` (2026-10-01). A background success sets
     only `_delivered_after_shown` (text, entry or None when coalesced), which
     the re-paste reads; Copy and Edit stay on the shown pair.
+  - A canceled streaming finalize keeps its partial in History. It takes
+    the Copy/Edit and re-paste target only if the overlay has no active
+    session and the transcript delivery revision is still its submission's
+    revision. A newly shown transcript or newer background delivery advances
+    that revision, even after its job ends.
   - `edit_last_transcript` reads the entry with the text before
     `TranscriptEditDialog.get_text`, whose modal `exec()` keeps delivering
     results; if the pair moved on, the edit goes to history only
@@ -964,11 +969,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   `_recordings_without_transcript`, which the stop's securing uses too
   (since 2026-11-24 every such recording is written when the slot moves on,
   `_secure_recordings_without_transcript`; the quit's save skips those ids).
-- **The WebGPU runner exits on `shutdown`** (`process.exit(0)` in
-  `webgpu_asr_runner.mjs`): leaving the request loop did not end Node,
-  because ONNX Runtime's WebGPU device keeps its event loop alive, so every
-  quit waited out the 2 s grace and then killed it. Quit with a loaded
-  Cohere runtime: 2.2 s before, 0.4 s after (2026-10-03).
+  Quit also saves finished streaming text still awaiting Qt delivery, or the
+  latest known partial if finalization is still pending. The streaming quit
+  behavior is described in [streaming.md](streaming.md).
+- **The WebGPU runner exits on `shutdown` and stdin EOF**
+  (`webgpu_asr_runner.mjs`). ONNX Runtime's native WebGPU handles can keep
+  Node alive after the request loop, holding resources after the parent
+  crashes. Await the stdout write callback before exiting so the last
+  response also reaches a reader on POSIX, where pipes are asynchronous.
+  The explicit shutdown changed quit with a loaded Cohere runtime from
+  2.2 s to 0.4 s (2026-10-03).
 - **`LastRecordingStore.selectable_path()` alone picks "Use last
   recording"**: the newest of the managed WAV and the newest *archived
   recording* in the recordings folder; a recoverable managed one wins. An

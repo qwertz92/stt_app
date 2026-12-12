@@ -2334,6 +2334,14 @@ def test_on_transcription_partial_ignored_after_abort_requested():
     _ = app
 
 
+def _start_connected_stream(controller):
+    """Exercise a failed live push after the provider handshake and flush."""
+    controller.start_recording()
+    thread = controller._stream_connect_thread
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
 def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
@@ -2357,7 +2365,7 @@ def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
         overlay=overlay,
         last_recording_store=last_recording_store,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     capture = FakeCapture.instances[-1]
     capture.chunk_callback(b"data")
@@ -3102,7 +3110,7 @@ def test_a_stream_runtime_failure_retains_the_sessions_own_id(monkeypatch, persi
         settings_store=FakeSettingsStore(settings),
         last_recording_store=store,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     FakeCapture.instances[-1].chunk_callback(b"data")
 
@@ -3883,7 +3891,7 @@ def test_a_stream_that_died_before_its_capture_produced_audio_offers_no_retry(
         last_recording_store=store,
         overlay=overlay,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
     controller._last_failed_wav_bytes = b"older failure"
     controller._last_failed_recording_id = "rec-older"
 
@@ -3924,7 +3932,7 @@ def test_a_stream_runtime_failure_marks_the_recording_its_persist_wrote(
         last_recording_store=store,
         overlay=overlay,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     FakeCapture.instances[-1].chunk_callback(b"data")
 

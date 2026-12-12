@@ -1082,16 +1082,12 @@ def test_streaming_partial_revision_can_shrink_live_tail():
     _ = app
 
 
-def test_streaming_partial_insertions_handle_rolling_local_windows():
+def test_streaming_insertion_handles_a_retracted_whole_session_partial():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         mode="streaming",
-        # A streaming-capable model explicitly. These tests call the partial
-        # handlers directly, so they never reach the controller's refusal --
-        # but a settings object describing a combination the app rejects is
-        # not what any of them means to set up.
-        model_size="small",
+        engine="soniox",
         keep_transcript_in_clipboard=False,
     )
     inserter = FakeTextInserter()
@@ -1106,26 +1102,28 @@ def test_streaming_partial_insertions_handle_rolling_local_windows():
         window_focus_helper=focus_helper,
     )
     controller._streaming_recording = True
+    controller._active_session_mode = "streaming"
     controller._audio_capture = object()
     controller._target_window_handle = focus_helper.captured
     controller._target_focus_signature = focus_helper.capture_target_signature()
 
-    controller._on_transcription_partial("hello world this is")
-    controller._on_transcription_partial("world this is working now")
-    controller._on_transcription_partial("this is working now today")
+    try:
+        controller._on_transcription_partial("we should not ship this we should")
+        controller._on_transcription_partial("we should")
 
-    assert inserter.calls == [
-        ("hello world", focus_helper.captured_caret, settings.paste_mode),
-        (" this is", focus_helper.captured_caret, settings.paste_mode),
-    ]
-    assert controller._stream_committed_text == "hello world this is"
-    assert controller._stream_live_text == "hello world this is working now today"
-    assert controller._overlay.states[-1] == (
-        "Listening",
-        "Live: hello world this is working now today",
-    )
+        assert inserter.calls == []
+        assert controller._overlay.states[-1] == ("Listening", "Live: we should")
 
-    controller.shutdown()
+        controller._audio_capture = None
+        final_text = "we should proceed today"
+        controller._on_transcription_ready(final_text)
+        assert inserter.calls == [
+            (final_text, focus_helper.captured_caret, settings.paste_mode)
+        ]
+        assert controller._overlay.states[-1] == ("Done", final_text)
+    finally:
+        controller._audio_capture = None
+        controller.shutdown()
     _ = app
 
 
@@ -3092,11 +3090,11 @@ def test_a_failed_live_insert_offers_the_same_words_again():
     # The locked prefix needs two partials to agree before anything is
     # inserted, so the failing paste is the one the second partial triggers.
     controller._on_transcription_partial("hello world this is")
-    controller._on_transcription_partial("world this is working now")
+    controller._on_transcription_partial("hello world this is working now")
     assert [call[0] for call in inserter.calls] == ["hello world"], inserter.calls
 
     inserter.should_fail = False
-    controller._on_transcription_partial("this is working now today")
+    controller._on_transcription_partial("hello world this is working now today")
 
     assert [call[0] for call in inserter.calls] == [
         "hello world",
@@ -3156,9 +3154,9 @@ def test_a_streaming_abort_over_rejected_inserts_says_why(monkeypatch):
 
     for partial in (
         "hello world this is",
-        "world this is working now",
-        "this is working now today",
-        "is working now today again",
+        "hello world this is working now",
+        "hello world this is working now today",
+        "hello world this is working now today again",
     ):
         controller._on_transcription_partial(partial)
         if aborts:
