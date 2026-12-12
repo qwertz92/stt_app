@@ -52,6 +52,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     model_refusal_marked,
     names_a_typed_model,
@@ -237,6 +238,10 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
         settings.base_url = ASSEMBLYAI_API_BASE_URLS[self._region]
         verify = create_ssl_context() or True
 
+        def check_upload_canceled(request: httpx.Request) -> None:
+            if request.url.path.endswith(aai.api.ENDPOINT_UPLOAD):
+                self._raise_if_canceled()
+
         class BatchClient(aai.Client):
             def __init__(self, *, api_key) -> None:
                 super().__init__(settings=settings, api_key=api_key)
@@ -251,6 +256,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                         "AssemblyAI",
                         verify=verify,
                         default_timeout=settings.http_timeout,
+                        check_upload_canceled=check_upload_canceled,
                     ),
                 )
 
@@ -456,6 +462,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
             )
             if self._progress_callback is not None:
                 self._emit_progress("Uploading audio to AssemblyAI...")
+                self._raise_if_canceled()
                 audio_url = transcriber.upload_file(file_path)
                 self._emit_progress(
                     "Upload complete. Submitting transcription to AssemblyAI..."
@@ -466,6 +473,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                     transcript = transcriber.submit(audio_url, config=config)
                 self._emit_progress("AssemblyAI is transcribing audio...")
             else:
+                self._raise_if_canceled()
                 with model_refusal_marked():
                     transcript = transcriber.submit(file_path, config=config)
             transcript = self._wait_for_transcript(aai, transcript, client)
@@ -478,7 +486,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
             text = transcript.text or ""
             return text.strip()
 
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except FileNotFoundError as exc:
             raise TranscriptionError(

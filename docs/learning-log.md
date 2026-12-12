@@ -37,6 +37,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   uncertain keyring mutation and keep running settings on a failed reload.
 - Check cancellation at the last upload boundary, including after a token
   refresh and between Fun-ASR frames. Report filtered partial replies as errors.
+- A cancel during SDK connection setup could still send the recording.
+  AssemblyAI and Groq now check again before the first body chunk at the
+  HTTPX transport. AssemblyAI still completes jobs whose upload began.
 - A failed native load may leave a graph with no disposable handle. Advance
   to the next device only after that child exits. The stdout reader can still
   hold its last reply afterwards. Only accelerated inference resets the GPU

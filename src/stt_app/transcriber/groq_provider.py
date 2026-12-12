@@ -132,7 +132,12 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
         http_client = DefaultHttpxClient(
             follow_redirects=False,
             verify=verify,
-            transport=SDKDeadlineTransport("Groq", verify=verify, default_timeout=60),
+            transport=SDKDeadlineTransport(
+                "Groq",
+                verify=verify,
+                default_timeout=60,
+                check_upload_canceled=lambda _request: self._raise_if_canceled(),
+            ),
         )
         # A failed response can arrive after the service accepted the audio.
         return cls(
@@ -246,6 +251,9 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 "TEMP/TMP points to a non-existent folder."
             ) from exc
         except Exception as exc:
+            # The SDK wraps transport exceptions in APIConnectionError.
+            if isinstance(exc.__cause__, TranscriptionCanceled):
+                raise exc.__cause__ from None
             if _is_ssl_error(exc):
                 raise TranscriptionError(
                     "Groq: SSL certificate verification failed "

@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import wave
+from contextlib import closing, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -16,7 +17,7 @@ import pytest
 
 from stt_app.transcriber import assemblyai_provider, groq_provider
 from stt_app.transcriber._sdk_http_deadline import SDKDeadlineTransport
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 
 _SDK_REQUEST_TIMEOUT = 1.2
 _SLOW_BYTES = 100
@@ -117,6 +118,99 @@ def audio():
         target.setframerate(16000)
         target.writeframes(b"\x00\x01" * 16000)
     return buffer.getvalue()
+
+
+@pytest.mark.parametrize("engine", ["groq", "assemblyai"])
+@pytest.mark.parametrize("cancel_before_body", [False, True])
+def test_sdk_audio_upload_checks_cancellation_at_its_first_body_chunk(
+    engine, cancel_before_body, monkeypatch, audio
+):
+    """Stub the asynchronous network boundary while keeping both real SDKs."""
+    import assemblyai
+
+    upload_path = {
+        "groq": "/openai/v1/audio/transcriptions",
+        "assemblyai": "/v2/upload",
+    }[engine]
+    requests = []
+    uploaded = bytearray()
+    canceled = False
+
+    async def send(_client, request, *, stream):
+        nonlocal canceled
+        method, path = request.method, request.url.path
+        requests.append((method, path))
+        assert stream is True
+        is_upload = path == upload_path
+        if is_upload and cancel_before_body:
+            # Simulate cancel during connection setup, after both the SDK
+            # and its transport have begun the request, before body writes.
+            canceled = True
+        async for chunk in request.stream:
+            if is_upload and chunk:
+                uploaded.extend(chunk)
+                canceled = True  # An upload already in progress still finishes.
+        if engine == "groq":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/plain"},
+                stream=httpx.ByteStream(b"transcribed speech"),
+            )
+        payload = {
+            "/v2/upload": {"upload_url": "https://sdk-service.invalid/uploaded.wav"},
+            "/v2/transcript": {
+                "audio_url": "https://sdk-service.invalid/uploaded.wav",
+                "id": "local-job-id",
+                "status": "queued",
+            },
+            "/v2/transcript/local-job-id": {
+                "audio_url": "https://sdk-service.invalid/uploaded.wav",
+                "id": "local-job-id",
+                "status": "completed",
+                "text": "transcribed speech",
+            },
+        }[path]
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            stream=httpx.ByteStream(json.dumps(payload).encode()),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setitem(
+        assemblyai_provider.ASSEMBLYAI_API_BASE_URLS,
+        "auto",
+        "https://sdk-service.invalid",
+    )
+    monkeypatch.setattr(assemblyai.settings, "polling_interval", 0.01)
+    if engine == "groq":
+        transcriber = groq_provider.GroqTranscriber(api_key="local-test-key")
+        cleanup = closing(transcriber)
+    else:
+        transcriber = assemblyai_provider.AssemblyAITranscriber(
+            api_key="local-test-key"
+        )
+        cleanup = nullcontext()
+    transcriber.set_cancel_check(lambda: canceled)
+
+    with cleanup:
+        if cancel_before_body:
+            with pytest.raises(TranscriptionCanceled):
+                transcriber.transcribe_batch(audio)
+            assert requests == [("POST", upload_path)]
+            assert not uploaded
+        else:
+            assert transcriber.transcribe_batch(audio) == "transcribed speech"
+            assert audio in uploaded
+            expected = [("POST", upload_path)]
+            if engine == "assemblyai":
+                expected.extend(
+                    [
+                        ("POST", "/v2/transcript"),
+                        ("GET", "/v2/transcript/local-job-id"),
+                    ]
+                )
+            assert requests == expected
 
 
 def test_groq_stops_a_slow_reply_without_repeating_the_upload(sdk_service, audio):

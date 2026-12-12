@@ -14,7 +14,11 @@ import pytest
 
 from stt_app.transcriber import _job_poll as job_poll_module
 from stt_app.transcriber.assemblyai_provider import AssemblyAITranscriber
-from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
+from stt_app.transcriber.base import (
+    IncompleteStreamError,
+    TranscriptionCanceled,
+    TranscriptionError,
+)
 
 # ---------------------------------------------------------------------------
 # Fake assemblyai module for injection
@@ -68,6 +72,32 @@ def _make_fake_aai(transcript_text: str = "hello world", error: str | None = Non
     FakeTranscriber.calls = []
 
     return aai
+
+
+@pytest.mark.parametrize("with_progress", [False, True])
+def test_cancel_during_assemblyai_setup_prevents_the_first_sdk_upload(with_progress):
+    fake_aai = _make_fake_aai()
+    fake_transcriber = fake_aai.Transcriber
+    canceled = False
+
+    def cancel():
+        nonlocal canceled
+        canceled = True
+
+    def build_transcriber():
+        if not with_progress:
+            cancel()
+        return fake_transcriber()
+
+    fake_aai.Transcriber = build_transcriber
+    transcriber = AssemblyAITranscriber(api_key="local-test-key", aai_module=fake_aai)
+    transcriber.set_cancel_check(lambda: canceled)
+    if with_progress:
+        transcriber.set_progress_callback(lambda _message: cancel())
+
+    with pytest.raises(TranscriptionCanceled):
+        transcriber.transcribe_batch(b"synthetic audio")
+    assert fake_transcriber.calls == []
 
 
 class FakeStreamingClient:

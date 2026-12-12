@@ -50,6 +50,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   handling. The transport makes no request retries. Synchronous operating
   system certificate checks and local upload file reads can delay reporting
   the elapsed deadline until they return.
+  Both providers check for cancellation before calling the SDK. The HTTPX
+  body stream checks again before yielding its first nonempty audio upload
+  chunk, after DNS, connection and TLS setup. Once the upload starts,
+  AssemblyAI still submits and polls the job, and Groq still reads the
+  response. Groq unwraps the SDK's connection error only when its cause
+  is the transport's cancellation.
 
 - **A vendor's superseded model is removed, and a saved choice of it is moved
   once with a notice (2026-11-24, owner's rule).** The app offers a vendor's
