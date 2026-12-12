@@ -8519,7 +8519,7 @@ def test_a_raising_cancel_hook_clear_still_releases_the_runtime(
 def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
     """The capture is built after the lease block and before it is stored.
 
-    Nothing owns the lease in that window. No statement in
+    The caller owns the lease in that window. No statement in
     `_build_audio_capture` is known to raise today -- the stored threshold is
     already coerced and clamped by `AppSettings.from_dict` -- so this guards
     depth rather than a live trigger, and it is worth it because a leak strands
@@ -8534,10 +8534,13 @@ def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
         model_size="small",
     )
     overlay = FakeOverlay()
+    release_connect = threading.Event()
+    entered = threading.Event()
+    transcriber = _HandshakeRecorder(release_connect, entered)
     monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
     monkeypatch.setattr(
         "stt_app.controller.create_transcriber",
-        lambda _settings, **_kwargs: FakeStreamingTranscriber(),
+        lambda _settings, **_kwargs: transcriber,
     )
     controller, app = _make_controller(
         settings_store=FakeSettingsStore(settings),
@@ -8549,13 +8552,18 @@ def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
 
     monkeypatch.setattr(controller, "_build_audio_capture", _explode)
 
-    controller.start_recording()
-    app.processEvents()
-
-    assert overlay.states[-1][0] == "Error"
-    assert controller._transcription_runtime_active() is False, (
-        "the runtime is still marked in use after a failed start"
-    )
+    try:
+        controller.start_recording()
+        assert entered.wait(timeout=2)
+        assert overlay.states[-1][0] == "Error"
+        assert controller._transcription_runtime_active()
+    finally:
+        release_connect.set()
+    # The worker owns the lease until its handshake has really returned.
+    assert _pump_until(
+        app, lambda: not controller._transcription_runtime_active(), timeout=2
+    ), "the runtime is still marked in use after a failed start"
+    assert transcriber.aborted
     # The decisive one: a later shared acquisition must not block.
     acquired = controller._transcriber_runtime_lock.acquire(timeout=2.0)
     try:

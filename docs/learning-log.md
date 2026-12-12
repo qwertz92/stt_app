@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Check failed microphone startup across the handshake
+
+A runtime test intermittently saw the lease still in use after a capture
+construction error. A handshake in progress must keep its lease until it
+returns. Hold the handshake deliberately, verify that ownership, then
+release it and require both an abort and a free lock within the deadline.
+
 ## 2026-12-12: Bound native WAV decoding in the ONNX runner
 
 The native RIFF route bypasses the Python resampler's 8 kHz rate check. A
