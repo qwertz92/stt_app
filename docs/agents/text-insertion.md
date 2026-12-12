@@ -953,7 +953,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     stream tail through an edit uses the captured live paste for retention.
     Each replacement checks the clipboard sequence and records the new
     sequence inside its write, so a racing History edit can follow an in-flight
-    retention write and another program's copy still wins.
+    retention write and another program's copy still wins. A manual F10 or
+    Insert of one saved transcript associates the edit with the retry's
+    clipboard sequence. A joined retry leaves its delivered text on the
+    clipboard. Editing only writes through a verified kept paste for the
+    edited entry. Copy is available to put edited text on the clipboard
+    after other pastes or failed sends.
   - **The offer carries its own action**: after a post-keystroke failure (six
     `TextMayHaveBeenPastedError` raise sites in `text_inserter.py`, two via
     the `combined_error` alias and `_ClipboardContentionAfterPaste`) Insert

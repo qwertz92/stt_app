@@ -11891,10 +11891,18 @@ class DictationController(QtCore.QObject):
         # Only when they make up the pasted text -- an Insert's rows
         # dismissed meanwhile are pasted but no longer listed.
         row_parts = tuple(part for row in rows for part in row.parts)
-        if append:
+        # A joined paste has no single transcript to rewrite. For one
+        # ordinary transcript, bind later edits to this retry's clipboard
+        # sequence, including when Insert did not take the shown pair.
+        kept_entry = text_entry
+        if row_parts:
+            kept_entry = row_parts[0][0] if len(row_parts) == 1 else None
+        if append or (
+            kept_entry is not None and kept_entry.text.strip() == text.strip()
+        ):
             self._retain_stream_text(
-                append.whole,
-                text_entry,
+                displayed,
+                kept_entry,
                 getattr(self._text_inserter, "last_kept_paste", None),
             )
         if (
@@ -12088,17 +12096,6 @@ class DictationController(QtCore.QObject):
             # A recording started while the dialog was open owns the overlay;
             # the confirmation must not paint over "Listening".
             self._paint_after_edit(offer)
-        # Save is not an explicit Copy. Do not replace the clipboard while
-        # a keystroke can still read it. A queued paste or its guarded
-        # retention follows the edit without replacing another copy.
-        retained = self._retained_stream
-        if (
-            self._settings.keep_transcript_in_clipboard
-            and (retained is None or retained[0] != self._last_history_entry)
-            and self._paste_pace_wait_s() <= 0
-            and not self._stream_retention_pending()
-        ):
-            copy_text(self._last_transcript)
         return True
 
     def _stream_retention_pending(self) -> bool:

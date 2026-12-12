@@ -116,6 +116,14 @@ follows a single retained batch paste or the live paste of a retired tail.
 The guarded write records its own clipboard sequence so a History edit that
 races the timer can update the retained text without replacing another copy.
 
+Manual F10 and Insert now bind a single saved transcript to the clipboard
+write of that retry. Editing without a matching write leaves the clipboard
+alone, including after a joined retry or a newer explicit Copy. Regression
+tests cover a repeat of an already delivered transcript, both retry actions
+after a refusal, a same-text Copy during the read window, a Copy after the
+window ends, identical text in two distinct history entries, and an edit
+of the overlay's entry after a joined F10.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it

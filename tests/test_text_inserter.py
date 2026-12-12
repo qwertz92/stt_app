@@ -3058,20 +3058,27 @@ def test_keeping_full_stream_transcript_waits_for_the_last_paste(
     controller.shutdown()
 
 
-@pytest.mark.parametrize("queued", [True, False])
-@pytest.mark.parametrize("explicit_copy", [True, False])
-def test_overlay_batch_edit_updates_kept_clipboard_after_sendinput(
-    monkeypatch, tmp_path, queued, explicit_copy
-):
+def _batch_clipboard_controller(monkeypatch, tmp_path):
     from stt_app.transcript_history import TranscriptHistoryStore
 
-    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+    controller, clipboard, backend, scheduler, clock = _streaming_clipboard_controller(
         monkeypatch, keep=True
     )
     controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
     controller._active_session_mode = "batch"
     controller._streaming_recording = False
     controller._audio_capture = None
+    return controller, clipboard, backend, scheduler, clock
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("explicit_copy", [True, False])
+def test_overlay_batch_edit_updates_kept_clipboard_after_sendinput(
+    monkeypatch, tmp_path, queued, explicit_copy
+):
+    controller, clipboard, _backend, scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
     if queued:
         controller._on_transcription_ready("earlier")
         controller._target_window_handle, controller._target_focus_signature = (
@@ -3132,6 +3139,128 @@ def test_history_edit_follows_a_retention_write_that_just_finished(
     scheduler.fire_pending()
     assert clipboard.text == ("first second" if explicit_copy else "first corrected")
     controller.shutdown()
+
+
+@pytest.mark.parametrize("retry", ["f10_again", "f10_failed", "insert_failed"])
+@pytest.mark.parametrize("copy_at", [None, "during_read", "after_read"])
+def test_overlay_edit_follows_a_kept_manual_batch_paste(
+    monkeypatch, tmp_path, retry, copy_at
+):
+    controller, clipboard, backend, scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        if retry == "f10_again":
+            controller._on_transcription_ready("batch original")
+            clock.advance(3)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(backend, "send_paste_with_mode", refuse_send)
+                controller._on_transcription_ready("batch original")
+            assert len(controller._insertable_undelivered()) == 1
+
+        if retry == "insert_failed":
+            controller.insert_failed_text()
+        else:
+            controller.repaste_last_transcript()
+        assert not controller._insertable_undelivered()
+        assert clipboard.text == "batch original"
+
+        if copy_at == "after_read":
+            clock.advance(3)
+            assert clipboard_copy.copy_text("new user copy")
+        _edit_stream(controller, monkeypatch, True, "batch edited")
+        assert controller._last_history_entry.text == "batch edited"
+        if copy_at == "after_read":
+            assert clipboard.text == "new user copy"
+        else:
+            assert clipboard.text == "batch original"
+            assert len(scheduler.pending) == 1
+            if copy_at == "during_read":
+                assert clipboard_copy.copy_text("batch original")
+            clock.advance(3)
+            assert scheduler.fire_pending() == 1
+            assert clipboard.text == (
+                "batch original" if copy_at == "during_read" else "batch edited"
+            )
+    finally:
+        controller.shutdown()
+
+
+def test_an_overlay_edit_cannot_replace_a_joined_manual_paste(monkeypatch, tmp_path):
+    controller, clipboard, backend, _scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "send_paste_with_mode", refuse_send)
+            for text in ("batch one", "batch two"):
+                controller._target_window_handle, controller._target_focus_signature = (
+                    controller._current_insert_target()
+                )
+                controller._on_transcription_ready(text)
+        assert len(controller._insertable_undelivered()) == 2
+
+        # An active batch capture lets the retry paste but keeps its joined
+        # text from taking over the overlay's separately editable entry.
+        controller._audio_capture = object()
+        controller.repaste_last_transcript()
+        controller._audio_capture = None
+        assert not controller._insertable_undelivered()
+        assert controller._last_history_entry.text == "batch two"
+        assert clipboard.text == "batch one batch two"
+
+        clock.advance(3)
+        _edit_stream(controller, monkeypatch, True, "batch two edited")
+        assert controller._last_history_entry.text == "batch two edited"
+        assert clipboard.text == "batch one batch two"
+    finally:
+        controller.shutdown()
+
+
+def test_kept_manual_batch_paste_follows_its_offer_with_same_text_on_the_overlay(
+    monkeypatch, tmp_path
+):
+    controller, clipboard, backend, _scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+    text = "same text"
+    shown = controller._append_transcript_history(
+        text, controller.settings, "batch", source_recording_id="shown"
+    )
+    other = controller._append_transcript_history(
+        text, controller.settings, "batch", source_recording_id="other"
+    )
+    assert shown is not None and other is not None
+    controller._set_last_transcript(text, shown)
+    controller._delivered_after_shown = (text, other)
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "send_paste_with_mode", refuse_send)
+            controller.repaste_last_transcript()
+        assert controller._insert_action_entry == other
+        assert not controller._insert_action_rows
+        controller.insert_failed_text()
+        assert clipboard.text == text
+
+        clock.advance(3)
+        _edit_stream(controller, monkeypatch, True, "shown edit")
+        assert controller._last_history_entry.text == "shown edit"
+        assert clipboard.text == text
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize("updated", ["first", "changed prefix"])
