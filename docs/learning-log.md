@@ -52,6 +52,14 @@ to its original offer and drops it if that offer is gone. A new offer with
 the same text requires its own Insert. The controller tests cover edits that
 replace or remove the suffix, Clear, and replacement by a same-text offer.
 
+## 2026-12-12. Carry edits through retained clipboard writes
+
+An overlay edit of a batch transcript during the read window preserved the
+original paste but left the old text on the clipboard. The guarded update now
+follows a single retained batch paste or the live paste of a retired tail.
+The guarded write records its own clipboard sequence so a History edit that
+races the timer can update the retained text without replacing another copy.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it

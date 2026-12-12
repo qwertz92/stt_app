@@ -483,6 +483,8 @@ class _TranscriptionJob:
     # missing suffix goes to the document. Edits and F10 use the whole.
     stream_tail_for: str = ""
     stream_prefix: str = ""
+    # The live paste still owns the clipboard if the edited tail is retired.
+    stream_prefix_kept_paste: KeptPaste | None = None
 
     def needs_audio_for(self, text: str) -> bool:
         return bool(
@@ -8946,7 +8948,14 @@ class DictationController(QtCore.QObject):
         # transcript is actually visible for a quick confirmation.
         self._reveal_overlay_result(is_error=bool(job and job.stream_incomplete_reason))
         if session_mode != "streaming" and self._settings.keep_transcript_in_clipboard:
-            copy_text(text)
+            if hasattr(self._text_inserter, "last_kept_paste"):
+                # The paste already kept its text. Remember only a verified
+                # clipboard sequence, which a second copy would invalidate.
+                self._retain_stream_text(
+                    text, history_entry, self._text_inserter.last_kept_paste
+                )
+            else:
+                copy_text(text)
         self._mark_last_recording_completed(job, text)
         self._last_transcribe_settings = None
         self._reset_streaming_state()
@@ -8981,6 +8990,8 @@ class DictationController(QtCore.QObject):
         """
         job.history_entry = history_entry
         job.stream_tail_for = stream_tail_for
+        if stream_tail_for:
+            job.stream_prefix_kept_paste = self._stream_kept_paste
         job.insertion_deferred = True
         # A foreground result waits for nothing but the restore window: a
         # transcription started meanwhile must not hold it back.
@@ -9521,6 +9532,12 @@ class DictationController(QtCore.QObject):
             ),
         )
         if inserted:
+            if job_count == 1:
+                self._retain_stream_text(
+                    text,
+                    job.history_entry,
+                    getattr(self._text_inserter, "last_kept_paste", None),
+                )
             # The last text that reached a window, which the re-paste pastes
             # while the overlay keeps showing the foreground transcript. A
             # coalesced paste delivered its joined text and has no single
@@ -11874,7 +11891,7 @@ class DictationController(QtCore.QObject):
             return False
 
         shown_followed, offer = self._follow_transcript_edit(
-            entry, edited_entry(entry, next_text)
+            entry, edited_entry(entry, next_text), follow_kept_clipboard=True
         )
         if not shown_followed:
             # A result delivered while the dialog was open owns the overlay
@@ -11893,10 +11910,12 @@ class DictationController(QtCore.QObject):
             # the confirmation must not paint over "Listening".
             self._paint_after_edit(offer)
         # Save is not an explicit Copy. Do not replace the clipboard while
-        # a keystroke can still read it. The queued tail or guarded retention
-        # follows the edit instead.
+        # a keystroke can still read it. A queued paste or its guarded
+        # retention follows the edit without replacing another copy.
+        retained = self._retained_stream
         if (
             self._settings.keep_transcript_in_clipboard
+            and (retained is None or retained[0] != self._last_history_entry)
             and self._paste_pace_wait_s() <= 0
             and not self._stream_retention_pending()
         ):
@@ -11962,6 +11981,8 @@ class DictationController(QtCore.QObject):
         self,
         original: TranscriptHistoryEntry,
         updated: TranscriptHistoryEntry,
+        *,
+        follow_kept_clipboard: bool = False,
     ) -> tuple[bool, str]:
         """Make what still waits to be inserted from ``original`` paste ``updated``.
 
@@ -12062,7 +12083,9 @@ class DictationController(QtCore.QObject):
         retained = self._retained_stream
         if retained is not None and is_original(retained[0]):
             self._retained_stream = (updated, retained[1])
-            if self._stream_retention_pending():
+            if self._settings.keep_transcript_in_clipboard and (
+                follow_kept_clipboard or self._stream_retention_pending()
+            ):
                 self._text_inserter.keep_full_transcript(new_text, retained[1])
         queued = 0
         retired = []
@@ -12077,6 +12100,9 @@ class DictationController(QtCore.QObject):
                 # delivery rather than guessing or sending the entire edit.
                 tail = tail_after_prefix(job.stream_prefix, new_text)
                 if not tail:
+                    self._retain_stream_text(
+                        new_text, updated, job.stream_prefix_kept_paste
+                    )
                     retired.append(job.token)
                     if tail is None:
                         self.busy_overlay_error.emit(

@@ -277,8 +277,10 @@ class ClipboardMarker:
     kept_sequence: int | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class KeptPaste:
+    """One paste identity and the latest clipboard write it can replace."""
+
     text: str
     sequence: int
     target_hwnd: int | None
@@ -1986,10 +1988,13 @@ class TextInserter:
         """
         self._copy_text(text)
 
-    def _copy_text(self, text: str, *, expected_sequence: int | None = None) -> None:
+    def _copy_text(
+        self, text: str, *, expected_sequence: int | None = None
+    ) -> int | None:
         with self._insert_lock:
             record = self._pending_restore
             backend = self._backend
+            kept_sequence = None
             if isinstance(backend, Win32ClipboardBackend):
                 previous_state = None
 
@@ -2019,11 +2024,14 @@ class TextInserter:
                         previous_state = backend._capture_open_clipboard()
 
                 try:
-                    backend.set_clipboard_text(
+                    written = backend.set_clipboard_text(
                         text,
                         expected_sequence=expected_sequence,
                         before_write=capture_before_copy,
+                        remember_kept_sequence=expected_sequence is not None,
                     )
+                    if isinstance(written, ClipboardMarker):
+                        kept_sequence = written.kept_sequence
                 except (ClipboardEmptiedError, _ClipboardWriteUnconfirmedError) as exc:
                     self._settle_restore_after_copy(record)
                     marker = (
@@ -2046,17 +2054,19 @@ class TextInserter:
             else:
                 backend.set_clipboard_text(text, exclude_from_history=False)
             self._settle_restore_after_copy(record)
+            return kept_sequence
 
     def kept_paste_pending(self, paste: KeptPaste) -> bool:
-        """Whether this append is still in its read or retention window."""
+        """Whether this paste is still in its read or retention window."""
         pending = self._pending_keep
+        replace_at = paste.replace_at
         return self.last_kept_paste is paste and (
             (pending is not None and pending[0] is paste)
-            or (paste.replace_at is not None and self._clock() < paste.replace_at)
+            or (replace_at is not None and self._clock() < replace_at)
         )
 
     def keep_full_transcript(self, text: str, paste: KeptPaste) -> None:
-        """Replace a stream append once, following edits until its timer runs."""
+        """Update retained text after the paste has had time to read it."""
         with self._insert_lock:
             if self._closed or self.last_kept_paste is not paste:
                 return
@@ -2065,11 +2075,12 @@ class TextInserter:
                 return
             if text == paste.text:
                 return
-            if paste.replace_at is None:
+            replace_at = paste.replace_at
+            if replace_at is None:
                 self._replace_kept_paste(text, paste)
                 return
             self._pending_keep = (paste, text)
-        delay = max(0.0, paste.replace_at - self._clock())
+        delay = max(0.0, replace_at - self._clock())
 
         def replace_when_ready() -> None:
             ready = self._wait_for_paste_target_ready(paste.target_hwnd)
@@ -2077,9 +2088,13 @@ class TextInserter:
                 pending = self._pending_keep
                 if pending is None or pending[0] is not paste:
                     return
+                if ready:
+                    paste.replace_at = None
+                    if pending[1] != paste.text:
+                        self._replace_kept_paste(pending[1], paste)
+                # A racing edit can observe this pending write until it has
+                # the new sequence and then follow it under the same lock.
                 self._pending_keep = None
-                if ready and pending[1] != paste.text:
-                    self._replace_kept_paste(pending[1], paste)
 
         try:
             self._schedule_fn(delay, replace_when_ready)
@@ -2090,15 +2105,21 @@ class TextInserter:
             _LOGGER.exception("Could not schedule keeping the full transcript")
 
     def _replace_kept_paste(self, text: str, paste: KeptPaste) -> None:
-        with self._insert_lock:
-            if self._closed or self.last_kept_paste is not paste:
-                return
-            try:
-                self._copy_text(text, expected_sequence=paste.sequence)
-            except ClipboardContentionError:
-                _LOGGER.debug("Kept the newer clipboard content")
-            except Exception:
-                _LOGGER.exception("Could not keep the full transcript on the clipboard")
+        """Replace and remember the verified write under ``_insert_lock``."""
+        if self._closed or self.last_kept_paste is not paste:
+            return
+        try:
+            sequence = self._copy_text(text, expected_sequence=paste.sequence)
+        except ClipboardContentionError:
+            _LOGGER.debug("Kept the newer clipboard content")
+        except Exception:
+            _LOGGER.exception("Could not keep the full transcript on the clipboard")
+        else:
+            if sequence is None:
+                self.last_kept_paste = None
+            else:
+                paste.text = text
+                paste.sequence = sequence
 
     def _settle_restore_after_copy(self, record: _PendingRestore | None) -> None:
         if record is None:

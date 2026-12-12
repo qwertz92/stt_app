@@ -3058,6 +3058,99 @@ def test_keeping_full_stream_transcript_waits_for_the_last_paste(
     controller.shutdown()
 
 
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("explicit_copy", [True, False])
+def test_overlay_batch_edit_updates_kept_clipboard_after_sendinput(
+    monkeypatch, tmp_path, queued, explicit_copy
+):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    controller._active_session_mode = "batch"
+    controller._streaming_recording = False
+    controller._audio_capture = None
+    if queued:
+        controller._on_transcription_ready("earlier")
+        controller._target_window_handle, controller._target_focus_signature = (
+            controller._current_insert_target()
+        )
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "batch", source_recording_id=""
+        )
+        controller._on_transcription_ready("batch original", request_token=1)
+        assert clipboard.text == "earlier"
+        clock.advance(3)
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_ready("batch original")
+
+    _edit_stream(controller, monkeypatch, True, "batch edited")
+    assert clipboard.text == "batch original"
+    if explicit_copy:
+        assert clipboard_copy.copy_text("batch original")
+    clock.advance(3)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == ("batch original" if explicit_copy else "batch edited")
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("explicit_copy", [True, False])
+def test_history_edit_follows_a_retention_write_that_just_finished(
+    monkeypatch, tmp_path, explicit_copy
+):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    controller._audio_capture = None
+    controller._on_transcription_ready("first second")
+    assert clipboard.text == " second"
+    clock.advance(3)
+
+    original_pending = controller._text_inserter.kept_paste_pending
+
+    def finish_after_reading_pending(paste):
+        pending = original_pending(paste)
+        assert scheduler.fire_pending() == 1
+        assert clipboard.text == "first second"
+        if explicit_copy:
+            assert clipboard_copy.copy_text("first second")
+        return pending
+
+    monkeypatch.setattr(
+        controller._text_inserter, "kept_paste_pending", finish_after_reading_pending
+    )
+    _edit_stream(controller, monkeypatch, False, "first corrected")
+    scheduler.fire_pending()
+    assert clipboard.text == ("first second" if explicit_copy else "first corrected")
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("updated", ["first", "changed prefix"])
+def test_retiring_a_queued_tail_keeps_the_edited_full_transcript(
+    monkeypatch, tmp_path, updated
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    _edit_stream(controller, monkeypatch, False, updated)
+    assert clipboard.text == "first"
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    scheduler.fire_pending()
+    assert delivered == ["first"]
+    assert clipboard.text == updated
+    controller.shutdown()
+
+
 @pytest.mark.parametrize("final", [False, True])
 def test_stream_waits_for_its_own_ambiguous_live_paste(monkeypatch, final):
     controller, clipboard, backend, _scheduler, clock = _streaming_clipboard_controller(

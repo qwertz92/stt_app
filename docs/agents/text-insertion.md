@@ -939,6 +939,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     built from the check's copy, that row kept the old text for good); a
     re-paste's check keeps each pasted row's `(entry, text)` parts, so the
     row a joined F10 leaves behind is reachable too.
+  - **An overlay Edit follows a retained paste through its read window.**
+    When the clipboard holds a single dictation, the edit is applied once the
+    recipient has had time to read the dispatched text. Retiring a waiting
+    stream tail through an edit uses the captured live paste for retention.
+    Each replacement checks the clipboard sequence and records the new
+    sequence inside its write, so a racing History edit can follow an in-flight
+    retention write and another program's copy still wins.
   - **The offer carries its own action**: after a post-keystroke failure (six
     `TextMayHaveBeenPastedError` raise sites in `text_inserter.py`, two via
     the `combined_error` alias and `_ClipboardContentionAfterPaste`) Insert
