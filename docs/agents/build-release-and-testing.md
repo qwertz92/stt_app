@@ -34,6 +34,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   Remove the temporary worktree on success or failure. Once a bump reaches
   remote `main`, the operator uses `git fetch` and `git merge --ff-only`
   from a clean `main` to update the checkout, including before `--resume-tag`.
+  A retry verifies release metadata and audits a missing tag from a detached
+  worktree at the signed tag's commit. Decode Git's checkout path as UTF-8
+  so a Windows temporary directory with non-ASCII characters works.
 - **Keep release tags immutable on the server.** The publishing workflow
   checks that the tag identifies the built commit, that the commit is on the
   fetched `main`, and that the remote tag still names the same object. GitHub's

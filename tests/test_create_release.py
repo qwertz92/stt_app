@@ -731,6 +731,8 @@ def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
     ("remote_state", "tag_state", "expected_error"),
     [
         ("missing", "valid", None),
+        ("operator_edit", "valid", "npm audit failed"),
+        ("bad_metadata", "valid", "does not match project metadata"),
         ("same", "valid", None),
         ("different", "valid", "different object"),
         ("advanced_main", "valid", "Remote main"),
@@ -760,6 +762,13 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
     tagged_commit = other_object if tag_state == "different_commit" else head
     tag_name = "v0.12.3" if tag_state == "different_name" else version.tag
     calls = []
+    worktree = None
+    metadata = {
+        "pyproject.toml": f'[project]\nversion = "{version.text}"\n',
+        "uv.lock": f'[[package]]\nname = "stt-app"\nversion = "{version.text}"\n',
+        "src/stt_app/__init__.py": f'__version__ = "{version.text}"\n',
+        "installer/windows/stt_app.iss": f'#define MyAppVersion "{version.text}"\n',
+    }
     push_url = "https://git.example.invalid/push/stt_app"
     push_urls = (
         f"{push_url}\nhttps://second.example.invalid"
@@ -768,10 +777,42 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
     )
 
     def fake_run(command, **kwargs):
+        nonlocal worktree
         calls.append(command)
+        cwd = kwargs["cwd"]
+        if command[:3] == ["git", "worktree", "add"]:
+            assert cwd == tmp_path
+            assert command[3] == "--detach"
+            assert command[-1] == tagged_commit
+            worktree = Path(command[4])
+            for name, content in metadata.items():
+                path = worktree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            if remote_state == "bad_metadata":
+                (worktree / "pyproject.toml").write_text(
+                    '[project]\nversion = "0.12.3"\n', encoding="utf-8"
+                )
+            (worktree / "package-lock.json").write_text("committed", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0)
+        if command[:3] == ["git", "worktree", "remove"]:
+            assert cwd == tmp_path
+            assert command[3:] == ["--force", str(worktree)]
+            return subprocess.CompletedProcess(command, 0)
+        if command[0] == _NPM:
+            assert tuple(command[1:]) == module.NPM_AUDIT_ARGS
+            assert remote_state != "same"
+            lock = (cwd / "package-lock.json").read_text(encoding="utf-8")
+            # An edit made while the remote is checked removes an advisory
+            # from the operator's lockfile but changes nothing in the tag.
+            fails = remote_state == "operator_edit" and lock == "committed"
+            return subprocess.CompletedProcess(command, int(fails))
+        if command[1:2] == ["ls-remote"] and remote_state == "operator_edit":
+            (tmp_path / "package-lock.json").write_text("edited", encoding="utf-8")
         outputs = {
-            ("git", "branch", "--show-current"): "main",
+            ("git", "branch", "--show-current"): "main" if cwd == tmp_path else "",
             ("git", "rev-parse", "HEAD"): head,
+            ("git", "rev-parse", "--show-toplevel"): str(worktree),
             (
                 "git",
                 "--no-optional-locks",
@@ -797,7 +838,6 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
             ("git", "tag", "--list", "v[0-9]*"): "v0.12.4\n",
             ("git", "verify-tag", tag_object): "",
             ("git", "push", "--no-follow-tags", "origin", f"{tag_object}:{ref}"): "",
-            (_NPM, *module.NPM_AUDIT_ARGS): "",
         }
         should_fail = (
             (tag_state == "unsigned" and command[1:2] == ["verify-tag"])
@@ -813,18 +853,12 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
 
     monkeypatch.setattr(module.subprocess, "run", fake_run)
     monkeypatch.setattr(module.shutil, "which", lambda name: _NPM)
-    for name in module.RELEASE_METADATA_PATHS:
+    for name, content in metadata.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            {
-                "pyproject.toml": f'[project]\nversion = "{version.text}"\n',
-                "uv.lock": f'[[package]]\nname = "stt-app"\nversion = "{version.text}"\n',
-                "src/stt_app/__init__.py": f'__version__ = "{version.text}"\n',
-                "installer/windows/stt_app.iss": f'#define MyAppVersion "{version.text}"\n',
-            }[name],
-            encoding="utf-8",
-        )
+        path.write_text(content, encoding="utf-8")
+    root_lock = tmp_path / "package-lock.json"
+    root_lock.write_text("committed", encoding="utf-8")
 
     if expected_error is None:
         module.resume_release_tag(version=version, remote="origin", root=tmp_path)
@@ -846,6 +880,42 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
         ]
     else:
         assert pushes == []
+    if remote_state == "operator_edit":
+        assert root_lock.read_text(encoding="utf-8") == "edited"
+    if worktree is not None:
+        assert not worktree.exists()
+
+
+def test_release_worktree_accepts_a_unicode_temp_path(monkeypatch, tmp_path):
+    module = _load_create_release_module()
+    base = "1" * 40
+    temp = tmp_path / "Ren\u00e9"
+    temp.mkdir()
+    temporary_directory = module.TemporaryDirectory
+    monkeypatch.setattr(
+        module,
+        "TemporaryDirectory",
+        lambda **kwargs: temporary_directory(**kwargs, dir=temp),
+    )
+
+    def fake_run(command, **kwargs):
+        if command == ["git", "rev-parse", "--show-toplevel"]:
+            raw_path = str(kwargs["cwd"]).encode("utf-8")
+            stdout = raw_path.decode(kwargs.get("encoding", "cp1252"))
+        elif command == ["git", "rev-parse", "HEAD"]:
+            stdout = base
+        elif command == ["git", "branch", "--show-current"] or command[:2] == [
+            "git",
+            "worktree",
+        ]:
+            stdout = ""
+        else:
+            pytest.fail(f"Unexpected release Git command {command}")
+        return subprocess.CompletedProcess(command, 0, stdout=stdout)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    with module._release_worktree(base, root=tmp_path) as worktree:
+        assert worktree.parent.parent == temp.resolve()
 
 
 def test_resume_flag_requires_an_explicit_version(monkeypatch, capsys):

@@ -82,6 +82,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   files in place even when a save lands at publication or cleanup. After a
   metadata bump reaches remote `main`, the operator fetches and fast-forwards
   the clean checkout before retrying a tag push.
+- A lockfile edit after the retry's clean-check could pass an audit for a
+  different tree. A retry now verifies metadata and audits the signed commit
+  in a detached worktree. Git's UTF-8 path is decoded explicitly so an
+  accented Windows temporary path can pass the worktree identity check.
 - The GitHub workflow's tag comparison is a point-in-time check. Server
   rules must prevent tag moves and deletions to protect the interval before
   publication.

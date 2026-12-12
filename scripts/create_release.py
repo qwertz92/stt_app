@@ -289,14 +289,19 @@ def resume_release_tag(
         for ref in remote_refs
         if ref.startswith("refs/tags/")
     ]
-    verify_release(
-        version.tag, root=root, released_tags=[*git_release_tags(root), *remote_tags]
-    )
-    if remote_tag == tag_object:
-        print(f"Release tag {version.tag} is already present at {remote}.")
-        return
+    with _release_worktree(head, root=root) as worktree:
+        _ensure_no_tracked_changes(root=worktree)
+        verify_release(
+            version.tag,
+            root=worktree,
+            released_tags=[*git_release_tags(worktree), *remote_tags],
+        )
+        if remote_tag == tag_object:
+            print(f"Release tag {version.tag} is already present at {remote}.")
+            return
 
-    _ensure_javascript_audit_passes(root=root)
+        _ensure_javascript_audit_passes(root=worktree)
+        _ensure_no_tracked_changes(root=worktree)
     _push_release_tag(version, tag_object, remote=remote, root=root)
     print(f"Release tag {version.tag} was pushed. GitHub Actions will publish assets.")
 
@@ -481,6 +486,8 @@ def _git_stdout(command: Sequence[str], *, root: Path) -> str:
         cwd=root,
         check=True,
         capture_output=True,
+        # Git for Windows writes UTF-8 paths to a redirected stdout.
+        encoding="utf-8",
         text=True,
     )
     return result.stdout.strip()

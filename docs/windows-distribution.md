@@ -210,13 +210,14 @@ first, then retry with the same version and remote.
 python .\scripts\create_release.py --resume-tag --version 0.7.0
 ```
 
-The retry verifies the local tag's signature and target commit, checks the
-release metadata and remote `main`, then pushes that tag if it is missing
-upstream. If the remote already has the same tag object, the script reports
-that it is present. A conflicting tag stops the retry and leaves both tags
-available for inspection. If signing failed before creating the local tag, fix
-signing and use the regular release command with the same version after
-fast-forwarding local `main`.
+The retry verifies the local tag's signature and target commit and checks
+remote `main`. It reads release metadata from a detached worktree at the
+signed commit. If the tag is missing upstream, it audits the lockfile in that
+worktree and pushes the verified tag. If the remote already has the same tag
+object, the script reports that it is present. A conflicting tag stops the
+retry and leaves both tags available for inspection. If signing failed before
+creating the local tag, fix signing and use the regular release command with
+the same version after fast-forwarding local `main`.
 
 Release pages intentionally publish both user-facing Windows assets:
 
