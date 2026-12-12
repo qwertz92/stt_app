@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Protect retained audio when only the history backup is readable
+
+A locked history primary left the startup notice ignoring readable backup
+rows. The notice could offer the only WAV linked by a transcript for deletion
+and move the managed recording of a gap transcript out of its slot. The
+backup now protects those recordings while automated cleanup by recording ID
+awaits a readable primary. Regression tests simulate the primary read lock
+for both recovery paths and check that a backup match by ID alone keeps its WAV.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it

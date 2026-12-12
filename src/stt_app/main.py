@@ -1273,8 +1273,8 @@ def _without_transcribed_recordings(
     dictation's gap copy whose move failed stays in this folder as the only
     audio of its entry (review 2026-11-25), and the notice's Delete or
     Transcribe would remove or move it under that entry. Readable links in a
-    partial history still protect their audio. Only a complete history can
-    authorize automated cleanup of files matched by recording ID alone.
+    partial history or a backup of a locked primary still protect their audio.
+    Only a complete history authorizes automated cleanup by recording ID.
     """
     if history_store is None:
         return recordings
@@ -1323,7 +1323,8 @@ def _last_recording_already_transcribed(
 ) -> bool:
     """Whether the managed last recording's transcript is in History, told
     by its recording id alone. A match in complete history can complete the
-    slot. A gap marker protects its audio even in a partial history.
+    slot. A gap marker protects its audio even when only a partial history
+    or the backup of a locked primary is readable.
 
     No id, or no entry with it, answers False, and the caller offers the
     recording in the unfinished-recordings notice: a second transcript costs

@@ -167,7 +167,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   intact because the valid primary rows can be newer and backup-only rows
   can represent edits or deletions. Settings recovery treats the count as
   unknown. Startup preserves audio explicitly linked from readable rows and
-  keeps the last recording of a matching gap transcript in its slot.
+  keeps the last recording of a matching gap transcript in its slot. These
+  protections also use readable backup rows when the primary cannot be opened.
   Automatic cleanup by recording ID requires complete history. An imported
   timestamp outside the display timezone's supported range is shown as stored.
 - **`quarantine_corrupt_file(include_backup=True)` only for a backup known
@@ -352,7 +353,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   offered and
   its file is deleted, unless that transcript has a gap marker or the entry
   links to that very file (`source_audio_path`; kept, the only audio); an
-  unreadable history offers everything and deletes nothing.
+  history with no readable copy offers everything and deletes nothing. With
+  only a partial history or a backup of a locked primary, explicit links
+  still hide their audio from the notice and matches by ID alone never delete it.
   `transcribe_unfinished_recording` keeps the file as the recording settings
   keep a dictation's audio (owner's request 2026-10-09): with "Archive every
   recording" it copies to the archive as

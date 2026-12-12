@@ -183,7 +183,10 @@ class TranscriptHistoryStore:
         """Return rows used to protect audio and whether they can authorize cleanup."""
         with self._lock:
             entries = self.load()
-            if self._last_read_source == _SOURCE_PARTIAL:
+            if self._last_read_source in (
+                _SOURCE_PARTIAL,
+                SOURCE_BACKUP_PRIMARY_UNREADABLE,
+            ):
                 return entries, False
             self._refuse_after_read()
             return entries, True

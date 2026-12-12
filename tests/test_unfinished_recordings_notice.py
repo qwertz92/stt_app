@@ -194,6 +194,56 @@ def test_partial_history_keeps_linked_audio_out_of_the_startup_notice(
     dialog.close()
 
 
+def test_locked_history_backup_protects_linked_audio_without_cleaning_up_by_id(
+    app, stores, tmp_path, files_no_read_gets_past
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "linked1")
+    matched = _keep(unfinished, "matched1")
+    linked_entry = _history_entry("Transcript with retained audio", "linked1")
+    linked_entry.source_audio_path = str(linked.path)
+    history.save([linked_entry, _history_entry("Already transcribed", "matched1")])
+    original_history = history.path.read_bytes()
+
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        assert dialog._recordings == [matched]
+        assert linked.path.exists()
+        assert matched.path.exists()
+        assert history.path.read_bytes() == original_history
+    finally:
+        dialog.close()
+
+
+def test_locked_history_backup_keeps_a_gap_recording_in_the_managed_slot(
+    app, stores, tmp_path, files_no_read_gets_past
+):
+    last, history, unfinished = stores
+    state = last.save_recording(b"RIFF-last", keep_after_success=False)
+    last.mark_failed("Could not keep a separate copy of the recording")
+    history.save(
+        [
+            _history_entry(
+                "Text before [no text returned for 0:10-0:20] and after",
+                state.recording_id,
+            )
+        ]
+    )
+
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    if dialog is not None:
+        dialog.close()
+    assert dialog is None
+    assert last.has_recoverable_recording()
+    assert last.audio_path.read_bytes() == b"RIFF-last"
+    assert unfinished.list_recordings() == []
+
+
 def test_nothing_unfinished_shows_nothing(app, stores, tmp_path):
     assert _offer(stores, tmp_path) is None
 
