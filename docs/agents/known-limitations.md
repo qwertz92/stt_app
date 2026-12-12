@@ -307,14 +307,12 @@ History layout and native runtime cleanup in its
   itself is gone after the quit; only its text in history remains. A quit
   that skips the window (SIGINT/SIGTERM, Windows ending the session -- the
   latter not checked) drops held pastes as before; unfinished recordings
-  are still kept by `shutdown`. A streaming finalize tail whose insert
-  fails gets an Insert offer but no row, so the overlay's not-inserted
-  badge does not count it either, and the next recording retires that
-  offer (2026-10-09). Kept: a row store is ~4 h and the
-  owner chose the quit window (2026-10-09). The tail row is not just a
-  missing call: rows keep stripped text and a tail's leading space is what
-  separates it from the streamed words, and F10 would have to order a tail
-  row against failed batch rows (~4 h once decided).
+  are still kept by `shutdown`. A definite foreground streaming tail
+  refusal gets an Insert offer without a row, so the badge does not count
+  it and the next recording retires the offer. An uncertain paced send,
+  a delayed negative check or a refusal behind a newer overlay does leave
+  a row. Such rows preserve the tail's separator and follow delivery order.
+  The owner chose the quit window over persisting rows (2026-10-09).
 - **Rare gaps of the quit window** (2026-10-09, review of 3ee1e23, P3/P4):
   a finished result held for its paste whose history write was refused (an
   unreadable history) exists only in memory, so Quit now drops it although

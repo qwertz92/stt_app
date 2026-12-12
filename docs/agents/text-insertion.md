@@ -337,7 +337,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     offer on refusal. F10 after success still addresses the full transcript.
     Editing a queued tail changes just the remaining suffix. Removing the
     suffix retires it. If the prefix changed or cannot be identified, stop
-    automatic delivery and ask the user to check the field.
+    automatic delivery and ask the user to check the field. Use the prefix
+    actually sent, since the provider may revise its punctuation in the final
+    text. A short send gets a possibly-inserted row to guard the full-text
+    fallback. A successful dispatch gets the normal target and read checks.
+    A negative verdict or a failure behind another result's overlay leaves
+    a recoverable append. That row retains the separator and the original
+    prefix through edits, manual Insert and re-paste. A late receipt cannot
+    take another dictation's Edit target.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no

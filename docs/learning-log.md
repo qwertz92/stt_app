@@ -22,6 +22,16 @@ any earlier Retry recording in place. An actual send error still follows the
 failure path. The controller's recorded-audio test covers all three outcomes
 with an in-flight ElevenLabs send and a second block waiting behind it.
 
+## 2026-12-12. Follow a delayed stream append through the read receipt
+
+A delayed append can report a successful keystroke even when no window
+reads it. The controller now follows its receipt and caret verdict. A missed
+append keeps its leading space for manual recovery, while Copy and Edit
+keep the full entry. An ambiguous send blocks a duplicate F10. Editing uses
+the exact original prefix, which can differ from the provider's final case
+or punctuation. Tests include a late receipt behind a newer result, edits
+on both sides of the receipt, a removed suffix and a short retry.
+
 ## 2026-12-12. Keep a paced live tail separate from the whole dictation
 
 An edit could replace a waiting suffix with the whole transcript and paste

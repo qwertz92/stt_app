@@ -132,6 +132,11 @@ def retarget_tail(old_whole: str, new_whole: str, tail: str) -> str | None:
         return None
     if not prefix:
         return new_whole.strip()
+    return tail_after_prefix(prefix, new_whole)
+
+
+def tail_after_prefix(prefix: str, new_whole: str) -> str | None:
+    """An edit's exact suffix after the words actually sent to the window."""
     folded_new = normalize_stream_text(new_whole)
     if folded_new == prefix:
         return ""

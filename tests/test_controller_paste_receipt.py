@@ -501,3 +501,180 @@ def test_two_leases_of_an_onnx_runtime_both_have_to_end(monkeypatch, tmp_path):
     assert inserter.offer_gate() is True
     controller.shutdown()
     _ = app
+
+
+def _waiting_stream_tail(monkeypatch, tmp_path, check=None, *, committed="first"):
+    controller, app, overlay, inserter, _, tray = _make_with_receipts(
+        monkeypatch, tmp_path, check
+    )
+    wait = [3.0]
+    monkeypatch.setattr(
+        inserter, "paste_pace_remaining_s", lambda: wait[0], raising=False
+    )
+    controller._streaming_recording = True
+    controller._active_session_mode = "streaming"
+    controller._stream_text_state.committed_text = committed
+    controller._stream_insert_ambiguous = True
+    controller._target_window_handle, controller._target_focus_signature = (
+        controller._current_insert_target()
+    )
+    controller._active_request_token = 1
+    controller._register_transcription_job(
+        1, controller.settings, "streaming", source_recording_id=""
+    )
+    controller._on_transcription_ready("first second", request_token=1)
+    assert not inserter.calls
+    assert controller._last_transcript == "first second"
+    wait[0] = 0.0
+    return controller, app, overlay, inserter, tray
+
+
+def _correct_transcript(controller, text):
+    from stt_app.transcript_history import edited_entry
+
+    entry = controller._last_history_entry
+    assert controller._history_store.update_entry_text(entry, text) == 1
+    controller.on_history_entry_edited(entry, edited_entry(entry, text))
+
+
+@pytest.mark.parametrize("edit_before_receipt", [True, False])
+def test_an_unread_paced_tail_keeps_only_the_missing_part_for_insert(
+    monkeypatch, tmp_path, edit_before_receipt
+):
+    controller, app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" second"]
+    if edit_before_receipt:
+        _correct_transcript(controller, "first revised")
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert len(_rows(overlay)) == 1
+    if not edit_before_receipt:
+        _correct_transcript(controller, "first revised")
+    assert controller._last_transcript == "first revised"
+    assert controller._insert_action_text == " revised"
+    controller.insert_failed_text()
+    assert [call[0] for call in inserter.calls] == [" second", " revised"]
+    inserter.settle(app, 102, RECEIPT_READ)
+    assert not _rows(overlay)
+    controller.repaste_last_transcript()
+    assert inserter.calls[-1][0] == "first revised"
+    controller.shutdown()
+
+
+def test_a_doubtful_paced_tail_becomes_one_failed_append(monkeypatch, tmp_path):
+    check = FakePasteTargetCheck()
+    controller, app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, check
+    )
+    controller._on_paste_pace_timeout()
+    assert check.callbacks
+    check.answer(VERDICT_NOT_TEXT_FIELD)
+    assert _rows(overlay)[0].startswith("Not in a text field")
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert len(_rows(overlay)) == 1 and _rows(overlay)[0].startswith("Not inserted")
+    controller.repaste_last_transcript()
+    assert [call[0] for call in inserter.calls] == [" second", " second"]
+    assert controller._last_transcript == "first second"
+    controller.shutdown()
+
+
+def test_a_possibly_inserted_tail_blocks_a_whole_transcript_f10(monkeypatch, tmp_path):
+    from stt_app.text_inserter import TextMayHaveBeenPastedError
+
+    controller, _app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    attempts = []
+
+    def ambiguous(text, **_kwargs):
+        attempts.append(text)
+        raise TextMayHaveBeenPastedError("short send")
+
+    monkeypatch.setattr(inserter, "insert_text_with_options", ambiguous)
+    controller._on_paste_pace_timeout()
+    _correct_transcript(controller, "first latest")
+    controller.repaste_last_transcript()
+    assert attempts == [" second"]
+    assert len(_rows(overlay)) == 1
+    assert not controller._insertable_undelivered()
+    controller.shutdown()
+
+
+def test_an_edit_matches_the_prefix_that_reached_the_document(monkeypatch, tmp_path):
+    controller, _app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, committed="first."
+    )
+    _correct_transcript(controller, "first. revised")
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" revised"]
+    controller.shutdown()
+
+
+def test_deleting_an_unread_tail_retires_its_offer_and_queue_row(monkeypatch, tmp_path):
+    controller, app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert _rows(overlay)
+    _correct_transcript(controller, "first")
+    assert not _rows(overlay) and not controller._insert_action_text
+    controller.shutdown()
+
+
+def test_a_late_unread_tail_does_not_take_a_newer_transcript(monkeypatch, tmp_path):
+    controller, app, overlay, inserter, tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    controller._set_last_transcript("next", None)
+    overlay.set_state("Done", "next")
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert tray and _rows(overlay)
+    assert controller._last_transcript == "next" and overlay.detail == "next"
+    controller.repaste_last_transcript()
+    assert inserter.calls[-1][0] == " second"
+    assert controller._last_transcript == "first second"
+    controller.shutdown()
+
+
+def test_an_edit_can_cancel_the_insert_of_an_unread_tail_already_waiting(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert controller._insert_action_text == " second"
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0)
+    controller.insert_failed_text()
+    _correct_transcript(controller, "first")
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" second"]
+    controller.shutdown()
+
+
+def test_an_uncertain_retry_of_an_unread_tail_blocks_f10(monkeypatch, tmp_path):
+    from stt_app.text_inserter import TextMayHaveBeenPastedError
+
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert controller._insert_action_text == " second"
+    attempts = []
+
+    def ambiguous(text, **_kwargs):
+        attempts.append(text)
+        raise TextMayHaveBeenPastedError("short send")
+
+    monkeypatch.setattr(inserter, "insert_text_with_options", ambiguous)
+    controller.insert_failed_text()
+    controller.repaste_last_transcript()
+    assert attempts == [" second"]
+    controller.shutdown()
