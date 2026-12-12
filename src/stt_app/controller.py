@@ -612,6 +612,9 @@ class _UndeliveredInsert:
     # (`_follow_transcript_edit`), so the re-paste pastes the edit.
     parts: tuple[tuple[TranscriptHistoryEntry | None, str], ...] = ()
     stream_append: _StreamAppend | None = None
+    fallback_result: _RepasteResult | None = None
+    # Other results this paste included which still have a whole fallback.
+    included_results: frozenset[_RepasteResult] = frozenset()
 
     @property
     def history_entry(self) -> TranscriptHistoryEntry | None:
@@ -675,6 +678,7 @@ class _PasteCheck:
     # even if the History write failed.
     whole_delivery: object | None = None
     fallback_result: _RepasteResult | None = None
+    included_results: frozenset[_RepasteResult] = frozenset()
     # The paste's transaction id while its read receipt is still to come
     # (`TextInserter.pending_receipt_id`); None when it has none.
     receipt_id: int | None = None
@@ -6408,6 +6412,8 @@ class DictationController(QtCore.QObject):
         from_earlier_session: bool = False,
         parts: Sequence[tuple[TranscriptHistoryEntry | None, str]] = (),
         stream_append: _StreamAppend | None = None,
+        fallback_result: _RepasteResult | None = None,
+        included_results: frozenset[_RepasteResult] = frozenset(),
     ) -> _UndeliveredInsert | None:
         """Keep a failed or doubtful paste listed until inserted or dismissed.
 
@@ -6428,22 +6434,32 @@ class DictationController(QtCore.QObject):
             from_earlier_session=from_earlier_session,
             parts=tuple(parts) or ((history_entry, transcript),),
             stream_append=stream_append,
+            fallback_result=fallback_result,
+            included_results=included_results,
         )
         self._undelivered_inserts.append(entry)
         # A late receipt may change an already requested whole F10 into
         # recovery. Bind now so dismissal before the timer fires wins too.
         held = self._pending_repaste
-        if held is not None and (
-            (
-                held.whole_delivery is not None
-                and stream_append is not None
-                and stream_append.delivery is held.whole_delivery
-            )
-            or (held.whole_entry is not None and held.whole_entry == history_entry)
+        if (
+            held is not None
+            and held.rowless_offer_revision is None
+            and not (held.undelivered or held.offer_rows)
         ):
-            self._pending_repaste = replace(
-                held, undelivered=(entry,), whole_entry=None, whole_delivery=None
-            )
+            if fallback_result is not None:
+                same_result = held.fallback_result is fallback_result
+            else:
+                same_result = (
+                    held.whole_entry is not None and held.whole_entry == history_entry
+                ) or (
+                    held.whole_delivery is not None
+                    and stream_append is not None
+                    and stream_append.delivery is held.whole_delivery
+                )
+            if same_result:
+                self._pending_repaste = replace(
+                    held, undelivered=(entry,), whole_entry=None, whole_delivery=None
+                )
         self._logger.info(
             "undelivered_insert_recorded row=%d may_have_pasted=%s "
             "outside_text_field=%s from_earlier_session=%s chars=%d waiting=%d",
@@ -9219,6 +9235,7 @@ class DictationController(QtCore.QObject):
                     may_have_pasted=self._last_insert_may_have_pasted,
                     created_at=created_at,
                     history_entry=history_entry,
+                    fallback_result=self._shown_repaste_result,
                 )
                 if offered and entry is not None:
                     self._insert_action_rows = (entry,)
@@ -9759,6 +9776,11 @@ class DictationController(QtCore.QObject):
                     created_at=job.created_at,
                     history_entry=job.history_entry,
                     stream_append=None if ambiguous else append,
+                    fallback_result=(
+                        self._shown_repaste_result
+                        if self._shown_transcript_token == job.token
+                        else _RepasteResult()
+                    ),
                 )
                 if self._shown_transcript_token == job.token:
                     self._shown_transcript_row = row
@@ -9939,6 +9961,11 @@ class DictationController(QtCore.QObject):
             created_at=job.created_at,
             history_entry=job.history_entry if job_count == 1 else None,
             parts=parts,
+            fallback_result=(
+                self._shown_repaste_result
+                if job_count == 1 and self._shown_transcript_token == job.token
+                else None
+            ),
         )
         hint = self._undelivered_hint()
         if hint:
@@ -9982,6 +10009,11 @@ class DictationController(QtCore.QObject):
         created_at = row.created_at if row is not None else None
         if takes_shown_pair:
             self._set_last_transcript(transcript, history_entry, created_at=created_at)
+            if row is not None:
+                if row.fallback_result is None:
+                    row.fallback_result = self._shown_repaste_result
+                else:
+                    self._shown_repaste_result = row.fallback_result
         self._insert_offer_revision += 1
         self._insert_action_text = transcript
         self._insert_action_fallback_result = None
@@ -10073,6 +10105,7 @@ class DictationController(QtCore.QObject):
         stream_append: _StreamAppend | None = None,
         whole_delivery: object | None = None,
         fallback_result: _RepasteResult | None = None,
+        included_results: frozenset[_RepasteResult] = frozenset(),
     ) -> _PasteCheck:
         """The check of the paste that just reported success.
 
@@ -10109,6 +10142,7 @@ class DictationController(QtCore.QObject):
             whole_delivery=whole_delivery,
             stream_append=stream_append,
             fallback_result=fallback_result,
+            included_results=included_results,
         )
 
     def _pending_receipt_id(self) -> int | None:
@@ -10370,6 +10404,8 @@ class DictationController(QtCore.QObject):
             history_entry=pending.history_entry,
             parts=pending.parts,
             stream_append=pending.stream_append,
+            fallback_result=pending.fallback_result,
+            included_results=pending.included_results,
         )
         message = (
             f"{pending.identity} pasted, but no window took the text from the "
@@ -10428,6 +10464,8 @@ class DictationController(QtCore.QObject):
                 doubt_serial=pending.paste_serial,
                 parts=pending.parts,
                 stream_append=pending.stream_append,
+                fallback_result=pending.fallback_result,
+                included_results=pending.included_results,
             )
         )
         message = (
@@ -12071,6 +12109,13 @@ class DictationController(QtCore.QObject):
         # replace it, and a failed paste paint "Error" over it).
         session = self._overlay_session_active()
         rows = [*undelivered, *offer_rows]
+        if fallback_result is None and len(rows) == 1:
+            fallback_result = rows[0].fallback_result
+        included_results: set[_RepasteResult] = set()
+        for row in rows:
+            included_results.update(row.included_results)
+            if row.fallback_result is not None:
+                included_results.add(row.fallback_result)
         if rows:
             # A joined retry remains one paste. If it misses again, its
             # new row stays in capture order with other waiting results.
@@ -12135,18 +12180,26 @@ class DictationController(QtCore.QObject):
                     self._insert_action_fallback_result = fallback_result
             if self._last_insert_may_have_pasted:
                 if fallback_result is not None:
-                    fallback_result.may_have_pasted = True
-                    # An older verdict cannot say whether this repeat landed.
-                    # Its recovery action could send the same text again.
-                    for check_id, check in list(self._paste_checks.items()):
-                        if check.fallback_result is fallback_result:
-                            del self._paste_checks[check_id]
-                for entry in rows:
-                    entry.may_have_pasted = True
-                # Even after Clear or a tray-only warning, protect both
-                # whole-transcript fallbacks for the same delivery. A
-                # rowless Insert first acquires a row on an uncertain send.
-                if append or (carried and self._insert_action_append and not rows):
+                    included_results.add(fallback_result)
+                for result in included_results:
+                    result.may_have_pasted = True
+                # An older verdict cannot say whether this repeat landed.
+                # Its recovery action could send the same text again.
+                for check_id, check in list(self._paste_checks.items()):
+                    if check.fallback_result in included_results:
+                        del self._paste_checks[check_id]
+                for entry in self._undelivered_inserts:
+                    if entry.fallback_result in included_results or any(
+                        entry is row for row in rows
+                    ):
+                        entry.may_have_pasted = True
+                # An immediate stream tail can offer Insert without a row
+                # or a delivery check. Keep the existing fallback for that
+                # case, without matching a known delivery to equal words
+                # from a separate dictation.
+                if fallback_result is None and (
+                    append or (carried and self._insert_action_append and not rows)
+                ):
                     whole = append.whole if append else text
                     if self._delivered_after_shown == (whole, text_entry):
                         self._delivered_after_shown = None
@@ -12164,7 +12217,7 @@ class DictationController(QtCore.QObject):
                                 history_entry=text_entry,
                             )
                         )
-                if rows:
+                if rows or included_results:
                     self._update_queue_overlay()
             if session:
                 self.show_overlay_error(self._last_insert_error_text, about_insert=True)
@@ -12230,6 +12283,18 @@ class DictationController(QtCore.QObject):
             )
             self._paint_status_keeping_offer("Done", detail)
             self._reveal_overlay_result(is_error=False)
+        # A new display can replace older fallbacks. Keep only origins still
+        # reachable apart from the check's own result, so repeated groupings
+        # do not retain a chain of previous retry results.
+        included_results.intersection_update(
+            (
+                self._shown_repaste_result,
+                self._delivered_repaste_result,
+                self._insert_action_fallback_result,
+            )
+        )
+        if fallback_result is not None:
+            included_results.discard(fallback_result)
         self._check_paste_target(
             self._paste_check(
                 text,
@@ -12242,6 +12307,7 @@ class DictationController(QtCore.QObject):
                 stream_append=append,
                 whole_delivery=whole_delivery,
                 fallback_result=fallback_result,
+                included_results=frozenset(included_results),
             ),
             tone_if_refused=False,
         )

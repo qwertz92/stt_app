@@ -502,6 +502,120 @@ def test_uncertain_insert_of_a_rowless_f10_offer_blocks_f10(monkeypatch, tmp_pat
         controller.shutdown()
 
 
+@pytest.mark.parametrize("doubtful", [False, True])
+def test_uncertain_recovery_row_blocks_its_background_fallback(
+    monkeypatch, tmp_path, doubtful
+):
+    check = FakePasteTargetCheck() if doubtful else None
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, check, immediate_insert=True
+    )
+    text = "background transcript"
+    send = inserter.insert_text_with_options
+    try:
+        controller.start_recording()
+        controller.stop_recording()
+        completed = controller._active_request_token
+        controller.start_recording()
+        controller._on_transcription_ready(text, request_token=completed)
+        assert overlay.state == "Listening"
+        if doubtful:
+            check.answer(VERDICT_NOT_TEXT_FIELD)
+        else:
+            inserter.settle(app, 101, RECEIPT_UNREAD)
+        assert [row.text for row in controller._insertable_undelivered()] == [text]
+
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [text, text]
+        assert not controller._insertable_undelivered()
+        if doubtful:
+            inserter.settle(app, 101, RECEIPT_UNREAD)
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [text, text]
+
+        # The guard must stay with this dictation, even when a later one
+        # has exactly the same words.
+        controller.cancel_current_action()
+        _dictate(controller, text)
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [text, text, text, text]
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("dismiss", [False, True])
+def test_a_joined_result_receipt_updates_an_already_held_f10(
+    monkeypatch, tmp_path, dismiss
+):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, immediate_insert=True, fail_texts=("first", "second")
+    )
+    try:
+        _queue_two(controller, "first", "second")
+        controller.cancel_current_action()
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [
+            "first",
+            "second",
+            "first second",
+        ]
+        assert not controller._insertable_undelivered()
+
+        wait_s = PASTE_READ_RECEIPT_WAIT_S
+        monkeypatch.setattr(controller, "_paste_pace_wait_s", lambda: wait_s)
+        controller.repaste_last_transcript()
+        # The restore can settle before the Qt timer dispatches the repeat.
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        (row,) = controller._insertable_undelivered()
+        if dismiss:
+            controller.cancel_queued_transcription(row.row_id)
+        wait_s = 0.0
+        controller._on_paste_pace_timeout()
+
+        expected = ["first", "second", "first second"]
+        if not dismiss:
+            expected.append("first second")
+        assert [call[0] for call in inserter.calls] == expected
+        assert not controller._insertable_undelivered()
+    finally:
+        controller.shutdown()
+
+
+def test_uncertain_joined_retry_blocks_its_latest_background_fallback(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, immediate_insert=True
+    )
+    send = inserter.insert_text_with_options
+    try:
+        _queue_two(controller, "first", "second")
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        inserter.settle(app, 102, RECEIPT_UNREAD)
+        assert [row.text for row in controller._insertable_undelivered()] == [
+            "first",
+            "second",
+        ]
+
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller.repaste_last_transcript()
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [
+            "first",
+            "second",
+            "first second",
+        ]
+    finally:
+        controller.shutdown()
+
+
 def test_a_queued_paste_no_window_fetched_is_reported_although_its_caret_looked_right(
     monkeypatch, tmp_path
 ):
@@ -993,6 +1107,38 @@ def test_a_cleared_done_screen_cannot_bypass_an_uncertain_retry(monkeypatch, tmp
     controller.repaste_last_transcript()
     assert attempts == [" second"]
     controller.shutdown()
+
+
+def test_uncertain_suffix_retry_spares_a_newer_equal_result_without_history(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        TranscriptHistoryStore, "add_entry", lambda *_args, **_kwargs: False
+    )
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    send = inserter.insert_text_with_options
+    try:
+        controller._on_paste_pace_timeout()
+        _dictate(controller, "first second")
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        assert [row.text for row in controller._insertable_undelivered()] == [" second"]
+
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller.repaste_last_transcript()
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [
+            " second",
+            "first second",
+            " second",
+            "first second",
+        ]
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize("checking", [False, True])

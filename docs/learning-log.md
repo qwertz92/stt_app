@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep a recovery row tied to the result that produced it
+
+A background paste could report an unread receipt or a doubtful caret,
+then send its recovery text once on an uncertain retry and again through
+F10's background fallback. The recovery row now marks its own result and
+any results included in the same retry as possibly pasted. The same identity
+lets a delayed receipt attach its row to an already requested F10 for a
+joined result without a History entry. That retry removes the new row when
+it sends, and dismissing the row cancels the pending retry. The regressions
+exercise those paths alongside a later dictation with the same words. An
+uncertain retry of an earlier stream's suffix also leaves such a later
+dictation available if History could not save either result.
+
 ## 2026-12-12. Reserve both copies of an archived recording during Import
 
 Startup can offer a recording in the recovery notice while Keep last recording

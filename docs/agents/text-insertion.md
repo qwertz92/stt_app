@@ -354,7 +354,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     bypass the warning, even after the original Done screen was cleared.
     The live append's delivery identity survives a failed History write.
     A new recovery row takes over a held F10 immediately, so dismissing
-    that row also stops that request. If the provider revised the casing
+  that row also stops that request. The receipt passes the result's
+  identity to the row, including for a joined paste with no History entry.
+  The held F10 then uses the row's payload, which is just the suffix for a
+  live append. If the provider revised the casing
     or punctuation of already pasted words, an edit can preserve the exact
     displayed prefix and replace just the words after its original boundary.
     For a definite foreground refusal without a row, the explicit F10
@@ -1055,7 +1058,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   uncertain outcome intact, and an older clipboard receipt cannot offer the
   same result again. A distinct dictation with identical words remains
   insertable even when neither result has a History entry. The shown
-  transcript fallback also checks its own possibly-inserted row by identity
+  or background fallback also blocks an uncertain retry of its recovery row.
+  An uncertain joined retry blocks the fallbacks of the results it actually
+  sent. The shown transcript still checks its own possibly-inserted row by identity
   (`_shown_transcript_row`). Dismiss or Clear queue can remove that row.
   The no-window refusal
   reveals the overlay once (`show_overlay_error` reveals only when it
