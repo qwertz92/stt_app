@@ -390,12 +390,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   the path does not persist audio, the archive uses the timestamp alone.
   The archive picker and retention count still recognize older names. Import
   claims a recovery identity only when the file is in the configured archive,
-  has the UUID of a current unfinished recording and matches its WAV byte for
-  byte. It then reserves the UUID and the unfinished WAV and transcribes that
-  verified copy. A stale recovery row sees the successful Import entry. A gap
-  in an Import of the app's archived WAV links audio outside the archive
-  count. If no matching unfinished recording exists, it saves a new copy
-  in the unfinished store with a fresh identity before writing History.
+  has the UUID of the managed recording or a current unfinished recording,
+  and matches its WAV byte for byte. A match with the managed recording
+  uses the verified snapshot bytes and reserves its UUID. A match with the
+  unfinished recording also reserves its WAV. A stale recovery row sees the
+  successful Import entry, even when the user picked the archive before Quit
+  put the original in the unfinished store. A gap in an archive import links
+  audio outside the archive count. If Import matched the managed snapshot,
+  its verified bytes can be kept under their original ID. Without a match,
+  it saves a new copy with a fresh identity before writing History.
   This also preserves gaps from older archive names. A refusal to keep the
   copy carries the gap text back to the dialog. Complete archive imports and
   unrelated files link their selected audio. An explicit Import can still

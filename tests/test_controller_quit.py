@@ -1680,6 +1680,37 @@ def test_managed_import_retires_an_open_recovery_row_by_recording_id(
         controller.shutdown()
 
 
+def _archive_capture(monkeypatch, controller, audio, ending):
+    monkeypatch.setattr(
+        FakeCapture, "save_wav", lambda _self, path, data: path.write_bytes(data)
+    )
+    if ending == "stop":
+        _record(controller, audio)
+        return
+    controller._settings = replace(
+        controller.settings, mode="streaming", engine="soniox"
+    )
+    controller.start_recording()
+    capture = FakeCapture.instances[-1]
+    capture._wav_bytes = audio
+    assert controller._streaming_recording
+    if ending == "live_provider_failure":
+        controller._on_stream_runtime_failed(
+            controller._stream_session_token, "Connection lost"
+        )
+    else:
+
+        def stop_with_push_failure(*, drain):
+            controller._stream_chunk_push_failure = (
+                "Streaming chunk push failed: Connection lost"
+            )
+            return FakeCapture.stop(capture, drain=drain)
+
+        monkeypatch.setattr(capture, "stop", stop_with_push_failure)
+        controller.stop_recording()
+    assert controller._last_failed_wav_bytes == audio
+
+
 @pytest.fixture
 def archived_capture_recovery(monkeypatch, tmp_path, request):
     archive = tmp_path / "recordings"
@@ -1689,37 +1720,11 @@ def archived_capture_recovery(monkeypatch, tmp_path, request):
         "recordings_dir": str(archive),
     }
     original, _app, *_stores = _controller(monkeypatch, tmp_path, **settings)
-    monkeypatch.setattr(
-        FakeCapture, "save_wav", lambda _self, path, data: path.write_bytes(data)
-    )
     audio = b"RIFF-archived-speech"
     try:
-        ending = getattr(request, "param", "stop")
-        if ending == "stop":
-            _record(original, audio)
-        else:
-            original._settings = replace(
-                original.settings, mode="streaming", engine="soniox"
-            )
-            original.start_recording()
-            capture = FakeCapture.instances[-1]
-            capture._wav_bytes = audio
-            assert original._streaming_recording
-            if ending == "live_provider_failure":
-                original._on_stream_runtime_failed(
-                    original._stream_session_token, "Connection lost"
-                )
-            else:
-
-                def stop_with_push_failure(*, drain):
-                    original._stream_chunk_push_failure = (
-                        "Streaming chunk push failed: Connection lost"
-                    )
-                    return FakeCapture.stop(capture, drain=drain)
-
-                monkeypatch.setattr(capture, "stop", stop_with_push_failure)
-                original.stop_recording()
-            assert original._last_failed_wav_bytes == audio
+        _archive_capture(
+            monkeypatch, original, audio, getattr(request, "param", "stop")
+        )
     finally:
         original.shutdown()
         reset_transcription_shutdown_for_tests()
@@ -1814,74 +1819,43 @@ def test_importing_an_archive_with_a_gap_preserves_its_audio(
         controller.shutdown()
 
 
-@pytest.mark.parametrize("alias", [False, True], ids=["canonical", "alias"])
-def test_archive_import_holds_audio_through_a_concurrent_prune(
-    monkeypatch, tmp_path, alias
-):
-    physical_archive = tmp_path / "physical"
-    physical_archive.mkdir()
-    archive = physical_archive
-    if alias:
-        archive = tmp_path / "archive"
-        if os.name == "nt":
-            result = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(archive), str(physical_archive)],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-            if result.returncode or not archive.is_junction():
-                pytest.skip("mklink /J is not available here")
-        else:
-            archive.symlink_to(physical_archive, target_is_directory=True)
-    controller, _app, _overlay, _unfinished, history = _controller(
-        monkeypatch,
-        tmp_path,
-        save_last_wav=False,
-        save_all_recordings=True,
-        recordings_dir=str(archive),
-        recordings_max_count=1,
+def _start_archive_import_in_settings(controller, app, history, archived, selection):
+    settings = SettingsDialog(
+        settings_store=FakeSettingsStore(controller.settings),
+        secret_store=SimpleNamespace(
+            get_api_key=lambda _provider: None,
+            get_api_key_source=lambda _provider: "none",
+            has_api_key=lambda _provider: False,
+        ),
+        app_logger=None,
+        controller=controller,
+        last_recording_store=controller._last_recording_store,
     )
-    monkeypatch.setattr(FakeCapture, "save_wav", AudioCapture.save_wav)
-    entered = threading.Event()
-    finish = threading.Event()
-    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
-    newer_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
-    gap_text = "second pass [no text returned for 3:00-6:00]"
-
-    def transcribe(source, *_args):
-        assert Path(source).read_bytes() == audio
-        entered.set()
-        assert finish.wait(5)
-        return gap_text
-
+    settings._history_store = history
     try:
-        token = _record(controller, audio)
-        controller._on_transcription_ready_result(token, "first pass")
-        [archived] = physical_archive.iterdir()
-        os.utime(archived, (1, 1))
-        controller._executor = _DoneExecutor()
-        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as caller:
-            imported = caller.submit(controller.transcribe_audio_file, str(archived))
-            try:
-                assert entered.wait(5)
-                controller._executor = _DeferredExecutor()
-                _record(controller, newer_audio)
-            finally:
-                finish.set()
-            assert imported.result(timeout=5) == (True, gap_text)
-
-        assert archived.is_file()
-        [entry] = [entry for entry in history.load() if entry.mode == "import"]
-        controller._prune_recordings(str(archive), 1)
-        assert not archived.exists()
-        retained = resolve_history_audio_path(entry, controller._last_recording_store)
-        assert retained is not None
-        assert retained.read_bytes() == audio
+        settings.tabs.setCurrentWidget(settings._import_tab)
+        settings.import_engine_combo.setCurrentIndex(
+            settings.import_engine_combo.findData("local")
+        )
+        if selection == "use_last":
+            settings.import_last_recording_button.click()
+        else:
+            settings.import_file_button.click()
+            assert settings._import_file_dialog is not None
+            settings._import_file_dialog.fileSelected.emit(str(archived))
+        assert settings._selected_import_file_path == str(archived)
+        assert settings.import_start_button.isEnabled()
+        settings.import_start_button.click()
+        deadline = time.monotonic() + 5
+        while (
+            settings._import_progress_started_at is not None
+            and time.monotonic() < deadline
+        ):
+            app.processEvents()
+            time.sleep(0.01)
+        assert settings.import_result_label.text() == "Transcription finished."
     finally:
-        controller.shutdown()
+        settings.close()
 
 
 @pytest.mark.parametrize(
@@ -1902,45 +1876,105 @@ def test_archive_import_retires_recovery_after_streaming_failure(
         return "Imported transcript"
 
     monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
-    settings = SettingsDialog(
-        settings_store=FakeSettingsStore(controller.settings),
-        secret_store=SimpleNamespace(
-            get_api_key=lambda _provider: None,
-            get_api_key_source=lambda _provider: "none",
-            has_api_key=lambda _provider: False,
-        ),
-        app_logger=None,
-        controller=controller,
-        last_recording_store=controller._last_recording_store,
-    )
-    settings._history_store = history
-    try:
-        settings.tabs.setCurrentWidget(settings._import_tab)
-        if selection == "use_last":
-            settings.import_last_recording_button.click()
-        else:
-            settings.import_file_button.click()
-            assert settings._import_file_dialog is not None
-            settings._import_file_dialog.fileSelected.emit(str(archived))
-        assert settings._selected_import_file_path == str(archived)
-        assert settings.import_start_button.isEnabled()
-        settings.import_start_button.click()
-        deadline = time.monotonic() + 5
-        while (
-            settings._import_progress_started_at is not None
-            and time.monotonic() < deadline
-        ):
-            app.processEvents()
-            time.sleep(0.01)
-        assert settings.import_result_label.text() == "Transcription finished."
+    _start_archive_import_in_settings(controller, app, history, archived, selection)
+    recovery_dialog.transcribe_all_button.click()
+    _wait_for_archive_recovery_notice(app, recovery_dialog)
+    assert sources == [audio]
+    assert len(history.load()) == 1
+    assert "History" in recovery_dialog.table.item(0, 3).text()
 
-        recovery_dialog.transcribe_all_button.click()
-        _wait_for_archive_recovery_notice(app, recovery_dialog)
-        assert sources == [audio]
-        assert len(history.load()) == 1
-        assert "History" in recovery_dialog.table.item(0, 3).text()
+
+@pytest.mark.parametrize(
+    "import_case", ["matching", "gap", "replaced", "external", "legacy"]
+)
+def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
+    monkeypatch, tmp_path, import_case
+):
+    archive = tmp_path / "recordings"
+    settings = {
+        "save_last_wav": False,
+        "save_all_recordings": True,
+        "recordings_dir": str(archive),
+    }
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, **settings
+    )
+    controller._executor = _DoneExecutor()
+    audio = b"RIFF-archived-speech"
+    sources = []
+
+    def transcribe(audio_source, *_args):
+        sources.append(
+            audio_source
+            if isinstance(audio_source, bytes)
+            else Path(audio_source).read_bytes()
+        )
+        if import_case == "gap":
+            assert audio_source == audio
+            archived.write_bytes(b"RIFF-replaced-after-verification")
+            return "Imported transcript [no text returned for 0:00-0:01]"
+        return "Imported transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    try:
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        state = controller._last_recording_store.load()
+        assert state.status == "failed"
+        assert unfinished.list_recordings() == []
+        [archived] = archive.glob("*.wav")
+        assert state.recording_id in archived.name
+        if import_case == "replaced":
+            archived.write_bytes(b"RIFF-replaced")
+        elif import_case == "external":
+            archived = tmp_path / archived.name
+            archived.write_bytes(audio)
+        elif import_case == "legacy":
+            archived = archive / "recording_20260101_010000_000000.wav"
+            archived.write_bytes(audio)
+        selected_audio = archived.read_bytes()
+        _start_archive_import_in_settings(controller, app, history, archived, "picker")
     finally:
-        settings.close()
+        controller.shutdown()
+        reset_transcription_shutdown_for_tests()
+
+    restarted, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, **settings
+    )
+    restarted._executor = _DoneExecutor()
+    monkeypatch.setattr(restarted, "_transcribe_import_worker", transcribe)
+    dialog = _offer_unfinished_recordings(
+        last_recording_store=restarted._last_recording_store,
+        history_store=history,
+        unfinished_store=unfinished,
+        transcribe=restarted.transcribe_unfinished_recording,
+        keep_dir=archive,
+    )
+    try:
+        if import_case in {"matching", "gap"}:
+            assert dialog is None
+            assert sources == [selected_audio]
+            [entry] = history.load()
+            assert entry.source_recording_id == state.recording_id
+            if import_case == "gap":
+                assert Path(entry.source_audio_path).parent == unfinished.directory
+                assert Path(entry.source_audio_path).read_bytes() == selected_audio
+            else:
+                # A deliberate re-import stays available.
+                _start_archive_import_in_settings(
+                    restarted, app, history, archived, "picker"
+                )
+                assert sources == [selected_audio, selected_audio]
+        else:
+            assert dialog is not None
+            [entry] = history.load()
+            assert entry.source_recording_id == ""
+            dialog.transcribe_all_button.click()
+            _wait_for_archive_recovery_notice(app, dialog)
+            assert sources == [selected_audio, audio]
+    finally:
+        if dialog is not None:
+            dialog.close()
+        restarted.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -2062,3 +2096,73 @@ def test_archive_import_and_recovery_reserve_the_same_capture(
         _wait_for_archive_recovery_notice(app, dialog)
         assert sources == [audio]
         assert "History" in dialog.table.item(0, 3).text()
+
+
+@pytest.mark.parametrize("alias", [False, True], ids=["canonical", "alias"])
+def test_archive_import_holds_audio_through_a_concurrent_prune(
+    monkeypatch, tmp_path, alias
+):
+    physical_archive = tmp_path / "physical"
+    physical_archive.mkdir()
+    archive = physical_archive
+    if alias:
+        archive = tmp_path / "archive"
+        if os.name == "nt":
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(archive), str(physical_archive)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if result.returncode or not archive.is_junction():
+                pytest.skip("mklink /J is not available here")
+        else:
+            archive.symlink_to(physical_archive, target_is_directory=True)
+    controller, _app, _overlay, _unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_last_wav=False,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    monkeypatch.setattr(FakeCapture, "save_wav", AudioCapture.save_wav)
+    entered = threading.Event()
+    finish = threading.Event()
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    newer_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    gap_text = "second pass [no text returned for 3:00-6:00]"
+
+    def transcribe(source, *_args):
+        assert Path(source).read_bytes() == audio
+        entered.set()
+        assert finish.wait(5)
+        return gap_text
+
+    try:
+        token = _record(controller, audio)
+        controller._on_transcription_ready_result(token, "first pass")
+        [archived] = physical_archive.iterdir()
+        os.utime(archived, (1, 1))
+        controller._executor = _DoneExecutor()
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as caller:
+            imported = caller.submit(controller.transcribe_audio_file, str(archived))
+            try:
+                assert entered.wait(5)
+                controller._executor = _DeferredExecutor()
+                _record(controller, newer_audio)
+            finally:
+                finish.set()
+            assert imported.result(timeout=5) == (True, gap_text)
+
+        assert archived.is_file()
+        [entry] = [entry for entry in history.load() if entry.mode == "import"]
+        controller._prune_recordings(str(archive), 1)
+        assert not archived.exists()
+        retained = resolve_history_audio_path(entry, controller._last_recording_store)
+        assert retained is not None
+        assert retained.read_bytes() == audio
+    finally:
+        controller.shutdown()

@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Match archive imports before Quit
+
+After a live failure, the Settings file picker can open the new archive
+while the managed slot still holds the recording and no unfinished WAV
+exists. The old lookup saved the import without the capture's ID, so the
+next launch offered the same recording for recovery. Import now checks the
+ID and exact bytes against a managed snapshot and transcribes those bytes.
+The Settings regression covers the next launch, explicit re-import, a
+gap with a replaced archive, changed bytes, an external copy, and a
+legacy archive name.
+
 ## 2026-12-12. Keep Retry when a streaming write fails after Cancel
 
 Cancel can interrupt a graceful Stop while the socket sender is still inside
