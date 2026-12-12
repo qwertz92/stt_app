@@ -9,10 +9,13 @@ After either Save button committed plaintext fallback opt-out, a locked
 settings file could prevent the controller from reloading it. The credential
 store already refused the fallback key, but a new job could still get the
 client cached under the earlier mode. The remote lease checks the shared
-store's mode when matching the cache. Similarly, a committed opt-in can
-affect that cache even when publishing a staged key later fails. Synthetic
-tests exercise both buttons, the failed settings write, the local cache,
-and overlap with a job that already holds a lease.
+store's committed mode revision when matching the cache. Comparing the mode
+alone was insufficient: a mode change between the check and the factory's
+key read could leave a client built under a brief opt-in cached under the
+disabled setting. A committed opt-in can also affect the cache when
+publishing a staged key later fails. Synthetic tests exercise both buttons,
+the failed settings write, the local cache, and overlap with a job that
+already holds a lease.
 
 ## 2026-12-12: Retain the right dictation across device and session changes
 

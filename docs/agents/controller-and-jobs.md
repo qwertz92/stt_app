@@ -739,11 +739,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     `controller.invalidate_transcriber_credentials`, scoped to those
     providers. Emit order, not `connect` order, orders them. The identity is
     a `NamedTuple` (`_TranscriberIdentity.engine`).
-  - For a new remote lease, the shared cache compares the credential store's
-    committed fallback mode. The settings snapshot may predate the save, or
-    the controller's notification may find the settings file unreadable.
-    An overlapping lease builds its own runtime with the current credential
-    store. A local cache and a runtime already leased to a job stay in use.
+  - A new remote lease checks the credential store's revision for the
+    committed fallback mode before reusing or building a runtime. The
+    settings snapshot may predate the save, or the settings file may be
+    unreadable during notification. A mode change during construction
+    invalidates that cached runtime for the next lease even if the mode
+    returns to its earlier value. An overlapping lease builds its own runtime
+    with the current credential store. A local cache and a runtime already
+    leased to a job stay in use.
 - **Worker `finally` bookkeeping cannot skip the release**
   (`_transcribe_worker`: logged bookkeeping, release in an inner `finally`).
 - **Evict the cached transcriber before closing it**

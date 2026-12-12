@@ -843,6 +843,7 @@ class _TranscriberIdentity(NamedTuple):
     # without any key operation happening.
     has_api_key: bool = False
     allow_insecure_key_storage: bool = False
+    insecure_fallback_revision: int = 0
 
 
 class DictationController(QtCore.QObject):
@@ -8453,16 +8454,12 @@ class DictationController(QtCore.QObject):
         if cache_key.engine in _ENGINE_KEY_FLAGS:
             # The dialog publishes the committed mode to the shared secret
             # store even if a locked settings file prevents our reload. A
-            # queued job's snapshot can also predate the save. Match the mode
-            # the factory reads so a new lease never reuses a client built
-            # under a superseded policy.
+            # queued job's snapshot can also predate the save. Read the
+            # revision before building so an intervening mode change retires
+            # the client for the next lease even if the old mode returns.
             cache_key = cache_key._replace(
-                allow_insecure_key_storage=bool(
-                    getattr(
-                        self._secret_store,
-                        "insecure_fallback_enabled",
-                        cache_key.allow_insecure_key_storage,
-                    )
+                insecure_fallback_revision=getattr(
+                    self._secret_store, "insecure_fallback_revision", 0
                 )
             )
         if (

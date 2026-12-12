@@ -57,6 +57,7 @@ class KeyringSecretStore:
             and name.strip() != self._service_name
         )
         self._insecure_fallback_enabled = False
+        self._insecure_fallback_revision = 0
         self._staged_fallback_keys: dict[str, str] | None = None
         self._migrate_legacy_keys = migrate_legacy_keys
         self._insecure_path: Path = insecure_keys_path()
@@ -67,12 +68,21 @@ class KeyringSecretStore:
 
     def set_insecure_fallback_enabled(self, enabled: bool) -> None:
         with self._lock:
-            self._insecure_fallback_enabled = bool(enabled)
+            enabled = bool(enabled)
+            if enabled != self._insecure_fallback_enabled:
+                self._insecure_fallback_enabled = enabled
+                self._insecure_fallback_revision += 1
 
     @property
     def insecure_fallback_enabled(self) -> bool:
         with self._lock:
             return self._insecure_fallback_enabled
+
+    @property
+    def insecure_fallback_revision(self) -> int:
+        """Identify the committed policy for a cached provider runtime."""
+        with self._lock:
+            return self._insecure_fallback_revision
 
     @contextmanager
     def use_insecure_fallback_for_save(self, enabled: bool) -> Iterator[dict[str, str]]:

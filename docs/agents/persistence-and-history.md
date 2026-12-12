@@ -16,6 +16,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   as saving or deleting a key. The app's single-instance guard protects
   regular app sessions. Separately launched keyring consumers have their
   own lifecycle.
+- **The fallback mode revision advances only on a committed mode change.**
+  `KeyringSecretStore` increments it under the credential lock. The temporary
+  mode used by a save to stage or inspect credentials leaves this revision
+  alone. Remote runtime leases use it to retire clients built under a prior
+  policy.
 
 - **Publish last-recording audio and identity together** (2026-12-02).
   Stage the WAV, publish pending metadata containing its recording ID, then

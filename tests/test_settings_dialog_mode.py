@@ -3695,6 +3695,42 @@ def test_committed_opt_in_rebuilds_remote_runtime_after_plaintext_publish_fails(
 
 
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_opt_out_invalidates_a_runtime_built_across_a_previous_opt_in(
+    tmp_path, monkeypatch, save_method
+):
+    _store, secrets, _hotkeys, controller, dialog = _storage_mode_session(
+        tmp_path, monkeypatch, AppSettings(engine="groq"), _refusing_keyring()
+    )
+
+    def build_while_opted_in(settings, *, secret_store):
+        # The worker has already looked at the cache. Deliver the Qt save
+        # before the factory reads the key from the shared credential store.
+        dialog.insecure_key_storage_checkbox.setChecked(True)
+        getattr(dialog, save_method)()
+        return create_transcriber(settings, secret_store=secret_store)
+
+    try:
+        with monkeypatch.context() as during_build:
+            during_build.setattr(
+                controller_module, "create_transcriber", build_while_opted_in
+            )
+            held = controller._acquire_transcriber_runtime(controller.settings)
+            try:
+                assert held.transcriber._api_key == "fallback-key"
+            finally:
+                held.release()
+        dialog.insecure_key_storage_checkbox.setChecked(False)
+        getattr(dialog, save_method)()
+
+        assert not controller.settings.allow_insecure_key_storage
+        assert not secrets.insecure_fallback_enabled
+        with pytest.raises(TranscriptionError, match="Groq API key is missing"):
+            controller._acquire_transcriber_runtime(controller.settings)
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
 def test_new_plaintext_key_is_written_only_after_the_opt_in_commits(
     tmp_path, monkeypatch, save_method
 ):
