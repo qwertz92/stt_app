@@ -1022,7 +1022,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   a paste then races it; a fraction of a second). During a streaming
   recording or its pending finalize (owner's request 2026-10-09; it was
   refused, and the user had to press it again afterwards) the paste's
-  window decides (`_streaming_window_has_focus`, top-level window as the
+  window decides (`_repaste_shares_stream_window`, top-level window as the
   order rule counts it; unknown counts as the stream's window, and with
   `current_window` insertion every window is): into another window it goes
   out at once -- the stream writes only into its own window, a focus change
@@ -1050,9 +1050,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   reveals the overlay once (`show_overlay_error` reveals only when it
   paints). The hotkey may not equal the recording, cancel or overlay one.
   Inside the previous paste's restore window a re-paste or the overlay's
-  Insert is held as one `_PendingRepaste` (a later request replaces it) and
+  Insert is held as one `_PendingRepaste`. A later accepted request replaces
+  it even if the later request can send immediately. The timer
   `_on_paste_pace_timeout` runs it after the held results, re-checking the
   refusals and dropping rows dismissed meanwhile (`repaste_paced`).
+  During this ordinary pace wait, an automatic paste can activate its own
+  recording window first. If that native field still has focus at dispatch,
+  the manual request uses the focus from before the activation. A user focus
+  change remains effective. Requests held specifically for a stream still
+  use the focus when the stream has ended.
   Both Insert and F10 rebuild the text from the rows still selected.
   Dismiss also stops any outstanding unread report for that specific row.
   It immediately refreshes or removes the visible Insert action, even

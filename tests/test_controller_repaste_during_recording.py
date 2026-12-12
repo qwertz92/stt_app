@@ -125,7 +125,26 @@ def test_a_held_re_paste_stays_held_while_the_stream_runs():
     assert controller._pending_repaste is not None
     assert len(tray) == 1, tray
     _end_stream(controller, app)
+    _wait_for_timer(app, controller)
+    assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
     controller.shutdown()
+
+
+def test_an_immediate_f10_replaces_the_one_held_for_the_stream():
+    controller, app, inserter, focus, _tray = _streaming_controller()
+    try:
+        controller.repaste_last_transcript()
+        assert inserter.calls == []
+        _focus_another_window(focus)
+
+        controller.repaste_last_transcript()
+        assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
+
+        _end_stream(controller, app)
+        _wait_for_timer(app, controller)
+        assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
+    finally:
+        controller.shutdown()
 
 
 def test_held_waiting_rows_are_pasted_as_they_are_after_the_stream():

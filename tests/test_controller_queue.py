@@ -4033,6 +4033,47 @@ def test_a_re_paste_during_a_batch_recording_waits_for_the_pace(monkeypatch, tmp
     _ = app
 
 
+@pytest.mark.parametrize("user_moves_again", [False, True])
+def test_a_queued_paste_cannot_choose_the_target_of_a_held_f10(
+    monkeypatch, tmp_path, user_moves_again
+):
+    _fake_clipboard(monkeypatch)
+    inserter = SelectiveTextInserter()
+    inserter.fail = {"recover this"}
+    controller, _app, _overlay, inserter, focus, _history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", inserter=inserter
+    )
+    try:
+        failed = _record_and_stop(controller)
+        controller._on_transcription_ready("recover this", request_token=failed)
+        inserter.fail.clear()
+        first = _record_and_stop(controller)
+        controller._on_transcription_ready("first batch", request_token=first)
+        queued = _record_and_stop(controller)
+        controller._on_transcription_ready("queued batch", request_token=queued)
+
+        focus.captured, focus.captured_focus, focus.captured_caret = 111, 222, 333
+        focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == ["recover this", "first batch"]
+
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+        assert inserter.calls[-1] == ("queued batch", 321, "auto")
+        assert focus.current == 987
+        if user_moves_again:
+            focus.current, focus.current_focus, focus.current_caret = 555, 556, 557
+
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+        assert inserter.calls[2:] == [
+            ("queued batch", 321, "auto"),
+            ("recover this", 557 if user_moves_again else 333, "auto"),
+        ]
+    finally:
+        controller.shutdown()
+
+
 def test_a_clipboard_restore_that_failed_for_good_reaches_the_tray(
     monkeypatch, tmp_path
 ):

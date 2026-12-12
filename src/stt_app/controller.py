@@ -690,6 +690,9 @@ class _PendingRepaste:
     # Held until the streaming dictation into the paste's window has ended
     # (`_repaste`), not by the pace; `_reset_streaming_state` lets it go.
     after_stream: bool = False
+    # If an automatic paste redirects focus during a pace wait, remember
+    # where it came from and which native field it selected.
+    displaced_focus: tuple[FocusSignature | None, FocusSignature] | None = None
 
 
 class _TranscriberRuntimeLease:
@@ -9359,6 +9362,7 @@ class DictationController(QtCore.QObject):
             whole_delivery=pending.whole_delivery,
             rowless_offer_revision=pending.rowless_offer_revision,
             announce_hold=not pending.after_stream,
+            displaced_focus=pending.displaced_focus,
         )
 
     def _handle_background_transcription_ready(
@@ -9526,7 +9530,7 @@ class DictationController(QtCore.QObject):
         """
         return self._insert_target_is_current_window() or handle == other
 
-    def _streaming_window_has_focus(self) -> bool:
+    def _repaste_shares_stream_window(self, signature: FocusSignature | None) -> bool:
         """Whether a re-paste now would go into the streaming dictation's
         window, by the top-level window as the order rule counts it.
 
@@ -9534,7 +9538,6 @@ class DictationController(QtCore.QObject):
         yes: holding a paste until the stream ends costs a moment, landing it
         inside the streamed words costs the user a cleanup.
         """
-        signature = self._current_focus_signature()
         current = signature[0] if signature else None
         stream_window = self._target_window_handle
         if not current or not stream_window:
@@ -11498,6 +11501,12 @@ class DictationController(QtCore.QObject):
                     "window you want the transcript in, then choose Insert."
                 )
             if restore_focus:
+                pending = self._pending_repaste
+                if pending is not None and pending.after_stream:
+                    pending = None
+                previous_focus = (
+                    self._current_focus_signature() if pending is not None else None
+                )
                 try:
                     restored = bool(
                         self._window_focus_helper.restore_target_window(handle)
@@ -11528,6 +11537,20 @@ class DictationController(QtCore.QObject):
                             "Target window focus changed before insertion."
                         )
                     if signature and signature[0] == handle:
+                        if pending is not None and (
+                            not previous_focus or previous_focus[0] != handle
+                        ):
+                            # Multiple automatic pastes can take turns in front.
+                            # Keep the user's latest field across that chain.
+                            displaced = pending.displaced_focus
+                            original_focus = (
+                                displaced[0]
+                                if displaced and previous_focus == displaced[1]
+                                else previous_focus
+                            )
+                            self._pending_repaste = replace(
+                                pending, displaced_focus=(original_focus, signature)
+                            )
 
                         def focus_guard() -> bool:
                             return self._current_focus_signature() == signature
@@ -11806,6 +11829,7 @@ class DictationController(QtCore.QObject):
         whole_delivery: object | None = None,
         rowless_offer_revision: int | None = None,
         announce_hold: bool = True,
+        displaced_focus: tuple[FocusSignature | None, FocusSignature] | None = None,
     ) -> None:
         """Paste ``text`` into the focused window on the user's request.
 
@@ -11848,7 +11872,17 @@ class DictationController(QtCore.QObject):
                 message = f"{message} {hint}"
             self.show_overlay_error(message, about_insert=True)
             return
-        if self._stream_still_delivering() and self._streaming_window_has_focus():
+        # The tray and overlay resolve to the user's last other window. A
+        # queued paste may have raised another window since this request. Use
+        # the previous field only while the app-selected field is still active.
+        signature = self._current_focus_signature()
+        if displaced_focus and signature == displaced_focus[1]:
+            signature = displaced_focus[0]
+        else:
+            displaced_focus = None
+        if self._stream_still_delivering() and self._repaste_shares_stream_window(
+            signature
+        ):
             # Live inserts write at that caret while the microphone is open,
             # and a pending finalize still inserts its tail past the text
             # already there: a paste now would land inside the streamed
@@ -11892,30 +11926,13 @@ class DictationController(QtCore.QObject):
                 whole_entry=whole_entry,
                 whole_delivery=whole_delivery,
                 rowless_offer_revision=rowless_offer_revision,
+                displaced_focus=displaced_focus,
             )
             self._logger.info(
                 "repaste_paced wait_ms=%d rows=%d", _pace_ms(wait_s), len(undelivered)
             )
             self._paste_pace_timer.start(_pace_ms(wait_s))
             return
-        # Resolve the target instead of pasting at whatever holds the
-        # foreground. This action's main entry point is the tray menu, and the
-        # notification-icon contract requires `SetForegroundWindow` on our own
-        # hidden 0x0 host window before the menu opens -- so at the moment the
-        # action runs, the foreground *is* ours. With no target handle,
-        # `SendInput` delivered Ctrl+V to that hidden window and `WM_PASTE`
-        # went to `_get_focused_hwnd()`, a raw `GetForegroundWindow()` with no
-        # own-window filter, which hands the same handle straight back.
-        # Measured: `window_focus.get_foreground_window()` answers `None` for
-        # that window while `text_inserter._get_focused_hwnd()` returns it.
-        # The insert then reported success, so the overlay said "Done" and the
-        # completion tone played for a paste that reached nothing.
-        #
-        # `_current_focus_signature` is the resolver that refuses our own
-        # windows and answers with the last foreign one instead --
-        # `note_foreground_window`, wired to the tray's `activated` signal,
-        # exists precisely to have recorded it before the menu took over.
-        signature = self._current_focus_signature()
         target = signature[0] if signature else None
         if not target:
             # `show_overlay_error` reveals the overlay itself on its paint
@@ -11928,6 +11945,8 @@ class DictationController(QtCore.QObject):
                 about_insert=True,
             )
             return
+        # An accepted request replaces the old one even when it can send now.
+        self._pending_repaste = None
         # A foreground transcription in flight owns the overlay: the paste
         # goes out, and its outcome reaches the tray instead of painting over
         # "Processing" (the wave-13 reach lens saw "Done" with an older text

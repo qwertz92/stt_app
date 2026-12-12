@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep queued window activation out of manual paste targeting
+
+An immediate F10 or Insert now replaces an older held manual request. During
+the normal clipboard wait a queued paste can raise its recording window. If
+that field is still focused at dispatch, the held request uses the previous
+focus. A later user focus change and focus at the end of a streaming hold still
+guide the requested paste. The controller tests drive automatic foreground
+changes with the real queue and a simulated Windows focus helper.
+
 ## 2026-12-12. Keep the overlay's Edit target with the paste it shows
 
 A held F10 could display its original transcript while Edit still selected
