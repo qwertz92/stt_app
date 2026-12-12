@@ -257,16 +257,7 @@ def test_damaged_settings_stop_the_check_before_reading_keys(
         script.main()
 
 
-def test_an_unavailable_profile_redirect_stops_the_check_before_reading_keys(
-    script, monkeypatch, tmp_path
-):
-    clip = tmp_path / "clip.wav"
-    clip.write_bytes(b"RIFF")
-    target = tmp_path / "profile-volume"
-    profile = target / "Roaming" / "stt_app"
-    profile.mkdir(parents=True)
-    (profile / "settings.json").write_text('{"deepgram_region":"eu"}', encoding="utf-8")
-    redirect = tmp_path / "RedirectedAppData"
+def _make_profile_redirect(redirect: Path, target: Path) -> None:
     if sys.platform == "win32":
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(redirect), str(target)],
@@ -277,6 +268,19 @@ def test_an_unavailable_profile_redirect_stops_the_check_before_reading_keys(
             pytest.skip("mklink /J is not available here")
     else:
         redirect.symlink_to(target, target_is_directory=True)
+
+
+def test_an_unavailable_profile_redirect_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    target = tmp_path / "profile-volume"
+    profile = target / "Roaming" / "stt_app"
+    profile.mkdir(parents=True)
+    (profile / "settings.json").write_text('{"deepgram_region":"eu"}', encoding="utf-8")
+    redirect = tmp_path / "RedirectedAppData"
+    _make_profile_redirect(redirect, target)
     appdata = redirect / "Roaming"
     assert script.plan.real_settings_fields(appdata) == {"deepgram_region": "eu"}
     target.rename(tmp_path / "unavailable-profile-volume")
@@ -338,6 +342,66 @@ def test_profile_change_stops_the_check_before_reading_keys(
 
     assert (current / "settings.json").read_text(encoding="utf-8") == (
         '{"soniox_region":"eu"}'
+    )
+
+
+@pytest.mark.parametrize("redirected", [False, True], ids=["same-path", "retarget"])
+def test_readable_profile_replacement_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path, redirected
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    for directory, region in ((original, "global"), (replacement, "eu")):
+        profile = directory / "stt_app"
+        profile.mkdir(parents=True)
+        (profile / "settings.json").write_text(
+            f'{{"deepgram_region":"{region}"}}', encoding="utf-8"
+        )
+    appdata = original
+    if redirected:
+        appdata = tmp_path / "redirect"
+        _make_profile_redirect(appdata, original)
+
+    load = script.plan.load_json_with_backup
+    replaced = False
+
+    def replace_profile_after_read(path, **kwargs):
+        nonlocal replaced
+        snapshot = load(path, **kwargs)
+        assert snapshot == ({"deepgram_region": "global"}, "primary")
+        if redirected:
+            if sys.platform == "win32":
+                appdata.rmdir()
+            else:
+                appdata.unlink()
+            _make_profile_redirect(appdata, replacement)
+        else:
+            original.rename(tmp_path / "old-profile")
+            replacement.rename(original)
+        replaced = True
+        return snapshot
+
+    monkeypatch.setattr(
+        script.plan, "load_json_with_backup", replace_profile_after_read
+    )
+    monkeypatch.setattr(script, "REAL_APPDATA", appdata)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "deepgram", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+    assert replaced
+    assert (appdata / "stt_app" / "settings.json").read_text(encoding="utf-8") == (
+        '{"deepgram_region":"eu"}'
     )
 
 

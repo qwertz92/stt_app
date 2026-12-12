@@ -6,7 +6,9 @@ Keep these read-only helpers separate from the script, which redirects
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISDIR
 
 from stt_app.app_paths import existing_appdata_root, verified_path_mode
 from stt_app.persistence import (
@@ -37,6 +39,28 @@ _MISSING_ENDPOINT_REASONS = {
     "azure": "no Azure endpoint in the saved settings (Settings > Providers)",
     "custom": "no custom endpoint base URL in the saved settings",
 }
+_UNVERIFIED_ROUTES = "The saved provider routes could not be verified."
+
+
+@dataclass(frozen=True)
+class _SettingsProfile:
+    selected: Path
+    directory: Path
+    device: int
+    inode: int
+
+
+def _settings_profile(appdata: Path) -> _SettingsProfile | None:
+    selected = existing_appdata_root(base=appdata, verify_access=True)
+    if selected is None:
+        return None
+    # Read through the resolved directory. If a link switches and switches
+    # back during the read, opening through that link can read another profile.
+    directory = selected.resolve(strict=True)
+    info = directory.stat()
+    if not S_ISDIR(info.st_mode) or not info.st_ino:
+        raise ValueError(_UNVERIFIED_ROUTES)
+    return _SettingsProfile(selected, directory, info.st_dev, info.st_ino)
 
 
 def _has_saved_settings(path: Path) -> bool:
@@ -54,20 +78,20 @@ def real_settings_fields(appdata: Path) -> dict[str, str]:
     use defaults. A temporarily unreadable primary can hold newer routes than
     its backup, so it cannot authorize diagnostic uploads.
     """
-    profile = existing_appdata_root(base=appdata, verify_access=True)
-    path = profile / "settings.json" if profile is not None else None
+    profile = _settings_profile(appdata)
+    path = profile.directory / "settings.json" if profile is not None else None
     data = {}
     if path is not None and _has_saved_settings(path):
         data, source = load_json_with_backup(path, expected_type=dict, is_usable=bool)
         if data is None or source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
-            raise ValueError("The saved provider routes could not be verified.")
+            raise ValueError(_UNVERIFIED_ROUTES)
 
-    # Startup can move the legacy directory between selection and reading,
-    # and a first save can arrive while both settings files appear absent.
-    if existing_appdata_root(base=appdata, verify_access=True) != profile or (
-        not data and path is not None and _has_saved_settings(path)
-    ):
-        raise ValueError("The saved provider routes could not be verified.")
+    # Startup can move the legacy directory, a redirect can switch targets,
+    # or a new directory can take the same name while we read the settings.
+    # A first save can also arrive while both settings files appear absent.
+    first_save = not data and path is not None and _has_saved_settings(path)
+    if first_save or _settings_profile(appdata) != profile:
+        raise ValueError(_UNVERIFIED_ROUTES)
     routing = {
         field: data[field].strip()
         for field in REAL_SETTINGS_FIELDS

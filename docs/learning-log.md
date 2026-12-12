@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep provider checks on the profile they read
+
+Replacing a reachable profile directory during the route lookup could leave
+the same path pointing to different settings. The diagnostic could then
+send a clip to the old region. It now reads through the resolved directory
+and checks its filesystem identity before accessing the credential manager.
+Regression tests replace the directory under the same name and redirect a
+symlink or Windows junction to a second readable profile during the read.
+
 ## 2026-12-12. Recheck History before changing unfinished audio
 
 The recovery notice can list a linked WAV when a partial History or a stale
