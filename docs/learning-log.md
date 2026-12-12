@@ -68,11 +68,15 @@ Agents and developers: use this as a knowledge base for past issues and solution
   bump and lock in isolation, compares the candidate's tree with its original
   base and the prepared metadata, and verifies the signature of the tag object
   for that exact commit before pushing it.
-- Gate failure only restores files the release installed while their bytes
-  still match on the original branch and commit. Concurrent edits stay
-  available for inspection. The GitHub workflow's tag comparison is a
-  point-in-time check, so the server must prevent tag moves and deletions to
-  protect the interval before publication.
+- An editor could replace a version file between the check and the write
+  while installing or rolling back the bump. Preparing, testing and
+  committing in a temporary detached Git worktree leaves the operator's
+  files in place even when a save lands at publication or cleanup. After a
+  metadata bump reaches remote `main`, the operator fetches and fast-forwards
+  the clean checkout before retrying a tag push.
+- The GitHub workflow's tag comparison is a point-in-time check. Server
+  rules must prevent tag moves and deletions to protect the interval before
+  publication.
 
 ## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
 

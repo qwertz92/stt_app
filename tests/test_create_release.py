@@ -135,6 +135,7 @@ def test_release_rejects_untracked_worktree_files(monkeypatch, tmp_path):
 
     assert captured_command == [
         "git",
+        "--no-optional-locks",
         "status",
         "--porcelain",
         "--untracked-files=normal",
@@ -161,6 +162,7 @@ class _ReleaseRun:
     def __init__(self, module, monkeypatch, tmp_path, *, audit_exit_code=0, npm=_NPM):
         self.module = module
         self.root = tmp_path
+        self.worktree = None
         self.calls: list[list[str]] = []
         self._audit_exit_code = audit_exit_code
         self.head = "a" * 40
@@ -174,6 +176,9 @@ class _ReleaseRun:
         self.lock_changes = {}
         self.locked_uv = None
         self.gate_changes = {}
+        self.candidate_gate_changes = {}
+        self.editor_save = None
+        self.pytest_pythonpath = None
         self.lock_exit_code = 0
         self.test_exit_code = 0
         self.tag_verify_exit_code = 0
@@ -187,6 +192,21 @@ class _ReleaseRun:
 
         def fake_run(command, **kwargs):
             self.calls.append([str(part) for part in command])
+            cwd = kwargs["cwd"]
+            if command[:3] == ["git", "worktree", "add"]:
+                assert cwd == self.root
+                assert command[3] == "--detach"
+                assert command[5] == self.base
+                self.worktree = Path(command[4])
+                for name, contents in self.before.items():
+                    file = self.worktree / name
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(contents)
+            elif command[:3] == ["git", "worktree", "remove"]:
+                assert cwd == self.root
+                assert command[3:] == ["--force", str(self.worktree)]
+            else:
+                assert cwd == self.worktree
             if command[:2] == ["git", "hash-object"]:
                 digest = sha256(kwargs["input"]).hexdigest().encode("ascii")
                 return subprocess.CompletedProcess(command, 0, stdout=digest)
@@ -202,9 +222,21 @@ class _ReleaseRun:
                     (self.root / name).write_bytes(updated)
                 code = self.lock_exit_code
             if "pytest" in command:
+                self.pytest_pythonpath = kwargs["env"]["PYTHONPATH"]
                 for name, updated in self.gate_changes.items():
                     (self.root / name).write_bytes(updated)
+                for name, updated in self.candidate_gate_changes.items():
+                    (cwd / name).write_bytes(updated)
                 code = self.test_exit_code
+            if (
+                command[:2] == ["git", "push"]
+                and command[-1].endswith("refs/heads/main")
+                and self.editor_save is not None
+            ):
+                self.editor_save()
+            if command[:2] == ["git", "commit"]:
+                for name, bumped in self.bumped.items():
+                    assert (cwd / name).read_bytes() == bumped
             if command[:2] == ["git", "verify-tag"]:
                 code = self.tag_verify_exit_code
             # Like the real one: `check=True` turns a non-zero exit into a
@@ -222,23 +254,13 @@ class _ReleaseRun:
         monkeypatch.setattr(
             module, "_ensure_release_branch", lambda **kwargs: self.base
         )
-        monkeypatch.setattr(
-            module,
-            "_main_head",
-            lambda **kwargs: (
-                self.head
-                if any(call[:2] == ["git", "commit"] for call in self.calls)
-                else self.base
-            ),
-        )
         monkeypatch.setattr(module, "_git_stdout", self.git_stdout)
-        monkeypatch.setattr(module, "_ensure_no_tracked_changes", self._record("clean"))
         monkeypatch.setattr(module, "bump_version", self.bump)
         monkeypatch.setattr(module, "verify_release", self._record("verify"))
 
     def bump(self, _version, *, root):
         self.calls.append(["<bump>"])
-        assert root != self.root
+        assert root == self.worktree
         for name, updated in self.bump_changes.items():
             (self.root / name).write_bytes(updated)
         for name, bumped in self.bumped.items():
@@ -247,14 +269,32 @@ class _ReleaseRun:
             path.write_bytes(bumped)
 
     def git_stdout(self, command, *, root):
-        assert root == self.root
+        if command[:3] == ["git", "--no-optional-locks", "status"]:
+            if root == self.root:
+                assert command[5:] == []
+                return "\n".join(
+                    f" M {name}"
+                    for name, content in self.before.items()
+                    if (root / name).read_bytes() != content
+                )
+            assert root == self.worktree
+            return ""
+        assert root == self.worktree
+        if command == ["git", "rev-parse", "--show-toplevel"]:
+            return str(root)
+        if command == ["git", "branch", "--show-current"]:
+            return ""
+        if command == ["git", "rev-parse", "HEAD"]:
+            if any(call[:2] == ["git", "commit"] for call in self.calls):
+                return self.head
+            return self.base
         if command[:2] == ["git", "ls-tree"]:
             entries = self.before if command[2] == self.base else self.committed
             return "\n".join(
                 f"100644 blob {sha256(content).hexdigest()}\t{name}"
                 for name, content in entries.items()
             )
-        if command[:2] == ["git", "diff"]:
+        if command[:2] == ["git", "diff-tree"]:
             return self.other_commit_paths
         if command[:2] == ["git", "rev-list"]:
             return f"{self.head} {self.base}"
@@ -310,7 +350,10 @@ def test_the_release_audits_the_javascript_dependencies_before_changing_anything
     audit = run.position_of(_NPM)
     assert audit < run.position_of("<bump>")
     assert audit < run.position_of("uv")
-    assert audit < run.position_of("git")
+    commit = next(
+        i for i, call in enumerate(run.calls) if call[:2] == ["git", "commit"]
+    )
+    assert audit < commit
     assert [
         "git",
         "tag",
@@ -336,6 +379,8 @@ def test_the_release_audits_the_javascript_dependencies_before_changing_anything
     ] in run.calls
     # `--skip-tests` really did skip the suite; only the audit is unconditional.
     assert any("pytest" in call for call in run.calls) is not skip_tests
+    assert not run.worktree.exists()
+    assert {name: (tmp_path / name).read_bytes() for name in run.before} == run.before
 
 
 @pytest.mark.parametrize("skip_tests", [True, False])
@@ -356,19 +401,17 @@ def test_release_stops_if_a_contributor_stages_a_file_during_tests(
     monkeypatch, tmp_path
 ):
     module = _load_create_release_module()
-    check_clean = module._ensure_no_tracked_changes
     run = _ReleaseRun(module, monkeypatch, tmp_path)
-    monkeypatch.setattr(module, "_ensure_no_tracked_changes", check_clean)
 
     def status(command, *, root):
-        if command[:3] != ["git", "status", "--porcelain"]:
-            return run.git_stdout(command, root=root)
-        if not any("pytest" in call for call in run.calls):
-            return ""
-        assert all(
-            f":(exclude){path}" in command for path in module.RELEASE_METADATA_PATHS
-        )
-        return "A  contributor.txt"
+        if (
+            command[:3] == ["git", "--no-optional-locks", "status"]
+            and root == tmp_path
+            and any("pytest" in call for call in run.calls)
+        ):
+            assert command[5:] == []
+            return "A  contributor.txt"
+        return run.git_stdout(command, root=root)
 
     monkeypatch.setattr(module, "_git_stdout", status)
     with pytest.raises(module.CreateReleaseError, match="Working tree changes"):
@@ -381,7 +424,7 @@ def test_release_refuses_a_new_main_even_if_its_tracking_ref_also_moved(
 ):
     module = _load_create_release_module()
     run = _ReleaseRun(module, monkeypatch, tmp_path)
-    revisions = iter([run.base, run.base, run.base, run.head])
+    revisions = iter([run.base, run.base, run.head])
     monkeypatch.setattr(
         module, "_ensure_release_branch", lambda **kwargs: next(revisions)
     )
@@ -411,7 +454,7 @@ def test_release_preserves_metadata_changed_during_isolated_preparation(
     contributor_content = b"a contributor's edit\n"
     getattr(run, f"{preparation_stage}_changes")[name] = contributor_content
 
-    with pytest.raises(module.CreateReleaseError, match="Release metadata changed"):
+    with pytest.raises(module.CreateReleaseError, match="Working tree changes"):
         run.release(skip_tests=False)
 
     assert (tmp_path / name).read_bytes() == contributor_content
@@ -436,31 +479,26 @@ def test_lock_failure_leaves_checkout_metadata_untouched(monkeypatch, tmp_path):
     assert not any("pytest" in call for call in run.calls)
 
 
-def test_release_rolls_back_only_files_it_installed(monkeypatch, tmp_path):
+def test_candidate_metadata_change_after_preparation_blocks_publication(
+    monkeypatch, tmp_path
+):
     module = _load_create_release_module()
     run = _ReleaseRun(module, monkeypatch, tmp_path)
-    write = module.atomic_write_bytes
-    destinations = []
+    run.candidate_gate_changes = {"uv.lock": b"changed in candidate during tests\n"}
 
-    def write_with_contributor_edit(path, contents, *, publish):
-        destinations.append(path.name)
-        if path.name == "uv.lock":
-            path.write_bytes(b"a contributor's edit\n")
-        write(path, contents, publish=publish)
-
-    monkeypatch.setattr(module, "atomic_write_bytes", write_with_contributor_edit)
-
-    with pytest.raises(module.CreateReleaseError, match=r"before installing uv\.lock"):
+    with pytest.raises(
+        module.CreateReleaseError, match=r"changed during checks: uv\.lock"
+    ):
         run.release(skip_tests=False)
 
-    assert destinations == ["pyproject.toml", "uv.lock", "pyproject.toml"]
-    assert (tmp_path / "pyproject.toml").read_bytes() == run.before["pyproject.toml"]
-    assert (tmp_path / "uv.lock").read_bytes() == b"a contributor's edit\n"
+    assert {name: (tmp_path / name).read_bytes() for name in run.before} == run.before
+    assert not run.worktree.exists()
+    assert not any(call[0] == "git" for call in run.commands_that_change_something())
 
 
 @pytest.mark.parametrize("test_exit_code", [0, 1])
 def test_release_preserves_an_edit_to_metadata_during_the_tests(
-    monkeypatch, tmp_path, capsys, test_exit_code
+    monkeypatch, tmp_path, test_exit_code
 ):
     module = _load_create_release_module()
     run = _ReleaseRun(module, monkeypatch, tmp_path)
@@ -477,8 +515,83 @@ def test_release_preserves_an_edit_to_metadata_during_the_tests(
         "pyproject.toml"
     ]
     assert (tmp_path / "uv.lock").read_bytes() == run.before["uv.lock"]
-    assert "pyproject.toml" in capsys.readouterr().err
+    assert not run.worktree.exists()
     assert not any(call[0] == "git" for call in run.commands_that_change_something())
+
+
+@pytest.mark.parametrize("test_exit_code", [0, 1])
+def test_release_keeps_an_atomic_editor_save_at_push_or_failure(
+    monkeypatch, tmp_path, test_exit_code
+):
+    module = _load_create_release_module()
+    run = _ReleaseRun(module, monkeypatch, tmp_path)
+    run.test_exit_code = test_exit_code
+    contributor_content = b"new edit saved by another process\n"
+    editor_file = tmp_path / ".pyproject-editor.tmp"
+    editor_file.write_bytes(contributor_content)
+    target = tmp_path / "pyproject.toml"
+
+    def save():
+        assert target.read_bytes() == run.before[target.name]
+        editor_file.replace(target)
+
+    if test_exit_code:
+        gates = module._run_release_gates
+
+        def save_on_failure(*, root):
+            try:
+                gates(root=root)
+            finally:
+                save()
+
+        monkeypatch.setattr(module, "_run_release_gates", save_on_failure)
+        with pytest.raises(subprocess.CalledProcessError, match="pytest"):
+            run.release(skip_tests=False)
+        assert not any(
+            call[0] == "git" for call in run.commands_that_change_something()
+        )
+    else:
+        run.editor_save = save
+        run.release(skip_tests=False)
+        assert any(
+            call[:2] == ["git", "push"] and call[-1] == f"{run.head}:refs/heads/main"
+            for call in run.calls
+        )
+
+    assert not editor_file.exists()
+    assert target.read_bytes() == contributor_content
+    assert not run.worktree.exists()
+
+
+def test_release_tests_use_candidate_sources_without_inherited_pythonpath(
+    monkeypatch, tmp_path
+):
+    module = _load_create_release_module()
+    run = _ReleaseRun(module, monkeypatch, tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "src"))
+
+    run.release(skip_tests=False)
+
+    assert run.pytest_pythonpath == str(run.worktree / "src")
+
+
+@pytest.mark.parametrize("arguments", [[], ["--resume-tag", "--version", "0.12.4"]])
+def test_release_rejects_git_worktree_overrides_before_git(
+    monkeypatch, tmp_path, arguments, capsys
+):
+    module = _load_create_release_module()
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("unexpected command"),
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        module.main(arguments)
+
+    assert raised.value.code == 1
+    assert "Unset Git repository path overrides" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("extra_path", [False, True])
@@ -659,7 +772,13 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
         outputs = {
             ("git", "branch", "--show-current"): "main",
             ("git", "rev-parse", "HEAD"): head,
-            ("git", "status", "--porcelain", "--untracked-files=normal"): "",
+            (
+                "git",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+            ): "",
             ("git", "rev-parse", "--verify", f"{ref}^{{tag}}"): tag_object,
             ("git", "cat-file", "tag", tag_object): (
                 f"object {tagged_commit}\ntype commit\ntag {tag_name}\n"

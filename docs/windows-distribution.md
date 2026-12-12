@@ -188,14 +188,23 @@ The script fetches tags, shows the latest numeric release tag, and proposes the
 current project version when it is newer than the latest release tag; otherwise
 it proposes the next patch version. Press Enter to accept the default, or enter
 an explicit numeric version such as `0.7.0`. It then asks for an explicit `yes`
-confirmation, runs the same `npm audit` the release workflow runs (always, even
-with `--skip-tests`; without npm on PATH, or on an advisory, it stops before
-changing anything), and then changes files, runs `uv lock`, runs checks, creates
-the release metadata commit when one is needed, pushes `main`, creates the
-signed annotated tag, and pushes the tag.
+confirmation and prepares the release in a temporary detached worktree. It
+runs the workflow's `npm audit` before bumping versions there, including with
+`--skip-tests`. A missing npm or a failed audit stops the release. The script
+runs `uv lock` and the local checks there, creates a metadata commit when
+needed, pushes the verified commit to remote `main`, then signs, verifies and
+pushes the tag for that commit. The temporary worktree is removed on exit.
 
-If the final tag push is interrupted, retry from the same clean checkout with
-the same version and remote:
+After a metadata bump is pushed, update the clean local `main` explicitly.
+Use the same remote you released to if it differs from `origin`.
+
+```powershell
+git fetch origin
+git merge --ff-only origin/main
+```
+
+If the final tag push is interrupted, fast-forward the clean local `main`
+first, then retry with the same version and remote.
 
 ```powershell
 python .\scripts\create_release.py --resume-tag --version 0.7.0
@@ -205,7 +214,9 @@ The retry verifies the local tag's signature and target commit, checks the
 release metadata and remote `main`, then pushes that tag if it is missing
 upstream. If the remote already has the same tag object, the script reports
 that it is present. A conflicting tag stops the retry and leaves both tags
-available for inspection.
+available for inspection. If signing failed before creating the local tag, fix
+signing and use the regular release command with the same version after
+fast-forwarding local `main`.
 
 Release pages intentionally publish both user-facing Windows assets:
 

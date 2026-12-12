@@ -23,16 +23,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   `uv sync --locked`, `npm ci`, Ruff, tests, audit; any worktree change is
   rejected; version bumping prepares all edits and rolls back on a failed
   write.
-- **Keep concurrent edits out of releases.** Run the version bump and `uv
-  lock` in a temporary directory populated from the original commit's
-  metadata. This project has static dependencies and needs no additional
-  workspace files to resolve. Install the prepared bytes only while the
-  branch and original files still match. Recheck the branch, staging area
-  and contents after the local gates. On failure, only restore files this run
-  installed whose bytes still match on the original `main`. Before pushing,
-  compare the release commit against the original base and the recorded
-  metadata, including Git blob IDs and file modes. Push and sign the verified
-  commit by ID, then verify the tag's signature and push the tag object by ID.
+- **Prepare releases in a temporary detached Git worktree.** Audit the
+  checked-out lockfile, bump the version, lock dependencies, and run the
+  local gates there. Use the caller's Python interpreter and put only the
+  candidate's source directory on `PYTHONPATH` for pytest and its children.
+  Recheck the operator's `main` and clean tree before publishing. Compare
+  the candidate commit with the exact base and verified metadata, including
+  Git blob IDs and file modes. Push the verified commit by ID, sign an
+  annotated tag for it, verify the tag, and push the tag object by ID.
+  Remove the temporary worktree on success or failure. Once a bump reaches
+  remote `main`, the operator uses `git fetch` and `git merge --ff-only`
+  from a clean `main` to update the checkout, including before `--resume-tag`.
 - **Keep release tags immutable on the server.** The publishing workflow
   checks that the tag identifies the built commit, that the commit is on the
   fetched `main`, and that the remote tag still names the same object. GitHub's
@@ -41,18 +42,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   interval. A tag push runs the workflow from the tag's commit, so a commit
   predating the guards cannot apply them. Compare the tag and intended commit
   before a manual push.
-- **`create_release.py` runs the workflow's `npm audit` before it changes
-  anything** (2026-10-17). On 2026-10-10 `--version 0.12.1` pushed `main` and
+- **`create_release.py` runs the workflow's `npm audit` before the
+  version bump** (2026-10-17). On 2026-10-10 `--version 0.12.1` pushed `main` and
   the tag, then "Windows Release" failed at `npm audit --omit=dev
   --package-lock-only --audit-level=moderate` on a sharp advisory
   (GHSA-wq5f-xc86-pv6w, fixed by `dc998a9`), leaving a tag with no release.
   The audit asks npm's live advisory database, so its verdict moves with no
   change to the repository: a green push-time run, or a pytest run a minute
   ago, says nothing about it.
-  - **Where**: `_ensure_javascript_audit_passes`, right after the branch and
-    clean-tree checks and before the version bump, so a failure has nothing to
-    restore. It runs **whatever `--skip-tests` says** (seconds, and no other
-    check can stand in for it).
+  - `_ensure_javascript_audit_passes` checks the candidate worktree before
+    the version bump and also runs before retrying a missing tag. It runs
+    even with `--skip-tests`.
   - **It fails closed**: a non-zero exit (an advisory, or an unreachable
     advisory database -- npm's output is printed above the message) and an
     `npm` that is not on PATH both stop the release with a message that says
@@ -101,9 +101,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     when a case transcribes on that exact requested device. A CPU transcript
     from a WebGPU request does not establish WebGPU coverage. Every uncached
     Node model gets separate `SKIP` rows for WebGPU and CPU.
-  - If pushing a signed tag failed, `create_release.py --resume-tag --version`
-    verifies its identity and signature and compares it to the actual push
-    destination. An installer built with `-SkipBundleBuild` requires the
+  - If pushing a signed tag failed, first fast-forward the clean local `main`
+    to the published commit. `create_release.py --resume-tag --version`
+    verifies the tag's identity and signature and compares it to the actual
+    push destination. An installer built with `-SkipBundleBuild` requires the
     bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
     on, and `create_release.py` then adds the bump commit (`pyproject.toml`,
