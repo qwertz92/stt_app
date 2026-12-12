@@ -150,3 +150,99 @@ def test_failed_microphone_start_keeps_runtime_until_its_aborted_worker_finishes
         if not worker_done.done():
             worker_done.set_result(None)
         controller.shutdown()
+
+
+@pytest.mark.parametrize("after_stop", [False, True])
+def test_stream_audio_cancel_is_published_before_recording_cleanup(
+    monkeypatch, after_stop
+):
+    finalizing = Event()
+    finish = Event()
+    while_saving = []
+
+    class Provider:
+        cancellation = None
+
+        def set_stream_audio_cancellation(self, cancellation):
+            self.cancellation = cancellation
+
+        def start_stream(self, *, on_partial, on_error):
+            pass
+
+        def stop_stream(self):
+            finalizing.set()
+            assert finish.wait(3)
+            return ""
+
+        def abort_stream(self):
+            pass
+
+    provider = Provider()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    controller, _app = _make_streaming_controller()
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+
+        if after_stop:
+            controller.stop_recording()
+            assert finalizing.wait(3)
+            assert (
+                provider.cancellation is not None
+                and not provider.cancellation.requested()
+            )
+            monkeypatch.setattr(
+                controller,
+                "_mark_job_recording_canceled",
+                lambda *_a, **_k: while_saving.append(
+                    provider.cancellation.requested()
+                ),
+            )
+        else:
+            monkeypatch.setattr(
+                controller,
+                "_save_recording_artifacts",
+                lambda *_a: (
+                    while_saving.append(provider.cancellation.requested()) or ""
+                ),
+            )
+
+        controller.cancel_current_action()
+        assert while_saving == [True]
+    finally:
+        finish.set()
+        controller.shutdown()
+
+
+def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeypatch):
+    canceled = Event()
+
+    class Provider:
+        def set_stream_audio_cancellation(self, cancellation):
+            cancellation.on_cancel(canceled.set)
+
+        def start_stream(self, *, on_partial, on_error):
+            pass
+
+        def abort_stream(self):
+            pass
+
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: Provider()
+    )
+    controller, _app = _make_streaming_controller()
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        assert not canceled.is_set()
+
+        controller.begin_transcription_shutdown()
+
+        assert canceled.is_set()
+        assert controller._audio_capture is not None
+    finally:
+        controller.shutdown()

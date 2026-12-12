@@ -64,6 +64,7 @@ from .base import (
     AudioInput,
     ITranscriber,
     ProgressReporter,
+    RemoteStreamAudio,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -113,7 +114,7 @@ def fit_terms(terms: list[str]) -> list[str]:
     return kept
 
 
-class SonioxTranscriber(ProgressReporter, ITranscriber):
+class SonioxTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
     def __init__(
         self,
         api_key: str,
@@ -605,6 +606,7 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             start_message=self._start_message(),
             on_partial=on_partial,
             on_error=on_error,
+            audio_cancellation=self._take_stream_audio_cancellation(),
         )
         with self._stream_lock:
             if self._stream_session is not None:

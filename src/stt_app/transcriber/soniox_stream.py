@@ -38,6 +38,7 @@ from ._http_utils import Redactor, format_ssl_error_message
 from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
+    StreamAudioCancellation,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -122,6 +123,7 @@ class SonioxStreamSession:
         start_message: str,
         on_partial: StreamingCallback | None,
         on_error: StreamingErrorCallback | None,
+        audio_cancellation: StreamAudioCancellation,
     ) -> None:
         self._websocket = websocket
         self._url = url
@@ -131,6 +133,7 @@ class SonioxStreamSession:
         self._start_message = start_message
         self._on_partial = on_partial
         self._on_error = on_error
+        self._audio_cancellation = audio_cancellation
         self._lock = threading.Lock()
         # new -> connecting -> active -> ending -> closed
         self._state = "new"
@@ -497,7 +500,7 @@ class SonioxStreamSession:
             except queue.Empty:
                 item = _KEEPALIVE_DUE
                 idle_s += _KEEPALIVE_INTERVAL_S
-            if item is _SENDER_STOP:
+            if item is _SENDER_STOP or self._audio_cancellation.requested():
                 self._sender_drained.set()
                 return
             with self._lock:
@@ -529,6 +532,9 @@ class SonioxStreamSession:
                         )
                     ws.send(_KEEPALIVE_MESSAGE)
                 else:
+                    if self._audio_cancellation.requested():
+                        self._sender_drained.set()
+                        return
                     ws.send(item, opcode=self._websocket.ABNF.OPCODE_BINARY)
                     idle_s = 0.0
             except Exception as exc:

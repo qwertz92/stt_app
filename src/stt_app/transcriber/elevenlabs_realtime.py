@@ -38,6 +38,7 @@ from ._http_utils import format_ssl_error_message, key_redactor
 from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
+    StreamAudioCancellation,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -147,6 +148,7 @@ class ElevenLabsRealtimeSession:
         websocket_module,
         on_partial: StreamingCallback | None,
         on_error: StreamingErrorCallback | None,
+        audio_cancellation: StreamAudioCancellation,
     ) -> None:
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
@@ -154,6 +156,7 @@ class ElevenLabsRealtimeSession:
         self._websocket = websocket_module
         self._on_partial = on_partial
         self._on_error = on_error
+        self._audio_cancellation = audio_cancellation
         self._lock = threading.Lock()
         self._state = "starting"  # starting -> active -> retiring
         self._ws = None
@@ -505,7 +508,7 @@ class ElevenLabsRealtimeSession:
             except queue.Empty:
                 item = None
                 idle_s += _KEEPALIVE_S
-            if item is _SENTINEL:
+            if item is _SENTINEL or self._audio_cancellation.requested():
                 self._sender_drained.set()
                 return
             # Not the state: a stop retires the session first and still needs
@@ -528,6 +531,9 @@ class ElevenLabsRealtimeSession:
                 message, idle_s_next = _chunk_message(_SILENCE, commit=False), idle_s
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
+            if self._audio_cancellation.requested():
+                self._sender_drained.set()
+                return
             try:
                 ws.send(message)
             except Exception as exc:

@@ -37,6 +37,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   including subsequent parts and token retries. Pass the check to
   `open_request` on each audio POST. Its iterable body polls once after
   headers, retaining the original Content-Length.
+  The Azure Test button uses this same boundary for its generated silent WAV.
   Request headers can already have been sent. Once the audio upload starts,
   let the HTTP request complete. Polls, cleanup and follow-up requests for an
   already uploaded recording keep their own rules for shutdown.

@@ -38,6 +38,7 @@ from .base import (
     AudioInput,
     ITranscriber,
     ProgressReporter,
+    RemoteStreamAudio,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -171,7 +172,7 @@ _ELEVENLABS_LANGUAGE_CODES = {
 }
 
 
-class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
+class ElevenLabsTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
     def __init__(
         self,
         api_key: str,
@@ -379,6 +380,7 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
                 websocket_module=websocket,
                 on_partial=on_partial,
                 on_error=on_error,
+                audio_cancellation=self._take_stream_audio_cancellation(),
             )
             self._stream_session = session
         try:

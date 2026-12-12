@@ -295,6 +295,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     `_await_stream_connect` answers False, the worker aborts and raises a
     failure naming the bound (recording kept, text saved), never
     `stop_stream()` beside a live flush.
+- **Cancel and confirmed Quit cut off queued remote audio at the sender.**
+  The controller gives each remote recording its own cancellation. Normal
+  Stop hands it to the finalize job, which may drain the buffered audio.
+  Cancel marks it before saving the recording, including after Stop handed
+  it to a running finalizer. Confirmed Quit marks it in the first transcription
+  shutdown hook, before Settings, tray and controller teardown.
+  Deepgram, ElevenLabs and Soniox check it at the socket sender. A frame
+  already entering the socket can finish. AssemblyAI's public streaming SDK
+  owns its writer queue. The app stops offering it audio and starts
+  `disconnect(terminate=False)` on a helper as soon as cancellation arrives.
+  That call tells the SDK to stop its writer, while normal Stop's
+  `terminate=True` drains the queue. The SDK may still send a frame until
+  the helper reaches its disconnect. The app cannot interrupt a write
+  already in progress or promise when the provider stops metering a session.
 - **Stop/abort never race an in-flight handshake** (a stop refused mid
   `start_stream()` left an orphan session: "Streaming session already
   active"): `_submit_stream_finalize` hands the connect thread to the job and

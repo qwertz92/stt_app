@@ -50,6 +50,20 @@ check. Both now exercise the real settings policy, including the case of a
 missing model. A separate test fails if the factory asks a raw key store for
 a credential after the endpoint changes.
 
+## 2026-12-12: Drop queued cloud audio after cancel or quit
+
+Cloud sender queues were still live while Cancel saved the microphone
+recording and Quit shut down Settings. AssemblyAI also drained its SDK
+queue on abort because the adapter requested graceful termination. Give
+each remote stream its own cancellation, carry it into normal Stop's
+finalizer and publish it before cleanup. Direct socket senders drop their
+backlog. The AssemblyAI adapter requests the SDK's public non-graceful
+disconnect promptly and keeps graceful termination for normal Stop. The
+SDK owns its writer queue and can send until it receives that disconnect.
+Fakes cover an in-flight first frame followed by a queued frame at Quit,
+Cancel after a normal Stop starts, and both AssemblyAI disconnect paths.
+The Azure Test button now checks for Quit before uploading its silent WAV.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields

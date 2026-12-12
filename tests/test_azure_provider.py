@@ -808,3 +808,23 @@ def test_cancel_during_request_preparation_stops_azure_upload():
         transcriber.transcribe_batch(b"RIFF fake")
     assert progress
     send.assert_not_called()
+
+
+def test_connection_test_checks_quit_at_the_upload_boundary():
+    from stt_app.transcriber.base import request_transcription_shutdown
+
+    transcriber = AzureLlmSpeechTranscriber(api_key="synthetic", endpoint=_ENDPOINT)
+    sent = []
+
+    def send(_request, *, check_upload, **_kwargs):
+        request_transcription_shutdown()
+        check_upload()
+        sent.append(True)
+        raise AssertionError("a diagnostic upload started during shutdown")
+
+    with patch("stt_app.transcriber.azure_provider.open_request", side_effect=send):
+        ok, message = transcriber.test_connection()
+
+    assert not ok
+    assert "shutting down" in message
+    assert sent == []

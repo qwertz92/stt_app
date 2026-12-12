@@ -623,3 +623,34 @@ def test_abort_ignores_everything_after_it():
     ws.on_error(ws, ConnectionResetError("after abort"))
     ws.on_close(ws, 1011, "after abort")
     assert errors == [] and session._error is None
+
+
+def test_quit_drops_queued_audio_before_socket_cleanup():
+    from stt_app.transcriber.base import request_transcription_shutdown
+
+    transcriber = _transcriber()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block_first_send(_socket):
+        entered.set()
+        assert release.wait(2)
+
+    _FakeSocket.on_chunk = staticmethod(block_first_send)
+    transcriber.start_stream()
+    socket = _FakeSocket.instances[-1]
+    sender = transcriber._stream_session._sender
+    try:
+        transcriber.push_audio_chunk(b"first frame")
+        assert entered.wait(2)
+        transcriber.push_audio_chunk(b"second frame")
+        request_transcription_shutdown()
+        release.set()
+        sender.join(timeout=1)
+        assert [base64.b64decode(item["audio_base_64"]) for item in socket.sent] == [
+            b"first frame"
+        ]
+        assert not sender.is_alive()
+    finally:
+        release.set()
+        transcriber.abort_stream()

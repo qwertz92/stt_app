@@ -390,7 +390,10 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
         try:
             req = self._build_request(_silent_wav_bytes(), "connection-test.wav")
             with open_request(
-                req, timeout=20, provider_name="Azure LLM Speech"
+                req,
+                timeout=20,
+                provider_name="Azure LLM Speech",
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 if 200 <= resp.status < 300:
                     self._parse_transcript(resp.read())
