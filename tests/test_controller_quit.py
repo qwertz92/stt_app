@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import subprocess
 import threading
 import time
 import wave
@@ -1809,6 +1810,76 @@ def test_importing_an_archive_with_a_gap_preserves_its_audio(
             assert retained.read_bytes() == audio
             if result == "external_gap":
                 assert retained == source
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("alias", [False, True], ids=["canonical", "alias"])
+def test_archive_import_holds_audio_through_a_concurrent_prune(
+    monkeypatch, tmp_path, alias
+):
+    physical_archive = tmp_path / "physical"
+    physical_archive.mkdir()
+    archive = physical_archive
+    if alias:
+        archive = tmp_path / "archive"
+        if os.name == "nt":
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(archive), str(physical_archive)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if result.returncode or not archive.is_junction():
+                pytest.skip("mklink /J is not available here")
+        else:
+            archive.symlink_to(physical_archive, target_is_directory=True)
+    controller, _app, _overlay, _unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_last_wav=False,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    monkeypatch.setattr(FakeCapture, "save_wav", AudioCapture.save_wav)
+    entered = threading.Event()
+    finish = threading.Event()
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    newer_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    gap_text = "second pass [no text returned for 3:00-6:00]"
+
+    def transcribe(source, *_args):
+        assert Path(source).read_bytes() == audio
+        entered.set()
+        assert finish.wait(5)
+        return gap_text
+
+    try:
+        token = _record(controller, audio)
+        controller._on_transcription_ready_result(token, "first pass")
+        [archived] = physical_archive.iterdir()
+        os.utime(archived, (1, 1))
+        controller._executor = _DoneExecutor()
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as caller:
+            imported = caller.submit(controller.transcribe_audio_file, str(archived))
+            try:
+                assert entered.wait(5)
+                controller._executor = _DeferredExecutor()
+                _record(controller, newer_audio)
+            finally:
+                finish.set()
+            assert imported.result(timeout=5) == (True, gap_text)
+
+        assert archived.is_file()
+        [entry] = [entry for entry in history.load() if entry.mode == "import"]
+        controller._prune_recordings(str(archive), 1)
+        assert not archived.exists()
+        retained = resolve_history_audio_path(entry, controller._last_recording_store)
+        assert retained is not None
+        assert retained.read_bytes() == audio
     finally:
         controller.shutdown()
 

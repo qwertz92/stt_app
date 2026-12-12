@@ -4799,13 +4799,22 @@ class DictationController(QtCore.QObject):
             return False
         return level is not None and level < AUDIO_NO_SIGNAL_LEVEL
 
+    @staticmethod
+    def _archive_audio_key(path: str) -> str:
+        """Use one identity for a file named through an archive junction."""
+        try:
+            resolved = os.path.realpath(path)
+        except OSError:
+            resolved = os.path.abspath(path)
+        return os.path.normcase(resolved)
+
     @contextlib.contextmanager
     def _audio_file_in_use(self, path: str):
         """Keep the recordings count away from `path` while a transcription
         will read it (D2 of 2026-11-24): History's Retranscribe and Import
         wait in the one transcription lane, and a dictation ending meanwhile
         pruned the very file they were about to read."""
-        key = os.path.normcase(os.path.abspath(path))
+        key = self._archive_audio_key(path)
         with self._audio_files_in_use_lock:
             self._audio_files_in_use[key] = self._audio_files_in_use.get(key, 0) + 1
         try:
@@ -4834,7 +4843,7 @@ class DictationController(QtCore.QObject):
                 continue
         for job in jobs:
             if job.source_audio_path and not job.aborting:
-                needed.add(os.path.normcase(os.path.abspath(job.source_audio_path)))
+                needed.add(self._archive_audio_key(job.source_audio_path))
         return needed
 
     def _prune_recordings(self, directory: str, keep_count: int) -> None:
@@ -4875,7 +4884,7 @@ class DictationController(QtCore.QObject):
                 continue
         aged.sort()
         for _mtime, path in aged[:-keep]:
-            key = os.path.normcase(os.path.abspath(path))
+            key = self._archive_audio_key(path)
             with self._audio_files_in_use_lock:
                 if key in needed or key in self._audio_files_in_use:
                     self._logger.info("recording_prune_skipped_in_use path=%s", path)

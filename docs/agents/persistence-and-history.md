@@ -490,8 +490,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     (`_audio_file_in_use`, a counted, locked registry: History's
     Retranscribe and Import wait in the one lane, and a dictation ending
     meanwhile pruned the file they were about to read) and the
-    `source_audio_path` of every live job. A skipped file stays counted, so
-    the next oldest goes instead and the folder stays at the count.
+    `source_audio_path` of every live job. The registry and prune compare
+    resolved paths so an Import from Explorer's physical directory is still
+    protected when the configured archive uses a junction. The folder can
+    temporarily exceed the count while an older file is in use.
   - **D3 -- kept copies are never counted or pruned** (taken back
     2026-11-25; the 2026-11-24 version counted them): the audio of a gap or
     fallback transcript and of a transcribed unfinished recording ("Keep

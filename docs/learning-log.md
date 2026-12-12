@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Protect archived audio opened through a directory alias
+
+Explorer can show an archived WAV under its physical directory while the
+archive setting uses a junction. The next recording pruned that WAV after
+Import's provider had read it but before a gap result could keep a copy.
+Import, live jobs and pruning now resolve paths before comparing them. The
+regression runs Stop during an Import through both path spellings and checks
+that History still has the gap's audio after the archive limit takes effect.
+
 ## 2026-12-12. Retire old receipts after a successful joined retry
 
 When F10 joined multiple doubtful rows, an old unread receipt could
