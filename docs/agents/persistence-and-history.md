@@ -390,10 +390,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   has the UUID of a current unfinished recording and matches its WAV byte for
   byte. It then reserves the UUID and the unfinished WAV and transcribes that
   verified copy. A stale recovery row sees the successful Import entry. A gap
-  in the Import links the unfinished WAV so archive pruning cannot remove
-  the only recoverable audio. Older archive names and unrelated files need
-  no association to be imported. An explicit Import can still retranscribe a
-  recording already in History.
+  in an Import of the app's archived WAV links audio outside the archive
+  count. If no matching unfinished recording exists, it saves a new copy
+  in the unfinished store with a fresh identity before writing History.
+  This also preserves gaps from older archive names. A refusal to keep the
+  copy carries the gap text back to the dialog. Complete archive imports and
+  unrelated files link their selected audio. An explicit Import can still
+  retranscribe a recording already in History.
   Startup resolves the archive destination without opening or creating it. Keep
   files reports an unavailable archive if chosen, while the notice can still
   show or transcribe the original recordings.

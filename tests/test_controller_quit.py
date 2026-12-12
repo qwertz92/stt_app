@@ -31,8 +31,10 @@ from conftest import (
 from stt_app.audio_capture import AudioCapture, WarmMicrophoneStream
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
+from stt_app.history_audio import resolve_history_audio_path
 from stt_app.main import _offer_unfinished_recordings, _without_transcribed_recordings
 from stt_app.settings_store import AppSettings
+from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
 from stt_app.transcriber.base import (
     request_transcription_shutdown,
     reset_transcription_shutdown_for_tests,
@@ -1725,6 +1727,63 @@ def _wait_for_archive_recovery_notice(app, dialog):
         app.processEvents()
         time.sleep(0.01)
     assert not dialog._running
+
+
+@pytest.mark.parametrize("result", ["gap", "legacy_gap", "complete", "external_gap"])
+def test_importing_an_archive_with_a_gap_preserves_its_audio(
+    monkeypatch, tmp_path, result
+):
+    archive = tmp_path / "recordings"
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_last_wav=False,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    monkeypatch.setattr(FakeCapture, "save_wav", AudioCapture.save_wav)
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    try:
+        token = _record(controller, audio)
+        controller._on_transcription_ready_result(token, "first pass")
+        last = controller._last_recording_store
+        assert not last.audio_path.exists()
+        assert unfinished.list_recordings() == []
+        [archived] = archive.iterdir()
+        if result == "legacy_gap":
+            archived = archived.rename(archive / "recording_20261212_120000_000000.wav")
+        selection = last.selectable_recording(archive)
+        assert selection is not None and selection.path == archived
+        assert selection.recording_id is None
+
+        source = archived
+        if result == "external_gap":
+            source = tmp_path / archived.name
+            source.write_bytes(audio)
+        text = "second pass"
+        if result != "complete":
+            text += " [no text returned for 3:00-6:00]"
+        controller._executor = _DoneExecutor()
+        monkeypatch.setattr(controller, "_transcribe_import_worker", lambda *_: text)
+        assert controller.transcribe_audio_file(str(source)) == (True, text)
+        [entry] = [entry for entry in history.load() if entry.mode == "import"]
+        assert archived.is_file()
+
+        os.utime(archived, (1, 1))
+        controller._executor = _DeferredExecutor()
+        _record(controller, pcm16_wav_bytes(b"\x00\x40" * 16000, 16000))
+        assert not archived.exists()
+        retained = resolve_history_audio_path(entry, last)
+        if result == "complete":
+            assert retained is None
+        else:
+            assert retained is not None
+            assert retained.read_bytes() == audio
+            if result == "external_gap":
+                assert retained == source
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize(

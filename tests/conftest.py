@@ -518,6 +518,7 @@ class FakeLastRecordingStore:
 
     def __init__(self, path: str = "/tmp/last_recording.wav"):
         self.path = Path(path)
+        self.state_path = self.path.with_suffix(".json")
         self.recording_id = ""
         self.saved: list[tuple[bytes, bool]] = []
         # The language selection each saved recording was made under.
