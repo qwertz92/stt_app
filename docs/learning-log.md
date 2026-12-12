@@ -12,6 +12,16 @@ backup now protects those recordings while automated cleanup by recording ID
 awaits a readable primary. Regression tests simulate the primary read lock
 for both recovery paths and check that a backup match by ID alone keeps its WAV.
 
+## 2026-12-12. Keep canceled sender drains out of Retry
+
+Cancel during a running WebSocket finalizer can discard queued audio before
+the provider has produced any text. The sender now records the reason it
+exited. A drain interrupted by cancellation saves any partial text and its
+WAV. An interruption with no text follows the ordinary Cancel path, leaving
+any earlier Retry recording in place. An actual send error still follows the
+failure path. The controller's recorded-audio test covers all three outcomes
+with an in-flight ElevenLabs send and a second block waiting behind it.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it

@@ -39,6 +39,7 @@ from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
     StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -504,7 +505,7 @@ class SonioxStreamSession:
                 self._sender_drained.set()
                 return
             if self._audio_cancellation.requested():
-                return
+                break
             with self._lock:
                 if self._state not in ("active", "ending"):
                     return
@@ -535,12 +536,14 @@ class SonioxStreamSession:
                     ws.send(_KEEPALIVE_MESSAGE)
                 else:
                     if self._audio_cancellation.requested():
-                        return
+                        break
                     ws.send(item, opcode=self._websocket.ABNF.OPCODE_BINARY)
                     idle_s = 0.0
             except Exception as exc:
                 self._record_error(exc, notify=True)
                 return
+
+        self._record_error(StreamDrainCanceled(), notify=False)
 
     def _drain_sender(self) -> bool:
         sender = self._sender
@@ -675,6 +678,8 @@ class SonioxStreamSession:
                 text = self._combined_locked()
                 error = self._error
                 self._state = "closed"
+        if isinstance(error, StreamDrainCanceled):
+            error.raise_with_partial(text)
         if error is not None:
             message = self._format_error(error)
             if text:

@@ -39,6 +39,7 @@ from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
     StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -178,7 +179,7 @@ class ElevenLabsRealtimeSession:
         self._answered = False
         self._last_transcript_at = 0.0
         self._started = False
-        self._error: str | None = None
+        self._error: str | StreamDrainCanceled | None = None
         self._error_reported = False
         self._finals: list[str] = []
         self._partial_text = ""
@@ -512,7 +513,7 @@ class ElevenLabsRealtimeSession:
                 self._sender_drained.set()
                 return
             if self._audio_cancellation.requested():
-                return
+                break
             # Not the state: a stop retires the session first and still needs
             # every queued chunk written before its final commit.
             if self._halted.is_set():
@@ -534,13 +535,15 @@ class ElevenLabsRealtimeSession:
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
             if self._audio_cancellation.requested():
-                return
+                break
             try:
                 ws.send(message)
             except Exception as exc:
                 self._fail(self._describe_socket_error(exc))
                 return
             idle_s = idle_s_next
+
+        self._keep_error(StreamDrainCanceled())
 
     # -- stop and abort -----------------------------------------------------------
 
@@ -602,6 +605,8 @@ class ElevenLabsRealtimeSession:
             text = self._combined_locked()
             error = self._error
             self._on_partial = None
+        if isinstance(error, StreamDrainCanceled):
+            error.raise_with_partial(text)
         if error is not None:
             if text:
                 raise IncompleteStreamError(error, text)
@@ -629,10 +634,10 @@ class ElevenLabsRealtimeSession:
         with self._lock:
             return self._error is not None or self._closed.is_set()
 
-    def _keep_error(self, message: str) -> None:
+    def _keep_error(self, error: str | StreamDrainCanceled) -> None:
         with self._lock:
             if self._error is None:
-                self._error = message
+                self._error = error
 
     def _drain_sender(self, sender: threading.Thread | None) -> bool:
         """Put the sentinel behind every queued chunk; true once the sender is done."""

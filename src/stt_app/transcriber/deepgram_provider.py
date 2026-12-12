@@ -54,6 +54,7 @@ from .base import (
     ProgressReporter,
     RemoteStreamAudio,
     StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -920,7 +921,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 sender_drained.set()
                 return
             if audio_cancellation.requested():
-                return
+                break
             with self._stream_lock:
                 if (
                     not self._stream_session_matches_locked(generation, ws)
@@ -972,7 +973,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     ws.send(_control_message("KeepAlive"))
                 else:
                     if audio_cancellation.requested():
-                        return
+                        break
                     ws.send(item, opcode=websocket.ABNF.OPCODE_BINARY)
                     audio_sent = True
                     idle_s = 0.0
@@ -984,6 +985,8 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     notify=True,
                 )
                 return
+
+        self._record_stream_error(generation, ws, StreamDrainCanceled(), notify=False)
 
     @staticmethod
     def _drain_stream_sender(
@@ -1174,6 +1177,8 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             if not retired:
                 self._retire_stream_state_if_ours(generation, ws)
 
+        if isinstance(error, StreamDrainCanceled):
+            error.raise_with_partial(text)
         if error is not None:
             message = self._format_stream_error(error)
             if text:

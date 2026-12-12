@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextvars import ContextVar
 from pathlib import Path
+from typing import NoReturn
 
 from ..config import (
     DEFAULT_LANGUAGE_MODE,
@@ -136,6 +137,18 @@ class TranscriptionCanceled(Exception):
     this when it returns True. It is intentionally not a ``TranscriptionError``
     so callers can distinguish a user cancel from a real failure.
     """
+
+
+class StreamDrainCanceled(TranscriptionCanceled):
+    """The socket sender left before acknowledging the Stop barrier."""
+
+    def __init__(self) -> None:
+        super().__init__("Streaming stopped before queued audio could be sent.")
+
+    def raise_with_partial(self, text: str) -> NoReturn:
+        if text.strip():
+            raise IncompleteStreamError(str(self), text) from self
+        raise self
 
 
 # The statuses vendors answer an unknown or unsupported model with: 400 and
