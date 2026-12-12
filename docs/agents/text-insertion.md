@@ -1055,6 +1055,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   refusals and dropping rows dismissed meanwhile (`repaste_paced`).
   Both Insert and F10 rebuild the text from the rows still selected.
   Dismiss also stops any outstanding unread report for that specific row.
+  It immediately refreshes or removes the visible Insert action, even
+  on the first warning or under a separate error. The preload poll still
+  refreshes only informational statuses. Whole results are ordered by
+  capture time, including when an older receipt arrives after a refusal.
   Clearing the offer itself withdraws its pending Insert but leaves the
   queue available for a separate F10. An old receipt can still report its
   own failure in the tray without taking a newer, identical Done screen.

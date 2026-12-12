@@ -1055,3 +1055,56 @@ def test_clear_cancels_the_held_insert_but_keeps_the_separate_queue_row(
     assert [call[0] for call in inserter.calls] == [" second"]
     assert len(controller._insertable_undelivered()) == 1
     controller.shutdown()
+
+
+@pytest.mark.parametrize("warning", ["plain", "status", "failure"])
+def test_dismissing_the_visible_tail_removes_its_real_insert_button(
+    monkeypatch, tmp_path, warning
+):
+    from PySide6 import QtWidgets
+
+    from stt_app.main import _connect_overlay_actions
+    from stt_app.overlay_ui import OverlayUI
+
+    monkeypatch.setattr("test_controller_paste_target_check.FakeOverlay", OverlayUI)
+    controller, app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    _connect_overlay_actions(overlay, controller, lambda: None)
+    try:
+        controller._on_paste_pace_timeout()
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        if warning == "status":
+            controller.show_overlay_notice("Status")
+        if warning == "failure":
+            controller.show_overlay_error("Recording unavailable")
+        overlay.show()
+        app.processEvents()
+        assert overlay._insert_button.isVisible()
+        row = overlay._queue_rows_layout.itemAt(0).widget()
+        dismiss = row.findChild(QtWidgets.QPushButton)
+        assert dismiss.text() == "Dismiss"
+        dismiss.click()
+        app.processEvents()
+        assert not overlay._insert_button.isVisible()
+        assert not controller._insert_action_text
+        if warning == "failure":
+            assert "Recording unavailable" in overlay.detail
+        assert [call[0] for call in inserter.calls] == [" second"]
+    finally:
+        controller.shutdown()
+        overlay.hide()
+        overlay.deleteLater()
+
+
+def test_late_receipt_does_not_reverse_recovery_order(monkeypatch, tmp_path):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=("second",)
+    )
+    _dictate(controller, "first")
+    _dictate(controller, "second")
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    inserter._fail_texts.clear()
+    controller.repaste_last_transcript()
+    assert inserter.calls[-1][0] == "first second"
+    controller.shutdown()

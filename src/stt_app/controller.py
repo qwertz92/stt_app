@@ -1205,6 +1205,10 @@ class DictationController(QtCore.QObject):
         # the painter's own refreshable Error from a result it must not
         # repaint.
         self._offer_painted: tuple[str, str] | None = None
+        # Every visible Insert (including the initial paint and an error
+        # covering it), independently of the preload poll's refresh policy.
+        self._insert_button_detail: str | None = None
+        self._underlying_offer_error: str | None = None
         self._last_history_entry: TranscriptHistoryEntry | None = None
         self._last_failed_wav_bytes: bytes = b""
         # The managed recording those bytes are, as the store knows it: the
@@ -6407,7 +6411,9 @@ class DictationController(QtCore.QObject):
         for row in reversed(candidates):
             if row.stream_append is not None:
                 return [row]
-        return candidates
+        # A late unread verdict for an earlier result can arrive after
+        # a later refusal. Preserve capture order, not notification order.
+        return sorted(candidates, key=lambda row: row.created_at.timestamp())
 
     def _note_paste_went_out(
         self,
@@ -6523,7 +6529,12 @@ class DictationController(QtCore.QObject):
             if not any(row is gone for gone in removed)
         )
         if len(remaining) != len(self._insert_action_rows):
-            visible = self._offer_painted_is_on_screen()
+            visible = (
+                self._overlay.state == "Error"
+                and self._insert_button_detail is not None
+                and self._overlay.detail == self._insert_button_detail
+            )
+            failure = self._underlying_offer_error
             if remaining:
                 self._insert_action_rows = remaining
                 self._insert_action_text = _join_transcripts(
@@ -6535,7 +6546,10 @@ class DictationController(QtCore.QObject):
             else:
                 self._retire_insert_offer()
             if visible:
-                self._paint_status_keeping_offer("Idle", "")
+                if failure is not None:
+                    self._paint_status_keeping_offer("Error", failure)
+                else:
+                    self._paint_status_keeping_offer("Idle", "")
         self._logger.info("undelivered_insert_dismissed rows=%d", len(removed))
         return True
 
@@ -9931,6 +9945,8 @@ class DictationController(QtCore.QObject):
             warning = OVERLAY_WARNING_CHECK_WINDOW
         else:
             warning = OVERLAY_WARNING_NOT_INSERTED
+        self._insert_button_detail = None if may_have_pasted else detail
+        self._underlying_offer_error = None
         self._overlay.set_state(
             "Error",
             detail,
@@ -11320,6 +11336,7 @@ class DictationController(QtCore.QObject):
         # progress poll refreshed it 600 ms later, which turned the red
         # refusal back into the orange progress line.
         self._offer_painted = None if failure else ("Error", painted)
+        self._underlying_offer_error = detail if failure else None
 
     def _offer_painted_is_on_screen(self) -> bool:
         """True while the overlay still shows the painter's own refreshable offer.
@@ -11343,6 +11360,8 @@ class DictationController(QtCore.QObject):
         self._insert_action_rows = ()
         self._insert_action_entry = None
         self._insert_action_append = None
+        self._insert_button_detail = None
+        self._underlying_offer_error = None
         self._insert_offer_may_have_pasted = False
         self._offer_painted = None
 

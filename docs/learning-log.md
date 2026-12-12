@@ -3,6 +3,14 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Update the visible Insert button when its row is dismissed
+
+Only the status refresh tracked a pending button. Dismissing a first
+warning or one displayed with a separate failure could leave a clickable
+Insert with no matching text. Track the actual display independently of
+the poll, keep a separate error visible and send older whole results first
+when their clipboard receipt arrives late.
+
 ## 2026-12-12. Apply dismissal before sending a held Insert
 
 Both manual entry points now select the rows still eligible when the
