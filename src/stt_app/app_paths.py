@@ -77,10 +77,15 @@ def existing_appdata_root(
     read" is a different answer from "here is where it would go".
     A diagnostic can supply its original profile base after redirecting APPDATA.
     `verify_access` requires a directory or confirmed absence for each path
-    examined during profile selection.
+    examined during profile selection, including the base's missing ancestors.
     """
     root = _appdata_base_root() if base is None else base
     if verify_access and not _verified_directory(root):
+        # Both stat and lstat of a child can report it missing when an ancestor
+        # is an unresolved directory link. Require a reachable directory above
+        # the missing base before treating its profile as new.
+        if not any(_verified_directory(parent) for parent in root.parents):
+            raise FileNotFoundError(f"Cannot reach the app data filesystem at {root}.")
         return None
     is_directory = _verified_directory if verify_access else Path.is_dir
     path = root / APP_NAME

@@ -82,6 +82,12 @@ while both files are being checked, the diagnostic stops before it can
 upload to default regions. An unresolved directory or file entry also
 stops the check.
 
+An unavailable profile redirect can make both `stat` and `lstat` report
+that its descendants are missing. The check now examines the ancestors of
+a missing `APPDATA` base before accepting defaults. The CLI regression makes
+an existing redirect unavailable and verifies that the check stops before it
+reads the credential store.
+
 ## 2026-12-12: Match shutdown tests to the observed transport phase
 
 The Windows suite exposed a stale Fun-ASR expectation. A shutdown on

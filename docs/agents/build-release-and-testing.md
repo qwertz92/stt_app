@@ -154,7 +154,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     cannot be opened, it may have newer routes, so the check stops before
     reading keys or making requests. The check also stops if neither saved
     snapshot is usable, if a profile path cannot be resolved, or if the active
-    profile changes during lookup. Check for a first save again before using
+    profile changes during lookup. A missing `APPDATA` base must have a
+    reachable directory above it. An unresolved junction or symlink can make
+    its children appear missing. Check for a first save again before using
     defaults for an unsaved profile. No settings file is changed. The owner
     decides when to run the check.
     `--no-shutdown-probe` skips the separate AssemblyAI upload used to

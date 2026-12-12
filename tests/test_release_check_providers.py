@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -247,6 +248,44 @@ def test_damaged_settings_stop_the_check_before_reading_keys(
     monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
     monkeypatch.setattr(
         sys, "argv", ["release_check_providers.py", "--clip", str(clip)]
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+
+def test_an_unavailable_profile_redirect_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    target = tmp_path / "profile-volume"
+    profile = target / "Roaming" / "stt_app"
+    profile.mkdir(parents=True)
+    (profile / "settings.json").write_text('{"deepgram_region":"eu"}', encoding="utf-8")
+    redirect = tmp_path / "RedirectedAppData"
+    if sys.platform == "win32":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(redirect), str(target)],
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode or not redirect.is_junction():
+            pytest.skip("mklink /J is not available here")
+    else:
+        redirect.symlink_to(target, target_is_directory=True)
+    appdata = redirect / "Roaming"
+    assert script.plan.real_settings_fields(appdata) == {"deepgram_region": "eu"}
+    target.rename(tmp_path / "unavailable-profile-volume")
+
+    monkeypatch.setattr(script, "REAL_APPDATA", appdata)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "deepgram", "--clip", str(clip)],
     )
     monkeypatch.setattr(
         script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")

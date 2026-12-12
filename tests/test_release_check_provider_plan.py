@@ -206,6 +206,13 @@ def test_an_unusable_appdata_base_cannot_authorize_defaults(tmp_path):
         plan.real_settings_fields(appdata)
 
 
+def test_a_genuinely_missing_appdata_base_uses_defaults_without_creating_it(tmp_path):
+    appdata = tmp_path / "AppData" / "Roaming"
+
+    assert plan.real_settings_fields(appdata) == {}
+    assert not appdata.parent.exists()
+
+
 def test_an_unresolvable_primary_cannot_authorize_a_stale_backup(tmp_path, monkeypatch):
     path = _write_settings(tmp_path, "stt_app", {"soniox_region": "eu"})
     path.with_suffix(".json.bak").write_text('{"soniox_region":"us"}', encoding="utf-8")
