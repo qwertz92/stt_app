@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Share the recovery row when a refused F10 gets a late receipt
+
+F10 could be refused before the unread receipt from the preceding paste
+arrived. The refusal offered Insert while the receipt added a separate
+queue row for the same whole result. A retry could succeed from either
+action and leave the other ready to paste the same text again. The row
+now backs the matching offer and an already requested Insert. The tests
+cover both retry actions, withdrawal by Clear or Dismiss, and a separate
+dictation with identical words whose receipt must keep its own row.
+
 ## 2026-12-12. Keep unrelated recovery audio with a conflicting recording ID
 
 An archive import could verify its managed snapshot and find different WAV

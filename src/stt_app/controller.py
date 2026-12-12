@@ -6438,9 +6438,28 @@ class DictationController(QtCore.QObject):
             included_results=included_results,
         )
         self._undelivered_inserts.append(entry)
+        # F10 can be refused just before its previous paste's receipt arrives.
+        # The resulting row and whole Insert offer are one recovery action.
+        backs_offer = (
+            fallback_result is not None
+            and fallback_result is self._insert_action_fallback_result
+            and not (self._insert_action_rows or self._insert_offer_may_have_pasted)
+            and not may_have_pasted
+            and self._insert_action_append is None
+            and stream_append is None
+            and transcript == self._insert_action_text.strip()
+        )
         # A late receipt may change an already requested whole F10 into
         # recovery. Bind now so dismissal before the timer fires wins too.
         held = self._pending_repaste
+        if backs_offer:
+            self._insert_action_rows = (entry,)
+            self._insert_action_fallback_result = None
+            if (
+                held is not None
+                and held.rowless_offer_revision == self._insert_offer_revision
+            ):
+                self._pending_repaste = replace(held, offer_rows=(entry,))
         if (
             held is not None
             and held.rowless_offer_revision is None

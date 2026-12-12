@@ -502,6 +502,88 @@ def test_uncertain_insert_of_a_rowless_f10_offer_blocks_f10(monkeypatch, tmp_pat
         controller.shutdown()
 
 
+@pytest.mark.parametrize("action", ["insert", "f10", "held_insert", "dismiss", "clear"])
+def test_late_unread_receipt_joins_the_refused_f10_offer(monkeypatch, tmp_path, action):
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    text = "ordinary transcript"
+    wait_s = 0.0
+    monkeypatch.setattr(controller, "_paste_pace_wait_s", lambda: wait_s)
+    try:
+        _dictate(controller, text)
+        wait_s = PASTE_READ_RECEIPT_WAIT_S
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == 1
+        # The F10 timer can run before the deferred restore reports the
+        # original paste. This repeat fails before sending a keystroke.
+        inserter._fail_texts.add(text)
+        wait_s = 0.0
+        controller._on_paste_pace_timeout()
+        assert len(inserter.calls) == 2
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        if action in {"held_insert", "dismiss", "clear"}:
+            wait_s = PASTE_READ_RECEIPT_WAIT_S
+            controller.insert_failed_text()
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        (row,) = controller._insertable_undelivered()
+        inserter._fail_texts.clear()
+
+        if action == "insert":
+            controller.insert_failed_text()
+        elif action == "f10":
+            controller.repaste_last_transcript()
+        else:
+            if action == "dismiss":
+                controller.cancel_queued_transcription(row.row_id)
+            elif action == "clear":
+                overlay.set_state("Idle", "")
+                controller.on_overlay_detail_cleared(text)
+            wait_s = 0.0
+            controller._on_paste_pace_timeout()
+
+        assert [call[0] for call in inserter.calls] == [text] * (
+            2 if action in {"dismiss", "clear"} else 3
+        )
+        assert controller._insertable_undelivered() == (
+            [row] if action == "clear" else []
+        )
+        assert (
+            overlay.state_kwargs[-1].get("error_action") != OVERLAY_ERROR_ACTION_INSERT
+        )
+    finally:
+        controller.shutdown()
+
+
+def test_an_unrelated_equal_receipt_keeps_its_row_separate_from_a_refused_f10_offer(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        TranscriptHistoryStore, "add_entry", lambda *_args, **_kwargs: False
+    )
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    text = "same words"
+    try:
+        _dictate(controller, text)
+        _dictate(controller, text)
+        inserter._fail_texts.add(text)
+        controller.repaste_last_transcript()
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        (row,) = controller._insertable_undelivered()
+        inserter._fail_texts.clear()
+        controller.insert_failed_text()
+
+        assert len(inserter.calls) == 4
+        assert controller._insertable_undelivered() == [row]
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("doubtful", [False, True])
 def test_uncertain_recovery_row_blocks_its_background_fallback(
     monkeypatch, tmp_path, doubtful

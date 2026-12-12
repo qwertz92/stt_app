@@ -1097,8 +1097,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   entry has exactly the same text. An Insert for an offer without a row remembers which offer the user pressed.
   An edit to the same offer supplies its current text when the wait ends.
   Clearing, replacing or marking that offer possibly inserted drops the
-  request, including when a replacement has identical text. The
-  shown transcript while its own job is still in the paste queue
+  request, including when a replacement has identical text. A row created
+  by a late receipt for the same whole result also backs the
+  Insert offer from a refused F10 and any Insert already waiting for it.
+  Either retry consumes that row. Dismissing it withdraws the shared offer
+  and pending Insert, while clearing the offer leaves the queue row.
+  A receipt for a stream suffix keeps its own recovery text.
+  The shown transcript while its own job is still in the paste queue
   (`_shown_transcript_token`, by identity) is not pasted by the fallback --
   it was pasted twice, once by F10 and once by the timer -- and the tray
   says it is about to be inserted (`repaste_skipped reason=queued`). Rows
