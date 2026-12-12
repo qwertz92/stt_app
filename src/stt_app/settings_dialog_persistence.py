@@ -123,6 +123,7 @@ class _PersistenceMixin:
         # the *merged* object, which absorbs a value the widgets never showed.
         # See `_dialog_edits_over_stored` for what that cost.
         self._populated_settings = settings
+        self._approved_custom_key_command: tuple[str, str] | None = None
         self.hotkey_edit.setKeySequence(
             QtGui.QKeySequence(_app_hotkey_to_qt_hotkey_text(settings.hotkey))
         )
@@ -665,6 +666,23 @@ class _PersistenceMixin:
             updated = self._dialog_edits_over_stored(
                 widget_settings, stored_settings
             ).with_legacy_key_routes(stored_settings)
+            # Endpoint and helper fields can merge independently. A command
+            # may only go to the route approved in one complete configuration.
+            merged_pair = self._custom_key_command_pair(
+                updated.custom_endpoint, updated.custom_key_command
+            )
+            if all(merged_pair) and merged_pair not in (
+                self._custom_key_command_pair(
+                    stored_settings.custom_endpoint, stored_settings.custom_key_command
+                ),
+                self._custom_key_command_pair(
+                    widget_settings.custom_endpoint, widget_settings.custom_key_command
+                ),
+            ):
+                raise ValueError(
+                    "Review the saved Base URL and Key Command. Another save "
+                    "changed the custom endpoint configuration."
+                )
             # A key flag is meaningful only for the route it was read for.
             for provider, read_route in endpoint_key_routes.items():
                 flag = f"has_{provider}_key"
@@ -842,7 +860,19 @@ class _PersistenceMixin:
             else widget_settings
         )
 
+    def _show_custom_key_command_route_issue(self) -> bool:
+        issue = self._custom_key_command_route_issue()
+        if issue is None:
+            return False
+        self.key_storage_status_label.setStyleSheet("color: #b71c1c;")
+        self.key_storage_status_label.setText(issue)
+        self._set_bottom_status(issue, "#b71c1c")
+        self._save_status_timer.start()
+        return True
+
     def _save_api_keys_only(self) -> None:
+        if self._show_custom_key_command_route_issue():
+            return
         key_states, key_storage_errors, changed, staged, endpoint_key_routes = (
             self._persist_provider_key_changes()
         )
@@ -1266,6 +1296,8 @@ class _PersistenceMixin:
         )
 
     def _save(self) -> None:
+        if self._show_custom_key_command_route_issue():
+            return
         hotkey = _qt_hotkey_sequence_to_app_hotkey(self.hotkey_edit.keySequence())
         hotkey = hotkey or DEFAULT_HOTKEY
         cancel_hotkey = _qt_hotkey_sequence_to_app_hotkey(

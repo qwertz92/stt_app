@@ -19,7 +19,7 @@ from .config import (
     DEFAULT_LANGUAGE_MODE,
 )
 from .dialog_style import make_label_selectable
-from .secret_store import ENDPOINT_KEY_PROVIDERS, provider_api_key
+from .secret_store import ENDPOINT_KEY_PROVIDERS, credential_endpoint, provider_api_key
 from .settings_dialog_helpers import (
     _REMOTE_PROVIDER_GRID_SPACING_PX,
     _REMOTE_PROVIDER_LABEL_EXTRA_PX,
@@ -46,6 +46,9 @@ _PROVIDER_SUB_ROW_INDENT_PX = 12
 _AZURE_ENDPOINT_ROW_LABEL = "Endpoint"
 _CUSTOM_ENDPOINT_ROW_LABELS = ("Base URL", "API Style", "Key Command")
 _CUSTOM_KEY_ROW_LABEL = "API Key"
+_CUSTOM_COMMAND_ROUTE_ISSUE = (
+    "Custom endpoint changed. Re-enter or clear Key Command on the Providers tab."
+)
 # A row whose provider needs a sentence beside its name and key field.
 _PROVIDER_ROW_TOOLTIPS: dict[str, str] = {
     "openrouter": (
@@ -636,11 +639,12 @@ class _RemoteProvidersMixin:
             "Runs when a request needs a key; its output is used as the Bearer "
             f"token for {CUSTOM_KEY_COMMAND_TTL_S / 60:.0f} minutes and "
             "overrides the stored key. Run without a shell, e.g. "
-            "wsl.exe -e /path/to/token-helper."
+            "wsl.exe -e /path/to/token-helper. Re-enter or clear it after "
+            "changing the Base URL."
         )
         # A command alone makes the endpoint testable and runnable.
         self.custom_key_command_edit.textChanged.connect(
-            lambda _text: self._on_provider_configuration_changed("custom")
+            self._on_custom_key_command_changed
         )
         self.custom_api_mode_combo = _WheelPassthroughComboBox()
         self.custom_api_mode_combo.addItem(
@@ -694,6 +698,32 @@ class _RemoteProvidersMixin:
         self.custom_key_edit = self._provider_key_edits["custom"]
         box_layout.addLayout(grid)
         return box
+
+    @staticmethod
+    def _custom_key_command_pair(endpoint: str, command: str) -> tuple[str, str]:
+        return credential_endpoint("custom", endpoint), command.strip()
+
+    def _shown_custom_key_command_pair(self) -> tuple[str, str]:
+        return self._custom_key_command_pair(
+            self.custom_endpoint_edit.text(), self.custom_key_command_edit.text()
+        )
+
+    def _on_custom_key_command_changed(self, _text: str) -> None:
+        self._approved_custom_key_command = self._shown_custom_key_command_pair()
+        self._on_provider_configuration_changed("custom")
+
+    def _custom_key_command_route_issue(self) -> str | None:
+        """Require a command entry at the destination a draft will use."""
+        pair = self._shown_custom_key_command_pair()
+        populated = self._populated_settings
+        if all(pair) and pair not in (
+            self._approved_custom_key_command,
+            self._custom_key_command_pair(
+                populated.custom_endpoint, populated.custom_key_command
+            ),
+        ):
+            return _CUSTOM_COMMAND_ROUTE_ISSUE
+        return None
 
     def _on_provider_configuration_changed(self, provider: str) -> None:
         key_field = self._provider_key_edits.get(provider)
@@ -948,6 +978,8 @@ class _RemoteProvidersMixin:
                 "No base URL for the custom endpoint yet: enter it on the "
                 "Providers tab, or dictation with this engine fails."
             )
+        if engine == "custom" and (issue := self._custom_key_command_route_issue()):
+            return issue
         # An "insecure-disabled" key sits in the file but the store does not
         # hand it out; whether the fallback is enabled is the checkbox's value
         # as Save would apply it (the row's Test button reads the store's
@@ -1005,6 +1037,10 @@ class _RemoteProvidersMixin:
         key_field = self._provider_key_edits.get(engine_name)
         if key_field is None:
             return f"No API key configured for {self._provider_label(engine_name)}."
+        if engine_name == "custom" and (
+            issue := self._custom_key_command_route_issue()
+        ):
+            return issue
         if (
             engine_name == "custom"
             and not key_field.text().strip()
@@ -1103,6 +1139,11 @@ class _RemoteProvidersMixin:
     def _test_connection(self, target: str = "all-configured") -> None:
         """Test one provider (a row's Test) or every configured one."""
         providers = self._providers_for_connection_target(target)
+        if (not providers or "custom" in providers) and (
+            issue := self._custom_key_command_route_issue()
+        ):
+            self._set_test_connection_feedback(issue, "#b71c1c")
+            return
         if not providers:
             self._set_test_connection_feedback(
                 "No configured provider keys found. Enter a key first.",
@@ -1176,7 +1217,9 @@ class _RemoteProvidersMixin:
             configured: list[str] = []
             for provider in remote_providers:
                 key_field = self._provider_key_edits.get(provider)
-                if key_field is None:
+                if key_field is None or (
+                    provider == "custom" and self._custom_key_command_route_issue()
+                ):
                     continue
                 if self._resolve_api_key(provider, key_field) or (
                     provider == "custom" and self.custom_key_command_edit.text().strip()

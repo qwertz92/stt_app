@@ -714,6 +714,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   gets its own badge and can still be removed. Connection tests and custom
   model listings use an explicitly typed key or a saved key available at the
   widget's address. A legacy raw key is available for the saved address.
+- **Custom Key Command belongs with the Base URL.** The configured command
+  stays usable at the same normalized destination. To use a command at a
+  different destination, enter it again after changing the URL. Clear the
+  command to switch to a static key. Test, Test All Configured, Refresh, and
+  Import use this rule before starting work. Both Save paths check the draft,
+  then reject any concurrent merge that pairs a command with a destination
+  from a different configuration.
 - **Error text must be selectable.** One app-wide event filter,
   `dialog_style.install_selectable_message_text`, is the only way to reach
   the `QMessageBox.critical`-style statics; keep it unless every static is

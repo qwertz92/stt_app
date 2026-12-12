@@ -1755,6 +1755,9 @@ class _GeneralTabMixin:
         engine = str(self.engine_combo.currentData() or "")
         if engine not in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
             return
+        if engine == "custom" and (issue := self._custom_key_command_route_issue()):
+            self._set_model_list_note(engine, issue, error=True)
+            return
         self._invalidate_model_list_if_auth_changed(engine)
         snapshot = self._models_fetch_snapshot(engine)
         self._models_fetch_engine = engine

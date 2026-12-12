@@ -59,6 +59,17 @@ check. Both now exercise the real settings policy, including the case of a
 missing model. A separate test fails if the factory asks a raw key store for
 a credential after the endpoint changes.
 
+## 2026-12-12. Keep a Custom Key Command with its authorized endpoint
+
+Changing the Base URL left the old token helper in the draft. Test and Refresh
+could then send its output to that address. The saved static key already had
+a destination check. A concurrent settings merge could also form a new route
+and command pair from two separate edits. The app now
+requires entering the helper again at the new URL, or clearing it to switch
+authentication. Both Save paths validate the merged pair against a complete
+configuration. Existing profiles keep their command on the same destination.
+Tests use synthetic helpers and cover the Settings actions and saved runtime.
+
 ## 2026-12-12: Drop queued cloud audio after cancel or quit
 
 Cloud sender queues were still live while Cancel saved the microphone

@@ -4,6 +4,7 @@ model row and the Refresh worker with its saved model list."""
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 
 import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
@@ -18,6 +19,7 @@ from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import custom_endpoint_provider
 from stt_app.transcriber.custom_endpoint_provider import CustomEndpointModel
+from stt_app.transcriber.factory import create_transcriber
 
 _STORED = AppSettings(
     engine="custom",
@@ -106,6 +108,113 @@ def test_the_key_command_alone_makes_the_provider_configured():
         dialog.deleteLater()
 
 
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_an_untouched_command_is_not_reused_at_an_edited_endpoint(
+    monkeypatch, tmp_path, save_method
+):
+    dialog, store = _dialog(secrets={"openai": "synthetic-key"})
+    seen_tests = []
+    seen_imports = []
+
+    def capture_import(_path, settings, **_kwargs):
+        seen_imports.append(settings)
+        return True, "synthetic transcript"
+
+    monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(
+        dialog,
+        "_run_connection_test_worker",
+        lambda _, snapshots: seen_tests.append(snapshots),
+    )
+    monkeypatch.setattr(dialog, "_transcribe_import_file", capture_import)
+    try:
+        edited_endpoint = "https://different.example/v1"
+        dialog.custom_endpoint_edit.setText(edited_endpoint)
+
+        dialog._test_connection("custom")
+        assert seen_tests == []
+        assert "Re-enter or clear Key Command" in dialog.test_conn_result.text()
+        dialog._test_connection("all-configured")
+        assert list(seen_tests[0]) == ["openai"]
+        dialog._end_connection_test()
+
+        clip = tmp_path / "clip.wav"
+        clip.write_bytes(b"RIFF test")
+        dialog.import_engine_combo.setCurrentIndex(
+            dialog.import_engine_combo.findData("custom")
+        )
+        dialog._start_import_transcription(str(clip))
+        assert seen_imports == []
+        assert (
+            "Re-enter or clear Key Command" in dialog.import_result_text.toPlainText()
+        )
+
+        getattr(dialog, save_method)()
+        assert store.saved is None
+        assert "Re-enter or clear Key Command" in dialog.key_storage_status_label.text()
+
+        # Re-entering the same visible command is an explicit choice for B.
+        dialog.custom_key_command_edit.selectAll()
+        QtTest.QTest.keyClicks(
+            dialog.custom_key_command_edit, _STORED.custom_key_command
+        )
+        dialog._test_connection("custom")
+        assert seen_tests[-1]["custom"].custom_key_command == _STORED.custom_key_command
+        dialog._end_connection_test()
+        dialog._start_import_transcription(str(clip))
+        assert seen_imports[0].custom_endpoint == edited_endpoint
+        assert seen_imports[0].custom_key_command == _STORED.custom_key_command
+
+        getattr(dialog, save_method)()
+        assert store.saved is not None
+        assert store.saved.custom_endpoint == edited_endpoint
+        assert store.saved.custom_key_command == _STORED.custom_key_command
+        runtime = create_transcriber(store.saved)
+        assert runtime._base_url == edited_endpoint
+        assert runtime._key_command == _STORED.custom_key_command
+    finally:
+        dialog.deleteLater()
+
+
+def test_a_merge_does_not_move_a_concurrently_changed_command():
+    dialog, store = _dialog()
+    try:
+        edited_endpoint = "https://different.example/v1"
+        dialog.custom_endpoint_edit.setText(edited_endpoint)
+        dialog.custom_key_command_edit.clear()
+        dialog.custom_key_command_edit.setText(_STORED.custom_key_command)
+        concurrent = replace(_STORED, custom_key_command="different-helper --test")
+        store.save(concurrent)
+        dialog._save_api_keys_only()
+
+        assert store.load() == concurrent
+        assert (
+            "Review the saved Base URL and Key Command"
+            in dialog.key_storage_status_label.text()
+        )
+    finally:
+        dialog.deleteLater()
+
+
+def test_command_approval_uses_the_normalized_url_and_stays_at_that_url():
+    dialog, _store = _dialog()
+    try:
+        dialog.custom_endpoint_edit.setText(_STORED.custom_endpoint + "/models")
+        assert dialog._import_engine_credential_issue("custom") is None
+
+        dialog.custom_endpoint_edit.setText("https://another.example/v1")
+        dialog.custom_key_command_edit.setText("different-helper --test")
+        assert dialog._import_engine_credential_issue("custom") is None
+
+        dialog.custom_endpoint_edit.setText("https://third.example/v1")
+        assert (
+            "Re-enter or clear Key Command"
+            in dialog._import_engine_credential_issue("custom")
+        )
+    finally:
+        dialog.deleteLater()
+
+
 def test_fetch_models_fills_the_combo_from_the_typed_fields(monkeypatch):
     seen: list[dict] = []
 
@@ -128,15 +237,18 @@ def test_fetch_models_fills_the_combo_from_the_typed_fields(monkeypatch):
         monkeypatch.setattr(threading, "Thread", _ImmediateThread)
 
         _fetch_and_deliver(dialog)
+        assert seen == []
+        assert "Re-enter or clear Key Command" in dialog.remote_model_note_label.text()
+
+        dialog.custom_key_command_edit.setText("new-helper --print")
+        _fetch_and_deliver(dialog)
 
         assert seen == [
             {
-                # The typed endpoint can use its key command. The stored
-                # static key belongs to the saved endpoint.
                 "api_key": "",
                 "endpoint": "http://localhost:8000/v1",
                 "api_mode": "chat",
-                "key_command": "token-helper --print",
+                "key_command": "new-helper --print",
             }
         ]
         items = [
@@ -414,6 +526,7 @@ def test_a_new_base_url_does_not_offer_the_old_endpoints_models():
         assert "a-other" in _listed_models(dialog)
 
         dialog.custom_endpoint_edit.setText(_ENDPOINT_B)
+        dialog.custom_key_command_edit.clear()
 
         assert "a-other" not in _listed_models(dialog)
         dialog._save()
@@ -448,6 +561,7 @@ def test_a_base_url_saved_with_the_api_keys_does_not_inherit_the_old_list():
     dialog, store = _dialog(stored)
     try:
         dialog.custom_endpoint_edit.setText(_ENDPOINT_B)
+        dialog.custom_key_command_edit.clear()
         dialog._save_api_keys_only()
         assert store.saved is not None
         assert store.saved.custom_endpoint == _ENDPOINT_B
