@@ -757,8 +757,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   (`_pending_repaste`) names, which the queued paste the pace lets go first
   used to drop, so the F10 pasted nothing and said nothing; a paced
   re-paste whose rows are gone now says so on the overlay or tray
-  (2026-10-03 second review); a verdict arriving after the paste of a
-  later dictation lists no row and goes to the tray. *Later*
+  (2026-10-03 second review). Supersession also removes the row from its
+  Insert offer and updates the visible button. An outstanding unread
+  receipt can still show that the transcript missed its window. A row-backed
+  Insert builds its paste only from rows that remain insertable. A verdict
+  arriving after the paste of a later dictation lists no row and goes to the
+  tray. *Later*
   (2026-11-25, lead's decision): the pasted dictation's recording started
   after the doubtful paste went out (`_TranscriptionJob.recorded_after_paste`
   against the row's `doubt_serial`, both counts of `_paste_serial`; a

@@ -24,6 +24,7 @@ from test_controller_paste_target_check import (
 
 from stt_app.clipboard_owner import RECEIPT_READ, RECEIPT_UNKNOWN, RECEIPT_UNREAD
 from stt_app.config import (
+    CLIPBOARD_RESTORE_DELAY_S,
     GRANITE_CTC_MODEL_SIZE,
     NEMOTRON_MODEL_SIZE,
     OVERLAY_ERROR_ACTION_INSERT,
@@ -257,6 +258,55 @@ def test_a_queued_paste_that_missed_stays_listed_after_the_next_one_landed(
 
     assert len(_rows(overlay)) == 1, "a later paste dropped the failed row"
     controller.shutdown()
+
+
+@pytest.mark.parametrize("receipt", [RECEIPT_READ, RECEIPT_UNREAD])
+def test_a_paced_f10_supersedes_the_doubtful_overlay_insert(
+    monkeypatch, tmp_path, receipt
+):
+    check = FakePasteTargetCheck()
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, check, fail_texts=("definitely missing",)
+    )
+    wait_s = 0.0
+    monkeypatch.setattr(controller, "_paste_pace_wait_s", lambda: wait_s)
+    try:
+        _dictate(controller, "definitely missing")
+        inserter._fail_texts.clear()
+        _dictate(controller, "doubtful words")
+        check.answer(VERDICT_NOT_TEXT_FIELD)
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        wait_s = CLIPBOARD_RESTORE_DELAY_S
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [
+            "definitely missing",
+            "doubtful words",
+        ]
+        wait_s = 0.0
+        controller._on_paste_pace_timeout()
+        assert [call[0] for call in inserter.calls] == [
+            "definitely missing",
+            "doubtful words",
+            "definitely missing",
+        ]
+        assert _rows(overlay) == []
+        assert overlay.states[-1] == ("Done", "definitely missing")
+        assert (
+            overlay.state_kwargs[-1].get("error_action") != OVERLAY_ERROR_ACTION_INSERT
+        )
+
+        # Supersession retires the offer, but an unread receipt is still
+        # evidence that this transcript actually missed its window.
+        inserter.settle(app, 101, receipt)
+        rows = _rows(overlay)
+        if receipt == RECEIPT_UNREAD:
+            assert len(rows) == 1 and rows[0].startswith("Not inserted")
+            assert '"doubtful words"' in rows[0]
+        else:
+            assert rows == []
+    finally:
+        controller.shutdown()
 
 
 def test_a_queued_paste_no_window_fetched_is_reported_although_its_caret_looked_right(

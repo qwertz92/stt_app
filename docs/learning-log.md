@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Retire Insert when a later paste supersedes its doubtful row
+
+F10 recovered a definite refusal and removed an older doubtful row from
+the queue, but the overlay's Insert could still send that older text a
+second time. Automatic supersession now updates the same offer as Dismiss.
+An unread receipt can still recover the transcript if the earlier paste
+missed its window. The regression covers both possible receipt outcomes
+after the paced F10.
+
 ## 2026-12-12. Preserve capture order when retrying a paste
 
 A manual paste that went unread during a later transcription used the

@@ -6491,19 +6491,18 @@ class DictationController(QtCore.QObject):
             if pending is not None
             else tuple(keep)
         )
-        kept = [
+        superseded = [
             entry
             for entry in self._undelivered_inserts
-            if not entry.outside_text_field
-            or dictated < entry.doubt_serial
-            or any(entry is named for named in requested)
+            if entry.outside_text_field
+            and dictated >= entry.doubt_serial
+            and not any(entry is named for named in requested)
         ]
-        dropped = len(self._undelivered_inserts) - len(kept)
-        if not dropped:
+        if not superseded:
             return
-        self._undelivered_inserts = kept
-        self._logger.info("undelivered_insert_superseded rows=%d", dropped)
-        self._update_queue_overlay()
+        self._retire_undelivered(superseded)
+        self._remove_insert_offer_rows(superseded)
+        self._logger.info("undelivered_insert_superseded rows=%d", len(superseded))
 
     def _still_insertable(
         self, rows: Sequence[_UndeliveredInsert]
@@ -6543,35 +6542,40 @@ class DictationController(QtCore.QObject):
         for key, check in list(self._paste_checks.items()):
             if any(check.doubtful_row is row for row in removed):
                 del self._paste_checks[key]
+        self._remove_insert_offer_rows(removed)
+        self._logger.info("undelivered_insert_dismissed rows=%d", len(removed))
+        return True
+
+    def _remove_insert_offer_rows(self, removed: Sequence[_UndeliveredInsert]) -> None:
+        """Keep the pending offer and its button aligned with the queue."""
         remaining = tuple(
             row
             for row in self._insert_action_rows
             if not any(row is gone for gone in removed)
         )
-        if len(remaining) != len(self._insert_action_rows):
-            visible = (
-                self._overlay.state == "Error"
-                and self._insert_button_detail is not None
-                and self._overlay.detail == self._insert_button_detail
+        if len(remaining) == len(self._insert_action_rows):
+            return
+        visible = (
+            self._overlay.state == "Error"
+            and self._insert_button_detail is not None
+            and self._overlay.detail == self._insert_button_detail
+        )
+        failure = self._underlying_offer_error
+        if remaining:
+            self._insert_action_rows = remaining
+            self._insert_action_text = _join_transcripts(
+                [row.text for row in remaining]
             )
-            failure = self._underlying_offer_error
-            if remaining:
-                self._insert_action_rows = remaining
-                self._insert_action_text = _join_transcripts(
-                    [row.text for row in remaining]
-                )
-                self._insert_action_entry = (
-                    remaining[0].history_entry if len(remaining) == 1 else None
-                )
+            single = remaining[0] if len(remaining) == 1 else None
+            self._insert_action_entry = single.history_entry if single else None
+            self._insert_action_append = single.stream_append if single else None
+        else:
+            self._retire_insert_offer()
+        if visible:
+            if failure is not None:
+                self._paint_status_keeping_offer("Error", failure)
             else:
-                self._retire_insert_offer()
-            if visible:
-                if failure is not None:
-                    self._paint_status_keeping_offer("Error", failure)
-                else:
-                    self._paint_status_keeping_offer("Idle", "")
-        self._logger.info("undelivered_insert_dismissed rows=%d", len(removed))
-        return True
+                self._paint_status_keeping_offer("Idle", "")
 
     def _registered_repaste_hotkey(self) -> str:
         """The re-paste hotkey's label while it is registered, else "".
@@ -11837,12 +11841,18 @@ class DictationController(QtCore.QObject):
         is also why the fallback below is safe.
         """
         if self._insert_action_text:
+            rows = self._insert_action_rows
+            if rows:
+                remaining = self._still_insertable(rows)
+                if remaining:
+                    self._repaste(
+                        _join_transcripts([row.text for row in remaining]),
+                        offer_rows=remaining,
+                    )
+                return
             self._repaste(
                 self._insert_action_text,
-                offer_rows=self._still_insertable(self._insert_action_rows),
-                rowless_offer_revision=(
-                    None if self._insert_action_rows else self._insert_offer_revision
-                ),
+                rowless_offer_revision=self._insert_offer_revision,
                 created_at=self._insert_action_created_at,
             )
             return
