@@ -1009,9 +1009,9 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     self._stream_on_partial = None
                     self._stream_on_error = None
                 raise TranscriptionError("Streaming session is not active.")
-            # The controller already handed this session to the finalizer.
-            # Keep reporting real errors while the SDK disconnect runs so the
-            # controller can preserve failed audio if the user quits first.
+            # The finalizer reports the outcome. The SDK can still record a
+            # real error while it closes so Cancel can preserve its audio.
+            self._stream_on_error = None
             self._stream_state = "retiring"
 
         retired = False
@@ -1176,6 +1176,9 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 return
             if self._stream_error is None:
                 self._stream_error = error
+                cancellation = self._stream_audio_cancellation
+                if cancellation is not None:
+                    cancellation.record_provider_failure()
         self._notify_stream_error(
             error,
             generation=generation,

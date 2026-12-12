@@ -318,9 +318,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   preconnect push or join that runs out of time after retirement. A
   recorded handshake failure is still reported by its own finalizer.
   A provider error reported before cancellation is recorded under the same
-  session generation, even after the buffered handoff. If the sender already
-  failed, a bounded push that finds its queue full reports that error instead
-  of saturation.
+  session generation, even after the buffered handoff. During graceful Stop
+  the finalizer owns error reporting. The provider records an observed
+  failure on the session's cancellation object while runtime-error callbacks
+  are muted. If Cancel already knows of a failure, its recording
+  remains recoverable when another dictation replaces the managed WAV and
+  Quit overtakes the worker. If the sender already failed, a bounded push
+  that finds its queue full reports that error instead of saturation.
   If the finalizer produces no text but the controller has a stashed partial,
   it links the WAV in the unfinished store before releasing the request.
   This also covers a canceled queued finalizer and a Quit before the worker
@@ -335,10 +339,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   and there is no real error, the stop reports a cancellation with any usable
   text. The SDK may still send a frame until the helper reaches its disconnect.
   The app cannot interrupt a write already in progress or promise when the
-  provider stops metering a session. AssemblyAI also reports a real error
-  during graceful disconnect before waiting for the SDK to close. If Cancel
-  already knows the failure, its recording remains recoverable even when
-  another dictation replaces the managed WAV and Quit overtakes the worker.
+  provider stops metering a session.
 - **Stop/abort never race an in-flight handshake** (a stop refused mid
   `start_stream()` left an orphan session: "Streaming session already
   active"): `_submit_stream_finalize` hands the connect thread to the job and

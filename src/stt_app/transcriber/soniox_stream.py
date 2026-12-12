@@ -202,12 +202,17 @@ class SonioxStreamSession:
 
     # -- errors -------------------------------------------------------------
 
+    def _keep_error_locked(self, error: Exception, *, provider_failure: bool) -> None:
+        if self._error is None:
+            self._error = error
+            if provider_failure:
+                self._audio_cancellation.record_provider_failure()
+
     def _record_error(self, error: Exception, *, notify: bool) -> None:
         with self._lock:
             if self._state in ("closed", "new"):
                 return
-            if self._error is None:
-                self._error = error
+            self._keep_error_locked(error, provider_failure=notify)
         if notify:
             self._notify(error)
 
@@ -299,7 +304,7 @@ class SonioxStreamSession:
                     or (self._state == "ending" and not normal)
                 ):
                     unexpected = self._closed_by_service(status, str(reason or ""))
-                    self._error = unexpected
+                    self._keep_error_locked(unexpected, provider_failure=True)
         if unexpected is not None:
             self._notify(unexpected)
 
@@ -350,8 +355,8 @@ class SonioxStreamSession:
                         "the service ended the stream before it was stopped"
                     )
                 self._finished.set()
-            if error is not None and self._error is None:
-                self._error = error
+            if error is not None:
+                self._keep_error_locked(error, provider_failure=True)
         if emit and callback is not None:
             try:
                 callback(combined)

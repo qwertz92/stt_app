@@ -53,15 +53,26 @@ def reset_transcription_shutdown_for_tests() -> None:
 
 
 class StreamAudioCancellation:
-    """One live recording's permission to send queued microphone audio."""
+    """One live recording's audio cancellation and known provider failure."""
 
     def __init__(self) -> None:
         self._canceled = threading.Event()
         self._lock = threading.Lock()
         self._on_cancel: Callable[[], None] | None = None
+        self._provider_failure = False
 
     def requested(self) -> bool:
         return self._canceled.is_set() or transcription_shutdown_requested()
+
+    def record_provider_failure(self) -> None:
+        """Latch an observed failure before cancellation can retire the stream."""
+        with self._lock:
+            if not self.requested():
+                self._provider_failure = True
+
+    def provider_failed_before_cancel(self) -> bool:
+        with self._lock:
+            return self._provider_failure
 
     def cancel(self) -> None:
         with self._lock:

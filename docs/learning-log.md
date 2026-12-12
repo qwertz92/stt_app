@@ -32,12 +32,14 @@ own WAV remains retryable. Regression tests use the installed AssemblyAI SDK
 with a synthetic WebSocket and a queued Deepgram finalizer. They cover Cancel,
 Quit and the normal Stop paths without contacting either provider.
 
-An AssemblyAI service error can arrive during graceful Stop while the SDK
-still waits for its socket to close. Reporting that cause immediately
-lets Cancel retain the WAV for recovery if a second dictation replaces
-the managed recording and Quit arrives before the worker returns. The
-SDK-backed regression holds close across that sequence and checks the WAV
-on disk, the older Retry and the ordinary cancellation without an error.
+A streaming service error can arrive during graceful Stop while the socket
+or sender still closes. The four remote providers latch a genuine failure
+on the session's cancellation object at that point. The finalizer still
+owns the notification. Cancel can preserve the WAV if a second dictation
+replaces the managed recording and Quit arrives before the worker returns.
+The regression holds the AssemblyAI SDK close or a direct provider's sender
+across that sequence and checks the WAV on disk, the older Retry and the
+ordinary cancellation without an error.
 
 ## 2026-12-12. Keep a live ending separate across manual recovery
 

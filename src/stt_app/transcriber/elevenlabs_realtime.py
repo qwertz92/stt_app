@@ -269,11 +269,16 @@ class ElevenLabsRealtimeSession:
 
     # -- socket callbacks ---------------------------------------------------------
 
+    def _keep_error_locked(self, message: str, *, provider_failure: bool) -> None:
+        if self._error is None:
+            self._error = message
+            if provider_failure:
+                self._audio_cancellation.record_provider_failure()
+
     def _fail(self, message: str) -> None:
         """Keep the first reason the session failed; tell the user once if it ran."""
         with self._lock:
-            if self._error is None:
-                self._error = message
+            self._keep_error_locked(message, provider_failure=True)
             notify = (
                 self._state == "active"
                 and self._on_error is not None
@@ -410,7 +415,8 @@ class ElevenLabsRealtimeSession:
                     self._answered = True
             if awaiting_answer and kind == "commit_throttled":
                 self._keep_error(
-                    f"{_PROVIDER} failed: the service throttled the final commit."
+                    f"{_PROVIDER} failed: the service throttled the final commit.",
+                    provider_failure=True,
                 )
         elif kind == "warning":
             logger.warning(
@@ -641,10 +647,9 @@ class ElevenLabsRealtimeSession:
         with self._lock:
             return self._error is not None or self._closed.is_set()
 
-    def _keep_error(self, message: str) -> None:
+    def _keep_error(self, message: str, *, provider_failure: bool = False) -> None:
         with self._lock:
-            if self._error is None:
-                self._error = message
+            self._keep_error_locked(message, provider_failure=provider_failure)
 
     def _drain_sender(self, sender: threading.Thread | None) -> bool:
         """Put the sentinel behind every queued chunk; true once the sender is done."""

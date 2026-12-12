@@ -561,6 +561,15 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         self._stream_message_parse_failed = False
         self._stream_last_message_at = 0.0
 
+    def _keep_stream_error_locked(
+        self, error: Exception, *, provider_failure: bool
+    ) -> None:
+        if self._stream_error is None:
+            self._stream_error = error
+            cancellation = self._stream_audio_cancellation
+            if provider_failure and cancellation is not None:
+                cancellation.record_provider_failure()
+
     def _record_stream_error(
         self,
         generation: int,
@@ -572,8 +581,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         with self._stream_lock:
             if not self._stream_session_matches_locked(generation, ws):
                 return
-            if self._stream_error is None:
-                self._stream_error = error
+            self._keep_stream_error_locked(error, provider_failure=notify)
         if notify:
             self._notify_stream_error(
                 error,
@@ -667,8 +675,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     # after an abort): the session asked for it, so it is
                     # neither stored nor reported.
                     return
-                if self._stream_error is None:
-                    self._stream_error = error
+                self._keep_stream_error_locked(error, provider_failure=True)
                 if self._stream_state == "starting":
                     connected.set()
             self._notify_stream_error(
@@ -691,7 +698,9 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         unexpected_error = RuntimeError(
                             "WebSocket connection closed unexpectedly."
                         )
-                        self._stream_error = unexpected_error
+                        self._keep_stream_error_locked(
+                            unexpected_error, provider_failure=True
+                        )
                     if self._stream_state == "starting":
                         connected.set()
             if unexpected_error is not None:

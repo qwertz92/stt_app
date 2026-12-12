@@ -28,6 +28,26 @@ def _make_streaming_controller():
     return make_controller(settings_store=FakeSettingsStore(settings))
 
 
+def _quit_after_replacing_canceled_recording(
+    controller, job, last_recording, unfinished, *, expected_wav
+):
+    controller.start_recording()
+    controller._stream_connect_done.result(timeout=3)
+    replacement = b"RIFF newer dictation"
+    controller._audio_capture._wav_bytes = replacement
+    controller.stop_recording()
+    assert last_recording.audio_path.read_bytes() == replacement
+    assert not job.future.done()
+    controller.begin_transcription_shutdown()
+    controller.preserve_transcription_on_shutdown()
+    kept = unfinished.find(job.source_recording_id)
+    if expected_wav is None:
+        assert kept is None
+    else:
+        assert kept is not None
+        assert kept.path.read_bytes() == expected_wav
+
+
 @pytest.mark.parametrize("end_recording", ["cancel", "provider failure"])
 def test_a_live_teardown_does_not_send_old_buffered_audio_into_the_next_stream(
     monkeypatch, end_recording
@@ -268,6 +288,8 @@ def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeyp
         ("cancel", "partial"),
         ("cancel", "provider-error"),
         ("quit", "partial"),
+        ("cancel-and-quit", "empty"),
+        ("cancel-and-quit", "provider-error"),
         ("stop", "empty"),
     ],
 )
@@ -285,6 +307,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
     class Socket:
         def __init__(self, url, header, on_open, on_message, on_error, on_close):
             nonlocal socket
+            self.first_session = socket is None
             socket = self
             self.on_open = on_open
             self.on_message = on_message
@@ -298,6 +321,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 self.on_open(self)
 
         def send(self, payload, opcode=None):
+            if not self.first_session:
+                return
             is_audio = opcode == 2 or (
                 engine == "elevenlabs" and json.loads(payload)["audio_base_64"]
             )
@@ -325,21 +350,34 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         "soniox": (soniox_stream, "_SENDER_DRAIN_TIMEOUT_S"),
         "elevenlabs": (elevenlabs_realtime, "_DRAIN_TIMEOUT_S"),
     }
-    provider = providers[engine](api_key="synthetic")
     module = SimpleNamespace(WebSocketApp=Socket, ABNF=SimpleNamespace(OPCODE_BINARY=2))
-    monkeypatch.setattr(provider, "_get_websocket_module", lambda: module)
+
+    def create_provider():
+        new_provider = providers[engine](api_key="synthetic")
+        monkeypatch.setattr(new_provider, "_get_websocket_module", lambda: module)
+        return new_provider
+
+    provider = create_provider()
+    instances = iter((provider, create_provider()))
     timeout_module, timeout_name = limits[engine]
     monkeypatch.setattr(timeout_module, timeout_name, 0.1)
     monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
     monkeypatch.setattr(
-        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: next(instances)
     )
     settings = AppSettings(
         engine=engine, mode="streaming", **{f"has_{engine}_key": True}
     )
     history = TranscriptHistoryStore(tmp_path / "history.json")
+    last_recording = LastRecordingStore(
+        audio_path=tmp_path / "last.wav", state_path=tmp_path / "last.json"
+    )
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
     controller, app = make_controller(
-        settings_store=FakeSettingsStore(settings), history_store=history
+        settings_store=FakeSettingsStore(settings),
+        history_store=history,
+        last_recording_store=last_recording,
+        unfinished_recording_store=unfinished,
     )
     failures = []
     controller.transcription_failed.connect(
@@ -388,13 +426,21 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         assert entered_drain.wait(3)
         if outcome == "provider-error":
             socket.on_error(socket, OSError("connection broke during Stop"))
-        if ending == "cancel":
+        if ending in {"cancel", "cancel-and-quit"}:
             controller.cancel_current_action()
+        if ending == "cancel-and-quit":
+            _quit_after_replacing_canceled_recording(
+                controller,
+                job,
+                last_recording,
+                unfinished,
+                expected_wav=wav if outcome == "provider-error" else None,
+            )
         elif ending == "quit":
             controller.begin_transcription_shutdown()
         allow_drain.set()
         job.future.result(timeout=3)
-        if ending == "quit":
+        if ending in {"quit", "cancel-and-quit"}:
             controller.shutdown()
         else:
             app.processEvents()
@@ -410,7 +456,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             )
         else:
             assert history.load() == []
-        if outcome == "provider-error":
+        if outcome == "provider-error" and ending == "cancel":
             assert failures and all(
                 "connection broke during Stop" in f for f in failures
             )
@@ -538,21 +584,13 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
         elif ending == "cancel-and-quit":
             controller.cancel_current_action()
             assert closing.wait(3)
-            controller.start_recording()
-            controller._stream_connect_done.result(timeout=3)
-            replacement = b"RIFF newer dictation"
-            controller._audio_capture._wav_bytes = replacement
-            controller.stop_recording()
-            assert last_recording.audio_path.read_bytes() == replacement
-            assert not job.future.done()
-            controller.begin_transcription_shutdown()
-            controller.preserve_transcription_on_shutdown()
-            kept = unfinished.find(job.source_recording_id)
-            if outcome == "provider-error":
-                assert kept is not None
-                assert kept.path.read_bytes() == wav
-            else:
-                assert kept is None
+            _quit_after_replacing_canceled_recording(
+                controller,
+                job,
+                last_recording,
+                unfinished,
+                expected_wav=wav if outcome == "provider-error" else None,
+            )
         elif ending == "quit":
             controller.begin_transcription_shutdown()
             controller.preserve_transcription_on_shutdown()

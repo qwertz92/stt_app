@@ -6638,8 +6638,9 @@ class DictationController(QtCore.QObject):
             and not self._new_recording_active()
         )
         job.aborting = True
-        if job.stream_audio_cancellation is not None:
-            job.stream_audio_cancellation.cancel()
+        cancellation = job.stream_audio_cancellation
+        if cancellation is not None:
+            cancellation.cancel()
         job.background_delivery = delivery
         if job.insertion_deferred:
             # A finished transcript waiting to be pasted: its recording
@@ -6648,7 +6649,9 @@ class DictationController(QtCore.QObject):
             job.insertion_deferred = False
             self._finish_transcription_job(request_token)
             return
-        if self._stream_connect_failure_for(job) is not None:
+        if (
+            cancellation is not None and cancellation.provider_failed_before_cancel()
+        ) or self._stream_connect_failure_for(job) is not None:
             job.keep_audio_after_cancel = True
         ends_current_stream = (
             request_token == self._active_request_token
