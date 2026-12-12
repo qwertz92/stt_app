@@ -73,6 +73,24 @@ def test_azure_needs_an_endpoint_and_custom_needs_a_base_url():
     assert plan.skip_reason("custom", True, {"custom_endpoint": "https://x"}) is None
 
 
+@pytest.mark.parametrize(
+    ("engine", "missing_route"), [("azure", "endpoint"), ("custom", "base URL")]
+)
+def test_missing_route_is_reported_before_endpoint_key_availability(
+    engine, missing_route
+):
+    reason = plan.skip_reason(engine, False, {})
+    assert reason is not None and missing_route in reason and " key " not in reason
+
+
+@pytest.mark.parametrize("engine", ["azure", "custom"])
+def test_unavailable_endpoint_key_is_described_without_exposing_the_route(engine):
+    endpoint = "https://private.example.invalid/v1"
+    reason = plan.skip_reason(engine, False, {f"{engine}_endpoint": endpoint})
+    assert reason is not None and "key for the saved endpoint" in reason
+    assert endpoint not in reason
+
+
 def test_other_engines_with_a_key_run_without_any_setting():
     for engine in set(REMOTE) - {"azure", "custom"}:
         assert plan.skip_reason(engine, True, {}) is None

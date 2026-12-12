@@ -70,7 +70,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   keys only via `KeyringSecretStore`, never printed; the user's clipboard
   captured first, restored in a `finally`, reported as format ids and sizes
   only. All passed 2026-09-18; commands in `docs/windows-distribution.md`.
-  Not covered: running the installer or an upgrade.
+  The manual Windows release workflow separately exercises a fresh install on
+  ARM64. An upgrade over an older installation requires a manual check.
 - **Autouse fixtures in `tests/conftest.py`**, each raising a named
   `AssertionError` or resetting state:
   - `_forbid_handing_paths_to_the_desktop_shell` (`QProcess.startDetached`,

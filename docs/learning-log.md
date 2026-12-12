@@ -10,6 +10,16 @@ the verified inventory with an empty list. The scanner and frozen build
 check now reject such a result. A real empty list remains valid and retired
 names still reach the Models tab for cleanup.
 
+## 2026-12-12: Clarify release recovery and diagnostic coverage
+
+An interrupted tag push can finish remotely before the operator retries.
+After a newer release lands, the retry now confirms an identical remote tag
+once its signature, ancestry and metadata are verified. A missing older tag
+still fails the version gate. The provider check names a missing Azure or
+custom endpoint before testing whether a key is available for that route.
+The distribution instructions now account for the manual release workflow's
+fresh install on Windows ARM64.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields

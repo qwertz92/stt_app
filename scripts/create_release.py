@@ -286,18 +286,19 @@ def resume_release_tag(
             "Inspect both tags before taking further action."
         )
 
-    remote_tags = [
-        ref.removeprefix("refs/tags/")
-        for ref in remote_refs
-        if ref.startswith("refs/tags/")
-    ]
     with _release_worktree(target, root=root) as worktree:
         _ensure_no_tracked_changes(root=worktree)
-        verify_release(
-            version.tag,
-            root=worktree,
-            released_tags=[*git_release_tags(worktree), *remote_tags],
-        )
+        # Chronology gates a new publication. An identical remote tag only
+        # needs confirmation that its checked-out metadata matches.
+        released_tags = []
+        if remote_tag is None:
+            released_tags = git_release_tags(worktree)
+            released_tags.extend(
+                ref.removeprefix("refs/tags/")
+                for ref in remote_refs
+                if ref.startswith("refs/tags/")
+            )
+        verify_release(version.tag, root=worktree, released_tags=released_tags)
         if remote_tag == tag_object:
             print(f"Release tag {version.tag} is already present at {remote}.")
             return

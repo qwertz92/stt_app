@@ -111,8 +111,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     to match the actual push destination. `create_release.py --resume-tag --version`
     verifies the tag's identity and signature. During recovery only, a
     signed target may be an ancestor of the synchronized main commit.
-    Audit that target even when other work landed after the interrupted push.
-    A failure to establish reachability stops recovery.
+    A failure to establish reachability stops recovery. When the remote is
+    missing the tag, reject superseded versions and audit that target before
+    pushing. An identical remote tag can be confirmed even after a newer tag
+    lands, after the signature, ancestry and metadata checks pass.
     An installer built with `-SkipBundleBuild` requires the
     bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
@@ -142,10 +144,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     services** (the provider tests run against fakes), so run it before a
     release after any roster, request-shape or SDK change: one batch
     request per clip for every remote engine that has a key, realtime for
-    every remote streaming engine, `SKIPPED` for an engine without a key (Azure
-    without an endpoint, custom without a base URL), `--engine NAME` to limit
-    it. It uses paid quota and the user's regions and endpoints, read
-    read-only from the real `settings.json`; the owner decides when to run it.
+    every remote streaming engine, and `SKIPPED` for an engine without a key.
+    Azure and custom checks distinguish a missing endpoint from an unavailable
+    key for the saved endpoint. `--engine NAME` limits the run. It uses paid
+    quota and reads the user's regions and endpoints without changing
+    `settings.json`. The owner decides when to run it.
     `--no-shutdown-probe` skips the separate AssemblyAI upload used to
     check quitting during a batch poll. The diagnostic reads existing
     keyring credentials without migrating them.

@@ -734,6 +734,10 @@ def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
         ("operator_edit", "valid", "npm audit failed"),
         ("bad_metadata", "valid", "does not match project metadata"),
         ("same", "valid", None),
+        ("same_with_newer_tag", "ancestor", None),
+        ("same_with_newer_tag", "off_main", "not on main"),
+        ("same_with_newer_tag", "unsigned", "verify-tag"),
+        ("same_bad_metadata", "valid", "does not match project metadata"),
         ("different", "valid", "different object"),
         ("advanced_main", "valid", "Remote main"),
         ("synced_descendant", "ancestor", None),
@@ -749,7 +753,7 @@ def test_release_workflow_publishes_only_on_a_non_deleted_tag_push():
     ],
 )
 def test_retry_reconciles_the_exact_signed_tag_before_any_push(
-    monkeypatch, tmp_path, remote_state, tag_state, expected_error
+    monkeypatch, tmp_path, capsys, remote_state, tag_state, expected_error
 ):
     module = _load_create_release_module()
     version = module.ReleaseVersion.parse("0.12.4")
@@ -757,14 +761,17 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
     head, tag_object, other_object = "1" * 40, "2" * 40, "3" * 40
     remote_main = other_object if remote_state == "advanced_main" else head
     remote_refs = f"{remote_main}\trefs/heads/main\n"
-    if remote_state in {"same", "different"}:
-        remote_tag = tag_object if remote_state == "same" else other_object
-        remote_refs += f"{remote_tag}\t{ref}\n"
-    if remote_state == "newer_tag":
+    matching_tag = remote_state in {"same", "same_with_newer_tag", "same_bad_metadata"}
+    if matching_tag:
+        remote_refs += f"{tag_object}\t{ref}\n"
+    elif remote_state == "different":
+        remote_refs += f"{other_object}\t{ref}\n"
+    if remote_state in {"newer_tag", "same_with_newer_tag"}:
         remote_refs += f"{other_object}\trefs/tags/v0.12.5\n"
     tagged_commit = (
         other_object
-        if tag_state == "different_commit" or remote_state == "synced_descendant"
+        if tag_state == "different_commit"
+        or remote_state in {"synced_descendant", "same_with_newer_tag"}
         else head
     )
     tag_name = "v0.12.3" if tag_state == "different_name" else version.tag
@@ -796,7 +803,7 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
                 path = worktree / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
-            if remote_state == "bad_metadata":
+            if remote_state in {"bad_metadata", "same_bad_metadata"}:
                 (worktree / "pyproject.toml").write_text(
                     '[project]\nversion = "0.12.3"\n', encoding="utf-8"
                 )
@@ -808,7 +815,7 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
             return subprocess.CompletedProcess(command, 0)
         if command[0] == _NPM:
             assert tuple(command[1:]) == module.NPM_AUDIT_ARGS
-            assert remote_state != "same"
+            assert not matching_tag
             lock = (cwd / "package-lock.json").read_text(encoding="utf-8")
             # An edit made while the remote is checked removes an advisory
             # from the operator's lockfile but changes nothing in the tag.
@@ -874,6 +881,11 @@ def test_retry_reconciles_the_exact_signed_tag_before_any_push(
 
     if expected_error is None:
         module.resume_release_tag(version=version, remote="origin", root=tmp_path)
+        if matching_tag:
+            assert (
+                f"Release tag {version.tag} is already present"
+                in capsys.readouterr().out
+            )
     else:
         with pytest.raises(
             (

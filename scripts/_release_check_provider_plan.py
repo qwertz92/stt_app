@@ -28,6 +28,10 @@ REAL_SETTINGS_FIELDS = (
     "custom_api_mode",
     *LEGACY_KEY_DIGEST_FIELDS,
 )
+_MISSING_ENDPOINT_REASONS = {
+    "azure": "no Azure endpoint in the saved settings (Settings > Providers)",
+    "custom": "no custom endpoint base URL in the saved settings",
+}
 
 
 def real_settings_fields(
@@ -69,16 +73,16 @@ def real_settings_fields(
 
 def skip_reason(engine: str, has_key: bool, fields: dict[str, str]) -> str | None:
     """Why this engine cannot be called, or `None` when it can."""
-    if not has_key:
-        return (
-            f"no {engine} key in the Windows credential manager; "
-            "store one in Settings > Providers"
-        )
-    if engine == "azure" and not fields.get("azure_endpoint"):
-        return "no Azure endpoint in the saved settings (Settings > Providers)"
-    if engine == "custom" and not fields.get("custom_endpoint"):
-        return "no custom endpoint base URL in the saved settings"
-    return None
+    missing_endpoint = _MISSING_ENDPOINT_REASONS.get(engine)
+    if missing_endpoint is not None and not fields.get(f"{engine}_endpoint"):
+        return missing_endpoint
+    if has_key:
+        return None
+    key_scope = " for the saved endpoint" if missing_endpoint is not None else ""
+    return (
+        f"no {engine} key{key_scope} in the Windows credential manager; "
+        "store one in Settings > Providers"
+    )
 
 
 def select_engines(

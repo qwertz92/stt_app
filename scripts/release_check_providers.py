@@ -30,9 +30,9 @@ and then, once and always last unless `--no-shutdown-probe` is given:
     would measure the flag rather than the service -- which is why it is the
     last case and why the script ends after it.
 
-An engine with no key in the Windows credential manager is SKIPPED, not
-failed; so is Azure without an endpoint and the custom endpoint without a base
-URL. `--engine NAME` (repeatable) limits a run to the named engines.
+An engine with no usable key in the Windows credential manager is SKIPPED.
+Azure and custom checks also require a saved endpoint and a key available for
+that endpoint. `--engine NAME` (repeatable) limits a run to the named engines.
 
 A model not offered as a default (Mistral Small, AssemblyAI Universal-2, the
 Enhanced Speechmatics model, ...) is not called; pick it in Settings and add
