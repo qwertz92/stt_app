@@ -24,6 +24,17 @@ its own engine and model if a newer stream fails before it returns. The
 regression tests check a socket failure, a push failure during Stop, and
 an OpenAI batch result after a Soniox stream fails.
 
+## 2026-12-12: Keep refused tasks out of the next worker's queue
+
+A real thread pool with one refused thread start ran its rejected work
+on the following submission. This replayed batch audio after offering
+Retry, stopped an already released stream and ran a stale preload. The
+controller queues a wrapper that receives the task only when submission
+succeeds. The worker waits for that decision before calling the task.
+All three lanes now reject the old work while the next job runs normally.
+Pending-finalize cancellation tests now wait for the worker to enter its
+join, since canceling before it starts intentionally skips that join.
+
 ## 2026-12-12: Check failed microphone startup across the handshake
 
 A runtime test intermittently saw the lease still in use after a capture

@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
@@ -854,6 +855,35 @@ class _TranscriberIdentity(NamedTuple):
     insecure_fallback_revision: int = 0
 
 
+class _ControllerExecutor(concurrent.futures.ThreadPoolExecutor):
+    """Do not run work that a failed submission left in the queue."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+
+    def submit(self, fn, /, *args, **kwargs):
+        # ThreadPoolExecutor can enqueue before starting its worker. If
+        # Thread.start raises, the next submit could run a rejected upload
+        # or stop a provider whose lease has already been returned.
+        task = partial(fn, *args, **kwargs)
+        decision = threading.Lock()
+        accepted = None
+
+        def run_if_accepted():
+            with decision:
+                action = accepted
+            if action is not None:
+                return action()
+            return None
+
+        # Publish the task only on success. A rejected queue entry keeps
+        # neither the recording nor the runtime alive.
+        with decision:
+            future = super().submit(run_if_accepted)
+            accepted = task
+            return future
+
+
 class DictationController(QtCore.QObject):
     vad_auto_stop_requested = QtCore.Signal(object)
     transcription_ready = QtCore.Signal(int, str)
@@ -988,7 +1018,7 @@ class DictationController(QtCore.QObject):
         self._pending_audio_device_refresh = False
         self._microphone_release_revision = 0
         self._audio_device_refresh_lock = threading.Lock()
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self._executor = _ControllerExecutor()
         # Remote streaming finalizes get their own worker. `_executor` is
         # deliberately single-threaded so two local models never load at once,
         # but a remote finalize runs no model at all -- `stop_stream()` drains a
@@ -996,10 +1026,8 @@ class DictationController(QtCore.QObject):
         # Deepgram dictation left it "Processing" until an unrelated local batch
         # transcription ahead of it in the queue had finished. Still one worker,
         # so remote finalizes stay serialized among themselves.
-        self._stream_finalize_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1
-        )
-        self._preload_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self._stream_finalize_executor = _ControllerExecutor()
+        self._preload_executor = _ControllerExecutor()
         self._preload_future: concurrent.futures.Future | None = None
         self._preload_generation = 0
         self._preload_target_key: tuple[object, ...] | None = None

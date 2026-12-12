@@ -13,6 +13,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   Only `QLockFile.LockFailedError` indicates another instance. If creating
   the profile or opening its lock fails, surface the location before the
   logger is available and return a failure code.
+- **A failed submit cannot run later.** All three controller executors
+  publish a callable to their worker only after the pool accepts it. A
+  refused thread start can leave a queue entry behind. A later successful
+  submission may drain it, after the UI has offered Retry or given a
+  provider back. Keep the empty entry free of audio and provider references.
 - **Associate queued microphone and transcription events with their owner**
   (2026-12-02). VAD stops carry the capture object and streaming partials
   carry their session token. The Qt receiver checks that identity. A failed

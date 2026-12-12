@@ -6965,6 +6965,7 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     controller.transcription_failed.connect(
         lambda token, text: failed.append((token, text))
     )
+    joining = threading.Event()
     joined = threading.Event()
     proceed = threading.Event()
     original_await = controller._await_stream_connect
@@ -6972,6 +6973,7 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     def _await_then_hold(job):
         # Behaviour unchanged; the two events only place the cancel before
         # or after the join returns, so no sleep decides the interleaving.
+        joining.set()
         result = original_await(job)
         joined.set()
         assert proceed.wait(timeout=10), "the finalize was never released"
@@ -6980,6 +6982,8 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     monkeypatch.setattr(controller, "_await_stream_connect", _await_then_hold)
     try:
         controller.stop_recording()
+        # A cancel before the worker starts skips the handshake entirely.
+        assert joining.wait(timeout=3), "the finalize did not start its join"
         token = controller._active_request_token
         assert token is not None
         if handshake_fails_first:
@@ -7046,11 +7050,13 @@ def test_a_new_dictation_leaves_a_parked_finalizes_handshake_failure_alone(
     controller.transcription_failed.connect(
         lambda token, text: failed.append((token, text))
     )
+    joining = threading.Event()
     joined = threading.Event()
     proceed = threading.Event()
     original_await = controller._await_stream_connect
 
     def _await_then_hold(job):
+        joining.set()
         result = original_await(job)
         joined.set()
         assert proceed.wait(timeout=10), "the finalize was never released"
@@ -7059,6 +7065,8 @@ def test_a_new_dictation_leaves_a_parked_finalizes_handshake_failure_alone(
     monkeypatch.setattr(controller, "_await_stream_connect", _await_then_hold)
     try:
         controller.stop_recording()
+        # A cancel before the worker starts skips the handshake entirely.
+        assert joining.wait(timeout=3), "the finalize did not start its join"
         first_token = controller._active_request_token
         controller.cancel_current_action()
         release_connect.set()
@@ -9858,6 +9866,53 @@ def test_a_capture_failure_re_enumerates_only_when_that_can_repair_it(
     )
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize("lane", ["batch", "stream", "preload"])
+def test_refused_thread_start_cannot_replay_work_on_the_next_submit(monkeypatch, lane):
+    controller, app = _make_controller()
+    calls = []
+    runtime = FakeStreamingTranscriber()
+    monkeypatch.setattr(
+        controller_module, "create_transcriber", lambda *_a, **_kw: runtime
+    )
+    monkeypatch.setattr(
+        runtime, "transcribe_batch", lambda data: calls.append(data) or "result"
+    )
+    executor = {
+        "batch": controller._executor,
+        "stream": controller._stream_finalize_executor,
+        "preload": controller._preload_executor,
+    }[lane]
+
+    def refuse(_thread):
+        raise RuntimeError("cannot start a worker thread")
+
+    try:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(threading.Thread, "start", refuse)
+            if lane == "batch":
+                controller._submit_batch_transcription(
+                    b"RIFFaudio", AppSettings(engine="openai")
+                )
+                assert controller._last_failed_wav_bytes == b"RIFFaudio"
+            elif lane == "stream":
+                controller._active_stream_settings = AppSettings(engine="deepgram")
+                controller._active_stream_transcriber = runtime
+                controller._streaming_recording = True
+                controller._submit_stream_finalize()
+                assert runtime.aborted
+            else:
+                with pytest.raises(RuntimeError, match="cannot start"):
+                    executor.submit(calls.append, "old")
+        # The provider can now belong to another session.
+        runtime.aborted = False
+        executor.submit(calls.append, "new").result(timeout=3)
+        app.processEvents()
+        assert not runtime.stopped and not runtime.aborted
+        assert calls == ["new"]
+    finally:
+        controller.shutdown()
 
 
 class _RefusingExecutor:
