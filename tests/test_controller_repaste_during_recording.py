@@ -194,7 +194,7 @@ def test_a_batch_recording_still_lets_the_re_paste_through():
 
 def test_a_stream_failure_with_its_finalize_pending_keeps_the_re_paste_held():
     """A runtime failure tears the stream down while its finalize is still
-    in flight (`_reset_streaming_state(keep_session_text=True)`); that
+    in flight (`_reset_streaming_state(keep_finalize_token=...)`); that
     finalize still pastes its tail into the window. The held re-paste goes
     only after it -- released earlier, it landed in front of the tail."""
     controller, app, inserter, _focus, _tray = _streaming_controller(capture_open=False)
@@ -205,7 +205,7 @@ def test_a_stream_failure_with_its_finalize_pending_keeps_the_re_paste_held():
     controller.repaste_last_transcript()
 
     controller._streaming_recording = False
-    controller._reset_streaming_state(keep_session_text=True)
+    controller._reset_streaming_state(keep_finalize_token=token)
     _wait_for_timer(app, controller)
     controller._on_paste_pace_timeout()
 

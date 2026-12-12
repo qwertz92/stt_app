@@ -83,7 +83,12 @@ class _PostPasteFailingInserter(FakeTextInserter):
     """The keystroke goes out, then the clipboard cleanup fails."""
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         raise TextMayHaveBeenPastedError(
@@ -97,7 +102,12 @@ class _SwitchableInserter(FakeTextInserter):
     post_paste = False
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         if self.post_paste:
             self.calls.append((text, target_hwnd, paste_mode))
@@ -401,7 +411,7 @@ def test_a_history_edit_reaches_a_result_still_waiting_to_be_pasted(
     _ = app
 
 
-def _streaming_tail_offer(tmp_path, inserter):
+def _streaming_tail_offer(tmp_path, inserter, *, paced=False):
     controller, app, overlay, history = _controller(
         tmp_path, inserter=inserter, mode="streaming"
     )
@@ -412,7 +422,19 @@ def _streaming_tail_offer(tmp_path, inserter):
     controller._target_window_handle = 123
     controller._target_focus_signature = None
     inserter.should_fail = True
-    controller._on_transcription_ready("erster teil zweiter teil")
+    if paced:
+        controller._stream_insert_ambiguous = True
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "streaming", source_recording_id=""
+        )
+        inserter.last_keystroke_at = inserter.now
+        controller._on_transcription_ready("erster teil zweiter teil", request_token=1)
+        assert not inserter.calls
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_ready("erster teil zweiter teil")
     inserter.should_fail = False
     assert controller._insert_action_text == " zweiter teil"
     _assert_offer(overlay, " zweiter teil")
@@ -433,6 +455,75 @@ def test_an_edit_of_a_streaming_tail_offer_moves_the_tail(monkeypatch, tmp_path)
         controller.insert_failed_text()
         assert inserter.calls[-1][0] == " dritter teil"
         assert controller._insert_action_text == ""
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("new_text", "expected"),
+    [("erster teil dritter teil", [" dritter teil"]), ("erster teil", [])],
+)
+def test_a_paced_manual_insert_tracks_a_streaming_tail_edit(
+    tmp_path, new_text, expected
+):
+    inserter = PacedTextInserter()
+    controller, _app, _overlay, history = _streaming_tail_offer(
+        tmp_path, inserter, paced=True
+    )
+    try:
+        # A different paste has just gone out. Insert has to wait before
+        # retrying the tail, and the History edit completes during that wait.
+        inserter.last_keystroke_at = inserter.now
+        controller.insert_failed_text()
+        assert controller._pending_repaste is not None
+
+        [entry] = history.load()
+        assert history.update_entry_text(entry, new_text) == 1
+        controller.on_history_entry_edited(entry, edited_entry(entry, new_text))
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+
+        assert [call[0] for call in inserter.calls[1:]] == expected
+        assert controller._insert_action_text == ""
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_paced_manual_insert_is_bound_to_its_original_offer(tmp_path, replaced):
+    inserter = PacedTextInserter()
+    controller, _app, _overlay, _history = _streaming_tail_offer(
+        tmp_path, inserter, paced=True
+    )
+    try:
+        inserter.last_keystroke_at = inserter.now
+        controller.insert_failed_text()
+        assert controller._pending_repaste is not None
+
+        if replaced:
+            # Another refusal leaves a new offer with the same words.
+            inserter.should_fail = True
+            assert not controller._insert_text_at_target(
+                " zweiter teil",
+                restore_focus=True,
+                copy_on_error=False,
+                target_handle=123,
+            )
+            inserter.should_fail = False
+        else:
+            controller.on_overlay_detail_cleared(" zweiter teil")
+
+        previous_calls = len(inserter.calls)
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+
+        assert len(inserter.calls) == previous_calls
+        if replaced:
+            assert controller._insert_action_text == " zweiter teil"
+            controller.insert_failed_text()
+            assert len(inserter.calls) == previous_calls + 1
+        else:
+            assert controller._insert_action_text == ""
     finally:
         controller.shutdown()
 

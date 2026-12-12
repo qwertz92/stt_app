@@ -18,6 +18,7 @@ from unicodedata import normalize
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .config import ENGINE_LABELS
+from .persistence import StoreUnavailableError
 from .settings_dialog_helpers import local_model_short_label
 from .transcript_history import (
     TranscriptHistoryEntry,
@@ -196,6 +197,47 @@ def format_history_count_label(
     if count <= limit:
         return f"{count} {noun} stored (limit {limit})"
     return f"{count} {noun} stored (limit {limit}); showing only the latest"
+
+
+def history_limit_is_reduced(current: int, requested: int) -> bool:
+    return requested > 0 and (current == 0 or requested < current)
+
+
+def confirm_history_limit_reduction(
+    parent: QtWidgets.QWidget, history_store: TranscriptHistoryStore, limit: int
+) -> int | None:
+    """Count the full history for a retention change, or return None on Cancel."""
+    count = len(history_store.load_for_edit())
+    to_delete = count - limit
+    if to_delete <= 0:
+        return count
+    answer = QtWidgets.QMessageBox.question(
+        parent,
+        "Reduce history size",
+        (
+            f"Reducing the history limit to {limit} will delete "
+            f"{to_delete} oldest entr{'y' if to_delete == 1 else 'ies'}.\n\n"
+            "Do you want to continue?"
+        ),
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+        QtWidgets.QMessageBox.No,
+    )
+    return count if answer == QtWidgets.QMessageBox.Yes else None
+
+
+def require_confirmed_history_reduction(
+    history_store: TranscriptHistoryStore,
+    current_limit: int,
+    requested_limit: int,
+    confirmed_count: int | None,
+) -> None:
+    """Reject a reduction that would remove more rows than the user approved."""
+    if not history_limit_is_reduced(current_limit, requested_limit):
+        return
+    if len(history_store.load_for_edit()) > max(requested_limit, confirmed_count or 0):
+        raise StoreUnavailableError(
+            "History changed before the new limit could be saved. Please try again."
+        )
 
 
 def history_import_dialog_dir(history_store: TranscriptHistoryStore) -> str:

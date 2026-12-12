@@ -38,6 +38,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -131,7 +132,14 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
         http_client = DefaultHttpxClient(
             follow_redirects=False,
             verify=verify,
-            transport=SDKDeadlineTransport("Groq", verify=verify, default_timeout=60),
+            transport=SDKDeadlineTransport(
+                "Groq",
+                verify=verify,
+                default_timeout=60,
+                check_upload_canceled=lambda _request: (
+                    self._raise_if_batch_upload_canceled()
+                ),
+            ),
         )
         # A failed response can arrive after the service accepted the audio.
         return cls(
@@ -166,7 +174,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 self._transcribe_request,
                 limit=remote_batch_part_limit("groq", self._model),
                 progress_text=_UPLOAD_PROGRESS,
-                raise_if_canceled=self._raise_if_canceled,
+                raise_if_canceled=self._raise_if_batch_upload_canceled,
                 silence_threshold=self._silence_gate_threshold,
             )
 
@@ -209,6 +217,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
             with open(file_path, "rb") as audio_file:
                 kwargs["file"] = (Path(file_path).name, audio_file)
                 self._emit_progress(progress_text)
+                self._raise_if_batch_upload_canceled()
                 transcription = client.audio.transcriptions.create(**kwargs)
 
             # response_format="text" returns a string directly.
@@ -235,7 +244,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 )
             return text.strip()
 
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except FileNotFoundError as exc:
             raise TranscriptionError(
@@ -244,6 +253,9 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 "TEMP/TMP points to a non-existent folder."
             ) from exc
         except Exception as exc:
+            # The SDK wraps transport exceptions in APIConnectionError.
+            if isinstance(exc.__cause__, TranscriptionCanceled):
+                raise exc.__cause__ from None
             if _is_ssl_error(exc):
                 raise TranscriptionError(
                     "Groq: SSL certificate verification failed "

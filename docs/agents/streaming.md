@@ -16,9 +16,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   scoped to its session. It stops before the next decode operation and
   keeps the runtime leased until that worker returns.
 
-- **No streaming road loses transcribed text**; all read the one reader
-  `_current_streaming_partial_text()` before `_reset_streaming_state()`
-  wipes it. Abort (`_abort_streaming_session`): history, last transcript for
+- **When a stream ends, rescue the last published partial before resetting
+  its state.** Cancel, runtime failure and an empty finalize take the current
+  session's partial and retire its token under the publication lock. The
+  partial may still be waiting in Qt's event queue. Post-stop text already
+  delivered to Qt and then the displayed live text are fallbacks. A nonempty
+  final result wins over every partial. Abort (`_abort_streaming_session`):
+  history, last transcript for
   Copy, shown, overlay revealed. Dying runtime (`_on_transcription_failed`):
   history with the retained audio path, `_last_transcript`, the Error's
   `copy_text`. Empty finalize (`_on_transcription_ready`; AssemblyAI can
@@ -30,10 +34,35 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   relabelled history and muted the beep.)
 - **Shutdown aborts a live stream, never stops it**: `shutdown()` runs on the
   Qt thread (`app.aboutToQuit`) and `stop_stream()` joins without timeout;
-  teardowns prefer `abort_stream()`. Only the partial's history write is
-  skipped while `_has_pending_streaming_job()` (excludes `aborting`), since
-  the finalize delivers it; `_teardown_active_stream_runtime` itself always
-  runs, or the mic keeps recording under an Error.
+  teardowns prefer `abort_stream()`. The finalize worker publishes its ready
+  text on the job before runtime cleanup and Qt delivery, through the same
+  handoff as batch. Quit closes publication and saves the finished text once
+  even if the signal is still queued, including after Cancel. If the worker
+  has not published text, Quit saves the latest known live or post-stop partial
+  and keeps any unfinished audio for recovery.
+  The quit path writes to History without pasting. A canceled finalize's
+  late partial can move the shown transcript only when the delivery revision
+  is still current. An edit of the shown or last-delivered text advances that
+  revision without replacing the queued paste identities.
+  The callback keeps the latest nonempty partial with its session token
+  until the session ends. An earlier delivery of the same words cannot
+  retire a later revision in the Qt queue. When the callback handoff is
+  sealed, the job takes ownership of that partial and clears the older Qt
+  fallback. Quit and a late finalizer failure keep the sealed text.
+- **Only the current session's pending finalize can take its partial.**
+  Match the active request and connection generation while that finalize is
+  pending. A finished stream can still be in the paste queue when another
+  stream starts. The new stream's failure keeps its own partial under its
+  recording ID, even while the previous stream's paste waits.
+- **Capture and preconnect handoffs stop on Cancel or Quit.**
+  The capture callback and the preconnect flush check the shared shutdown
+  signal or their session's retirement before each provider handoff.
+  Clipboard and recording-store cleanup can run before the provider is
+  closed. A push already in progress retains the runtime lease until it
+  returns. After a successful handshake, a finalizer checks for Cancel or
+  Quit before it starts the provider stop. A provider stop already under
+  way can still return text, and a recorded handshake failure stays with
+  the finalizer that waited for it.
 - **AssemblyAI realtime (v3)**: never reintroduce v2 realtime or
   earlier Universal-Streaming. `assemblyai.streaming.v3.StreamingClient`,
   model `ASSEMBLYAI_STREAMING_MODEL` (`assemblyai-stt-3-7-realtime` since
@@ -162,9 +191,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   the next Save wrote Batch over a stored Streaming.
 - **Streaming text state**: reconciliation lives in `streaming_text.py`; the
   controller only orchestrates. Insertion is append-only.
-  - Nemotron and the remote providers hand over whole-session text, which
-    `append_only_stream_partial_candidate` reconciles. The rolling-window
-    merge went with Whisper streaming ("Whisper does not stream" above).
+  - Nemotron and the remote providers hand over whole-session text.
+    `StreamingTextState.apply_partial_append_only` compares each new
+    hypothesis with the previous one at the beginning of the session. A
+    repeated phrase can make the previous hypothesis's end match the new
+    one's beginning even when the provider retracted the provisional tail.
+    Joining them falsely confirmed the retracted words and could block the
+    correct final text from reaching the document.
   - **`StreamingTextState` never joins a candidate that lost the
     `committed_text` prefix** (`compute_stream_locked_prefix` then stays
     frozen): joining re-pasted the dictation on a provider revision (86
@@ -187,25 +220,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     clips (document WER 34.6 % against 10.5 % for its own final text); with
     the word test, 0 words and 10.5 %. A different word still ends the
     prefix (test `test_a_revised_word_still_freezes_live_insertion`).
-  - **A partial that only adds marks or casing replaces the candidate**
-    (2026-11-25, review finding): in `append_only_stream_partial_candidate`,
-    whole-session text whose words equal the previous text's
-    (`_same_words_prefix_len`) is taken as it stands; the overlap branch
-    kept the previous text and dropped the mark before its word was
-    inserted. Measured by replaying the 11 clips: Nemotron's document
-    carries 32 of the final's 32 marks and equals the final in 11 of 11
-    clips (before: 11 marks and 2 clips; after the word-prefix fix alone:
-    17 and 2). A mark added to a word already inserted stays lost: that is
-    the append-only price.
-- **Punctuation is not corroboration**: `_stream_word_key` strips
-  `_WORD_EDGE_MARKS` (sentence marks, the ellipsis, brackets, the German,
-  English and French quotation marks, inverted ? and !) at both edges of a
-  word, never inside it, so marks match each other. An overlap of
-  whole-session text therefore counts real words
-  (`_substantive_word_count` >= `min_overlap_words`), not tokens: accepting
-  one real word plus a mark welded a revised-away mark in and froze live
-  insertion (`append_only_stream_partial_candidate`'s docstring). Do not
-  make marks non-matching in `_stream_words_match` ("hallo ... welt").
+  - **The latest hypothesis carries its current punctuation and casing.**
+    A mark added to a word before it is inserted goes out with that word.
+    Marks added to words already inserted cannot be applied by the
+    append-only insertion. `_stream_word_key` strips edge punctuation when
+    comparing the committed words to a newer hypothesis.
 - **A focus change suspends live insertion, it does not abort**:
   `_on_stream_focus_poll` sets `_stream_insertion_suspended`; the tail past
   `committed_text` is inserted when the target returns or at stop (with
@@ -217,9 +236,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   check itself before it pastes (`_on_transcription_partial` calls
   `_on_stream_focus_poll`): with the 25 ms timer alone a partial landing
   between a switch and the next tick pasted into the new window (measured in
-  a test with no tick, 2026-10-03). What remains is the few milliseconds
-  between that check and the keystroke, where the inserter's own foreground
-  re-read (`docs/agents/text-insertion.md`) stands guard.
+  a test with no tick, 2026-10-03). After the clipboard write and modifier
+  waits, the inserter rechecks the foreground and the recorded focus and
+  caret just before dispatch. It also checks before a zero-event SendInput
+  retry or Auto's WM_PASTE fallback. If the live paste is refused, the
+  uncommitted words stay available for the next partial or the finalize.
 - **Live insertion waits for an earlier result for its own window**
   (2026-10-09, owner's rule: results for one window in recording order).
   `_stream_live_insert_held`, checked before each live insert like the
@@ -237,9 +258,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   nothing inserted (`committed_text` empty) is an ordinary paste and goes
   through the paste queue when an earlier result for its window waits or
   the pace is open (`_deliver_foreground_through_paste_queue(shown=)`); a
-  finalize with live text keeps the exempt direct tail -- then no earlier
-  result for its window can be waiting, since one would have held the
-  first live insert. Detail and the cases that already held:
+  finalize with live text waits when this stream's own ambiguous paste may
+  still read its live append. Other tails go directly to the document; an
+  earlier result for its window would have held the first live insert.
+  Detail and the cases that already held:
   `docs/agents/text-insertion.md`.
 - **Inline locale markers are stripped by the app's own codes**
   (`transcriber/base.py:strip_language_tags`; Nemotron emits "<de-DE>",
@@ -250,15 +272,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
 - **A failed live insert gives its words back, unless it may have landed**:
   `apply_partial_append_only` commits on hand-off; on failure call
   `StreamingTextState.rollback_commit(previous)` and retry next partial.
-  Post-keystroke failures (WM_PASTE contention check, failed restore) raise
-  `TextMayHaveBeenPastedError`: never rolled back, no Insert. SendInput's
-  deferred restore only logs (`docs/agents/text-insertion.md`). One
+  Post-keystroke failures (short SendInput, WM_PASTE timeout or contention,
+  failed restore) raise `TextMayHaveBeenPastedError`: keep the commit and
+  leave the clipboard alone through the paste pace before the next append.
+  SendInput's deferred restore only logs (`docs/agents/text-insertion.md`). One
   `paste_sent` flag classifies, not per-site classes.
   `STREAMING_LIVE_INSERT_RETRY_LIMIT` = 3 (each try blocks Qt up to 1.5 s).
 - **A remote stream handshake never runs on the Qt thread** (Deepgram
   `connected.wait(timeout=8.0)`): `_begin_stream_connect` opens the mic,
   connects on a worker, buffers audio in `_stream_preconnect_chunks`
-  (`STREAMING_PRECONNECT_BUFFER_MAX_BYTES`, newest dropped with a warning)
+  (`STREAMING_PRECONNECT_BUFFER_MAX_BYTES`, drops newest when full)
   and flushes it in order (`_flush_preconnect_buffer`) before signalling.
   Overlay: "Connecting to the speech service. You can speak now." once the
   microphone delivers (`_invite_speech`, `docs/agents/overlay.md`); a
@@ -269,11 +292,53 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     less than the 62.5 s buffer) and a burst of
     `put_nowait` never let the sender run. The flush re-checks the
     generation between chunks.
+  - Stop copies the recording's overflow flag to its finalize job. A recovered
+    connection can still finalize the audio that reached the service. With text,
+    the user sees an incomplete result and History keeps the full recording.
+    With no text, Stop reports the overflow and keeps the capture for Retry.
   - The finalize joins the connect thread for at most
     `STREAMING_CONNECT_JOIN_TIMEOUT_S` (15 s); past it
     `_await_stream_connect` answers False, the worker aborts and raises a
     failure naming the bound (recording kept, text saved), never
     `stop_stream()` beside a live flush.
+- **Cancel and confirmed Quit cut off queued remote audio at the sender.**
+  The controller gives each remote recording its own cancellation. Normal
+  Stop hands it to the finalize job, which may drain the buffered audio.
+  Cancel marks it before saving the recording, including after Stop handed
+  it to a running finalizer. Confirmed Quit marks it in the first transcription
+  shutdown hook, before Settings, tray and controller teardown.
+  Deepgram, ElevenLabs and Soniox check it at the socket sender. Dropping
+  queued audio does not acknowledge a normal drain. If the drain did not
+  acknowledge, the finalizer checks the cancellation before reporting a
+  timeout. This works when a sender is still blocked in a socket write.
+  The finalizer preserves usable text and its recording as an incomplete
+  transcript. If it has no text, the interrupted drain completes as a
+  cancellation and leaves Retry alone. A genuine failure already recorded
+  still takes its failure path. The same cancellation rule applies to a
+  preconnect push or join that runs out of time after retirement. A
+  recorded handshake failure is still reported by its own finalizer.
+  A provider error reported before cancellation is recorded under the same
+  session generation, even after the buffered handoff. If the sender already
+  failed, a bounded push that finds its queue full reports that error instead
+  of saturation.
+  If the finalizer produces no text but the controller has a stashed partial,
+  it links the WAV in the unfinished store before releasing the request.
+  This also covers a canceled queued finalizer and a Quit before the worker
+  returns. Those cancellations leave Retry alone.
+  A frame already entering the socket can finish.
+  AssemblyAI's public streaming SDK
+  owns its writer queue. The app stops offering it audio and starts
+  `disconnect(terminate=False)` on a helper as soon as cancellation arrives.
+  That call tells the SDK to stop its writer, while normal Stop's
+  `terminate=True` drains the queue. Both disconnects use the same SDK stop
+  event. If Cancel or Quit wakes the graceful disconnect before Termination
+  and there is no real error, the stop reports a cancellation with any usable
+  text. The SDK may still send a frame until the helper reaches its disconnect.
+  The app cannot interrupt a write already in progress or promise when the
+  provider stops metering a session. AssemblyAI also reports a real error
+  during graceful disconnect before waiting for the SDK to close. If Cancel
+  already knows the failure, its recording remains recoverable even when
+  another dictation replaces the managed WAV and Quit overtakes the worker.
 - **Stop/abort never race an in-flight handshake** (a stop refused mid
   `start_stream()` left an orphan session: "Streaming session already
   active"): `_submit_stream_finalize` hands the connect thread to the job and
@@ -291,21 +356,22 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   - `_stream_finalize_pending` (set by the submit, cleared by the reset)
     mutes the connect signal's `ok=True` arm while `_streaming_recording` is
     still True, so "Finalizing..." is not overwritten; clear it per session.
-  - A post-stop handshake or flush failure is recorded by the connect thread
-    in `_stream_connect_failures` (dict by generation, under
-    `_stream_preconnect_lock`) before emitting; the joining worker consumes
-    it via `job.connect_generation`, tears down
-    (`_abort_stream_after_failed_connect`) and raises it; the `not ok` arm
-    returns while the flag is set. The record is the handshake's: written
-    unconditionally, pruned at the next handshake's begin to what a
-    registered job can read; a cancel's reset must not clear it.
+  - The connect thread records its failure in `_stream_connect_failures`
+    (dict by generation, under `_stream_preconnect_lock`) before emitting.
+    A runtime failure from the same generation also goes there before the Qt
+    signal. A canceled or timed-out finalize uses that cause when it cannot
+    ask the provider. An ordinary finalize still calls `stop_stream()` for a
+    runtime failure so the provider can return partial text. The `not ok` arm
+    returns while finalization is pending. The worker's read leaves the cause
+    available to Cancel, and the next handshake prunes records no registered
+    job can read.
   - Cancel and capture failure still retire the handshake
     (`_abort_streaming_session`, `_teardown_pending_stream_connect`; a test
     pins it).
-  - A runtime failure after the stop belongs to the finalize:
-    `_on_stream_runtime_failed` returns while `_stream_finalize_pending`
-    (`stream_runtime_failed_after_stop`, INFO); `stop_stream()` returns the
-    text or recorded failure, so it is reported once.
+  - Once buffered audio has reached the provider, the finalize owns a runtime
+    failure after Stop. `_on_stream_runtime_failed` returns while
+    `_stream_finalize_pending` (`stream_runtime_failed_after_stop`, INFO).
+    `stop_stream()` returns the text or recorded failure, so it is reported once.
 - **Remote stream finalizes have their own worker**
   (`_stream_finalize_executor_for`): `_executor` stays `max_workers=1` for
   local models; a socket drain must not wait behind a local batch. Local

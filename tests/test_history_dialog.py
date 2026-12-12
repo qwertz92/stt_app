@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
 
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, history_dialog
+from stt_app.config import DEFAULT_HISTORY_MAX_ITEMS
 from stt_app.history_dialog import HistoryDialog
 from stt_app.persistence import backup_path
 from stt_app.settings_store import AppSettings, SettingsStore
@@ -226,6 +228,54 @@ def test_reducing_limit_confirms_and_trims(monkeypatch, tmp_path):
     _ = app
 
 
+def test_reducing_limit_rechecks_the_count_after_confirmation(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    history.save([_entry("one"), _entry("two"), _entry("three")])
+    settings = SettingsStore(tmp_path / "settings.json")
+    settings.save(AppSettings(history_max_items=20))
+    dialog = HistoryDialog(history, settings)
+    warnings = _record_message_boxes(monkeypatch)
+
+    def confirm(*_args):
+        history.add_entry(_entry("finished during confirmation"), max_items=20)
+        return QtWidgets.QMessageBox.Yes
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    dialog._max_items_spin.setValue(2)
+
+    assert settings.load().history_max_items == dialog._max_items_spin.value() == 20
+    assert history.count() == 4
+    assert "History changed" in warnings[0][1]
+    _ = app
+
+
+def test_a_recovered_history_can_be_reduced_to_the_default_after_confirmation(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    history = TranscriptHistoryStore()
+    entries = [
+        _entry(f"Entry {index}") for index in range(DEFAULT_HISTORY_MAX_ITEMS + 1)
+    ]
+    history.save(entries)
+    settings = SettingsStore()
+    dialog = HistoryDialog(history, settings)
+    answers = iter([QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes])
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "question", lambda *args, **kwargs: next(answers)
+    )
+
+    dialog._max_items_spin.setValue(DEFAULT_HISTORY_MAX_ITEMS)
+    assert dialog._max_items_spin.value() == 0
+    assert history.load() == entries
+
+    dialog._max_items_spin.setValue(DEFAULT_HISTORY_MAX_ITEMS)
+    assert settings.load().history_max_items == DEFAULT_HISTORY_MAX_ITEMS
+    assert history.load() == entries[1:]
+    assert backup_path(history.path).read_bytes() == history.path.read_bytes()
+
+
 def test_typing_larger_limit_does_not_confirm_intermediate_digits(
     monkeypatch,
     tmp_path,
@@ -262,6 +312,49 @@ def test_typing_larger_limit_does_not_confirm_intermediate_digits(
 
     assert settings_store.load().history_max_items == 300
     assert history_store.count() == 224
+    _ = app
+
+
+def test_import_does_not_inspect_audio_from_the_imported_entry(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    import_path = tmp_path / "import.json"
+    referenced_file = tmp_path / "unrelated.wav"
+    import_path.write_text(
+        json.dumps(
+            [
+                {
+                    "text": "Imported transcript",
+                    "source_audio_path": str(referenced_file),
+                    "source_recording_id": "synthetic-recording-id",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args, **_kwargs: (str(import_path), "JSON files (*.json)"),
+    )
+    _record_message_boxes(monkeypatch, kind="information")
+    inspected = []
+    original_is_file = Path.is_file
+
+    def is_file(path, *args, **kwargs):
+        if path == referenced_file:
+            inspected.append(path)
+            return True
+        return original_is_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    dialog = HistoryDialog(history_store, settings_store)
+    dialog._import_history()
+
+    assert dialog._selected_entries()[0].text == "Imported transcript"
+    assert inspected == []
+    assert not dialog._show_audio_button.isEnabled()
     _ = app
 
 
@@ -853,6 +946,78 @@ def _record_message_boxes(monkeypatch, *, kind="warning") -> list[tuple[str, str
     return shown
 
 
+def test_open_recordings_folder_warns_when_default_is_blocked(monkeypatch):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore()
+    archive = settings_store.path.parent / "recordings"
+    archive.write_bytes(b"not a directory")
+    shown = _record_message_boxes(monkeypatch)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    dialog._open_recordings_button.click()
+
+    [(title, message)] = shown
+    assert title == "Recordings folder"
+    assert str(archive) in message
+    assert "Settings > Audio" in message
+    assert archive.read_bytes() == b"not a directory"
+    _ = app
+
+
+def test_open_recordings_folder_creates_default_and_uses_a_new_setting(
+    monkeypatch, tmp_path
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore()
+    archive = settings_store.path.parent / "recordings"
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    opened = []
+
+    def open_directory(path):
+        opened.append(path)
+        return True
+
+    monkeypatch.setattr(history_dialog, "open_directory", open_directory)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    assert not archive.exists()
+    dialog._open_recordings_button.click()
+    settings_store.save(AppSettings(recordings_dir=str(replacement)))
+    dialog._open_recordings_button.click()
+
+    assert archive.is_dir()
+    assert opened == [archive, replacement]
+    _ = app
+
+
+@pytest.mark.parametrize("raise_error", [False, True])
+def test_open_recordings_folder_reports_file_manager_failure(
+    monkeypatch, tmp_path, raise_error
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(recordings_dir=str(tmp_path)))
+    shown = _record_message_boxes(monkeypatch)
+
+    def open_directory(path):
+        assert path == tmp_path
+        if raise_error:
+            raise OSError("File manager unavailable")
+        return False
+
+    monkeypatch.setattr(history_dialog, "open_directory", open_directory)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    dialog._open_recordings_button.click()
+
+    [(title, message)] = shown
+    assert title == "Recordings folder"
+    assert str(tmp_path) in message
+    assert "Settings > Audio" in message
+    _ = app
+
+
 def _answer_yes(monkeypatch) -> None:
     monkeypatch.setattr(
         QtWidgets.QMessageBox,
@@ -922,19 +1087,15 @@ def test_a_delete_is_refused_when_the_history_cannot_be_read(
     _ = app
 
 
-def test_a_lowered_limit_reports_a_history_it_cannot_trim(
-    monkeypatch, tmp_path, files_no_read_gets_past
+@pytest.mark.parametrize("unreadable", [True, False])
+@pytest.mark.parametrize("new_limit", [1, 30, 0])
+def test_limit_changes_with_an_unavailable_history(
+    monkeypatch, tmp_path, files_no_read_gets_past, unreadable, new_limit
 ):
-    """The limit is saved and the trim is not, so both have to be reported.
-
-    `_persist_limit` writes `settings.json`, which is readable here; the trim
-    that follows it reads the history and refuses. The spin box keeps the new
-    limit because the setting really was stored -- only the deletion behind it
-    did not happen.
-    """
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     history_store = TranscriptHistoryStore(path=tmp_path / "history.json")
     history_store.save([_entry("alpha"), _entry("beta"), _entry("gamma")])
+    intact = history_store.path.read_bytes()
     settings_store = SettingsStore(tmp_path / "settings.json")
     settings_store.save(AppSettings(history_max_items=20))
     dialog = HistoryDialog(
@@ -942,14 +1103,31 @@ def test_a_lowered_limit_reports_a_history_it_cannot_trim(
         settings_store=settings_store,
     )
     shown = _record_message_boxes(monkeypatch)
+    if unreadable:
+        locked_paths = (history_store.path, backup_path(history_store.path))
+    else:
+        history_store.path.write_text(
+            json.dumps([json.loads(intact)[0], {"text": None}]), encoding="utf-8"
+        )
+        locked_paths = ()
 
-    with files_no_read_gets_past(history_store.path, backup_path(history_store.path)):
-        dialog._max_items_spin.setValue(1)
+    with files_no_read_gets_past(*locked_paths):
+        dialog._max_items_spin.setValue(new_limit)
 
-    assert [title for title, _text in shown] == ["History not trimmed"]
-    assert "could not be read" in shown[0][1]
-    assert settings_store.load().history_max_items == 1
-    assert history_store.count() == 3
+    if not unreadable:
+        assert backup_path(history_store.path).read_bytes() == intact
+        history_store.path.write_bytes(intact)
+    saved_limit = settings_store.load().history_max_items
+    assert history_store.add_entry(_entry("delta"), max_items=saved_limit)
+    assert history_store.count() == 4
+    expected_limit = 20 if new_limit == 1 else new_limit
+    assert saved_limit == dialog._max_items_spin.value() == expected_limit
+    if new_limit == 1:
+        assert [title for title, _text in shown] == ["History limit unchanged"]
+        reason = "could not be read" if unreadable else "partially damaged"
+        assert reason in shown[0][1]
+    else:
+        assert shown == []
     _ = app
 
 

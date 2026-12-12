@@ -13,9 +13,36 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   invalid primary does not supersede a usable backup.
 - **Legacy credential migration is ordered with edits in the same profile.**
   Reading and migrating a legacy key completes under the same process lock
-  as saving or deleting a key. The app's single-instance guard protects
-  regular app sessions. Separately launched keyring consumers have their
-  own lifecycle.
+  as saving or deleting a key. Migration requires a successful empty read
+  from each higher-priority keyring entry. A read error falls through
+  without moving the key. The app's single-instance guard protects regular
+  app sessions. Separately launched keyring consumers have their own
+  lifecycle.
+- **Azure and custom endpoint keys belong to their destination.** The
+  existing keyring slot or fallback entry holds one versioned value containing
+  the key and a digest of the provider's normalized destination. One write
+  replaces both. Runtime and widget requests ask for the key at the endpoint
+  they will use. Read precedence still applies when the first record belongs
+  to a different endpoint. An unchanged legacy profile can use its raw key
+  at its saved route. The first endpoint change pins raw keys to the previous
+  destination's digest in the same settings write, independent of whether
+  the credential stores can be read. An invalid previous destination blocks
+  unbound keys. Raw keys stay in their original format. The new records
+  contain a newline, which older versions reject as an HTTP header. Re-enter
+  a key when downgrading. Credential Manager's size limit also applies to the
+  record metadata, and a refused write leaves the typed value available for
+  retry.
+- **The fallback mode revision advances only on a committed mode change.**
+  `KeyringSecretStore` increments it under the credential lock. The temporary
+  mode used by a save to stage or inspect credentials leaves this revision
+  alone. Remote runtime leases use it to retire clients built under a prior
+  policy.
+- **Disabling plaintext fallback retires the backup that could grant it.**
+  Settings require a usable primary and use the same protected publish as
+  an explicit history deletion. A refused backup removal leaves the primary
+  unchanged. A refused primary replacement restores the previous backup when
+  possible. If the new primary commits while the backup cannot be refreshed,
+  the previous opt-in cannot be recovered from that backup on startup.
 
 - **Publish last-recording audio and identity together** (2026-12-02).
   Stage the WAV, publish pending metadata containing its recording ID, then
@@ -32,6 +59,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   and audio import read the committed retention when ready to write under
   that same lock. Unreadable settings let a finished transcript be saved
   without trimming until the actual limit can be read.
+- **A lower history limit requires a readable history count.** Both history
+  controls compare the requested value with the committed limit. A partial
+  or unreadable history blocks a reduction before the setting is published,
+  so a later dictation cannot apply an unconfirmed trim after recovery.
+  They recheck the committed limit and count under the history lock before
+  saving, in case a background job completed during the confirmation.
+  Raising the limit or switching to unlimited does not trim existing rows.
+- **An empty settings object cannot supersede a usable backup.** The app
+  always writes fields. Normalizing `{}` to defaults would replace both
+  copies, resetting unlimited history to the default limit. Partial legacy
+  settings and fields from other builds remain valid. If a readable primary
+  explicitly contains an invalid history limit, recover that field from a
+  usable backup under the backup's own schema. Keep the primary's other
+  choices. A missing field continues to use the legacy defaults. If the
+  backup cannot be opened, startup uses the readable settings in memory
+  and leaves both files intact. Edit reads raise an error so completed
+  transcripts can be saved without trimming while the limit is unknown.
+- **A settings reset preserves full or unreadable history.** When neither
+  settings copy supplies a usable snapshot, or an explicitly malformed
+  limit cannot be recovered, check the history in that same profile.
+  Use unlimited retention if history already has at least 500 entries or
+  its current contents cannot be read. Below that count, use the default.
+  A usable settings snapshot without a limit still uses its schema
+  default. The check reads primary and backup without repairing either
+  file or acquiring the history lock, since history appends already hold
+  that lock when reading the committed setting. A later finite limit
+  selected in History or Settings uses the usual deletion confirmation.
 - **Settings writes require the current readable settings.** Startup may
   show defaults or a readable backup when current settings are unavailable.
   Settings, both history surfaces and benchmark device updates require a
@@ -67,7 +121,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     write nothing, log `store_unreadable path=` once per load, answer the
     default in memory (`SettingsStore.load` does not save it).
     `SOURCE_BACKUP_PRIMARY_UNREADABLE`: answer the backup, but no republish
-    and no history quarantine (the primary may be newer). Non-UTF-8 is damage.
+    and no history quarantine (the primary may be newer). Non-UTF-8 and
+    JSON nesting beyond the decoder's limit count as damage.
   - **Every read-modify-write refuses while the last read failed**:
     `_last_read_unreadable` (set by `load()`), checked by
     `_refuse_when_unreadable()` under the path lock, raises
@@ -92,6 +147,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   republishes it: `LastRecordingStore.clear()` brought back a state pointing
   at a deleted WAV (`_orphaned_audio_state()` unreachable). An undeletable
   backup refuses the clear.
+- **Clear History, selected transcript deletion, transcript edits and an explicit
+  reduction of the history limit retire the old backup before publishing the new
+  primary.** This keeps text removed in an edit from returning during recovery.
+  If the resident count already exceeds the committed positive limit, an
+  append uses the same protected write. A background audio import can apply
+  the newly saved limit before the dialog trims, or after its trim was refused.
+  Ordinary appends at or below the limit keep the old backup if its refresh
+  fails. A protected write requires a readable and usable primary. Stage the
+  update, remove the readable backup, and replace the primary. A refused backup
+  removal leaves the original primary in place and follows the normal history
+  write failure path, which keeps the completed transcript available to copy.
+  A refused primary replacement keeps the live history and attempts to
+  restore the old backup. A failed backup refresh after a successful deletion
+  leaves no stale copy to restore. History accepts only nonblank string
+  transcripts, so a list containing nulls or other non-text values cannot
+  replace a usable backup. A snapshot containing both valid and invalid
+  rows shows its valid rows and refuses writes. It leaves both snapshots
+  intact because the valid primary rows can be newer and backup-only rows
+  can represent edits or deletions. Settings recovery treats the count as
+  unknown. Startup preserves audio explicitly linked from readable rows and
+  keeps the last recording of a matching gap transcript in its slot. These
+  protections also use readable backup rows when the primary cannot be opened.
+  Automatic cleanup by recording ID requires complete history. An imported
+  timestamp outside the display timezone's supported range is shown as stored.
 - **`quarantine_corrupt_file(include_backup=True)` only for a backup known
   unusable** (the `payload is None` arm); a parsed payload of the wrong shape
   quarantines only its `source` file (`ProviderConnectionTestStore` lost both).
@@ -105,9 +184,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **Non-UTF-8 must reach recovery**: it raises `UnicodeDecodeError`, not
   `JSONDecodeError`, and killed the app at startup. `persistence` and
   `local_model_scan` catch `(OSError, ValueError)`;
-  `transcript_history.import_from_file` has a user-facing arm.
+  `transcript_history.import_from_file` has user-facing messages for its decoding
+  errors and excessive JSON nesting.
+- **History exports require a separate destination.** The export releases the
+  history lock before writing its snapshot. Reject destinations that resolve to
+  the history primary or backup, even through an alias, so the export cannot
+  overwrite a subsequent append or restore text that was removed.
 - **An unreadable insecure key file is not empty**: `_load_insecure_payload`
-  returns `(payload, damaged)`; `_set_insecure_api_key` and
+  returns `(payload, damaged)`; `_save_insecure_api_keys` and
   `delete_api_key(provider, strict=True)` raise `RuntimeError` naming the path
   rather than overwrite every other key. The stale-copy cleanup after a
   successful keyring write stays tolerant.
@@ -161,6 +245,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   unlimited"). The Settings tab persists a switch to unlimited at once (via
   `_settings_store` and `dataclasses.replace` on `_loaded_settings`), so Save
   sees no phantom change.
+- **History JSON imports are text records.** Import strips the recording
+  ID and audio path before saving and showing entries. Automatic selection
+  in History must never inspect a path supplied by an imported document.
+  Native profile reads, history edits and exports keep their recording
+  links.
 - **History audio linkage is shared; the retranscribe paths differ on
   purpose.** `history_audio.py` resolves audio (`source_audio_path`, else the
   managed last recording only while it describes that entry) and
@@ -178,6 +267,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   `SHOpenFolderAndSelectItems` on a short-lived thread (Explorer's
   `/select,` takes one file), opening the folder when that fails; the test
   guard in `conftest.py` blocks that call and `os.startfile`.
+- **History reports a folder it cannot open.** The recordings shortcut
+  rereads the saved folder on each click and creates the default archive
+  when possible. A blocked directory or file-manager failure is reported
+  in History with a pointer to Settings > Audio.
 - **A retranscription's worker never holds a Qt widget; closing its dialog
   does not stop it, and its transcript always reaches history** (owner's
   crash, 2026-10-23: History > Retranscribe, the dialog closed during the
@@ -264,7 +357,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   offered and
   its file is deleted, unless that transcript has a gap marker or the entry
   links to that very file (`source_audio_path`; kept, the only audio); an
-  unreadable history offers everything and deletes nothing.
+  history with no readable copy offers everything and deletes nothing. With
+  only a partial history or a backup of a locked primary, explicit links
+  still hide their audio from the notice and matches by ID alone never delete it.
+  A listed row might still be linked by a transcript absent from that snapshot.
+  Delete, Keep files and the recovery worker check the current complete History
+  before touching audio, and recovery checks again under the History lock at its
+  commit. A confirmed link retires a stale row and leaves Show in folder
+  available. A failed check leaves the original untouched. Check lexical and
+  resolved paths, since Show in folder resolves the WAV before opening Explorer
+  and Import can save that spelling of a junction path. Startup limits physical
+  lookup to the recovery WAV and plausible History links, and uncertainty
+  prevents automatic removal by recording ID. Import and recovery also reserve
+  the resolved WAV through the History commit, so an in-progress Import cannot
+  link a file that recovery just moved or deleted. A busy refusal is retryable.
+  Managed Import and recovery also reserve the recording ID before provider
+  work, including when startup has completed the managed slot but retained its
+  WAV. Managed Import reserves any existing unfinished WAV too. A stale row
+  with an Import entry for the same ID stops before provider work, even when
+  History associates the transcript with the managed slot instead of linking
+  the unfinished path. Dictation completion, rollback and quit check both
+  reservations and existing History links before moving or deleting a shared
+  WAV. If a move is refused, a gap transcript can link the original. History
+  checks that an unfinished path exists through its commit. Managed Import
+  can reconstruct a missing recovery copy from the original slot snapshot.
+  Startup resolves the archive destination without opening or creating it. Keep
+  files reports an unavailable archive if chosen, while the notice can still
+  show or transcribe the original recordings.
   `transcribe_unfinished_recording` keeps the file as the recording settings
   keep a dictation's audio (owner's request 2026-10-09): with "Archive every
   recording" it copies to the archive as
@@ -272,17 +391,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   retains the original until the append succeeds. The retention count
   (`_prune_recordings`, run after a successful append) counts it as the
   newest file and does not delete it under its new entry; with only "Keep
-  last recording after successful transcription" it is moved to the
-  recordings folder as a kept copy, `kept_<stamp>_<id>[.<language>].wav`
+  last recording after successful transcription", or when a recovery used a
+  fallback language and either retention option is on, it is kept under
+  `kept_<stamp>_<id>[.<language>].wav` in the recordings folder
   since 2026-11-24 (never deleted by "Keep Recordings"; the managed slot holds the newest
   dictation and is never overwritten by an older recording); otherwise it
   is deleted, only after the entry exists. The entry points at the kept
-  file. A gap transcript's file stays in the unfinished folder, never in
-  the pruned archive. A failed move leaves the file in place with the entry
-  pointing at it; nothing after a successful move (the mtime update, the
-  prune, which skips an archive file that vanished since its listing) can
-  stop the history write, since the notice no longer offers a moved file; a
-  history write that fails moves it back, so the next start offers it again. A transcript it saved is also listed as
+  file. A gap transcript, or a language fallback with retention off, leaves
+  its file in the unfinished folder. A failed copy leaves the
+  file in place with the entry pointing at it. When a History write fails,
+  any staged audio copy is removed and the original remains available for
+  recovery. A transcript it saved is also listed as
   waiting to be inserted (owner's idea 2026-10-09): nothing is pasted on its own, but the
   controller's Qt thread (`unfinished_transcript_saved`, queued from the
   notice's worker) records an `_UndeliveredInsert` row with the entry and
@@ -314,8 +433,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   language the recording was *made* in, also when a retry of it ran under the
   selected language, and the startup transcription uses it only where the
   engine and model selected then offer it (`_pin_recorded_language`; the notice
-  row says when it did not, and the file is kept then -- in place where the
-  settings would delete it -- with its history entry pointing at it, so
+  row says when it did not, and the file is kept outside the pruned archive
+  with its history entry pointing at it, so
   Retranscribe can redo it in another language). Tests:
   `tests/test_last_recording_store.py`, `tests/test_unfinished_recordings.py`,
   `tests/test_unfinished_recordings_notice.py`.
@@ -324,6 +443,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **Nothing that only reads may call `appdata_root`** (it creates the folder
   and migrates a legacy `tts_app` install). Use `existing_appdata_root` /
   `existing_settings_path`. `SettingsStore` is the one legitimate caller.
+- **Concurrent launches use the migrated profile once it exists.** If
+  renaming the legacy folder fails, recheck the current folder before
+  falling back. The fallback never recreates the legacy folder. Startup
+  checks the profile again after attempting the legacy lock because another
+  launch may have moved the data and taken the current lock in the meantime.
 - **`file_lock` writes `_held_key` before registering in `_HELD_RESOURCES`,
   and every exit goes through `_close_handle`** (the only remover, also from
   `release()`'s early return); the reverse order stranded the key, so every
@@ -387,9 +511,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     over removes it from the registry, moved or not: the review of
     2026-11-25 reproduced a move that failed (recordings folder not
     writable), History linking the file in the unfinished folder, and the
-    release then unlinking it. A cancel deletes it unless the recording still waits elsewhere
-    (Retry, another live job: `_recording_still_pending`), and so does the
-    quit for an aborting job and a finished one waiting for its paste. A failure pushed out of the in-memory Retry list
+    release then unlinking it. A Cancel keeps the file if Retry or another
+    job still needs it (`_recording_still_pending`), the streaming finalizer
+    left a usable partial, or Cancel already knew of a streaming failure.
+    A known failure remains recoverable through the next recording or Quit
+    while the finalizer and its terminal signal are still pending. The
+    partial's History entry links the
+    file in the unfinished store even if Cancel retired a queued worker or
+    Quit arrived before the worker returned. Quit can release an aborting
+    job's secured file once its audio is no longer needed. A failure pushed
+    out of the in-memory Retry list
     (`RETRY_OLDER_FAILURES_MAX`) is written there instead of dropped
     (`_keep_dropped_failure`, logged `retry_failure_dropped ... kept=<path>`)
     and leaves the registry, so nothing in the session deletes it; when that
@@ -411,9 +542,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     removed the entry's only audio). `take_back` renames a kept copy also
     in the store's own folder (the recordings folder set to it) and picks a
     free name (`<id>-<n>`) when the name is taken. A gap or fallback copy of the same recording takes
-    the secured file over (`_keep_audio_in_recordings_folder` asks `find`
-    first and moves what it finds, so it needs no write: a full disk that
-    refused the fresh copy left the retry's audio unkept before). Cost: one
+    the secured file over (`_keep_audio_with_transcript` asks `find`
+    first, so it needs no write: a full disk that refused the fresh copy
+    left the retry's audio unkept before). At Quit, the transcript links
+    the unfinished file directly to avoid opening a potentially unavailable
+    archive. Cost: one
     WAV write on the Qt thread per pending recording, once, only when a
     previous recording is still pending at the stop: 11 / 15 / 21 ms for
     10 s / 60 s / 5 min (median of 5 on HomeBase's SSD, my 2026-11-24

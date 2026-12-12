@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import io
+import json
 import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,13 +44,14 @@ from test_deepgram_provider import (
     _FakeWebSocketModule,
 )
 
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, persistence
 from stt_app import controller as controller_module
 from stt_app.audio_capture import AudioCaptureError
 from stt_app.config import (
     AUDIO_CAPTURE_FIRST_CALLBACK_HARD_TIMEOUT_MS,
     AUDIO_CAPTURE_FIRST_CALLBACK_TIMEOUT_MS,
     DEFAULT_ENGINE,
+    DEFAULT_HISTORY_MAX_ITEMS,
     DEFAULT_MODEL_SIZE,
     FALLBACK_HOTKEY,
     OVERLAY_ERROR_ACTION_INSERT,
@@ -57,6 +60,7 @@ from stt_app.config import (
     STREAMING_PRECONNECT_FLUSH_PUT_TIMEOUT_S,
 )
 from stt_app.last_recording_store import LastRecordingStore
+from stt_app.persistence import backup_path
 from stt_app.settings_store import AppSettings, SettingsStore
 from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
@@ -106,6 +110,26 @@ def test_shutdown_aborts_active_stream_transcriber_without_waiting_for_finalize(
     assert transcriber.aborted is True
     assert transcriber.stopped is False
     assert controller._active_stream_transcriber is None
+    _ = app
+
+
+def test_quit_does_not_forward_a_new_microphone_frame_during_cleanup(monkeypatch):
+    controller, app = _make_controller()
+    transcriber = FakeStreamingTranscriber()
+    controller._audio_capture = FakeCapture()
+    controller._active_stream_transcriber = transcriber
+    controller._on_stream_audio_chunk(b"before quit")
+
+    def settle_clipboard():
+        controller._on_stream_audio_chunk(b"after quit")
+
+    monkeypatch.setattr(
+        controller, "_flush_pending_clipboard_restore", settle_clipboard
+    )
+    controller.shutdown()
+
+    assert transcriber.chunks == [b"before quit"]
+    assert transcriber.aborted
     _ = app
 
 
@@ -2056,6 +2080,36 @@ def test_audio_callback_watchdog_aborts_streaming_capture(monkeypatch, caplog):
     _ = app
 
 
+def test_streaming_stop_keeps_a_chunk_arriving_during_capture_handoff(monkeypatch):
+    settings = AppSettings(hotkey=FALLBACK_HOTKEY, mode="streaming", model_size="small")
+    transcriber = FakeStreamingTranscriber()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **kw: transcriber
+    )
+    controller, app = _make_controller(settings_store=FakeSettingsStore(settings))
+    _start_connected_stream(controller)
+    read_capture_context = controller._audio_capture_runtime_context
+    last_chunk = b"\x00\x20" * 640
+
+    def capture_context_with_audio(capture):
+        # Deliver a callback after Stop detaches the capture from the UI,
+        # while AudioCapture still accepts the block into the WAV.
+        capture.chunk_callback(last_chunk)
+        return read_capture_context(capture)
+
+    monkeypatch.setattr(
+        controller, "_audio_capture_runtime_context", capture_context_with_audio
+    )
+
+    controller.stop_recording()
+
+    assert transcriber.chunks == [last_chunk]
+    assert controller._stopping_capture is None
+    controller.shutdown()
+    _ = app
+
+
 def test_stop_recording_streaming_with_abort_requested(monkeypatch):
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
@@ -2334,6 +2388,14 @@ def test_on_transcription_partial_ignored_after_abort_requested():
     _ = app
 
 
+def _start_connected_stream(controller):
+    """Exercise a failed live push after the provider handshake and flush."""
+    controller.start_recording()
+    thread = controller._stream_connect_thread
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+
+
 def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
@@ -2357,7 +2419,7 @@ def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
         overlay=overlay,
         last_recording_store=last_recording_store,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     capture = FakeCapture.instances[-1]
     capture.chunk_callback(b"data")
@@ -2373,6 +2435,91 @@ def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
 
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize(
+    ("persisted", "archived"),
+    [
+        pytest.param(True, False, id="managed recording only"),
+        pytest.param(True, True, id="managed and archived"),
+        pytest.param(False, False, id="write refused"),
+    ],
+)
+def test_a_push_failure_during_stop_keeps_the_collected_recording(
+    monkeypatch, tmp_path, persisted, archived
+):
+    wav = pcm16_wav_bytes(b"\x00\x20" * 1600, 16000)
+    transcriber = FakeStreamingTranscriber(push_raises=RuntimeError("queue full"))
+
+    class DrainingCapture(FakeCapture):
+        def stop(self, *, drain=True):
+            assert drain
+
+            def deliver_late_audio():
+                transcriber.on_partial("words before the failure")
+                self.chunk_callback(b"late audio")
+
+            callback = threading.Thread(target=deliver_late_audio)
+            callback.start()
+            callback.join(timeout=2)
+            assert not callback.is_alive()
+            self._wav_bytes = wav
+            return super().stop(drain=drain)
+
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY,
+        mode="streaming",
+        model_size="small",
+        save_all_recordings=archived,
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    store = _StoreThatAssignsIds("rec-previous", save_raises=not persisted)
+    store._available = True
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", DrainingCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **_kw: transcriber
+    )
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(settings),
+        last_recording_store=store,
+        history_store=history,
+        overlay=overlay,
+    )
+    try:
+        _start_connected_stream(controller)
+        capture = controller._audio_capture
+        controller.stop_recording()
+        app.processEvents()
+
+        errors = [detail for state, detail in overlay.states if state == "Error"]
+        assert len(errors) == 1
+        assert errors[0].startswith("Streaming chunk push failed: queue full")
+        assert "use Retry" in errors[0]
+        assert ("last recording file" in errors[0]) is persisted
+        assert overlay.state_kwargs[-1].get("error_action") is None
+        assert transcriber.aborted and not transcriber.stopped
+        assert not controller._jobs
+        assert controller._last_failed_wav_bytes == wav
+        recording_id = "saved-1" if persisted else ""
+        assert controller._last_failed_recording_id == recording_id
+        assert store.saved == ([(wav, False)] if persisted else [])
+        assert store.failed_ids == ([recording_id] if persisted else [])
+        (entry,) = history.recent_entries(10)
+        assert entry.text == "words before the failure"
+        assert entry.source_recording_id == recording_id
+        assert entry.source_audio_path == (
+            str(capture.last_saved_path) if archived else ""
+        )
+        submit = MagicMock()
+        monkeypatch.setattr(controller, "_submit_batch_transcription", submit)
+        assert controller.retry_last_transcription()
+        submit.assert_called_once()
+        assert submit.call_args.args[0] == wav
+        assert submit.call_args.kwargs["source_recording_id"] == recording_id
+    finally:
+        controller.shutdown()
 
 
 def test_a_dead_microphone_ends_a_deepgram_stream_once_and_keeps_the_recording(
@@ -2606,6 +2753,26 @@ def test_retry_last_transcription_returns_false_without_failed_audio():
     assert ok is False
     assert overlay.states[-1][0] == "Error"
     assert "No failed transcription" in overlay.states[-1][1]
+    controller.shutdown()
+    _ = app
+
+
+def test_retry_without_failed_audio_leaves_a_live_recording_visible(monkeypatch):
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    controller, app = _make_controller(overlay=overlay)
+    notices = []
+    controller.busy_overlay_error.connect(notices.append)
+    controller.start_recording()
+    capture = controller._audio_capture
+    listening = overlay.states[-1]
+    assert listening[0] == "Listening"
+
+    assert controller.retry_last_transcription() is False
+
+    assert overlay.states[-1] == listening
+    assert controller._audio_capture is capture
+    assert notices == ["No failed transcription to retry."]
     controller.shutdown()
     _ = app
 
@@ -3102,13 +3269,82 @@ def test_a_stream_runtime_failure_retains_the_sessions_own_id(monkeypatch, persi
         settings_store=FakeSettingsStore(settings),
         last_recording_store=store,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     FakeCapture.instances[-1].chunk_callback(b"data")
 
     assert transcriber.aborted is True
     assert controller._last_failed_wav_bytes == b"RIFF"
     assert controller._last_failed_recording_id == ("saved-1" if persisted else "")
+    controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("late_audio", [True, False], ids=["late audio", "no audio"])
+def test_streaming_watchdog_only_offers_retry_for_this_capture(monkeypatch, late_audio):
+    wav = pcm16_wav_bytes(b"\x00\x20" * 640, 16_000)
+
+    class CaptureAtDeadline(FakeCapture):
+        def stop(self, *, drain=True):
+            # A callback can reach the WAV buffer after the watchdog last
+            # checked the callback count and before it seals the capture.
+            self._wav_bytes = wav if late_audio else b""
+            return super().stop(drain=drain)
+
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY,
+        mode="streaming",
+        model_size="small",
+        save_all_recordings=False,
+    )
+    transcriber = FakeStreamingTranscriber()
+    store = _StoreThatAssignsIds("previous")
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", CaptureAtDeadline)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **kw: transcriber
+    )
+    FakeCapture.instances = []
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(settings),
+        last_recording_store=store,
+        overlay=overlay,
+    )
+    controller._last_failed_wav_bytes = b"older failure"
+    controller._last_failed_recording_id = "older"
+    controller._executor = ImmediateExecutor()
+    retried = []
+    monkeypatch.setattr(
+        controller,
+        "_transcribe_worker",
+        lambda _token, audio, _settings, job: retried.append(
+            (audio, job.source_recording_id)
+        ),
+    )
+    _start_connected_stream(controller)
+
+    _expire_first_callback_watchdog(controller)
+
+    assert FakeCapture.instances[-1].stop_calls == [{"drain": False}]
+    assert transcriber.aborted and not transcriber.stopped
+    assert controller._audio_capture is None
+    assert controller._jobs == {}
+    assert retried == []
+    assert overlay.state == "Error"
+    if late_audio:
+        assert controller._last_failed_wav_bytes == wav
+        assert controller._last_failed_recording_id == "saved-1"
+        assert store.failed_ids == ["saved-1"]
+        assert overlay.state_kwargs[-1].get("error_action") is None
+        assert controller.retry_last_transcription()
+        assert retried == [(wav, "saved-1")]
+    else:
+        assert controller._last_failed_wav_bytes == b"older failure"
+        assert controller._last_failed_recording_id == "older"
+        assert store.saves == 0
+        assert overlay.state_kwargs[-1].get("error_action") == (
+            OVERLAY_ERROR_ACTION_NONE
+        )
     controller.shutdown()
     _ = app
 
@@ -3325,7 +3561,7 @@ def test_a_background_failure_marks_its_own_recording_failed(known):
     _ = app
 
 
-class _HistoryStoreThatRefuses:
+class _HistoryStoreThatRefuses(TranscriptHistoryStore):
     """A history write that raises -- a locked file, a full disk."""
 
     def add_entry(self, _entry, _limit):
@@ -3369,13 +3605,14 @@ def test_a_canceled_jobs_late_end_keeps_the_cancels_mark(road):
     _ = app
 
 
-def test_a_background_success_whose_history_write_failed_keeps_its_audio():
+def test_a_background_success_whose_history_write_failed_keeps_its_audio(tmp_path):
     """With `save_last_wav` off the completion mark deletes the recording, and
     after a refused history write that audio is the transcript's only copy:
     the mark is skipped, and the refusal is logged where it happened."""
     store = _StoreWithIds("rec-A")
     controller, app = _make_controller(
-        last_recording_store=store, history_store=_HistoryStoreThatRefuses()
+        last_recording_store=store,
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
     controller._executor = ImmediateExecutor()
     controller._transcribe_worker = (  # type: ignore[method-assign]
@@ -3883,7 +4120,7 @@ def test_a_stream_that_died_before_its_capture_produced_audio_offers_no_retry(
         last_recording_store=store,
         overlay=overlay,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
     controller._last_failed_wav_bytes = b"older failure"
     controller._last_failed_recording_id = "rec-older"
 
@@ -3924,7 +4161,7 @@ def test_a_stream_runtime_failure_marks_the_recording_its_persist_wrote(
         last_recording_store=store,
         overlay=overlay,
     )
-    controller.start_recording()
+    _start_connected_stream(controller)
 
     FakeCapture.instances[-1].chunk_callback(b"data")
 
@@ -4275,6 +4512,192 @@ def test_a_background_history_write_reads_retention_after_waiting_for_the_lock(
         controller.shutdown()
 
 
+@pytest.mark.parametrize("blocked", [None, "remove backup", "refresh backup"])
+def test_an_audio_import_winning_the_history_lock_applies_a_reduction_safely(
+    monkeypatch, tmp_path, blocked
+):
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=0))
+    history_path = tmp_path / "history.json"
+    history_backup = backup_path(history_path)
+    history = TranscriptHistoryStore(history_path)
+    path = tmp_path / "import.wav"
+    path.write_bytes(b"RIFF")
+    controller, _app = _make_controller(
+        settings_store=settings_store, history_store=history
+    )
+    started = threading.Event()
+    finish = threading.Event()
+
+    class Transcriber:
+        def transcribe_batch(self, _path):
+            started.set()
+            assert finish.wait(timeout=3)
+            return "New audio import"
+
+    write = persistence.atomic_write_text
+    unlink = Path.unlink
+
+    def refuse_refresh(file, *args, **kwargs):
+        if file == history_backup and blocked in {"refresh backup", "remove backup"}:
+            raise PermissionError("backup cannot be refreshed")
+        return write(file, *args, **kwargs)
+
+    def refuse_removal(file, *args, **kwargs):
+        if file == history_backup and blocked == "remove backup":
+            raise PermissionError("backup cannot be removed")
+        return unlink(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_args, **_kwargs: Transcriber()
+    )
+    try:
+        controller._on_transcription_ready("First dictation")
+        controller._on_transcription_ready("Second dictation")
+        resident = history.load()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(controller.transcribe_audio_file, str(path))
+            assert started.wait(timeout=2)
+            settings_store.update_fields(history_max_items=1)
+            with monkeypatch.context() as fault:
+                fault.setattr(persistence, "atomic_write_text", refuse_refresh)
+                fault.setattr(Path, "unlink", refuse_removal)
+                finish.set()
+                ok, result = pending.result(timeout=3)
+                if blocked == "remove backup":
+                    assert not ok
+                    assert "New audio import" in result
+                    with pytest.raises(
+                        PermissionError, match="backup cannot be removed"
+                    ):
+                        history.apply_max_items(1)
+                else:
+                    assert (ok, result) == (True, "New audio import")
+                    assert history.apply_max_items(1) == 0
+
+        if blocked == "remove backup":
+            assert history.load() == resident
+            history_path.unlink()
+            assert TranscriptHistoryStore(history_path).load() == resident
+        else:
+            assert [entry.text for entry in history.load()] == ["New audio import"]
+            history_path.unlink()
+            expected = [] if blocked == "refresh backup" else ["New audio import"]
+            assert [
+                entry.text for entry in TranscriptHistoryStore(history_path).load()
+            ] == expected
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("unreadable_backup", [False, True])
+def test_a_dictation_keeps_history_when_a_malformed_limit_has_a_backup(
+    tmp_path, files_no_read_gets_past, unreadable_backup
+):
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings = AppSettings(history_max_items=0)
+    settings_store.save(settings)
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    entries = [
+        TranscriptHistoryEntry.new(
+            text=f"Dictation {index}", engine="local", model="small", mode="batch"
+        )
+        for index in range(DEFAULT_HISTORY_MAX_ITEMS + 1)
+    ]
+    history.save(entries)
+    controller, _app = _make_controller(
+        settings_store=settings_store, history_store=history
+    )
+    primary = settings.to_dict()
+    primary["history_max_items"] = None
+    settings_store.path.write_text(json.dumps(primary), encoding="utf-8")
+    backup = backup_path(settings_store.path)
+    read_fault = files_no_read_gets_past(backup) if unreadable_backup else nullcontext()
+
+    try:
+        with read_fault:
+            controller._on_transcription_ready("New dictation")
+
+        assert [entry.text for entry in history.load()] == [
+            *(entry.text for entry in entries),
+            "New dictation",
+        ]
+        assert settings_store.load_for_edit().history_max_items == 0
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("settings_state", "existing_count", "backup_only"),
+    [
+        ("missing", DEFAULT_HISTORY_MAX_ITEMS, False),
+        ("removed after startup", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+        ("corrupt", DEFAULT_HISTORY_MAX_ITEMS + 1, True),
+        ("malformed primary limit", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+        ("malformed backup limit", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+    ],
+)
+def test_dictation_preserves_history_at_the_limit_after_settings_loss(
+    monkeypatch, tmp_path, settings_state, existing_count, backup_only
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    settings_store = SettingsStore()
+    history = TranscriptHistoryStore()
+    settings = AppSettings(history_max_items=0)
+    settings_store.save(settings)
+    entries = [
+        TranscriptHistoryEntry.new(
+            text=f"Dictation {index}", engine="local", model="small", mode="batch"
+        )
+        for index in range(existing_count)
+    ]
+    history.save(entries)
+    if backup_only:
+        history.path.unlink()
+
+    # Main loads settings before constructing the controller.
+    still_running = settings_state == "removed after startup"
+    if still_running:
+        settings_store.load()
+        controller, _app = _make_controller(
+            settings_store=settings_store, history_store=history
+        )
+
+    settings_backup = backup_path(settings_store.path)
+    if settings_state in {"missing", "removed after startup"}:
+        settings_store.path.unlink()
+        settings_backup.unlink()
+    elif settings_state == "corrupt":
+        settings_store.path.write_text("{broken", encoding="utf-8")
+        settings_backup.write_text("{broken", encoding="utf-8")
+    else:
+        primary = settings.to_dict()
+        primary["history_max_items"] = None
+        if settings_state == "malformed primary limit":
+            settings_store.path.write_text(json.dumps(primary), encoding="utf-8")
+            settings_backup.unlink()
+        else:
+            settings_store.path.unlink()
+            settings_backup.write_text(json.dumps(primary), encoding="utf-8")
+
+    if not still_running:
+        settings_store.load()
+        if backup_only:
+            assert not history.path.exists()
+        controller, _app = _make_controller(
+            settings_store=settings_store, history_store=history
+        )
+    try:
+        controller._on_transcription_ready("New dictation")
+        assert [entry.text for entry in history.load()] == [
+            *(entry.text for entry in entries),
+            "New dictation",
+        ]
+        assert SettingsStore().load().history_max_items == 0
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_a_transcribed_file_history_refused_is_a_failure_that_keeps_the_text(
     monkeypatch, tmp_path, managed
@@ -4292,7 +4715,7 @@ def test_a_transcribed_file_history_refused_is_a_failure_that_keeps_the_text(
     last_recording_store._available = True
     controller, app = _make_controller(
         last_recording_store=last_recording_store,
-        history_store=_HistoryStoreThatRefuses(),
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
 
     class _FakeTranscriber:
@@ -4337,7 +4760,7 @@ def test_a_refused_history_write_keeps_the_text_when_the_failure_mark_fails(
     last_recording_store._available = True
     controller, app = _make_controller(
         last_recording_store=last_recording_store,
-        history_store=_HistoryStoreThatRefuses(),
+        history_store=_HistoryStoreThatRefuses(tmp_path / "history.json"),
     )
 
     class _FakeTranscriber:
@@ -6312,6 +6735,86 @@ def test_cancel_a_queued_finalize_keeps_its_provider_until_the_flush_returns(
         controller.shutdown()
 
 
+@pytest.mark.parametrize("ending", ["quit", "cancel-live", "cancel-finalize"])
+def test_a_preconnect_flush_stops_before_slow_retirement_cleanup(monkeypatch, ending):
+    release_push = threading.Event()
+    controller, app, _, _, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(
+            monkeypatch, hold_first_push=release_push
+        )
+    )
+    connect_thread = controller._stream_connect_thread
+
+    def slow_cleanup(*_args, **_kwargs):
+        # Let the handshake worker resume between the stop decision and the
+        # end of the synchronous clipboard or recording-store cleanup.
+        release_push.set()
+        connect_thread.join(timeout=5)
+        assert not connect_thread.is_alive()
+
+    try:
+        release_connect.set()
+        assert _pump_until(app, lambda: len(transcriber.pushed) == 1)
+        if ending == "quit":
+            monkeypatch.setattr(
+                controller, "_flush_pending_clipboard_restore", slow_cleanup
+            )
+            controller.shutdown()
+        else:
+            if ending == "cancel-finalize":
+                controller.stop_recording()
+                monkeypatch.setattr(
+                    controller, "_mark_job_recording_canceled", slow_cleanup
+                )
+            else:
+                monkeypatch.setattr(
+                    controller._audio_capture,
+                    "stop",
+                    lambda **kwargs: slow_cleanup(**kwargs) or b"",
+                )
+            controller.cancel_current_action()
+        assert transcriber.pushed == [b"\x01" * 8]
+    finally:
+        release_push.set()
+        connect_thread.join(timeout=5)
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("ending", ["quit", "cancel"])
+def test_a_retired_finalizer_cannot_start_a_provider_stop_after_join(
+    monkeypatch, ending
+):
+    controller, app, _, _, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(monkeypatch)
+    )
+    waiting = threading.Event()
+    await_connect = controller._await_stream_connect
+
+    def observed_await(job):
+        waiting.set()
+        return await_connect(job)
+
+    monkeypatch.setattr(controller, "_await_stream_connect", observed_await)
+    try:
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert waiting.wait(timeout=5)
+        if ending == "quit":
+            controller.shutdown()
+        else:
+            controller.cancel_current_action()
+        release_connect.set()
+        job.future.result(timeout=5)
+
+        assert not transcriber.stopped
+        assert transcriber.aborted
+        assert not transcriber.pushed
+    finally:
+        release_connect.set()
+        controller.shutdown()
+    _ = app
+
+
 def test_a_failed_post_stop_flush_saves_its_partial_and_full_audio(
     monkeypatch, tmp_path
 ):
@@ -6463,6 +6966,7 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     controller.transcription_failed.connect(
         lambda token, text: failed.append((token, text))
     )
+    joining = threading.Event()
     joined = threading.Event()
     proceed = threading.Event()
     original_await = controller._await_stream_connect
@@ -6470,6 +6974,7 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     def _await_then_hold(job):
         # Behaviour unchanged; the two events only place the cancel before
         # or after the join returns, so no sleep decides the interleaving.
+        joining.set()
         result = original_await(job)
         joined.set()
         assert proceed.wait(timeout=10), "the finalize was never released"
@@ -6478,6 +6983,8 @@ def test_a_cancel_during_the_pending_finalize_keeps_the_handshakes_failure(
     monkeypatch.setattr(controller, "_await_stream_connect", _await_then_hold)
     try:
         controller.stop_recording()
+        # A cancel before the worker starts skips the handshake entirely.
+        assert joining.wait(timeout=3), "the finalize did not start its join"
         token = controller._active_request_token
         assert token is not None
         if handshake_fails_first:
@@ -6544,11 +7051,13 @@ def test_a_new_dictation_leaves_a_parked_finalizes_handshake_failure_alone(
     controller.transcription_failed.connect(
         lambda token, text: failed.append((token, text))
     )
+    joining = threading.Event()
     joined = threading.Event()
     proceed = threading.Event()
     original_await = controller._await_stream_connect
 
     def _await_then_hold(job):
+        joining.set()
         result = original_await(job)
         joined.set()
         assert proceed.wait(timeout=10), "the finalize was never released"
@@ -6557,6 +7066,8 @@ def test_a_new_dictation_leaves_a_parked_finalizes_handshake_failure_alone(
     monkeypatch.setattr(controller, "_await_stream_connect", _await_then_hold)
     try:
         controller.stop_recording()
+        # A cancel before the worker starts skips the handshake entirely.
+        assert joining.wait(timeout=3), "the finalize did not start its join"
         first_token = controller._active_request_token
         controller.cancel_current_action()
         release_connect.set()
@@ -8017,7 +8528,7 @@ def test_a_raising_cancel_hook_clear_still_releases_the_runtime(
 def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
     """The capture is built after the lease block and before it is stored.
 
-    Nothing owns the lease in that window. No statement in
+    The caller owns the lease in that window. No statement in
     `_build_audio_capture` is known to raise today -- the stored threshold is
     already coerced and clamped by `AppSettings.from_dict` -- so this guards
     depth rather than a live trigger, and it is worth it because a leak strands
@@ -8032,10 +8543,13 @@ def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
         model_size="small",
     )
     overlay = FakeOverlay()
+    release_connect = threading.Event()
+    entered = threading.Event()
+    transcriber = _HandshakeRecorder(release_connect, entered)
     monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
     monkeypatch.setattr(
         "stt_app.controller.create_transcriber",
-        lambda _settings, **_kwargs: FakeStreamingTranscriber(),
+        lambda _settings, **_kwargs: transcriber,
     )
     controller, app = _make_controller(
         settings_store=FakeSettingsStore(settings),
@@ -8047,13 +8561,18 @@ def test_a_failed_microphone_open_does_not_strand_the_runtime_lock(monkeypatch):
 
     monkeypatch.setattr(controller, "_build_audio_capture", _explode)
 
-    controller.start_recording()
-    app.processEvents()
-
-    assert overlay.states[-1][0] == "Error"
-    assert controller._transcription_runtime_active() is False, (
-        "the runtime is still marked in use after a failed start"
-    )
+    try:
+        controller.start_recording()
+        assert entered.wait(timeout=2)
+        assert overlay.states[-1][0] == "Error"
+        assert controller._transcription_runtime_active()
+    finally:
+        release_connect.set()
+    # The worker owns the lease until its handshake has really returned.
+    assert _pump_until(
+        app, lambda: not controller._transcription_runtime_active(), timeout=2
+    ), "the runtime is still marked in use after a failed start"
+    assert transcriber.aborted
     # The decisive one: a later shared acquisition must not block.
     acquired = controller._transcriber_runtime_lock.acquire(timeout=2.0)
     try:
@@ -9350,6 +9869,53 @@ def test_a_capture_failure_re_enumerates_only_when_that_can_repair_it(
     _ = app
 
 
+@pytest.mark.parametrize("lane", ["batch", "stream", "preload"])
+def test_refused_thread_start_cannot_replay_work_on_the_next_submit(monkeypatch, lane):
+    controller, app = _make_controller()
+    calls = []
+    runtime = FakeStreamingTranscriber()
+    monkeypatch.setattr(
+        controller_module, "create_transcriber", lambda *_a, **_kw: runtime
+    )
+    monkeypatch.setattr(
+        runtime, "transcribe_batch", lambda data: calls.append(data) or "result"
+    )
+    executor = {
+        "batch": controller._executor,
+        "stream": controller._stream_finalize_executor,
+        "preload": controller._preload_executor,
+    }[lane]
+
+    def refuse(_thread):
+        raise RuntimeError("cannot start a worker thread")
+
+    try:
+        with monkeypatch.context() as blocked:
+            blocked.setattr(threading.Thread, "start", refuse)
+            if lane == "batch":
+                controller._submit_batch_transcription(
+                    b"RIFFaudio", AppSettings(engine="openai")
+                )
+                assert controller._last_failed_wav_bytes == b"RIFFaudio"
+            elif lane == "stream":
+                controller._active_stream_settings = AppSettings(engine="deepgram")
+                controller._active_stream_transcriber = runtime
+                controller._streaming_recording = True
+                controller._submit_stream_finalize()
+                assert runtime.aborted
+            else:
+                with pytest.raises(RuntimeError, match="cannot start"):
+                    executor.submit(calls.append, "old")
+        # The provider can now belong to another session.
+        runtime.aborted = False
+        executor.submit(calls.append, "new").result(timeout=3)
+        app.processEvents()
+        assert not runtime.stopped and not runtime.aborted
+        assert calls == ["new"]
+    finally:
+        controller.shutdown()
+
+
 class _RefusingExecutor:
     """An executor that cannot schedule anything.
 
@@ -9735,7 +10301,7 @@ def _post_paste_failure(inserter):
     from stt_app.text_inserter import TextMayHaveBeenPastedError
 
     def insert_text_with_options(
-        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True, **_kwargs
     ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         raise TextMayHaveBeenPastedError(
@@ -10292,7 +10858,12 @@ class _PostPasteFailsFor(FakeTextInserter):
         self.fail_for = fail_for
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         from stt_app.text_inserter import TextMayHaveBeenPastedError
 
@@ -10310,7 +10881,12 @@ class _SwitchableInserter(FakeTextInserter):
     post_paste = False
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         from stt_app.text_inserter import (
             TextInsertionError,

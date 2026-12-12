@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 import stt_app.local_model_scan as local_model_scan
 
 
@@ -77,3 +79,25 @@ def test_a_scan_payload_that_is_not_utf8_reads_as_no_payload(tmp_path):
     output_path.write_bytes(b'{"cached_models": ["gr\xfc\xdfe"]}')
 
     assert local_model_scan.load_scan_cached_models_payload(output_path) is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"cached_models": []}, []),
+        ({"cached_models": [42, None]}, None),
+        ({"cached_models": ["", " ", "not-a-model"]}, None),
+        ({"cached_models": ["tiny"]}, ["tiny"]),
+        ({"cached_models": ["", "unknown", "large-v3", "tiny"]}, ["large-v3", "tiny"]),
+        ({}, None),
+        ({"cached_models": "large-v3"}, None),
+        (["large-v3"], None),
+    ],
+)
+def test_scan_distinguishes_invalid_payload_from_empty_inventory(
+    tmp_path, payload, expected
+):
+    output_path = tmp_path / "scan.json"
+    output_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert local_model_scan.load_scan_cached_models_payload(output_path) == expected

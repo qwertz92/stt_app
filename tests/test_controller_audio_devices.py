@@ -5,10 +5,18 @@ import time
 from dataclasses import replace
 
 import pytest
-from conftest import FakeCapture, make_controller
+from conftest import FakeCapture, FakeSettingsStore, make_controller
 
 import stt_app.controller as controller_module
-from stt_app.audio_device_listener import CHANGE_OUTPUT
+from stt_app.audio_capture import WarmMicrophoneStream
+from stt_app.audio_device_listener import (
+    CHANGE_DEFAULT_DEVICE,
+    CHANGE_OUTPUT,
+    CHANGE_TOPOLOGY,
+)
+from stt_app.audio_devices import InputDeviceNotFoundError
+from stt_app.config import DEFAULT_CANCEL_HOTKEY, FALLBACK_HOTKEY
+from stt_app.settings_store import AppSettings
 
 
 class _StubWarmStream:
@@ -189,6 +197,170 @@ def test_device_change_signal_starts_coalescing_timer():
     _ = app
 
 
+@pytest.mark.parametrize(
+    ("device_name", "change_kind", "expected_endpoints"),
+    [
+        ("", CHANGE_DEFAULT_DEVICE, ["Mic A", "Mic B"]),
+        ("Mic A", CHANGE_DEFAULT_DEVICE, ["Mic A"]),
+        ("", CHANGE_OUTPUT, ["Mic A"]),
+    ],
+)
+def test_device_change_only_invalidates_stale_default_attachments(
+    monkeypatch, device_name, change_kind, expected_endpoints
+):
+    windows_default = "Mic A"
+    opened_endpoints = []
+
+    def open_stream(**kwargs):
+        endpoint = "Mic A" if kwargs["device"] == 1 else windows_default
+        opened_endpoints.append(endpoint)
+        return _FakeStream(**kwargs)
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+    monkeypatch.setattr(
+        "stt_app.audio_capture.input_stream_extra_settings", lambda _: None
+    )
+    monkeypatch.setattr(
+        controller_module.audio_devices,
+        "resolve_input_device",
+        lambda name: 1 if name == "Mic A" else None,
+    )
+    controller, app = make_controller()
+    controller._settings = replace(
+        controller._settings, mode="batch", input_device_name=device_name
+    )
+    warm = WarmMicrophoneStream(device_provider=controller._warm_microphone_device)
+    controller._warm_mic_stream = warm
+
+    try:
+        assert warm.ensure_started()
+        controller.start_recording()
+        capture = controller._audio_capture
+        assert capture.uses_warm_stream
+
+        windows_default = "Mic B"
+        controller._notify_audio_devices_changed(change_kind)
+        assert capture.is_recording
+        assert capture.uses_warm_stream
+        capture.stop(drain=False)
+        controller._audio_capture = None
+
+        controller.start_recording()
+        assert opened_endpoints == expected_endpoints
+        assert controller._audio_capture.uses_warm_stream == (
+            len(expected_endpoints) == 1
+        )
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def test_default_notification_during_start_beep_prevents_stale_warm_attach(monkeypatch):
+    selected_default = "Mic A"
+    opened_endpoints = []
+
+    def open_stream(**kwargs):
+        opened_endpoints.append(selected_default)
+        return _FakeStream(**kwargs)
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+    monkeypatch.setattr(
+        controller_module.audio_devices, "resolve_input_device", lambda _: None
+    )
+    controller, app = make_controller()
+    controller._settings = replace(controller._settings, mode="batch")
+    warm = WarmMicrophoneStream(device_provider=controller._warm_microphone_device)
+    controller._warm_mic_stream = warm
+
+    def start_beep():
+        nonlocal selected_default
+        selected_default = "Mic B"
+        listener = threading.Thread(
+            target=controller._notify_audio_devices_changed,
+            args=(CHANGE_DEFAULT_DEVICE,),
+        )
+        listener.start()
+        listener.join(timeout=2)
+        assert not listener.is_alive()
+        assert not controller._audio_device_change_timer.isActive()
+
+    monkeypatch.setattr(controller, "_play_start_beep", start_beep)
+    try:
+        assert warm.ensure_started()
+        controller.start_recording()
+        assert opened_endpoints == ["Mic A", "Mic B"]
+        assert not controller._audio_capture.uses_warm_stream
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def test_cancel_in_start_event_drain_leaves_previous_job_alone(monkeypatch):
+    controller, app = make_controller()
+    controller._settings = replace(controller._settings, mode="batch")
+    controller._active_request_token = 7
+
+    def cancel_during_start(*_args):
+        controller.cancel_current_action()
+
+    def must_not_run(*_args, **_kwargs):
+        pytest.fail(
+            "cancel should neither open the microphone nor stop the previous job"
+        )
+
+    monkeypatch.setattr(
+        controller_module.QtCore.QCoreApplication, "processEvents", cancel_during_start
+    )
+    monkeypatch.setattr(controller, "_build_audio_capture", must_not_run)
+    monkeypatch.setattr(controller, "_request_job_stop", must_not_run)
+    try:
+        controller.start_recording()
+        assert controller._audio_capture is None
+        assert controller._active_request_token == 7
+        assert controller._overlay.states[-1] == ("Done", "Recording canceled.")
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def test_device_refresh_deferred_during_failed_recording_start_is_rescheduled(
+    monkeypatch,
+):
+    controller, app = make_controller()
+    controller._settings = replace(
+        controller._settings, mode="batch", input_device_name="New mic"
+    )
+
+    def missing_in_old_device_list(name):
+        raise InputDeviceNotFoundError(name)
+
+    monkeypatch.setattr(
+        controller_module.audio_devices,
+        "resolve_input_device",
+        missing_in_old_device_list,
+    )
+    timer = controller._audio_device_change_timer
+
+    def expire_device_timer(*_args):
+        timer.stop()
+        controller._on_audio_device_change_settled()
+        assert controller._pending_audio_device_refresh
+
+    monkeypatch.setattr(
+        controller_module.QtCore.QCoreApplication, "processEvents", expire_device_timer
+    )
+    try:
+        controller._on_audio_devices_changed(CHANGE_TOPOLOGY)
+        controller.start_recording()
+
+        assert controller._audio_capture is None
+        assert not controller._pending_audio_device_refresh
+        assert timer.isActive()
+    finally:
+        controller.shutdown()
+    _ = app
+
+
 def test_an_output_change_pushes_back_a_pending_refresh_but_never_starts_one():
     """Every added/removed/state event used to restart the settle timer, so a
     burst changing both sides (assumed, not measured: a Bluetooth headset
@@ -308,6 +480,66 @@ class _FakeStream:
             _FakeStream.closing.set()
         if _FakeStream.block_close is not None:
             assert _FakeStream.block_close.wait(timeout=5)
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, MemoryError])
+def test_a_refused_warm_worker_leaves_hotkeys_and_cold_capture_available(
+    monkeypatch, caplog, failure
+):
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(
+                engine="openai",
+                mode="batch",
+                keep_microphone_warm=True,
+                hotkey=FALLBACK_HOTKEY,
+                cancel_hotkey=DEFAULT_CANCEL_HOTKEY,
+            )
+        )
+    )
+    monkeypatch.setattr(controller, "_start_audio_device_listener", lambda: None)
+    monkeypatch.setattr(
+        controller_module.audio_devices, "resolve_input_device", lambda _: None
+    )
+    opened = []
+
+    def open_stream(**kwargs):
+        opened.append(_FakeStream(**kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+    start = threading.Thread.start
+    warm_attempts = []
+
+    def refuse_first_warm_open(thread):
+        if thread.name == "stt_app_warm_mic":
+            warm_attempts.append(thread)
+            if len(warm_attempts) == 1:
+                raise failure("can't start new thread")
+        return start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse_first_warm_open)
+    try:
+        controller.initialize()
+
+        assert controller._hotkey_manager.calls == [FALLBACK_HOTKEY]
+        assert controller._cancel_hotkey_manager.calls == [DEFAULT_CANCEL_HOTKEY]
+        assert not opened
+        assert "Warm microphone worker could not start" in caplog.text
+        controller.toggle_recording_from_hotkey(1)
+        assert controller._audio_capture is not None
+        assert not controller._audio_capture.uses_warm_stream
+        assert len(opened) == 1
+
+        controller.cancel_current_action()
+        assert controller.reload_settings()
+        assert len(warm_attempts) == 2
+        warm_attempts[-1].join(timeout=2)
+        assert controller._warm_mic_stream.is_running
+        assert len(opened) == 2
+    finally:
+        controller.shutdown()
+    _ = app
 
 
 def _wait_until(condition, timeout=2.0):
@@ -694,6 +926,29 @@ def test_a_refresh_deferred_during_the_worker_stays_owed(monkeypatch):
     _ = app
 
 
+def test_a_worker_refusal_after_the_recording_end_still_rearms_the_timer(monkeypatch):
+    controller, app = make_controller()
+
+    def refuse_refresh(_logger):
+        # The recording ends after PortAudio refused the refresh and before
+        # the worker publishes the pending flag.
+        controller._recording_released_microphone()
+        assert not controller._audio_device_change_timer.isActive()
+        return False
+
+    monkeypatch.setattr(
+        controller_module.audio_devices, "try_refresh_input_devices", refuse_refresh
+    )
+    try:
+        controller._refresh_audio_devices_worker()
+        assert controller._pending_audio_device_refresh
+        app.processEvents()
+        assert controller._audio_device_change_timer.isActive()
+        assert not controller._pending_audio_device_refresh
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("failure", [RuntimeError, MemoryError])
 def test_a_refresh_worker_that_cannot_start_leaves_the_refresh_owed(
     monkeypatch, failure
@@ -824,3 +1079,27 @@ def test_a_device_refresh_renews_the_overlay_microphone_menu(monkeypatch):
     assert len(controller._overlay.microphone_options) == before + 1
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize("worker_refusal_arrives_late", [False, True])
+def test_provider_failure_rearms_deferred_device_refresh(worker_refusal_arrives_late):
+    controller, app = make_controller()
+    controller._audio_capture = FakeCapture()
+    controller._streaming_recording = True
+    token = controller._stream_session_token = object()
+    timer = controller._audio_device_change_timer
+    revision = controller._microphone_release_revision
+    try:
+        if not worker_refusal_arrives_late:
+            controller._on_audio_device_change_settled()
+            assert controller._pending_audio_device_refresh
+        controller._on_stream_runtime_failed(token, "the socket died")
+        assert controller._audio_capture is None
+        if worker_refusal_arrives_late:
+            controller._defer_audio_device_refresh(revision)
+            app.processEvents()
+
+        assert timer.isActive()
+        assert not controller._pending_audio_device_refresh
+    finally:
+        controller.shutdown()

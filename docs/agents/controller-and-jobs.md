@@ -9,6 +9,17 @@ order is kept, so "above/below" refers to this file; "Known limitations" is
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-jobs.md` (original AGENTS.md: `df2642a`).
 
+- **Startup reports lock contention separately from profile errors.**
+  Only `QLockFile.LockFailedError` indicates another instance. If creating
+  the profile, opening its lock or opening the startup log fails, surface
+  the location and return a failure code. After a legacy lock attempt,
+  check whether a concurrent launch moved the profile and take the lock at
+  its current location before starting services.
+- **A failed submit cannot run later.** All three controller executors
+  publish a callable to their worker only after the pool accepts it. A
+  refused thread start can leave a queue entry behind. A later successful
+  submission may drain it, after the UI has offered Retry or given a
+  provider back. Keep the empty entry free of audio and provider references.
 - **Associate queued microphone and transcription events with their owner**
   (2026-12-02). VAD stops carry the capture object and streaming partials
   carry their session token. The Qt receiver checks that identity. A failed
@@ -16,15 +27,33 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **Keep audio until a durable transcript exists.** Quiet captured audio
   and a managed file import can outlive the last-recording slot. The
   unfinished store holds them until a successful result is saved. Startup
-  recovery keeps the original until the history append succeeds. The
-  archive can temporarily exceed its quota while an older file is in use.
+  recovery keeps the original until the history append succeeds. The archive
+  can temporarily exceed its quota while an older file is in use.
+- **A recovery WAV has one owner during transcription or a file action.**
+  The History store coordinates access between the modeless recovery
+  notice and Import. Its short reservation lock is released before file I/O,
+  History operations and provider work. Recovery holds its reservation from
+  preflight through commit; a stale row with a confirmed History link never
+  submits another provider call. See `persistence-and-history.md` for alias
+  handling and cleanup.
 - **File jobs count towards Quit.** An audio import or retranscription
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
+- **Save dictation work before teardown can block.** After confirmed Quit,
+  close the result handoff and stop capturing microphone blocks. Write
+  known transcripts and recovery WAVs before restoring the clipboard,
+  stopping microphone handles or waiting for Settings workers. Link the
+  audio of an incomplete result from the unfinished store at Quit, since
+  a configured archive may be unavailable. The later teardown still stops
+  the capture and closes the warm handle.
 - **Personal corrections run before a completed batch result is delivered.**
   Use the job's settings snapshot for dictation, retry, and audio import.
   Store and insert the same resulting text. Preserve gap markers and
   streaming output because they determine recovery and append-only delivery.
+- **History describes the job that produced the result.** Use that job's
+  settings and mode on foreground delivery too. A failed live stream can
+  clear the overlay's settings while an earlier batch request is still
+  running. That batch result keeps the engine and model it used.
 
 - **Empty model text after the silence gate is a failure, not "no speech"**:
   Error, keep the WAV for Retry, leave `_last_transcript`, log `chars=0
@@ -80,6 +109,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     clears `_delivered_after_shown` (2026-10-01). A background success sets
     only `_delivered_after_shown` (text, entry or None when coalesced), which
     the re-paste reads; Copy and Edit stay on the shown pair.
+  - A canceled streaming finalize keeps its partial in History. It takes
+    the Copy/Edit and re-paste target only if the overlay has no active
+    session and the transcript delivery revision is still its submission's
+    revision. A newly shown transcript or newer background delivery advances
+    that revision, even after its job ends.
   - `edit_last_transcript` reads the entry with the text before
     `TranscriptEditDialog.get_text`, whose modal `exec()` keeps delivering
     results; if the pair moved on, the edit goes to history only
@@ -115,7 +149,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     `_last_failed_recording_id`, kept beside `_last_failed_wav_bytes` on
     every road that keeps audio for Retry (the job's own id, or the
     persist's id for the watchdog abort and a dying stream, "" if that write
-    failed).
+    failed). With no failed audio, `show_overlay_error` sends the refusal to
+    the tray while a live session owns the overlay.
   - The silence gate submits nothing, so `_is_foreground_transcription`
     keeps a demoted history-only job in the background (else its text was
     pasted in `history` mode).
@@ -333,7 +368,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     unstarted future, marks the job's recording canceled
     (`_mark_job_recording_canceled`, keyed; unknown id only while
     foreground). Stopping the pending finalize clears the session so the
-    next recording is not blocked. Remote providers only skip-if-not-started.
+    next recording is not blocked. Remote batch providers skip each audio
+    request whose body has not started. The same check observes Quit before
+    shutdown marks individual jobs as aborting, including for audio-file
+    workers that have no dictation job.
   - Queue rows scroll in `_queue_scroll` past `OVERLAY_QUEUE_MAX_HEIGHT`;
     `_apply_queue_scroll_height` keeps `OVERLAY_DETAIL_MIN_HEIGHT` using the
     *layout* sizeHint; `set_transcription_queue` re-asserts size after the
@@ -539,7 +577,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     saved to History (see the log)", then the same sentence about the last
     recording, or ", and the audio could not be kept." where the slot did not
     take the mark. The copy never
-    takes the transcript down: `_keep_audio_in_recordings_folder` catches
+    takes the transcript down: `_keep_audio_with_transcript` catches
     whatever the store or the folder raises (`Exception`, logged with its
     traceback), since it runs before the History write; a saved file that
     `find` cannot answer for is logged as a warning (it may sit unlinked in
@@ -605,7 +643,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     now also calls `_keep_audio_of_a_delivery` before either road writes its
     History entry (the one method the fallback retry uses too, so a transcript
     with both reasons gets one copy, not two): the same copy into the
-    recordings folder (`_keep_audio_in_recordings_folder`; the file's
+    recordings folder (`_keep_audio_with_transcript`; the file's
     language tag is the recording's own, from
     `_recorded_language_by_recording_id`, else the job's own selection, as the
     quit road tags it), linked by `job.source_audio_path`, so History's
@@ -637,7 +675,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     in History, and the overlay stays Done. The import of the managed last
     recording (`transcribe_audio_file`, Import tab) does the same
     (`_keep_audio_of_an_imported_last_recording`: the import's own bytes, or
-    the slot's file, through the same `_keep_audio_in_recordings_folder`), and
+    the slot's file, through the same `_keep_audio_with_transcript`), and
     marks the slot failed where that copy failed. On a refused History write
     every managed import is reported as a failure and marks the slot failed
     (`_TRANSCRIPT_NOT_SAVED_REASON`, from the History retranscription review),
@@ -731,6 +769,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     `controller.invalidate_transcriber_credentials`, scoped to those
     providers. Emit order, not `connect` order, orders them. The identity is
     a `NamedTuple` (`_TranscriberIdentity.engine`).
+  - A new remote lease checks the credential store's revision for the
+    committed fallback mode before reusing or building a runtime. The
+    settings snapshot may predate the save, or the settings file may be
+    unreadable during notification. A mode change during construction
+    invalidates that cached runtime for the next lease even if the mode
+    returns to its earlier value. An overlapping lease builds its own runtime
+    with the current credential store. A local cache and a runtime already
+    leased to a job stay in use.
 - **Worker `finally` bookkeeping cannot skip the release**
   (`_transcribe_worker`: logged bookkeeping, release in an inner `finally`).
 - **Evict the cached transcriber before closing it**
@@ -795,7 +841,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   `faulthandler.dump_traceback_later(QUIT_WATCHDOG_TIMEOUT_S, exit=True)`
   into the session's `crash.log` (below; until 2026-10-23 a second handle
   on `dictation.log`, which made a log rotation during the quit fail and the
-  handler drop every later line) as the first `aboutToQuit` handler, and logs
+  handler drop every later line) before teardown in `aboutToQuit`, and logs
   `app_exec_returned` with every non-daemon thread still alive. Why: a quit
   once removed the tray icon and kept the process alive until Ctrl+C, with
   nothing in the log; Ctrl+C cannot reach a thread blocked in native code,
@@ -804,6 +850,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   The hang's own cause is still unknown; the next one names it in the log.
   The tray's Quit reaches `app.quit` only after the quit window below is
   done, so a deliberate wait is never cut short by this watchdog.
+- **The first `aboutToQuit` handler stops new transcription uploads.**
+  The tray and Settings shut down before the controller, and Settings can
+  wait for a worker. Publish the shared transcription shutdown flag before
+  either begins. The controller also publishes it on direct shutdown.
 - **Every crash leaves a trace, and the next start says how the last session
   ended** (owner's report 2026-10-23: after a crash and a restart the log
   seemed to hold only post-restart lines). `logger.start_crash_reporting`,
@@ -812,7 +862,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     lifetime (`logs\crash.log`, held open; `CRASH_LOG_MAX_BYTES` 1 MB, then
     `crash.log.1` at the next start, one kept). Python logging never sees an
     access violation in Qt or a C extension. Each session writes a start
-    line, the first `aboutToQuit` handler (`_arm_quit_watchdog`) a "quit
+    line, the quit watchdog (`_arm_quit_watchdog`) a "quit
     started" line, and `main` an end line after `app_exec_returned`. When
     faulthandler cannot be enabled after the start line, an "unavailable"
     line follows it and the next start says nothing about that session:
@@ -964,11 +1014,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   `_recordings_without_transcript`, which the stop's securing uses too
   (since 2026-11-24 every such recording is written when the slot moves on,
   `_secure_recordings_without_transcript`; the quit's save skips those ids).
-- **The WebGPU runner exits on `shutdown`** (`process.exit(0)` in
-  `webgpu_asr_runner.mjs`): leaving the request loop did not end Node,
-  because ONNX Runtime's WebGPU device keeps its event loop alive, so every
-  quit waited out the 2 s grace and then killed it. Quit with a loaded
-  Cohere runtime: 2.2 s before, 0.4 s after (2026-10-03).
+  Batch and streaming workers publish completed text on their job before
+  runtime cleanup and the Qt signal. Quit closes publication and writes any
+  such result already available to History, including a late result of a
+  canceled job. Qt takes ownership on normal delivery. Quit adds no paste or
+  notification. It retires the matching Retry audio only after History took
+  the result and, when required, the job retained its audio copy. A refused
+  History write leaves that recording available at the next start. The
+  streaming partial path is described in [streaming.md](streaming.md).
+- **The WebGPU runner exits on `shutdown` and stdin EOF**
+  (`webgpu_asr_runner.mjs`). ONNX Runtime's native WebGPU handles can keep
+  Node alive after the request loop, holding resources after the parent
+  crashes. Await the stdout write callback before exiting so the last
+  response also reaches a reader on POSIX, where pipes are asynchronous.
+  The explicit shutdown changed quit with a loaded Cohere runtime from
+  2.2 s to 0.4 s (2026-10-03).
 - **`LastRecordingStore.selectable_path()` alone picks "Use last
   recording"**: the newest of the managed WAV and the newest *archived
   recording* in the recordings folder; a recoverable managed one wins. An

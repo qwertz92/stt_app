@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from typing import TYPE_CHECKING
 
@@ -46,11 +47,22 @@ class _ProviderEventLoop(asyncio.SelectorEventLoop):
 
 
 class _AsyncUpload(httpx.AsyncByteStream):
-    def __init__(self, chunks: httpx.SyncByteStream) -> None:
-        self._chunks = chunks
+    def __init__(
+        self,
+        request: httpx.Request,
+        check_upload_canceled: Callable[[httpx.Request], None] | None,
+    ) -> None:
+        self._request = request
+        self._check_upload_canceled = check_upload_canceled
 
     async def __aiter__(self):
-        for chunk in self._chunks:
+        check_upload_canceled = self._check_upload_canceled
+        for chunk in self._request.stream:
+            if chunk and check_upload_canceled is not None:
+                # HTTPX starts iterating the body after connection setup and
+                # headers. Let an upload that has started finish as before.
+                check_upload_canceled(self._request)
+                check_upload_canceled = None
             yield chunk
 
 
@@ -63,10 +75,12 @@ class SDKDeadlineTransport(httpx.BaseTransport):
         *,
         verify: ssl.SSLContext | bool,
         default_timeout: float,
+        check_upload_canceled: Callable[[httpx.Request], None] | None = None,
     ) -> None:
         self._provider_name = provider_name
         self._verify = verify
         self._default_timeout = default_timeout
+        self._check_upload_canceled = check_upload_canceled
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         timeout = request.extensions.get("timeout", {}).get("read")
@@ -90,7 +104,7 @@ class SDKDeadlineTransport(httpx.BaseTransport):
                 request.method,
                 request.url,
                 headers=request.headers.raw,
-                stream=_AsyncUpload(request.stream),
+                stream=_AsyncUpload(request, self._check_upload_canceled),
                 extensions=request.extensions,
             )
             response = await client.send(outgoing, stream=True)

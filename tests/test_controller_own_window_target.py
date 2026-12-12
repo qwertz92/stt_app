@@ -88,6 +88,13 @@ def _dictate(controller, text):
 def test_a_dictation_into_an_own_window_without_a_text_field_is_not_pasted(
     monkeypatch, tmp_path
 ):
+    copied = []
+
+    def copy_text(text):
+        copied.append(text)
+        return True
+
+    monkeypatch.setattr("stt_app.controller.copy_text", copy_text)
     controller, app, overlay, inserter, focus, history = _make(monkeypatch, tmp_path)
     dialog, _line, table = _own_dialog(focus)
     table.setFocus()
@@ -95,9 +102,11 @@ def test_a_dictation_into_an_own_window_without_a_text_field_is_not_pasted(
     _dictate(controller, "dictated into the settings window")
 
     assert inserter.calls == [], "the clipboard and the keystroke were used anyway"
+    assert copied == [], "the copy-on-error fallback replaced the clipboard"
     state, detail = overlay.states[-1]
     assert state == "Error"
     assert "not in a text field" in detail
+    assert "clipboard left untouched" in detail
     assert "dictated into the settings window" in detail
     kwargs = overlay.state_kwargs[-1]
     assert kwargs["error_action"] == OVERLAY_ERROR_ACTION_INSERT

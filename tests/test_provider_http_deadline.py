@@ -23,6 +23,12 @@ _DRIP_BYTES = 360
 _DRIP_INTERVAL_S = 0.035
 
 
+def _bypass_proxy_for_test_host(monkeypatch):
+    # urllib gives a lowercase no_proxy inherited from the host precedence.
+    monkeypatch.setenv("NO_PROXY", "test.invalid")
+    monkeypatch.setenv("no_proxy", "test.invalid")
+
+
 @pytest.fixture
 def slow_service(monkeypatch):
     client, server = socket.socketpair()
@@ -35,7 +41,8 @@ def slow_service(monkeypatch):
         if sock is not client or level != socket.IPPROTO_TCP:
             set_socket_option(sock, level, option, *values)
 
-    def connect(_address, timeout, _source_address):
+    def connect(address, timeout, _source_address):
+        assert address == ("test.invalid", 80)
         client.settimeout(timeout)
         return client
 
@@ -63,6 +70,8 @@ def slow_service(monkeypatch):
                 if request.startswith(b"GET /error "):
                     body = b'{"error": "Slow response."}'
                     status = b"400 Bad Request"
+                elif not request.startswith(b"GET /body "):
+                    return
                 length = str(len(body) + _DRIP_BYTES).encode("ascii")
                 server.sendall(
                     b"HTTP/1.1 "
@@ -79,7 +88,7 @@ def slow_service(monkeypatch):
         finally:
             server.close()
 
-    monkeypatch.setenv("NO_PROXY", "test.invalid")
+    _bypass_proxy_for_test_host(monkeypatch)
     monkeypatch.setattr(socket.socket, "setsockopt", set_option)
     monkeypatch.setattr(socket, "create_connection", connect)
     thread = threading.Thread(target=respond, daemon=True)
@@ -142,7 +151,7 @@ def test_slow_connection_setup_returns_without_waiting_for_the_os(monkeypatch):
         release.wait(timeout=12)
         return LateConnection()
 
-    monkeypatch.setenv("NO_PROXY", "test.invalid")
+    _bypass_proxy_for_test_host(monkeypatch)
     monkeypatch.setattr(socket, "create_connection", connect)
     start = time.monotonic()
     try:
@@ -163,7 +172,7 @@ def test_urllib_timeout_is_reported_as_timeout_even_before_the_deadline(monkeypa
         # A Windows timed wait can wake just before the monotonic deadline.
         raise TimeoutError("connection wait ended")
 
-    monkeypatch.setenv("NO_PROXY", "test.invalid")
+    _bypass_proxy_for_test_host(monkeypatch)
     monkeypatch.setattr(SocketDeadline, "connect_tcp", connect)
     with pytest.raises(TimeoutError, match="Example request timed out after 5 seconds"):
         open_request(Request("http://test.invalid"), timeout=5, provider_name="Example")

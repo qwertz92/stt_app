@@ -3,6 +3,675 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Apply dismissal before sending a held Insert
+
+Both manual entry points now select the rows still eligible when the
+clipboard becomes available. Previously Insert built its text first and
+could send a dismissed row. Clear withdraws the matching held Insert.
+Dismissing a doubtful row also retires its unread receipt. An earlier
+receipt no longer displaces a later Done screen with identical words,
+and a joined Insert no longer inherits that screen's Edit target.
+
+## 2026-12-12. Preserve the outcome when a stream is canceled after Stop
+
+The AssemblyAI SDK's immediate disconnect wakes an in-flight graceful Stop
+without a Termination frame. Treat the interrupted stop as a cancellation,
+preserve usable partial text with its WAV and report an actual provider error
+when one was recorded. Once the buffered handoff finished, a provider error
+could also be lost if the user canceled a queued finalizer before it could ask
+the provider. Preserve its first reported cause for the same session so its
+own WAV remains retryable. Regression tests use the installed AssemblyAI SDK
+with a synthetic WebSocket and a queued Deepgram finalizer. They cover Cancel,
+Quit and the normal Stop paths without contacting either provider.
+
+An AssemblyAI service error can arrive during graceful Stop while the SDK
+still waits for its socket to close. Reporting that cause immediately
+lets Cancel retain the WAV for recovery if a second dictation replaces
+the managed recording and Quit arrives before the worker returns. The
+SDK-backed regression holds close across that sequence and checks the WAV
+on disk, the older Retry and the ordinary cancellation without an error.
+
+## 2026-12-12. Keep a live ending separate across manual recovery
+
+A combined F10 could place a failed batch between the live words and their
+ending. If the joined paste failed again, a History edit could then put the
+entire live transcript in place of the suffix. Recover each append alone,
+track the original prefix through refusals and check delivery identity even
+when no warning could take the overlay. A held F10 now follows its original
+entry through edits and late receipts. Clear cannot turn an uncertain retry
+into permission to send the entire dictation again.
+
+## 2026-12-12. Report recordings folder failures from History
+
+The History shortcut could raise in its Qt slot when a file occupied the
+default archive path. It now reports the failure and points to the Audio
+settings. A usable default is still created on request, and a changed
+directory is used on the next click. Tests cover both paths and a file
+manager that declines the request or raises an error.
+
+## 2026-12-12. Follow the actual live paste even without a History entry
+
+An unread receipt can arrive after F10 was pressed but before it runs.
+Bind the request to the new recovery row at once, even if the History save
+failed, so dismissing that row cannot cause a whole-transcript fallback.
+An edit of just the displayed ending remains an append after the provider
+revises the live punctuation. After a successful Insert of a background
+offer, Edit follows its History entry even if a previous result read the
+same. A joined result does not inherit an unrelated edit target.
+
+## 2026-12-12. Check settings links at the point of fallback
+
+The diagnostic profile check rejected an unavailable settings link but the
+JSON reader could treat the same failure moments later as a missing file.
+Use the same strict path check during backup selection for the provider
+diagnostic. Other JSON stores keep their existing read behavior.
+
+## 2026-12-12. Keep the audio of stashed streaming text
+
+Cancel can leave the controller with usable live text even when the provider
+returns none. The cancellation now links its WAV from History before
+releasing the request, including a queued finalizer or a Quit while the
+worker is still blocked. This keeps an older Retry target intact. If the
+provider reports a socket failure while buffered audio is still being
+handed over, that failure survives the canceled queue wait and retains
+the recording for Retry. Regression tests control the handoff and shutdown
+order with synthetic audio.
+
+## 2026-12-12. Keep provider checks on the profile they read
+
+Replacing a reachable profile directory during the route lookup could leave
+the same path pointing to different settings. The diagnostic could then
+send a clip to the old region. It now reads through the resolved directory
+and checks its filesystem identity before accessing the credential manager.
+Regression tests replace the directory under the same name and redirect a
+symlink or Windows junction to a second readable profile during the read.
+
+## 2026-12-12. Recheck History before changing unfinished audio
+
+The recovery notice can list a linked WAV when a partial History or a stale
+backup hides its row. Delete, Keep files and Transcribe now check complete
+History at the point they could change the original. A refused change leaves
+the original available through Show in folder. A recovery in a fallback
+language also retains its WAV outside archive pruning. Tests cover
+releasing a primary lock, repairing a partial History, a link created during
+transcription, and fallback recovery with archiving enabled. Startup leaves
+the archive unopened, so a blocked default archive cannot hide recoverable
+recordings or prevent adopting the latest WAV. Settings also resolves the
+default without creating it, so the Audio tab can point to a different folder.
+
+## 2026-12-12: Protect retained audio when only the history backup is readable
+
+A locked history primary left the startup notice ignoring readable backup
+rows. The notice could offer the only WAV linked by a transcript for deletion
+and move the managed recording of a gap transcript out of its slot. The
+backup now protects those recordings while automated cleanup by recording ID
+awaits a readable primary. Regression tests simulate the primary read lock
+for both recovery paths and check that a backup match by ID alone keeps its WAV.
+
+## 2026-12-12. Keep canceled sender drains out of Retry
+
+Cancel during a running WebSocket finalizer can discard queued audio before
+the provider has produced any text. A drain interrupted by cancellation saves
+any partial text and its WAV. An interruption with no text leaves any earlier
+Retry recording in place. The first version waited for the sender to record
+the cancellation. A blocked socket write could outlast the drain deadline and
+let a timeout replace the Retry target with the canceled recording. The
+Deepgram, Soniox and ElevenLabs finalizers now check cancellation at the
+unacknowledged drain boundary. A transport error already recorded stays visible.
+The same cancellation check covers a preconnect push or connect join that
+runs out of time after the job was retired. Simulated sockets keep the writer
+blocked through the deadline and exercise Stop, Cancel, Quit, partial text
+and a genuine provider error. Separate tests exercise both preconnect waits.
+
+## 2026-12-12. Follow a delayed stream append through the read receipt
+
+A delayed append can report a successful keystroke even when no window
+reads it. The controller now follows its receipt and caret verdict. A missed
+append keeps its leading space for manual recovery, while Copy and Edit
+keep the full entry. An ambiguous send blocks a duplicate F10. Editing uses
+the exact original prefix, which can differ from the provider's final case
+or punctuation. Tests include a late receipt behind a newer result, edits
+on both sides of the receipt, a removed suffix and a short retry.
+
+## 2026-12-12. Keep a paced live tail separate from the whole dictation
+
+An edit could replace a waiting suffix with the whole transcript and paste
+the prefix twice. A subsequent F10 could paste just the suffix. The queue
+now treats the suffix as an append, independent of whole results even for
+the same window. A refused tail uses the streaming Insert offer, including
+its leading separator. Saving an edit cannot overwrite an in-flight paste.
+The guarded replacement follows the latest edit while an explicit copy
+wins. Tests exercise both editors before and after dispatch, F10, refusal,
+removed or changed prefixes, and a later batch in the same field.
+
+## 2026-12-12. Keep a waiting Insert tied to its own offer
+
+Insert on a refused streaming tail could wait behind another paste. During
+that wait, editing or clearing the row-less offer changed the overlay but
+left the old suffix in the scheduled request. The request now follows edits
+to its original offer and drops it if that offer is gone. A new offer with
+the same text requires its own Insert. The controller tests cover edits that
+replace or remove the suffix, Clear, and replacement by a same-text offer.
+
+## 2026-12-12. Carry edits through retained clipboard writes
+
+An overlay edit of a batch transcript during the read window preserved the
+original paste but left the old text on the clipboard. The guarded update now
+follows a single retained batch paste or the live paste of a retired tail.
+The guarded write records its own clipboard sequence so a History edit that
+races the timer can update the retained text without replacing another copy.
+
+Manual F10 and Insert now bind a single saved transcript to the clipboard
+write of that retry. Editing without a matching write leaves the clipboard
+alone, including after a joined retry or a newer explicit Copy. Regression
+tests cover a repeat of an already delivered transcript, both retry actions
+after a refusal, a same-text Copy during the read window, a Copy after the
+window ends, identical text in two distinct history entries, and an edit
+of the overlay's entry after a joined F10.
+
+## 2026-12-12. Preserve recordings when the streaming buffer overflows
+
+A provider that caught up before Stop could return text for only the audio it
+received. Stop now carries the overflow into the finalize job, reports an
+incomplete result and retains the full microphone recording. A service that
+returns no text leaves the full recording available for Retry. The regression
+test blocks the preconnect flush until the buffer drops a block and verifies
+that the following recording completes normally.
+
+## 2026-12-12: Keep recordings before restoring the clipboard or closing the microphone at Quit
+
+Quit used to close the cold or warm microphone before writing completed
+transcripts, streaming partials and unfinished recordings. A native close can
+outlast the quit watchdog. After Quit is confirmed, the controller seals the
+result handoff and stops accepting microphone blocks. It saves text and
+buffered WAVs before restoring the clipboard, waiting for Settings or
+closing microphone handles. Clipboard restoration can wait for another
+program to render clipboard data. Tests check the history and recovery
+files when clipboard restoration begins and while the native close is
+waiting. They also send a late microphone block during clipboard restoration.
+For incomplete results, Quit links the WAV in the unfinished store without
+opening the configured archive. The restart test protects the WAV when
+History saves the link and offers the tagged WAV when History refuses it.
+
+## 2026-12-12: Recheck release destination and provider routes
+
+An interrupted tag push retried with the first snapshot of the destination
+even if `main` or a release tag changed during the audit. It now compares a
+fresh snapshot before pushing. The provider diagnostic uses the active
+profile's settings backup when the primary is missing or damaged. A locked
+primary may have newer routes, so the diagnostic stops before it reads keys
+or uploads audio. It also stops if neither saved snapshot is usable. A
+leftover legacy profile cannot supply routes for a current profile.
+The diagnostic rechecks the selected profile before reading keys. If app
+startup moves the legacy directory during lookup or a first save arrives
+while both files are being checked, the diagnostic stops before it can
+upload to default regions. An unresolved directory or file entry also
+stops the check.
+
+An unavailable profile redirect can make both `stat` and `lstat` report
+that its descendants are missing. The check now examines the ancestors of
+a missing `APPDATA` base before accepting defaults. The CLI regression makes
+an existing redirect unavailable and verifies that the check stops before it
+reads the credential store.
+
+## 2026-12-12: Match shutdown tests to the observed transport phase
+
+The Windows suite exposed a stale Fun-ASR expectation. A shutdown on
+`task-started` now cancels before any audio goes out. A second case checks
+interruption after upload and preserves the partial result. The live Node
+EOF test on Windows waited the ten-minute inference timeout because
+`closeSync(1)` did not deliver EOF. Simulate the reader event on a live
+runner, check process retirement and keep the actual descriptor close as a
+second POSIX case. The test now bounds each request to eight seconds.
+
+## 2026-12-12: Confirm history retention changes against a complete count
+
+Both history controls could save a lower limit while a partial or locked
+history hid the entries that needed a deletion prompt. A later append could
+then discard transcripts as soon as the history was restored. Both controls
+now check the readable history before saving a reduction and repeat the
+check after confirmation in case a job added rows. Raising the limit or
+switching to unlimited can still be saved while the history is unavailable.
+Startup also protects audio explicitly linked from readable history rows
+and keeps a matching gap transcript's last recording in its slot. Automatic
+cleanup waits for complete history.
+
+## 2026-12-12: Validate model names in scan results
+
+Blank and unknown names passed the worker output check and could overwrite
+the verified inventory with an empty list. The scanner and frozen build
+check now reject such a result. A real empty list remains valid and retired
+names still reach the Models tab for cleanup.
+
+## 2026-12-12: Clarify release recovery and diagnostic coverage
+
+An interrupted tag push can finish remotely before the operator retries.
+After a newer release lands, the retry now confirms an identical remote tag
+once its signature, ancestry and metadata are verified. A missing older tag
+still fails the version gate. The provider check names a missing Azure or
+custom endpoint before testing whether a key is available for that route.
+The distribution instructions now account for the manual release workflow's
+fresh install on Windows ARM64.
+
+## 2026-12-12. Protect recording links and partially damaged History
+
+An imported History file could make the standalone dialog inspect its audio
+path as soon as it selected a row. Imports now retain the transcript metadata
+and discard the recording ID and path. Selecting and editing a native entry
+still use its recording links.
+
+A History snapshot with one readable transcript also won when other rows
+were damaged. The next write could replace both the damaged primary and its
+intact backup with a filtered subset. The store now displays the readable
+rows from such a snapshot and preserves both files until repair. An intact
+backup may be older than the surviving primary rows, so the store avoids
+guessing which backup-only rows belong to the current history.
+
+## 2026-12-12: Keep hotkeys working when the warm microphone helper cannot start
+
+A refused warm-open thread stopped settings initialization before the
+recording and Cancel hotkeys could register. The controller logs this
+failure and lets initialization finish. A hotkey recording can open the
+microphone on demand, and a settings reload can retry the warm open.
+The regression test forces both thread-start errors and checks hotkey
+registration, cold capture, and the later warm open.
+
+## 2026-12-12: Exercise Azure routing with the saved credential policy
+
+Two factory tests passed a settings stub without the legacy credential
+check. Both now exercise the real settings policy, including the case of a
+missing model. A separate test fails if the factory asks a raw key store for
+a credential after the endpoint changes.
+
+## 2026-12-12. Keep a Custom Key Command with its authorized endpoint
+
+Changing the Base URL left the old token helper in the draft. Test and Refresh
+could then send its output to that address. The saved static key already had
+a destination check. A concurrent settings merge could also form a new route
+and command pair from two separate edits. The app now
+requires entering the helper again at the new URL, or clearing it to switch
+authentication. Both Save paths validate the merged pair against a complete
+configuration. Existing profiles keep their command on the same destination.
+Tests use synthetic helpers and cover the Settings actions and saved runtime.
+Leading or trailing whitespace alone previously approved a command for the
+new URL. Approval now follows changes to the trimmed command, so clearing
+and re-entering the same helper still works.
+The model-list regression now checks the rejected move before entering the
+command at the new URL. After the approved save it checks that the old list
+was removed.
+
+## 2026-12-12: Drop queued cloud audio after cancel or quit
+
+Cloud sender queues were still live while Cancel saved the microphone
+recording and Quit shut down Settings. AssemblyAI also drained its SDK
+queue on abort because the adapter requested graceful termination. Give
+each remote stream its own cancellation, carry it into normal Stop's
+finalizer and publish it before cleanup. Direct socket senders drop their
+backlog. The AssemblyAI adapter requests the SDK's public non-graceful
+disconnect promptly and keeps graceful termination for normal Stop. The
+SDK owns its writer queue and can send until it receives that disconnect.
+Fakes cover an in-flight first frame followed by a queued frame at Quit,
+Cancel after a normal Stop starts, and both AssemblyAI disconnect paths.
+A canceled sender never acknowledges a normal drain. A quit during the
+drain keeps partial text with the WAV, and a complete result ready before
+Quit still goes to History. The Azure Test button now checks for Quit
+before uploading its silent WAV.
+
+## 2026-12-12: Keep Ctrl+V in its selected native field
+
+The foreground HWND stayed the same when focus moved between native fields
+during a clipboard transaction. Auto and SendInput could then paste a batch
+result into the newer field despite having selected the earlier one. A
+non-live paste now snapshots focus after activating its window and uses the
+live paste's dispatch and retry guard with that snapshot. Synthetic tests
+switch fields at the clipboard settle and after a zero-event SendInput.
+They also verify that a field selected before the transaction still takes
+the paste.
+
+## 2026-12-12: Keep History attached to the recording that produced it
+
+A finished stream waiting to paste could take the partial of a new stream
+that failed. The earlier request wrote both texts under its own recording
+ID. Select the pending finalize by active request and connection generation,
+and carry that token through teardown. A pending batch result also keeps
+its own engine and model if a newer stream fails before it returns. The
+regression tests check a socket failure, a push failure during Stop, and
+an OpenAI batch result after a Soniox stream fails.
+
+## 2026-12-12: Keep refused tasks out of the next worker's queue
+
+A real thread pool with one refused thread start ran its rejected work
+on the following submission. This replayed batch audio after offering
+Retry, stopped an already released stream and ran a stale preload. The
+controller queues a wrapper that receives the task only when submission
+succeeds. The worker waits for that decision before calling the task.
+All three lanes now reject the old work while the next job runs normally.
+Pending-finalize cancellation tests now wait for the worker to enter its
+join, since canceling before it starts intentionally skips that join.
+
+## 2026-12-12: Stop the isolated benchmark's runtime on Ctrl+C
+
+The CLI ended its Python case worker but could leave an active Cohere or
+Granite Node process running, holding its model and device until the inference
+finished. The worker now waits for its Windows Job or POSIX session before
+loading the model. The parent ends that tree before reaping the worker. A
+synthetic POSIX subprocess reproduced the surviving child before the fix.
+Windows Job assignment and refusal are covered with test doubles.
+
+## 2026-12-12: Check failed microphone startup across the handshake
+
+A runtime test intermittently saw the lease still in use after a capture
+construction error. A handshake in progress must keep its lease until it
+returns. Hold the handshake deliberately, verify that ownership, then
+release it and require both an abort and a free lock within the deadline.
+
+## 2026-12-12. Keep raw provider keys with their original destination
+
+Changing an Azure or custom endpoint without re-entering the key used to
+authorize the raw key at the newly saved destination. The first change now
+writes the previous destination digest with the route. Dictation, Import,
+provider tests, model discovery and release checks respect the binding.
+Profiles that keep their original endpoint require no migration write.
+A transient Credential Manager read failure also used to let a legacy copy
+replace an unseen newer key. A failed read now permits fallback reads while
+preventing the migration write. Synthetic cases exercise both Save buttons,
+restored fallback access, and a read failure followed by a successful write.
+
+## 2026-12-12: Bound native WAV decoding in the ONNX runner
+
+The native RIFF route bypasses the Python resampler's 8 kHz rate check. A
+low sample rate could therefore expand a small file into a large float
+buffer. The Node reader now checks the minimum rate and both frame counts
+before decoding. It measures the open file before allocating its read buffer
+and allows 16 MiB of container overhead on top of the 512 MiB data limit.
+Small synthetic WAVs with a stub runtime verify the errors and reuse the
+same child for a valid 8 kHz file.
+
+## 2026-12-12: Preserve the recording when a streaming push fails during Stop
+
+If the provider rejects a chunk while Stop collects delayed microphone
+audio, the failure can reach the Qt queue while Stop is still running. Stop
+used to see only an abort flag and discard the provider's error. It now
+passes the cause and the WAV from Stop through the normal streaming failure
+path, preserving Retry even if the managed write fails. Any queued partial
+uses the WAV's own recording identity and archive path. The synthetic test
+queues the failure from a callback thread during Stop and checks the message,
+the History link and the WAV and id delivered by Retry.
+
+## 2026-12-12: Identify startup failures before logging is available
+
+A profile with restricted write access could produce either an uncaught
+directory creation error or an "already running" message and a successful
+exit. Startup now shows the affected location and exits with an error.
+The normal second-launch path stays informational.
+
+## 2026-12-12: Distinguish an empty inventory and keep CLI measurement local
+
+The model scan treated a nonempty response containing only invalid elements
+as a verified empty cache. The shared reader now rejects that response,
+preserving the previous inventory and failing the frozen scan check. A valid
+empty list and the valid entries of a mixed response are still usable.
+
+The cached-only benchmark CLI could reach the Hub if a Whisper tokenizer
+vanished after the snapshot check. The CLI now sets and restores the Hub's
+offline flag around a measurement. Model inventory can import the Hub first,
+so the environment alone cannot set the flag at that point. Optional metadata
+checks and explicitly confirmed model downloads happen outside this scope.
+The regression exercises Tokenizers' actual Hub call with a synthetic callback
+and verifies restoration on success and failure, without network access.
+
+## 2026-12-12: Preserve completed batch text at the quit handoff
+
+A batch worker could finish transcribing before Quit while diagnostics or
+runtime cleanup still held the result, or while its signal waited for Qt.
+Quit kept the recording as unfinished even though its transcript was ready.
+Batch and streaming now publish ready text through the same cutoff. Quit
+saves the result under the job's recording ID, preserves audio if History
+refuses the write, and retires a successful retry's matching audio. Synthetic
+workers exercised cleanup, queued and delivered signals, both Cancel
+orderings, a refused write, and a result after the cutoff.
+
+## 2026-12-12: Preserve the clipboard and recheck native paste controls
+
+A failed initial clipboard open during capture or write reached the automatic
+copy fallback. If the other program released the clipboard by then, the fallback
+overwrote the contents even though the paste had been refused. The busy paste
+now leaves the transcript in the Insert offer. An explicit Copy can write it
+once the clipboard is available again.
+
+WM_PASTE sends directly to the selected child, so a foreground check alone
+cannot catch a switch between two fields in the same window. The focused native
+child is checked again at dispatch, including Auto's WM_PASTE fallback. A field
+change refuses the paste and preserves the Insert offer. Live focus checks use
+native handles, which some applications share between different fields.
+
+## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
+
+The first-callback watchdog can time out while the PortAudio callback
+is already delivering its first block. The streaming branch aborted the
+provider and only saved that late WAV when recording archival was enabled.
+It now uses the existing streaming failure path, which aborts the provider,
+preserves the capture for Retry, and marks the recording by its own id.
+With no audio, the older failure still belongs to the tray's Retry and the
+watchdog error offers no Retry. The synthetic timeout test reproduces the
+handoff with a nonzero WAV and checks which WAV an explicit Retry submits.
+The normal Stop publishes its stopping capture before clearing the active
+capture. A synthetic callback during the handoff now reaches the provider
+once, like every block the capture keeps until it closes.
+
+Clicking the tray's Retry while the app was recording and had no failed
+audio replaced Listening with Error while capture continued. The refusal
+uses `show_overlay_error`, which routes it to the tray during the session.
+
+## 2026-12-12: Retire streaming audio before cleanup
+
+Quitting during clipboard cleanup let a later microphone frame reach the
+provider. Quitting or canceling during recording cleanup also let a released
+preconnect worker forward the rest of its buffer. The capture and flush check
+retirement at the audio handoff. A finalizer waiting for a successful
+handshake checks again before its provider stop so it cannot start draining
+after Cancel or Quit. Tests hold the live or stopped session at these
+boundaries using synthetic audio and a fake provider.
+The entry point publishes transcription shutdown before removing the tray
+icon or waiting for Settings workers. Opening the quit question still lets
+transcription run while the user decides or waits.
+
+## 2026-12-12: Keep custom and Azure credentials with their request destination
+
+Either Settings Save could publish a replacement static key before writing
+the new endpoint. A delayed or overlapping job could also still hold the
+previous endpoint after a successful save. Across both providers and both
+buttons, 12 synthetic checks reproduced creation of a client for the previous
+destination after changing the key. Both factory paths now read a versioned
+credential against the job's endpoint, and an already leased client keeps
+its original pairing. The same rule applies to connection tests and custom
+model listings. Synthetic checks exercise a refused settings write, staged
+fallback, a fresh credential store, and edits from a stale Settings window.
+
+## 2026-12-12: Use the committed credential storage mode for new jobs
+
+After either Save button committed plaintext fallback opt-out, a locked
+settings file could prevent the controller from reloading it. The credential
+store already refused the fallback key, but a new job could still get the
+client cached under the earlier mode. The remote lease checks the shared
+store's committed mode revision when matching the cache. Comparing the mode
+alone was insufficient: a mode change between the check and the factory's
+key read could leave a client built under a brief opt-in cached under the
+disabled setting. A committed opt-in can also affect the cache when
+publishing a staged key later fails. Synthetic tests exercise both buttons,
+the failed settings write, the local cache, and overlap with a job that
+already holds a lease.
+
+Settings backup refresh is best-effort. An opt-out could therefore succeed
+with an opted-in backup still on disk, and startup would use that backup
+when a scanner held the primary or the primary disappeared. Both Save
+buttons now use the protected publish already required for history
+deletions when they disable fallback. Tests simulate backup and primary
+failures, recover with a fresh credential store, and check that a refused
+commit preserves unrelated settings and the only usable copy.
+
+## 2026-12-12: Preserve history edits and protect import and export
+
+A transcript edit now retires stale backups like a deletion, so recovery
+cannot restore text removed by the user. The import reader turns excessive
+JSON nesting into the existing Import failed warning. The export writer
+rejects the managed history paths after resolution, preventing an export from
+overwriting the store or its backup with an earlier snapshot.
+
+## 2026-12-12: Retain the right dictation across device and session changes
+
+- A live whole-session hypothesis can retract a repeated phrase. Inferring
+  a rolling window from an overlap inserted withdrawn words. Only the stable
+  prefix of consecutive hypotheses advances live typing.
+- A canceled finalizer preserves text without replacing a newer Copy, Edit
+  or re-paste target. A completed result or the last partial can still be
+  waiting in the Qt queue, so the worker publishes it before signalling.
+  Cancel, provider error and an empty finalize also rescue that partial before
+  its token is retired. A provider failure that closed the microphone now
+  re-arms a deferred device refresh, including a refusal published after it
+  closed.
+- Quit and finalizer failure could both overwrite the partial sealed at
+  Cancel with an older Qt delivery. The handoff now moves the text to the
+  job's terminal fallback and clears the older snapshot. A completed final
+  still takes precedence and gets one history entry.
+- Clipboard verification can fail after a successful write. The restore must
+  retry without repeating a paste. A failed Copy needs the snapshot from the
+  same clipboard opening, and SendInput needs the selected top-level window
+  as well as the caret child used by WM_PASTE.
+- A focus change between foreground and caret reads can pair the selected
+  window with a child of another window on the same GUI thread. WM_PASTE and
+  Auto's fallback now verify the child's root just before sending.
+- A live partial could paste into a different edit field under the same
+  top-level window if focus changed during the clipboard wait. The final
+  dispatch and zero-event retries now check the recording's focus and caret.
+- Refusing a paste into a non-text control in the app's own window also
+  refuses the copy-on-error fallback. The transcript stays in History and
+  the failed insertion offer without replacing the user's clipboard.
+- A failed explicit Copy can be followed by a rich-text copy with the same
+  plain text. Its restore uses the sequence verified inside the original write,
+  both on the timer and when a later paste takes over.
+- Match each hotkey message against the active chord. Until Explorer accepts
+  version four, handle the tray icon's legacy mouse releases.
+- A warm default microphone can be active and stale at the same time. Invalidate
+  it on notification, before Qt's refresh debounce. Cancel during the start
+  event drain belongs to that start. Nonfinite samples count as silence.
+
+## 2026-12-12: Preserve work across storage and runtime failures
+
+- Losing both settings copies applied the default history limit at the next
+  dictation, deleting two entries from a 501-entry history. The recovered
+  limit is unlimited when an append at the default would delete an entry or
+  history cannot be read. This also covers an explicit malformed limit
+  without a recoverable setting. A subsequent finite reduction still asks
+  for confirmation. An in-process read of the atomic history snapshot avoids
+  taking its lock while the settings lock is held.
+- A simultaneous launch could finish moving the legacy profile while the
+  first launch was about to rename it. The failed rename now checks the
+  current folder again so both launches find the same instance lock.
+- A migration could also finish after that recheck. A failed rename no longer
+  recreates the legacy directory. Startup checks the current folder again
+  after trying the legacy lock, and reports a failed log open before exiting.
+- An ambiguous send kept the transcript but dropped the pending receipt pace.
+  Its released clipboard offer now keeps the full unread window for the next
+  queued paste without scheduling a restore.
+- Streaming now holds the next partial or final tail behind its own ambiguous
+  live paste. With Keep transcript enabled, finalization also waits before
+  replacing an outstanding Ctrl+V append with the full text. A newer clipboard
+  write, including a copy of identical text, wins over that scheduled write.
+  Native-call fakes reproduced the early overwrite and exercise finalization
+  both with a tail and after the full dictation already went out live.
+- Explicit history deletion must retire the old backup before publishing the
+  new history. This includes deletions confirmed when reducing the history
+  limit. An empty settings object must not override unlimited retention.
+- A background audio import could apply the saved lower limit before the
+  dialog trimmed, then leave deleted transcripts in a backup it could not
+  refresh. An append to a history already over its committed limit now retires
+  that backup before publishing. If retirement is blocked, the original
+  history stays intact and the user can copy the completed transcript from
+  the failure message. Appends at the existing limit still accept a failed
+  backup refresh.
+- A readable settings file can have a damaged limit, too. With 501 entries,
+  a null limit over an unlimited backup lost two entries on the next
+  dictation. Recover the limit from the backup under its schema and retain
+  the other settings from the primary. A temporary backup read error used
+  to trigger the same loss. Leave both settings files intact and bypass
+  trimming until the limit can be recovered. Treat decoder nesting errors
+  as damaged JSON so the normal recovery path can continue.
+- Stage new plaintext credentials until consent is persisted. A failed key
+  publication leaves unrelated edits pending. Invalidate clients after an
+  uncertain keyring mutation and keep running settings on a failed reload.
+- Check cancellation at the last upload boundary, including after a token
+  refresh and between Fun-ASR frames. Report filtered partial replies as errors.
+- A cancel during SDK connection setup could still send the recording.
+  AssemblyAI and Groq now check again before the first body chunk at the
+  HTTPX transport. AssemblyAI still completes jobs whose upload began.
+- A failed native load may leave a graph with no disposable handle. Advance
+  to the next device only after that child exits. The stdout reader can still
+  hold its last reply afterwards. Only accelerated inference resets the GPU
+  retry budget. The vendored Cohere decoder cache patch remains in place.
+- The vendored generation loop disposes its GPU cache after successful
+  generation. A throw in a later decoder step bypasses that code, and model
+  disposal releases only the sessions. Each attempted device now has its
+  own process. A Node stub keeps a simulated output alive after releasing
+  the model and exercises fallback for Nano and 2B.
+- A failed decoder could wait for the whole request timeout on a pending
+  release promise. Limit asynchronous cleanup so the parent can retire
+  that process and use the remaining budget for fallback.
+- A device retry reopened the package lock inside a running request. Keep
+  the package presence while handing over to the next child and account
+  for the startup time of rejected devices as well as the successful one.
+- A native crash bypassed the runner's failure reply and the parent never
+  reached the next device. An opt-in announcement gives the parent the
+  runner's actual device and whether it has a successor. The parent advances
+  only after a confirmed abnormal exit with no awaited reply. Synthetic Node
+  children cover crashes while loading and transcribing, a pinned device and
+  a live runner that closed its output.
+- Even a check immediately before a REST call left the connection setup
+  window open. All eleven REST engines now check again before handing the
+  audio body to the socket. A transport double cancels during the handshake
+  and checks that only headers can have left the process.
+- Quit during the handshake still let a dictation and an import send their
+  audio. The shared batch upload check now sees the shutdown signal before
+  unfinished-recording saves and job cancellation, including on the file
+  paths without a dictation job. Existing uploads and job waits keep their
+  provider-specific shutdown behavior.
+- The GUI benchmark stays offline after inventory. The frozen check reports
+  missing device cases separately and requires a completed worker protocol.
+- The frozen check now uses another cached model from the same runtime
+  when its preferred model is absent. The app and frozen check share the
+  scan result reader, which distinguishes a valid empty cache from a
+  malformed worker result. The regressions use synthetic inventories.
+- The import tests caught an incomplete Node state double after the fallback
+  change. They now exercise the real state around the simulated pipe. A host
+  proxy also changed the HTTP deadline tests' request paths when a lowercase
+  override took precedence over the test's uppercase setting.
+
+## 2026-12-12: Bind a release to the metadata checked before publication
+
+- A second writer could change a version file during the local gates and get
+  the extra edit into the release. A concurrent amend could also change the
+  candidate tree without changing its parent. The release now prepares the
+  bump and lock in isolation, compares the candidate's tree with its original
+  base and the prepared metadata, and verifies the signature of the tag object
+  for that exact commit before pushing it.
+- An editor could replace a version file between the check and the write
+  while installing or rolling back the bump. Preparing, testing and
+  committing in a temporary detached Git worktree leaves the operator's
+  files in place even when a save lands at publication or cleanup. After a
+  metadata bump reaches remote `main`, the operator fetches and fast-forwards
+  the clean checkout before retrying a tag push.
+- A lockfile edit after the retry's clean-check could pass an audit for a
+  different tree. A retry now verifies metadata and audits the signed commit
+  in a detached worktree. Git's UTF-8 path is decoded explicitly so an
+  accented Windows temporary path can pass the worktree identity check.
+- After an interrupted tag push, updating main could bring in an unrelated
+  follow-up commit. Retry accepts a verified signed ancestor and still
+  tests its own metadata and lockfile. An ordinary release continues to
+  require the exact checked commit.
+- The GitHub workflow's tag comparison is a point-in-time check. Server
+  rules must prevent tag moves and deletions to protect the interval before
+  publication.
+
 ## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
 
 - Both pinned q4 exports use the existing Node.js runner. The 2B inventory
@@ -13462,3 +14131,36 @@ All five pass on the development PC and fail on the runner's 1028x749 desktop;
   runner the result label makes the Models tab scroll, and the scroll bar
   moves the right-aligned button by its 12 px. The test now asserts exactly
   that movement and nothing else.
+
+## 2026-12-12: Recovery and Import share unfinished audio
+
+The modeless recovery notice and the Import tab could act on the same WAV.
+Import read the bytes before recovery checked History, and its History entry
+could then point to the original after Delete or Keep files had removed it.
+Following Show in folder also exposed the resolved path, which the lexical
+History check treated as a second file. Use the resolved WAV to coordinate
+the actions before provider work, keep the reservation until the History
+commit, and preserve the separate History check against existing links.
+Startup cleanup uses the same path identity, and a path that cannot be
+checked stays available for recovery. A stale row with a confirmed link is
+resolved without starting another transcription.
+
+Regression cases drive stale and busy rows through the notice buttons,
+exercise both directions of the transcription race with synthetic WAV bytes,
+and check a resolved directory alias and an unavailable identity at startup.
+
+### An older dictation can finish while Import owns its WAV
+
+When a newer dictation replaced the managed slot, it adopted the Import's
+unfinished WAV. The original job could then delete the WAV on completion or
+move it when its own transcript contained a gap. An Import that used its
+immutable slot snapshot still returned text but linked the vanished path.
+The cleanup and move paths now honor the shared reservation and recheck
+History. If the original remains, both jobs can use it. Managed Import can
+restore a missing path from its snapshot before linking it. The recovery
+notice also checks the recording ID for existing Import entries, since a
+retained managed slot and the notice's WAV can be separate files.
+
+Regression tests replay that slot replacement with both original job
+results, check that an existing History link survives cleanup and a move,
+and exercise stale recovery rows and the busy refusal in both directions.

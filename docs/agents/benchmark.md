@@ -11,7 +11,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 
 - **Benchmark choices and reports describe the execution** (2026-12-02).
   CLI model downloads require `y` or `yes` and take the shared download
-  slot. Nemotron follows the CLI device choice. Granite uses real automatic
+  slot. The benchmark worker measures installed models only. A model
+  removed after inventory is reported as missing without downloading it.
+  Whisper requires a complete snapshot and passes its absolute path to
+  faster-whisper. The GUI launches the worker with `HF_HUB_OFFLINE=1` so a
+  tokenizer removed during construction cannot trigger a Hub request.
+  The standalone CLI enables the Hub's offline flag for each measured case
+  and restores it on exit from that case. The cache inventory can import the
+  Hub before measurement begins, so setting the environment then is too late.
+  Confirmed downloads and requested model metadata lookups precede the guard.
+  Nemotron follows the CLI device choice. Granite uses real automatic
   language detection. Cases measured across devices are labeled mixed and
   cannot choose the automatic device for later dictation. Exports keep
   unavailable values empty (JSON `null`) and confirm an existing path
@@ -272,6 +281,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   first error is raised on both roads (`_error_message_to_keep`,
   `benchmark_error_event_after_the_first`); a child surviving the kill is
   logged (`benchmark_worker_survived_termination`).
+- **A successful worker run requires a `done` event and exit code zero.**
+  EOF alone does not confirm completion. Cases streamed before a failure
+  remain available to the history and export paths.
 - **A stored run is read by declared type.** `_run_from_dict` coerces each
   `BenchmarkRun` field to its annotation, NaN/0/"" as empty (a `null` broke
   `SettingsDialog.__init__`); a test pins that every annotation is in
@@ -678,8 +690,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   join. The parent reads the `--isolated-case` child's queue while it runs
   (`_collect_worker_payload`): a `multiprocessing.Queue` child blocks at exit
   until drained, so waiting first deadlocks once `asdict(case)` outgrows the
-  pipe (16 KB hung). The app stays on `subprocess` plus a reader thread in
-  `benchmark_process.py`; `src/` uses no `multiprocessing`.
+  pipe (16 KB hung). The isolated CLI worker waits for permission to start
+  model work. Its Windows parent first assigns the worker to an owned Job
+  using the process handle, or the POSIX worker confirms its new session.
+  Ctrl+C ends the Windows Job or POSIX worker's process group, including its
+  Node runtime, before reaping the worker. Poll the sentinel for exit so the
+  POSIX process group is still owned when it is signaled.
+  If Windows refuses Job assignment, the isolated case fails with the option
+  to run in the current process. The app stays on `subprocess` plus a reader
+  thread in `benchmark_process.py`; `src/` uses no `multiprocessing`.
 - **The report's agreement column cannot rank the leading cluster, and must
   never be quoted as if it could.** It is a `difflib` word-token ratio
   against `large-v3`; with each working transcript as reference Parakeet

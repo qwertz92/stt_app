@@ -46,16 +46,17 @@ from stt_app.config import (
     CLIPBOARD_RESTORE_DELAY_S,
     DEFAULT_SILENCE_GATE_THRESHOLD,
     FALLBACK_HOTKEY,
+    NEMOTRON_MODEL_SIZE,
     OVERLAY_ERROR_ACTION_INSERT,
     QUEUE_ROW_KIND_TRANSCRIPTION,
     QUEUE_ROW_KIND_UNDELIVERED,
     SILENCE_GATE_THRESHOLD_MIN,
 )
-from stt_app.controller import _join_transcripts, _TranscriptionJob
+from stt_app.controller import _join_transcripts
 from stt_app.history_audio import resolve_history_audio_path
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
-from stt_app.transcriber.base import IncompleteStreamError
+from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
 from stt_app.transcript_history import TranscriptHistoryStore
 from stt_app.vad import measure_peak_windowed_rms
 
@@ -144,6 +145,7 @@ class PacedTextInserter(FakeTextInserter):
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         result = super().insert_text_with_options(
             text,
@@ -462,6 +464,7 @@ def test_background_insert_failure_does_not_overwrite_clipboard(
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         if "transcript A" in text:
@@ -1511,6 +1514,39 @@ def test_retry_without_a_recording_window_captures_the_window_when_chosen(
     _ = app
 
 
+def test_retry_captures_its_own_window_beside_a_newer_batch_job(monkeypatch, tmp_path):
+    controller, _app, _overlay, inserter, focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    try:
+        failed = _record_and_stop(controller)
+        controller._on_transcription_failed("temporary failure", request_token=failed)
+
+        focus.captured = focus.current = 111
+        focus.captured_focus = focus.current_focus = 222
+        focus.captured_caret = focus.current_caret = 333
+        unrelated = _record_and_stop(controller)
+
+        # Request Retry from the original editor while the new job owns the
+        # controller's shared recording target for a different window.
+        focus.current, focus.current_focus, focus.current_caret = 987, 654, 321
+        assert controller.retry_last_transcription()
+        retry = controller._active_request_token
+        controller._on_transcription_ready("newer result", request_token=unrelated)
+        controller._on_transcription_ready("retry result", request_token=retry)
+
+        assert inserter.calls == [
+            ("newer result", 333, "auto"),
+            ("retry result", 321, "auto"),
+        ]
+        assert [entry.text for entry in history.load()] == [
+            "newer result",
+            "retry result",
+        ]
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("paste_mode", ["wm_paste", "auto"])
 def test_paste_uses_the_caret_of_the_restored_window(monkeypatch, tmp_path, paste_mode):
     controller, app, _overlay, inserter, focus, _history = _make_queue_controller(
@@ -1641,6 +1677,7 @@ class SelectiveTextInserter(PacedTextInserter):
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         if any(word in text for word in self.maybe):
             self.calls.append((text, target_hwnd, paste_mode))
@@ -2446,6 +2483,94 @@ def test_incomplete_stream_keeps_the_partial_and_the_full_audio(monkeypatch, tmp
         controller.shutdown()
 
 
+@pytest.mark.parametrize("provider_text", ["The start", ""])
+def test_preconnect_overflow_keeps_the_full_recording(
+    monkeypatch, tmp_path, provider_text
+):
+    controller, _app, overlay, _inserter, _focus, history = _make_queue_controller(
+        monkeypatch,
+        tmp_path,
+        mode="insert",
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    controller._settings = replace(controller._settings, mode="streaming")
+    chunk = b"\x12\x00"
+    full_recording = wav_bytes(np.full(4, 0.125, dtype=np.float32))
+    connecting = threading.Event()
+    allow_connect = threading.Event()
+    flushing = threading.Event()
+    allow_flush = threading.Event()
+    warnings = []
+    controller.busy_overlay_error.connect(warnings.append)
+
+    class BackpressuredProvider(FakeStreamingTranscriber):
+        def start_stream(self, on_partial=None, on_error=None):
+            connecting.set()
+            assert allow_connect.wait(5)
+
+        def push_audio_chunk(self, data, *, block_timeout_s=None):
+            if not self.chunks:
+                flushing.set()
+                assert allow_flush.wait(5)
+            self.chunks.append(data)
+
+        def stop_stream(self):
+            return provider_text if len(self.chunks) > 1 else "Next transcript"
+
+    provider = BackpressuredProvider()
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    monkeypatch.setattr(
+        "stt_app.controller.STREAMING_PRECONNECT_BUFFER_MAX_BYTES", len(chunk)
+    )
+    try:
+        controller.start_recording()
+        assert connecting.wait(3)
+        capture = controller._audio_capture
+        capture._wav_bytes = full_recording
+        capture.chunk_callback(chunk)
+        allow_connect.set()
+        assert flushing.wait(3)
+        capture.chunk_callback(chunk)
+        capture.chunk_callback(chunk)  # The connect worker has not made room.
+        assert controller._stream_preconnect_dropped
+        controller.stop_recording()
+        allow_flush.set()
+        worker, args, _kwargs = controller._executor.calls.pop()
+        worker(*args)
+
+        assert provider.chunks == [chunk, chunk]
+        assert overlay.states[-1][0] == "Error"
+        if provider_text:
+            [entry] = history.load()
+            assert entry.text == provider_text
+            assert Path(entry.source_audio_path).read_bytes() == full_recording
+            assert len(warnings) == 1
+            assert "buffer" in warnings[0]
+        else:
+            assert "buffer" in overlay.states[-1][1]
+            assert (
+                controller._last_recording_store.selectable_path().read_bytes()
+                == full_recording
+            )
+            assert not history.load()
+
+        provider.chunks.clear()
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        controller._audio_capture.chunk_callback(chunk)
+        controller.stop_recording()
+        worker, args, _kwargs = controller._executor.calls.pop()
+        worker(*args)
+        assert overlay.states[-1] == ("Done", "Next transcript")
+        assert sum("buffer" in warning for warning in warnings) == bool(provider_text)
+    finally:
+        allow_connect.set()
+        allow_flush.set()
+        controller.shutdown()
+
+
 def test_cancel_during_pending_stream_finalize_unblocks_recording(
     monkeypatch,
     tmp_path,
@@ -2598,9 +2723,7 @@ def test_stream_runtime_failure_keeps_the_partial_transcript(monkeypatch, tmp_pa
 
 
 def test_stream_runtime_failure_always_tears_down_the_capture(monkeypatch, tmp_path):
-    """The history write is conditional on a pending finalize; the teardown is
-    not. Gating both abandoned a live capture, its transcriber and its runtime
-    lease, so the microphone kept recording after the overlay said Error."""
+    """Release the microphone and transcriber even when no text is available."""
     controller, app, overlay, _inserter, _focus, _history = _make_queue_controller(
         monkeypatch, tmp_path, mode="insert"
     )
@@ -2609,17 +2732,6 @@ def test_stream_runtime_failure_always_tears_down_the_capture(monkeypatch, tmp_p
     controller.start_recording()
     capture = controller._audio_capture
     assert capture is not None
-    # Pretend a finalize is already in flight for this session.
-    controller._jobs[999] = _TranscriptionJob(
-        token=999,
-        engine="local",
-        model=controller._settings.model_size,
-        mode="streaming",
-        settings=controller._settings,
-        target_handle=None,
-        target_signature=None,
-    )
-
     controller._on_stream_runtime_failed(
         controller._stream_session_token, "stream died"
     )
@@ -2873,16 +2985,31 @@ def test_current_window_insertion_coalesces_results_aimed_at_different_targets(
     _ = app
 
 
-def _streaming_controller_with_live_text(monkeypatch, tmp_path, text):
-    """A streaming session that has produced live text and is finalizing."""
+def _streaming_controller_with_live_text(
+    monkeypatch, tmp_path, text, *, engine="local", finalize=True, previous_text=""
+):
+    """A streaming session with live text, optionally waiting for its finalize."""
     controller, app, overlay, inserter, focus, history = _make_queue_controller(
         monkeypatch, tmp_path, mode="insert"
     )
-    controller._settings = replace(controller._settings, mode="streaming")
+    if previous_text:
+        entry = controller._append_transcript_history(
+            previous_text, controller._settings, "batch"
+        )
+        controller._set_last_transcript(previous_text, entry)
+    controller._settings = replace(
+        controller._settings,
+        mode="streaming",
+        engine=engine,
+        model_size=NEMOTRON_MODEL_SIZE,
+    )
+    controller._stream_finalize_executor = DeferredExecutor()
     controller.start_recording()
     # What the provider has delivered so far -- the only in-app copy of the
     # dictation while the finalize is in flight.
     controller._on_transcription_partial(text)
+    if not finalize:
+        return controller, app, overlay, inserter, focus, history
     controller.stop_recording()
 
     class _CancellableFuture:
@@ -2983,6 +3110,62 @@ def test_a_finalize_the_worker_had_already_started_also_keeps_its_partial(
     _ = app
 
 
+@pytest.mark.parametrize(
+    "newer_result_delivered", [False, True], ids=["listening", "done"]
+)
+@pytest.mark.parametrize(
+    "post_stop", [False, True], ids=["live-partial", "stop-partial"]
+)
+def test_a_cancelled_finalize_saves_its_partial_without_taking_a_newer_target(
+    monkeypatch, tmp_path, newer_result_delivered, post_stop
+):
+    partial = "earlier live words"
+    controller, _app, overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, partial, engine="soniox"
+        )
+    )
+    try:
+        token = controller._active_request_token
+        # The remote worker cannot be canceled before start. The next batch
+        # job can finish on its own executor while this worker unwinds.
+        controller._jobs[token].future = None
+        if post_stop:
+            partial = "earlier live words received while finalizing"
+            controller._on_stream_partial_result(
+                controller._stream_session_token, partial
+            )
+        controller.cancel_current_action()
+
+        controller._settings = replace(
+            controller._settings, mode="batch", engine="local"
+        )
+        controller.start_recording()
+        if newer_result_delivered:
+            controller.stop_recording()
+            controller._on_transcription_ready(
+                "newer batch result", request_token=controller._active_request_token
+            )
+        expected_state = "Done" if newer_result_delivered else "Listening"
+        assert overlay.states[-1][0] == expected_state
+
+        controller._on_transcription_canceled_result(token)
+
+        assert overlay.states[-1][0] == expected_state
+        assert [entry.text for entry in history.load()] == (
+            ["newer batch result", partial] if newer_result_delivered else [partial]
+        )
+        if newer_result_delivered:
+            assert controller._last_history_entry.text == "newer batch result"
+            controller.repaste_last_transcript()
+            assert [call[0] for call in inserter.calls] == ["newer batch result"] * 2
+        else:
+            assert controller._last_transcript == ""
+            assert controller._last_history_entry is None
+    finally:
+        controller.shutdown()
+
+
 def test_a_worker_that_delivered_text_does_not_also_write_the_stash(
     monkeypatch, tmp_path
 ):
@@ -3006,6 +3189,139 @@ def test_a_worker_that_delivered_text_does_not_also_write_the_stash(
     assert [e.text for e in history.load()] == ["teil eins und zwei"]
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize(
+    "result_before_quit", [False, True], ids=["pending", "delivered"]
+)
+def test_quit_after_cancel_keeps_one_stream_transcript(
+    monkeypatch, tmp_path, result_before_quit
+):
+    partial, final = "words before cancel", "words before cancel and a final tail"
+    controller, _app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, partial, engine="soniox"
+        )
+    )
+    try:
+        token = controller._active_request_token
+        controller._jobs[token].future = None  # The worker has already started.
+        controller.cancel_current_action()
+        assert [entry.text for entry in history.load()] == []
+        assert not controller.quit_pending_work().asks_before_quit
+
+        if result_before_quit:
+            controller._on_transcription_ready_result(token, final)
+        controller.shutdown()
+        if not result_before_quit:
+            controller._on_transcription_ready_result(token, final)
+        controller.shutdown()
+
+        assert [entry.text for entry in history.load()] == [
+            final if result_before_quit else partial
+        ]
+        assert inserter.calls == []
+        assert controller._last_transcript == ""
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["finalizing", "canceled"])
+@pytest.mark.parametrize("partial", ["", "live words"], ids=["no-partial", "partial"])
+def test_quit_saves_finished_stream_before_qt_delivers_it(
+    monkeypatch, tmp_path, cancel, partial
+):
+    final = "finished words and a final tail"
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, partial, engine="soniox"
+        )
+    )
+    token = controller._active_request_token
+    controller._jobs[token].future = None
+    entered_stop = threading.Event()
+    finish_stop = threading.Event()
+
+    def stop_stream():
+        entered_stop.set()
+        assert finish_stop.wait(3)
+        return final
+
+    worker_fn, args, kwargs = controller._stream_finalize_executor.calls[0]
+    monkeypatch.setattr(args[1], "stop_stream", stop_stream)
+    worker = threading.Thread(target=worker_fn, args=args, kwargs=kwargs)
+    worker.start()
+    try:
+        assert entered_stop.wait(3)
+        if cancel:
+            controller.cancel_current_action()
+        finish_stop.set()
+        worker.join(3)
+        assert not worker.is_alive()
+        # The worker emitted a queued Qt signal. Quit before that Qt turn.
+        assert history.load() == []
+        controller.shutdown()
+        app.processEvents()
+        assert [entry.text for entry in history.load()] == [final]
+        assert controller._unfinished_recording_store.list_recordings() == []
+        assert inserter.calls == []
+    finally:
+        finish_stop.set()
+        worker.join(3)
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("finalize", [False, True], ids=["open", "finalizing"])
+def test_quit_keeps_latest_stream_partial_and_unfinished_audio(
+    monkeypatch, tmp_path, finalize
+):
+    live, finalizing = "words while recording", "more words after the stop"
+    controller, _app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, live, engine="soniox", finalize=finalize
+        )
+    )
+    try:
+        if finalize:
+            controller._on_stream_partial_result(
+                controller._stream_session_token, finalizing
+            )
+        controller.shutdown()
+
+        assert [entry.text for entry in history.load()] == [
+            finalizing if finalize else live
+        ]
+        assert len(controller._unfinished_recording_store.list_recordings()) == 1
+        assert inserter.calls == []
+    finally:
+        controller.shutdown()
+
+
+def test_a_cancelled_stream_does_not_take_back_an_edited_result(monkeypatch, tmp_path):
+    previous, edited, partial = "previous result", "edited result", "stream words"
+    controller, _app, overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, partial, engine="soniox", previous_text=previous
+        )
+    )
+    try:
+        token = controller._active_request_token
+        controller._jobs[token].future = None
+        controller.cancel_current_action()
+        monkeypatch.setattr(
+            "stt_app.transcript_edit_dialog.TranscriptEditDialog.get_text",
+            staticmethod(lambda _parent, _text: edited),
+        )
+        assert controller.edit_last_transcript()
+        controller._on_transcription_canceled_result(token)
+
+        assert [entry.text for entry in history.load()] == [edited, partial]
+        assert overlay.states[-1] == ("Done", edited)
+        assert controller._last_history_entry.text == edited
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [edited]
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize("finished_state", ["Done", "Error"])
@@ -3099,20 +3415,10 @@ def test_a_cancel_does_not_paint_over_a_transcript_that_could_not_be_pasted(
 
 
 def _streaming_session_with_a_pending_finalize(controller):
-    """Start a streaming dictation and register a finalize as in flight."""
+    """Submit a streaming finalize on the deferred executor."""
     controller._settings = replace(controller._settings, mode="streaming")
-    controller.start_recording()
-    job = _TranscriptionJob(
-        token=999,
-        engine="local",
-        model=controller._settings.model_size,
-        mode="streaming",
-        settings=controller._settings,
-        target_handle=None,
-        target_signature=None,
-    )
-    controller._jobs[999] = job
-    return job
+    token = _record_and_stop(controller)
+    return controller._jobs[token]
 
 
 def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothing(
@@ -3134,9 +3440,9 @@ def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothin
     job = _streaming_session_with_a_pending_finalize(controller)
     controller._stream_text_state.live_text = "ein ganzer satz den ich diktiert habe"
 
-    controller._on_stream_runtime_failed(
-        controller._stream_session_token, "stream died"
-    )
+    # Exercise the defensive failure path directly. The provider's error
+    # signal normally lets the finalize report on its own after Stop.
+    controller._on_transcription_failed("stream died")
 
     assert job.stashed_partial == "ein ganzer satz den ich diktiert habe", (
         "the partial was dropped instead of handed to the pending finalize"
@@ -3145,7 +3451,8 @@ def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothin
 
     # The finalize now delivers nothing, which is exactly when the stash is
     # the only remaining copy.
-    controller._finish_transcription_job(999)
+    controller._release_stream_job_runtime(job, abort=True)
+    controller._finish_transcription_job(job.token)
 
     assert [e.text for e in history.load()] == ["ein ganzer satz den ich diktiert habe"]
     controller.shutdown()
@@ -3166,13 +3473,11 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
     controller, app, _overlay, _inserter, _focus, _history = _make_queue_controller(
         monkeypatch, tmp_path, mode="insert"
     )
-    _streaming_session_with_a_pending_finalize(controller)
+    job = _streaming_session_with_a_pending_finalize(controller)
     controller._stream_text_state.live_text = "das ist ein laengerer"
     controller._stream_text_state.committed_text = "das ist ein laengerer"
 
-    controller._on_stream_runtime_failed(
-        controller._stream_session_token, "stream died"
-    )
+    controller._on_transcription_failed("stream died")
 
     assert controller._active_session_mode == "streaming", (
         "the pending finalize will now be delivered as a batch result"
@@ -3186,6 +3491,7 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
     assert insertion == " diktierter satz", (
         f"the whole dictation would be pasted a second time: {insertion!r}"
     )
+    controller._release_stream_job_runtime(job, abort=True)
     controller.shutdown()
     _ = app
 
@@ -3193,7 +3499,7 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
 def test_a_dying_runtime_with_no_finalize_still_resets_the_session(
     monkeypatch, tmp_path
 ):
-    """`keep_session_text` is for a pending finalize only.
+    """Only a pending finalize can retain the session text.
 
     With nothing in flight the partial goes straight to history and the
     session must be fully cleared, or the next dictation starts on the last
@@ -3216,6 +3522,126 @@ def test_a_dying_runtime_with_no_finalize_still_resets_the_session(
     assert controller._stream_committed_text == ""
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize(
+    "during_stop",
+    [pytest.param(False, id="socket-error"), pytest.param(True, id="stop")],
+)
+def test_a_stream_failure_preserves_its_own_text_beside_a_deferred_insert(
+    monkeypatch, tmp_path, during_stop
+):
+    controller, app, overlay, inserter, focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", inserter=PacedTextInserter()
+    )
+    try:
+        first = _record_and_stop(controller)
+        controller._on_transcription_ready_result(first, "Previous batch.")
+
+        controller._settings = replace(
+            controller._settings, engine="soniox", mode="streaming"
+        )
+        controller._stream_finalize_executor = DeferredExecutor()
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        controller.stop_recording()
+        earlier = controller._jobs[controller._active_request_token]
+        finalize, args, kwargs = controller._stream_finalize_executor.calls[0]
+        finalize(*args, **kwargs)
+        assert earlier.insertion_deferred
+        assert earlier.source_recording_id
+
+        focus.captured = focus.current = 111
+        focus.captured_focus = focus.current_focus = 222
+        focus.captured_caret = focus.current_caret = 333
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        capture = controller._audio_capture
+        runtime = controller._active_stream_transcriber
+        assert capture is not None and runtime is not None
+        assert earlier.insertion_deferred
+
+        # The earlier result stays queued in another window even after the
+        # restore window elapses. The new session fails with known partial text.
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+        assert earlier.insertion_deferred
+        partial = "New session preview."
+        if during_stop:
+            original_stop = capture.stop
+
+            def reject_chunk(_chunk):
+                raise RuntimeError("queue full")
+
+            def stop(*, drain):
+                def deliver_late_audio():
+                    runtime.on_partial(partial)
+                    capture.chunk_callback(b"late audio")
+
+                worker = threading.Thread(target=deliver_late_audio)
+                worker.start()
+                worker.join(3)
+                assert not worker.is_alive()
+                return original_stop(drain=drain)
+
+            monkeypatch.setattr(runtime, "push_audio_chunk", reject_chunk)
+            monkeypatch.setattr(capture, "stop", stop)
+            controller.stop_recording()
+        else:
+            runtime.on_partial(partial)
+            runtime.on_error("socket died")
+        app.processEvents()
+
+        failed_id = controller._last_failed_recording_id
+        assert failed_id and failed_id != earlier.source_recording_id
+        entries = history.load()
+        assert [entry.text for entry in entries] == [
+            "Previous batch.",
+            "stream final",
+            partial,
+        ]
+        assert entries[1].source_recording_id == earlier.source_recording_id
+        assert entries[2].source_recording_id == failed_id
+        assert controller._last_transcript == partial
+        assert overlay.states[-1][0] == "Error"
+        assert [call[0] for call in inserter.calls] == [
+            "Previous batch.",
+            "stream final",
+        ]
+    finally:
+        controller.shutdown()
+
+
+def test_an_older_batch_keeps_its_own_history_settings_after_a_stream_fails(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", engine="openai", language_mode="en"
+    )
+    try:
+        batch = _record_and_stop(controller)
+        first = controller._jobs[batch]
+        controller._settings = replace(
+            controller._settings, engine="soniox", mode="streaming", language_mode="de"
+        )
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        runtime = controller._active_stream_transcriber
+        assert runtime is not None and runtime.on_error is not None
+        runtime.on_error("socket died")
+
+        controller._on_transcription_ready_result(batch, "Older batch.")
+
+        (entry,) = history.load()
+        assert entry.source_recording_id == first.source_recording_id
+        assert (entry.engine, entry.model, entry.mode) == (
+            "openai",
+            first.model,
+            "batch",
+        )
+        assert [call[0] for call in inserter.calls] == ["Older batch."]
+    finally:
+        controller.shutdown()
 
 
 def test_a_background_failure_gives_the_active_token_back(monkeypatch, tmp_path):
@@ -5966,3 +6392,185 @@ def test_canceling_a_dictation_still_says_transcription_canceled(monkeypatch, tm
     assert overlay.states[-1] == ("Done", "Transcription canceled.")
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize("finalize", [False, True])
+@pytest.mark.parametrize("repeat", [True, False])
+def test_quit_keeps_a_provider_partial_before_qt_dispatch(
+    monkeypatch, tmp_path, finalize, repeat
+):
+    controller, _app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "earlier", engine="soniox", finalize=False
+        )
+    )
+    try:
+        runtime = controller._active_stream_transcriber
+        assert runtime.on_partial is not None
+        if finalize:
+            controller.stop_recording()
+        worker = threading.Thread(target=runtime.on_partial, args=("last words",))
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive()
+        if repeat:
+            # The prior A and B signals can arrive before the final A's
+            # queued slot. They cannot retire a fresh publication by value.
+            token = controller._stream_session_token
+            controller._on_stream_partial_result(token, "last words")
+            controller._on_stream_partial_result(token, "different words")
+        controller.shutdown()
+        assert [entry.text for entry in history.load()] == ["last words"]
+        assert not inserter.calls
+        assert len(controller._unfinished_recording_store.list_recordings()) == 1
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "ending", ["cancel-live", "cancel-finalize", "runtime-error", "empty-final"]
+)
+def test_stream_ending_keeps_latest_provider_partial_before_qt_dispatch(
+    monkeypatch, tmp_path, ending
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "earlier words", engine="soniox", finalize=False
+        )
+    )
+    try:
+        runtime = controller._active_stream_transcriber
+        controller._stream_connect_thread.join(3)
+        assert runtime.on_partial is not None
+        if ending in {"cancel-finalize", "empty-final"}:
+            controller.stop_recording()
+        request = controller._active_request_token
+        session = controller._stream_session_token
+
+        worker = threading.Thread(target=runtime.on_partial, args=("newest words",))
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive()
+        assert controller._current_streaming_partial_text() == "earlier words"
+
+        if ending == "runtime-error":
+            controller._on_stream_runtime_failed(session, "the socket died")
+        elif ending == "empty-final":
+            controller._on_transcription_ready_result(request, "")
+        else:
+            controller.cancel_current_action()
+            if ending == "cancel-finalize":
+                controller._on_transcription_canceled_result(request)
+        app.processEvents()
+
+        assert [entry.text for entry in history.load()] == ["newest words"]
+        expected_pastes = ["newest words"] if ending == "empty-final" else []
+        assert [call[0] for call in inserter.calls] == expected_pastes
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("ending", ["finalizer-failure", "quit"])
+def test_canceled_finalize_keeps_the_partial_sealed_at_cancel(
+    monkeypatch, tmp_path, ending
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "live words", finalize=False
+        )
+    )
+    entered_stop = threading.Event()
+    finish_stop = threading.Event()
+    finalizer = None
+
+    def stop_stream_cancellable(_cancel_check):
+        entered_stop.set()
+        assert finish_stop.wait(3)
+        raise TranscriptionError("inference failed while finalizing")
+
+    try:
+        controller._stream_connect_thread.join(3)
+        runtime = controller._active_stream_transcriber
+        assert runtime.on_partial is not None
+        monkeypatch.setattr(
+            runtime, "stop_stream_cancellable", stop_stream_cancellable, raising=False
+        )
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        worker_fn, args, kwargs = controller._executor.calls[0]
+        finalizer = threading.Thread(target=worker_fn, args=args, kwargs=kwargs)
+        finalizer.start()
+        assert entered_stop.wait(3)
+        runtime.on_partial("older post-stop words")
+        assert job.post_stop_partial == "older post-stop words"
+
+        latest = "newer post-stop words waiting in Qt"
+        publisher = threading.Thread(target=runtime.on_partial, args=(latest,))
+        publisher.start()
+        publisher.join(3)
+        assert not publisher.is_alive()
+        controller.cancel_current_action()
+        assert history.load() == []
+
+        if ending == "quit":
+            controller.shutdown()
+        else:
+            controller.start_recording()
+            next_capture = controller._audio_capture
+            assert next_capture is not None
+        finish_stop.set()
+        finalizer.join(3)
+        assert not finalizer.is_alive()
+        app.processEvents()
+
+        assert [entry.text for entry in history.load()] == [latest]
+        assert not inserter.calls
+        if ending == "finalizer-failure":
+            assert controller._audio_capture is next_capture
+            assert controller._last_transcript == ""
+    finally:
+        finish_stop.set()
+        if finalizer is not None:
+            finalizer.join(3)
+        controller.shutdown()
+
+
+def test_canceled_stream_ready_result_wins_without_touching_the_next_stream(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "first preview", engine="soniox", finalize=False
+        )
+    )
+    try:
+        controller._stream_connect_thread.join(3)
+        old_partial = controller._active_stream_transcriber.on_partial
+        assert old_partial is not None
+        controller.stop_recording()
+        old_request = controller._active_request_token
+        old_partial("first delivered preview")
+
+        worker = threading.Thread(target=old_partial, args=("first queued preview",))
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive()
+        controller.cancel_current_action()
+
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        next_capture = controller._audio_capture
+        next_runtime = controller._active_stream_transcriber
+        assert next_capture is not None
+        assert next_runtime.on_partial is not None
+        next_runtime.on_partial("second preview")
+        old_partial("retired stream preview")
+        controller._on_transcription_ready_result(old_request, "first final")
+        app.processEvents()
+
+        assert controller._audio_capture is next_capture
+        assert controller._current_streaming_partial_text() == "second preview"
+        assert [entry.text for entry in history.load()] == ["first final"]
+        assert not inserter.calls
+    finally:
+        controller.shutdown()

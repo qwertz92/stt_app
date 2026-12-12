@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from stat import S_ISDIR
 
 from .config import APP_NAME, LEGACY_APP_NAME
 
@@ -27,15 +28,41 @@ def appdata_root() -> Path:
         try:
             legacy_path.replace(path)
         except OSError:
-            # If atomic move fails, continue using legacy location.
-            legacy_path.mkdir(parents=True, exist_ok=True)
+            # Another launch may have moved the directory after the check.
+            # Both launches must use the same profile and instance lock.
+            if path.is_dir():
+                return path
+            # Use the existing legacy location on a transient failure. Never
+            # recreate it if another launch moves it after the check above.
             return legacy_path
 
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def existing_appdata_root() -> Path | None:
+def verified_path_mode(path: Path) -> int | None:
+    """Return the mode, or None only when the directory entry is absent."""
+    try:
+        return path.stat().st_mode
+    except FileNotFoundError:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        # An entry with an unavailable link target leaves the path unknown.
+        raise
+
+
+def _verified_directory(path: Path) -> bool:
+    mode = verified_path_mode(path)
+    if mode is not None and not S_ISDIR(mode):
+        raise NotADirectoryError(f"Expected an app data directory at {path}.")
+    return mode is not None
+
+
+def existing_appdata_root(
+    *, base: Path | None = None, verify_access: bool = False
+) -> Path | None:
     """The data folder as it is on disk right now, creating and moving nothing.
 
     `appdata_root` is a *setup* call, not a lookup: it creates the folder, and
@@ -48,13 +75,24 @@ def existing_appdata_root() -> Path | None:
 
     Returns `None` when neither folder exists, because "there is nothing to
     read" is a different answer from "here is where it would go".
+    A diagnostic can supply its original profile base after redirecting APPDATA.
+    `verify_access` requires a directory or confirmed absence for each path
+    examined during profile selection, including the base's missing ancestors.
     """
-    root = _appdata_base_root()
+    root = _appdata_base_root() if base is None else base
+    if verify_access and not _verified_directory(root):
+        # Both stat and lstat of a child can report it missing when an ancestor
+        # is an unresolved directory link. Require a reachable directory above
+        # the missing base before treating its profile as new.
+        if not any(_verified_directory(parent) for parent in root.parents):
+            raise FileNotFoundError(f"Cannot reach the app data filesystem at {root}.")
+        return None
+    is_directory = _verified_directory if verify_access else Path.is_dir
     path = root / APP_NAME
-    if path.is_dir():
+    if is_directory(path):
         return path
     legacy_path = root / LEGACY_APP_NAME
-    if legacy_path.is_dir():
+    if is_directory(legacy_path):
         return legacy_path
     return None
 
@@ -97,9 +135,15 @@ def temp_audio_dir() -> Path:
 
 
 def recordings_dir() -> Path:
-    path = appdata_root() / "recordings"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return resolve_recordings_dir()
+
+
+def default_recordings_dir(*, profile: Path | None = None) -> Path:
+    """Return the default archive path without creating or migrating anything."""
+    if profile is None:
+        base = _appdata_base_root()
+        profile = existing_appdata_root(base=base) or (base / APP_NAME)
+    return profile / "recordings"
 
 
 def unfinished_recordings_dir() -> Path:
@@ -107,12 +151,18 @@ def unfinished_recordings_dir() -> Path:
     return appdata_root() / "unfinished_recordings"
 
 
-def resolve_recordings_dir(configured: str = "") -> Path:
-    """Where recordings are archived: the configured directory, else default."""
+def resolve_recordings_dir(
+    configured: str = "", *, existing_profile: Path | None = None
+) -> Path:
+    """Resolve the archive without creating it when a profile is supplied."""
     value = str(configured or "").strip()
     if value:
         return Path(value)
-    return recordings_dir()
+    profile = existing_profile if existing_profile is not None else appdata_root()
+    path = default_recordings_dir(profile=profile)
+    if existing_profile is None:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 # The name of a file "Archive every recording" wrote, `recording_<date>_<time>_
@@ -143,8 +193,8 @@ KEPT_RECORDING_NAME_RE = re.compile(
 )
 
 
-def transcript_history_path() -> Path:
-    return appdata_root() / "transcript_history.json"
+def transcript_history_path(*, root: Path | None = None) -> Path:
+    return (root if root is not None else appdata_root()) / "transcript_history.json"
 
 
 def benchmark_history_path() -> Path:

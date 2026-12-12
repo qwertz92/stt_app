@@ -16,7 +16,11 @@ from unittest.mock import patch
 
 import pytest
 
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionCanceled,
+    TranscriptionError,
+    request_transcription_shutdown,
+)
 from stt_app.transcriber.funasr_provider import (
     DEFAULT_FUNASR_MODEL,
     FunAsrTranscriber,
@@ -432,6 +436,61 @@ class TestFunAsrInit:
 
 
 class TestFunAsrBatch:
+    def test_quit_before_connect_skips_the_upload(self):
+        transcriber = FunAsrTranscriber(api_key="synthetic-key")
+        transcriber.set_progress_callback(
+            lambda _text: request_transcription_shutdown()
+        )
+        with (
+            patch.object(transcriber, "_connect") as connect,
+            pytest.raises(TranscriptionCanceled),
+        ):
+            transcriber.transcribe_batch(_wav_bytes())
+
+        connect.assert_not_called()
+
+    @pytest.mark.parametrize("cancel_during_open", [True, False])
+    def test_cancel_before_audio_is_sent(self, cancel_during_open):
+        canceled = False
+
+        class CancelingSocket(FakeWS):
+            def recv(self):
+                nonlocal canceled
+                canceled = True
+                return super().recv()
+
+        ws = CancelingSocket([_event("task-started")])
+
+        def connect(_timeout):
+            nonlocal canceled
+            canceled = cancel_during_open
+            return ws
+
+        transcriber = FunAsrTranscriber(api_key="synthetic-key")
+        transcriber.set_cancel_check(lambda: canceled)
+        with (
+            patch.object(transcriber, "_connect", side_effect=connect),
+            pytest.raises(TranscriptionCanceled),
+        ):
+            transcriber.transcribe_batch(_wav_bytes())
+
+        assert len(ws.sent_text) == (0 if cancel_during_open else 1)
+        assert ws.sent_binary == []
+        assert ws.closed
+
+    def test_cancel_during_the_first_frame_stops_the_remaining_audio(self):
+        ws = FakeWS([_event("task-started"), _event("task-finished")])
+        transcriber = FunAsrTranscriber(api_key="synthetic")
+        transcriber.set_cancel_check(lambda: bool(ws.sent_binary))
+        with (
+            patch.object(transcriber, "_connect", return_value=ws),
+            pytest.raises(TranscriptionCanceled),
+        ):
+            transcriber.transcribe_batch(_wav_bytes(pcm=b"\x01\x00" * 16_000))
+        assert len(ws.sent_binary) == 1
+        assert len(ws.sent_text) == 1
+        assert ws.closed
+
     def test_transcribe_combines_finalized_sentences(self):
         ws = FakeWS(
             [
@@ -1356,18 +1415,20 @@ class TestFunAsrUnusableFrames:
         with patch.object(FunAsrTranscriber, "_connect", return_value=ws):
             assert t.transcribe_batch(_wav_bytes()) == "endlich"
 
-    def test_a_shutdown_ends_the_receive_loop(self):
+    @pytest.mark.parametrize("before_upload", [True, False])
+    def test_a_shutdown_ends_the_receive_loop(self, before_upload):
         from stt_app.transcriber.base import (
             request_transcription_shutdown,
             reset_transcription_shutdown_for_tests,
         )
 
-        class _ShutdownOnFirstRecv(FakeWS):
+        class _ShutdownDuringRecv(FakeWS):
             def recv(self):
-                request_transcription_shutdown()
+                if before_upload or self.sent_binary:
+                    request_transcription_shutdown()
                 return super().recv()
 
-        ws = _ShutdownOnFirstRecv(
+        ws = _ShutdownDuringRecv(
             [
                 _event("task-started"),
                 _event("result-generated", "so far", True),
@@ -1378,13 +1439,22 @@ class TestFunAsrUnusableFrames:
         try:
             with (
                 patch.object(FunAsrTranscriber, "_connect", return_value=ws),
-                pytest.raises(TranscriptionError) as excinfo,
+                pytest.raises(
+                    TranscriptionCanceled if before_upload else TranscriptionError
+                ) as excinfo,
             ):
                 t.transcribe_batch(_wav_bytes())
         finally:
             reset_transcription_shutdown_for_tests()
         assert "shutting down" in str(excinfo.value)
-        assert len(ws._events) > 40, "it went on reading after the shutdown"
+        assert ws.closed
+        if before_upload:
+            assert not ws.sent_binary
+            assert len(ws._events) == 51
+        else:
+            assert ws.sent_binary
+            assert "so far" in str(excinfo.value)
+            assert len(ws._events) == 50
 
     def test_the_budget_is_re_read_on_every_frame(self, monkeypatch):
         """A `remaining` computed once outside the loop is the hang B3 measured."""

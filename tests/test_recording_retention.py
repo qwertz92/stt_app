@@ -10,9 +10,12 @@ overwritten, and that file goes once the transcript is in History.
 import concurrent.futures
 import logging
 import os
+import threading
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pytest
 from conftest import (
     FakeCapture,
     FakeOverlay,
@@ -28,7 +31,7 @@ from stt_app.app_paths import ARCHIVED_RECORDING_NAME_RE, KEPT_RECORDING_NAME_RE
 from stt_app.config import FALLBACK_HOTKEY, RETRY_OLDER_FAILURES_MAX
 from stt_app.last_recording_store import LastRecordingStore
 from stt_app.settings_store import AppSettings
-from stt_app.transcript_history import TranscriptHistoryStore
+from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
 
@@ -299,11 +302,9 @@ def test_keep_recordings_prunes_only_archived_recordings(monkeypatch, tmp_path):
 
 
 def test_a_kept_copy_is_named_kept(monkeypatch, tmp_path):
-    from datetime import datetime
-
     controller, app, _unfinished = _controller(monkeypatch, tmp_path)
 
-    kept = controller._keep_audio_in_recordings_folder(
+    kept = controller._keep_audio_with_transcript(
         _SPEECH_LIKE,
         recording_id="rec-1",
         recorded_at=datetime(2026, 11, 24, 10, 0, 0),  # noqa: DTZ001 (local wall clock, as the file names are)
@@ -615,4 +616,101 @@ def test_a_locked_archive_file_does_not_stop_the_prune(monkeypatch, tmp_path, ca
     assert newest.exists()
     assert caplog.text.count("recording_prune_failed") == 1
     controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("original_result", ["complete", "gap"])
+def test_managed_import_keeps_audio_when_the_original_job_finishes(
+    monkeypatch, tmp_path, original_result
+):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, save_last_wav=False, save_all_recordings=False
+    )
+    last = controller._last_recording_store
+    audio = wav_bytes(room_tone(1.0, rms=0.05, seed=11))
+    token = _record(controller, audio)
+    first_id = last.load().recording_id
+    queued_import = threading.Event()
+    result = concurrent.futures.Future()
+    sources = []
+    imported = []
+    submit = controller._executor.submit
+
+    def hold_import(work, *args, **kwargs):
+        if work == controller._transcribe_import_worker:
+            sources.append(args[0])
+            queued_import.set()
+            return result
+        return submit(work, *args, **kwargs)
+
+    monkeypatch.setattr(controller._executor, "submit", hold_import)
+    worker = threading.Thread(
+        target=lambda: imported.append(
+            controller.transcribe_audio_file(
+                str(last.audio_path), expected_recording_id=first_id
+            )
+        ),
+        daemon=True,
+    )
+    gap = " [no text returned for 0:00-0:01]"
+    worker.start()
+    try:
+        assert queued_import.wait(5)
+        assert sources == [audio]
+        [secured] = unfinished.list_recordings()
+        _record(controller, wav_bytes(room_tone(1.0, rms=0.05, seed=12)))
+        assert last.load().recording_id != first_id
+        controller._on_transcription_ready(
+            "Original transcript" + (gap if original_result == "gap" else ""),
+            request_token=token,
+        )
+        result.set_result("Imported transcript" + gap)
+        worker.join(5)
+
+        assert imported == [(True, "Imported transcript" + gap)]
+        entries = controller._history_store.load()
+        assert [entry.source_recording_id for entry in entries] == [first_id, first_id]
+        assert Path(entries[-1].source_audio_path).read_bytes() == audio
+        if original_result == "gap":
+            assert Path(entries[0].source_audio_path).read_bytes() == audio
+        assert secured.path.read_bytes() == audio
+    finally:
+        if not result.done():
+            result.cancel()
+        worker.join(5)
+        controller.shutdown()
+    _ = app
+
+
+def test_finishing_a_dictation_cannot_delete_or_move_a_copy_history_owns(
+    monkeypatch, tmp_path
+):
+    controller, app, unfinished = _controller(monkeypatch, tmp_path)
+    recorded_at = datetime(2026, 11, 24, 10, 0, 0)  # noqa: DTZ001 (local recording time)
+    path = unfinished.save(_SPEECH_LIKE, recording_id="rec-1", recorded_at=recorded_at)
+    assert path is not None
+    controller._secured_recordings["rec-1"] = path
+    controller._history_store.add_entry(
+        TranscriptHistoryEntry.new(
+            text="Earlier import",
+            engine="local",
+            model="small",
+            mode="import",
+            source_audio_path=str(path),
+        ),
+        0,
+    )
+    try:
+        kept = controller._keep_audio_with_transcript(
+            _SPEECH_LIKE, recording_id="rec-1", recorded_at=recorded_at
+        )
+        assert Path(kept) == path
+        controller._release_secured_recording("rec-1")
+        assert path.read_bytes() == _SPEECH_LIKE
+        assert controller._drop_unlinked_audio_copy(
+            str(path), slot_keeps_audio=True
+        ) == str(path)
+        assert path.read_bytes() == _SPEECH_LIKE
+    finally:
+        controller.shutdown()
     _ = app

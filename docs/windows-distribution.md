@@ -148,8 +148,8 @@ evidence to `--report`.
 | ------ | ---------------------------------- | ----- | ---- |
 | `scripts\release_check_file_locks.py` | A settings, history or last-recording file held open by another program (share mode 0) is reported and never overwritten; nothing is moved aside; everything is back after the lock ends | Windows | ~1 s |
 | `scripts\release_check_clipboard_paste.py` | Text, HTML, an image, a file list and Explorer's cut/copy marker survive a dictation byte for byte, and Explorer still moves a cut file; the transcript lands exactly once on the WM_PASTE and the SendInput road; the deferred restore; a foreground change refuses the paste; the paste target check calls a focused EDIT and an Edge textarea a text field and an Edge button not one; WM_PASTE is refused for an Edge window; a dictation over a copied picture adds no Win+V entry (part G); a paste into a window of another process is announced, fetched and reported `read`, and a copy while the app's clipboard owner window holds the clipboard returns within 500 ms (part H) | Windows, pywin32; Microsoft Edge for three of the checks (skipped without it). Four parts take the keyboard focus for a few seconds; the script waits for 12 s of idle first (up to 10 minutes, `--idle-wait-limit SECONDS`), `--skip-focus` leaves them out. Part G plants one real Win+V entry and deletes it again (a regression adds up to two more, which stay and are named); once the history holds 25 entries each new one pushes your oldest out for good, so part G is skipped with fewer than three free places unless you pass `--win-v-may-evict` or clear Win+V first | ~30 s with `--skip-focus`, ~55 s plus the idle wait without |
-| `scripts\release_check_providers.py --clip de.wav:de --clip en.wav:en` | Every remote engine (AssemblyAI, Groq, OpenAI, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR, Speechmatics, Mistral, Meta, OpenRouter, Soniox, Google Gemini, custom endpoint) answers one batch request per clip with a transcript, AssemblyAI, Deepgram, ElevenLabs and Soniox also one realtime session, through the keys stored in the Windows credential manager, and a quit during the AssemblyAI poll ends the wait. An engine without a stored key (Azure without an endpoint, custom without a base URL) is skipped; `--engine NAME` (repeatable) limits the run. The user's saved regions and Azure/custom endpoints are read from the real `settings.json`, read-only. Keys are never printed or written to the report | Network, stored keys, real speech recordings (16 kHz mono PCM16 for the realtime cases). Uses paid quota at every provider with a key: about one request per clip per engine | ~1 min per clip and engine |
-| `scripts\release_check_frozen_bundle.py --exe ...\stt_app.exe --clip de.wav` | The PyInstaller bundle's scan worker finds the cached models, its benchmark worker transcribes with one model per local runtime (onnx-asr, faster-whisper, ORT GenAI, Node/Transformers.js, the Granite CTC runtime), and the GUI stays up for 40 s without an error in its own log. `--node-models` adds all three Node models on WebGPU and CPU | A built `onedir` bundle, the models in the local cache or in a folder given with `--model-dir` (nothing is downloaded; a preferred model that is not there gets a `SKIP ... is not on this PC` line), a real speech recording | ~70 s, ~1 min more with `--node-models` |
+| `scripts\release_check_providers.py --clip de.wav:de --clip en.wav:en` | Every remote engine (AssemblyAI, Groq, OpenAI, Deepgram, ElevenLabs, Azure LLM Speech, Fun-ASR, Speechmatics, Mistral, Meta, OpenRouter, Soniox, Google Gemini, custom endpoint) answers one batch request per clip with a transcript, AssemblyAI, Deepgram, ElevenLabs and Soniox also one realtime session, through the keys stored in the Windows credential manager, and a quit during the AssemblyAI poll ends the wait. Skip reasons distinguish an absent Azure/custom endpoint from a key unavailable for that endpoint. `--engine NAME` (repeatable) limits the run. The user's saved regions and Azure/custom endpoints are read from the real `settings.json`, read-only. Keys are never printed or written to the report | Network, stored keys, real speech recordings (16 kHz mono PCM16 for the realtime cases). Uses paid quota at every provider with a key: about one request per clip per engine | ~1 min per clip and engine |
+| `scripts\release_check_frozen_bundle.py --exe ...\stt_app.exe --clip de.wav` | The PyInstaller bundle's scan worker lists the cached models, its benchmark worker transcribes with one cached model per local runtime (onnx-asr, faster-whisper, ORT GenAI, Node/Transformers.js, the Granite CTC runtime), and the GUI stays up for 40 s without an error in its own log. `--node-models` adds each cached Node model on WebGPU and CPU | A built `onedir` bundle, models in the local cache or a folder given with `--model-dir`, and a real speech recording. No models are downloaded. Runtimes with no cached model are reported as `SKIP`. | ~70 s, ~1 min more with `--node-models` |
 
 ```powershell
 .venv\Scripts\python.exe scripts\release_check_file_locks.py
@@ -166,14 +166,15 @@ for it to finish green (`gh workflow run windows-release.yml --ref main`, then
 `gh run watch`): it runs the identical gate and build the tag will run and
 uploads the installer and ZIP as a three-day artifact, but verifies no tag and
 publishes nothing, so a red gate costs a dry run instead of a published tag.
-Manual runs also remain artifact-only when the selected ref is a tag.
+Manual runs also remain artifact-only when the selected ref is a tag. The
+manual workflow performs a fresh install of that artifact on Windows ARM64
+and checks the packaged benchmark worker's Node.js selection.
 The v0.12.0 build
 failed on a test that only the runner's smaller screen exposes, which no local
 check can reproduce; `docs/agents/build-release-and-testing.md` has the
 details and what the dry run does not cover.
 
-What these four do **not** cover, and nothing automated does: running the
-installer, and installing over an older installed version.
+An upgrade over an older installation requires a separate manual check.
 
 ### Phase 2: Publish official GitHub Releases from tags
 
@@ -188,24 +189,39 @@ The script fetches tags, shows the latest numeric release tag, and proposes the
 current project version when it is newer than the latest release tag; otherwise
 it proposes the next patch version. Press Enter to accept the default, or enter
 an explicit numeric version such as `0.7.0`. It then asks for an explicit `yes`
-confirmation, runs the same `npm audit` the release workflow runs (always, even
-with `--skip-tests`; without npm on PATH, or on an advisory, it stops before
-changing anything), and then changes files, runs `uv lock`, runs checks, creates
-the release metadata commit when one is needed, pushes `main`, creates the
-signed annotated tag, and pushes the tag.
+confirmation and prepares the release in a temporary detached worktree. It
+runs the workflow's `npm audit` before bumping versions there, including with
+`--skip-tests`. A missing npm or a failed audit stops the release. The script
+runs `uv lock` and the local checks there, creates a metadata commit when
+needed, pushes the verified commit to remote `main`, then signs, verifies and
+pushes the tag for that commit. The temporary worktree is removed on exit.
 
-If the final tag push is interrupted, retry from the same clean checkout with
-the same version and remote:
+After a metadata bump is pushed, update the clean local `main` explicitly.
+Use the same remote you released to if it differs from `origin`.
+
+```powershell
+git fetch origin
+git merge --ff-only origin/main
+```
+
+If the final tag push is interrupted, fast-forward the clean local `main`
+first, then retry with the same version and remote.
 
 ```powershell
 python .\scripts\create_release.py --resume-tag --version 0.7.0
 ```
 
-The retry verifies the local tag's signature and target commit, checks the
-release metadata and remote `main`, then pushes that tag if it is missing
-upstream. If the remote already has the same tag object, the script reports
-that it is present. A conflicting tag stops the retry and leaves both tags
-available for inspection.
+The retry verifies the local tag's signature and target commit and checks
+that local and remote `main` match. If other commits have landed, the signed
+commit must still be reachable from the updated `main`. The retry reads
+release metadata from a detached worktree at that signed commit.
+If the tag is missing upstream, the script checks that no newer tag exists,
+audits the lockfile in that worktree, and pushes the verified tag. If the
+remote already has the same tag object, the script confirms it is present
+even after a newer tag lands. A conflicting tag stops the retry and leaves
+both tags available for inspection. If signing failed before
+creating the local tag, fix signing and use the regular release command with
+the same version after fast-forwarding local `main`.
 
 Release pages intentionally publish both user-facing Windows assets:
 

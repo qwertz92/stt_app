@@ -6,12 +6,12 @@ import io
 import json
 import urllib.error
 import wave
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from stt_app.settings_store import AppSettings
 from stt_app.transcriber.azure_provider import (
     DEFAULT_AZURE_SPEECH_MODEL,
     AzureLlmSpeechTranscriber,
@@ -748,7 +748,7 @@ class TestAzureFactoryRouting:
             def get_api_key(self, provider: str) -> str | None:
                 return "test-key" if provider == "azure" else None
 
-        settings = SimpleNamespace(
+        settings = AppSettings(
             engine="azure",
             language_mode="de",
             azure_speech_model="mai-transcribe-2.5",
@@ -762,6 +762,20 @@ class TestAzureFactoryRouting:
         assert transcriber._language_mode == "de"
         assert transcriber._model == "mai-transcribe-2.5"
 
+    def test_factory_refuses_a_raw_key_for_a_previous_endpoint(self):
+        from stt_app.transcriber.factory import create_transcriber
+
+        class RawKeyStore:
+            def get_api_key(self, provider: str) -> str:
+                pytest.fail("the old key must not be requested at the new endpoint")
+
+        saved = AppSettings(engine="azure", azure_endpoint=_ENDPOINT)
+        changed = AppSettings(
+            engine="azure", azure_endpoint="https://new.cognitiveservices.azure.com"
+        ).with_legacy_key_routes(saved)
+        with pytest.raises(TranscriptionError, match="key is missing"):
+            create_transcriber(changed, secret_store=RawKeyStore())
+
     def test_factory_uses_default_model_when_missing(self):
         from stt_app.transcriber.factory import create_transcriber
 
@@ -769,12 +783,48 @@ class TestAzureFactoryRouting:
             def get_api_key(self, provider: str) -> str | None:
                 return "test-key" if provider == "azure" else None
 
-        settings = SimpleNamespace(
+        settings = AppSettings(
             engine="azure",
             language_mode="auto",
             azure_endpoint=_ENDPOINT,
         )
+        # Exercise the factory default even when the settings object has no model.
+        del settings.azure_speech_model
         transcriber = create_transcriber(settings, secret_store=FakeSecretStore())
 
         assert isinstance(transcriber, AzureLlmSpeechTranscriber)
         assert transcriber._model == DEFAULT_AZURE_SPEECH_MODEL
+
+
+def test_cancel_during_request_preparation_stops_azure_upload():
+    transcriber = AzureLlmSpeechTranscriber(api_key="synthetic", endpoint=_ENDPOINT)
+    progress = []
+    transcriber.set_progress_callback(progress.append)
+    transcriber.set_cancel_check(lambda: bool(progress))
+    with (
+        patch("stt_app.transcriber.azure_provider.open_request") as send,
+        pytest.raises(TranscriptionCanceled),
+    ):
+        transcriber.transcribe_batch(b"RIFF fake")
+    assert progress
+    send.assert_not_called()
+
+
+def test_connection_test_checks_quit_at_the_upload_boundary():
+    from stt_app.transcriber.base import request_transcription_shutdown
+
+    transcriber = AzureLlmSpeechTranscriber(api_key="synthetic", endpoint=_ENDPOINT)
+    sent = []
+
+    def send(_request, *, check_upload, **_kwargs):
+        request_transcription_shutdown()
+        check_upload()
+        sent.append(True)
+        raise AssertionError("a diagnostic upload started during shutdown")
+
+    with patch("stt_app.transcriber.azure_provider.open_request", side_effect=send):
+        ok, message = transcriber.test_connection()
+
+    assert not ok
+    assert "shutting down" in message
+    assert sent == []

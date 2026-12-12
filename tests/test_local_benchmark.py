@@ -487,7 +487,7 @@ def test_whisper_records_the_device_and_compute_type_ctranslate2_resolved(
     fake_module.WhisperModel = _FakeWhisperModel
     monkeypatch.setitem(sys.modules, "faster_whisper", fake_module)
     monkeypatch.setattr(
-        local_faster_whisper, "resolve_cached_whisper_snapshot", lambda *_a: None
+        local_faster_whisper, "resolve_cached_whisper_snapshot", lambda *_a: tmp_path
     )
     monkeypatch.setattr(
         local_benchmark.local_runtime_support, "unavailable_reason", lambda _m: None

@@ -9,6 +9,12 @@ tabs, sizing, save/merge and unsaved-changes logic. Entry order is kept, so
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md` (original AGENTS.md: `df2642a`).
 
+- **An unavailable recordings folder must remain editable.** The default path
+  preview, settings comparison and Browse initial location resolve the path
+  without creating the archive. Open Folder reports creation errors. The
+  Import Audio and Benchmark file pickers fall back to the profile directory
+  if neither their chosen archive nor the default archive can be created.
+
 - **Round 41: wording and enabled states** (2026-12-08; labels, hints and
   enabled states only: no key, default or behaviour changed).
   - **A greyed-out control says why in text beside it, not in a tooltip.**
@@ -688,8 +694,42 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **Saves are explicit and failure-safe**: the insecure-storage checkbox is
   pending until Save/Save API Keys; a failed key operation keeps the typed
   value or pending delete and stops unrelated mutations; a provider changed
-  before a later failure still emits `settings_changed` (backends are not
-  transactional); settings are persisted before history is trimmed.
+  before a later failure still emits `provider_keys_changed` and
+  `settings_changed` (backends are not transactional). When a store reports
+  that a write or delete took effect before cleanup failed, the dialog also
+  invalidates that provider's runtime, connection test and model list while
+  keeping the failed edit available for retry. A pending fallback choice is
+  scoped to credential operations on the saving thread under the store's
+  lock. Other threads use the committed mode, and an untouched checkbox in
+  a stale dialog uses that mode for any key writes. Keys newly eligible for
+  plaintext are staged in memory while the opt-in alone commits, including
+  invalidation of model lists affected by newly usable existing keys. The
+  remaining settings commit after the staged keys reach storage. A failed
+  key write preserves pending edits and never trims history. An unverified
+  secure write invalidates the cached runtime even if the opt-in fails.
+  A notification after a partial key change preserves the running controller
+  and overlay settings when the current settings cannot be read. Either Save
+  path publishes the committed fallback mode to the shared credential store.
+  New remote leases use that mode even when the settings notification cannot
+  reload the file, including when the opt-in commits before a staged key
+  fails to publish. Settings are persisted before history is trimmed.
+- **Azure and custom endpoint keys use the address shown when saving.** Both
+  Save buttons reject a key edit on an untouched endpoint field when another
+  dialog has since saved a different destination. Availability metadata uses
+  the endpoint the settings merge will keep. A stored key for another address
+  gets its own badge and can still be removed. Connection tests and custom
+  model listings use an explicitly typed key or a saved key available at the
+  widget's address. A legacy raw key is available for the saved address.
+- **Custom Key Command belongs with the Base URL.** The configured command
+  stays usable at the same normalized destination. To use a command at a
+  different destination, enter it again after changing the URL. Re-entry
+  requires a change to the command text after trimming surrounding spaces.
+  Clear the command to switch to a static key. Test, Test All Configured,
+  Refresh, and Import use this rule before starting work. Both Save paths
+  check the draft, then reject any concurrent merge that pairs a command with
+  a destination from a different configuration. The model-list save test
+  checks that a rejected route change preserves the saved list and that
+  entering the command for the new URL clears the old list on Save.
 - **Error text must be selectable.** One app-wide event filter,
   `dialog_style.install_selectable_message_text`, is the only way to reach
   the `QMessageBox.critical`-style statics; keep it unless every static is

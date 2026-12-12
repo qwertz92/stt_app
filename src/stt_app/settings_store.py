@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .app_paths import settings_path
+from .app_paths import settings_path, transcript_history_path
 from .config import (
     CONCURRENT_TRANSCRIPTION_MODE_CANCEL,
     CONCURRENT_TRANSCRIPTION_MODE_INSERT,
@@ -123,16 +124,20 @@ from .persistence import (
     lock_for_path,
     note_unreadable_store,
     parse_json_bool,
+    publish_after_retiring_backup,
     quarantine_corrupt_file,
     refuse_to_overwrite_unreadable,
     store_unavailable_error,
 )
+from .secret_store import ENDPOINT_KEY_PROVIDERS, credential_endpoint_digest
+from .transcript_history import TranscriptHistoryStore
 
 _LOGGER = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
 CURRENT_SCHEMA_VERSION = SCHEMA_VERSION
+_UNAVAILABLE_LEGACY_KEY_ROUTE = "unavailable"
 _HISTORY_RETENTION_SCHEMA_VERSION = 16
 _SILENCE_GATE_DEFAULT_SCHEMA_VERSION = 22
 _LEGACY_DEFAULT_HISTORY_MAX_ITEMS = 20
@@ -431,6 +436,18 @@ def _exact_int_or_none(value: Any) -> int | None:
     return _int_or_none(value)
 
 
+def _parse_history_limit(value: Any, schema_version: int) -> int | None:
+    limit = _exact_int_or_none(value)
+    if limit is None:
+        return None
+    if (
+        schema_version < _HISTORY_RETENTION_SCHEMA_VERSION
+        and limit == _LEGACY_DEFAULT_HISTORY_MAX_ITEMS
+    ):
+        return DEFAULT_HISTORY_MAX_ITEMS
+    return max(0, min(HISTORY_MAX_ITEMS_MAX, limit))
+
+
 @dataclass(slots=True)
 class AppSettings:
     schema_version: int = CURRENT_SCHEMA_VERSION
@@ -512,6 +529,10 @@ class AppSettings:
     # list. The key command, when set, prints a short-lived token and wins
     # over a stored key; it is a command line, not a secret.
     custom_endpoint: str = DEFAULT_CUSTOM_ENDPOINT
+    # Pin raw credentials to the route saved before its first change. An
+    # empty value denotes an unmodified configuration from before binding.
+    azure_legacy_key_digest: str = ""
+    custom_legacy_key_digest: str = ""
     custom_model: str = DEFAULT_CUSTOM_MODEL
     custom_api_mode: str = DEFAULT_CUSTOM_API_MODE
     custom_key_command: str = DEFAULT_CUSTOM_KEY_COMMAND
@@ -748,24 +769,10 @@ class AppSettings:
         if recordings_max_count < RECORDINGS_MAX_COUNT_UNLIMITED:
             recordings_max_count = DEFAULT_RECORDINGS_MAX_COUNT
         recordings_max_count = min(RECORDINGS_MAX_COUNT_CEILING, recordings_max_count)
-        raw_history_max_items = merged.get(
-            "history_max_items",
-            DEFAULT_HISTORY_MAX_ITEMS,
+        history_max_items = _parse_history_limit(
+            merged.get("history_max_items"), raw_schema_version
         )
-        # `_exact_int_or_none` like `recordings_max_count`: `True` parsed to a
-        # limit of 1 here, and one dictation at that limit deleted every
-        # transcript but the newest (measured: 5 lost from a hand-edited
-        # file).
-        parsed_history_max_items = _exact_int_or_none(raw_history_max_items)
-        if parsed_history_max_items is None:
-            history_max_items = DEFAULT_HISTORY_MAX_ITEMS
-        else:
-            history_max_items = parsed_history_max_items
-        history_max_items = max(0, min(HISTORY_MAX_ITEMS_MAX, history_max_items))
-        if (
-            raw_schema_version < _HISTORY_RETENTION_SCHEMA_VERSION
-            and parsed_history_max_items == _LEGACY_DEFAULT_HISTORY_MAX_ITEMS
-        ):
+        if history_max_items is None:
             history_max_items = DEFAULT_HISTORY_MAX_ITEMS
         silence_gate_enabled = parse_json_bool(
             merged.get("silence_gate_enabled", DEFAULT_SILENCE_GATE_ENABLED),
@@ -971,6 +978,8 @@ class AppSettings:
             azure_endpoint=azure_endpoint,
             funasr_model=remote_models["funasr"],
             custom_endpoint=_text_setting(merged.get("custom_endpoint")),
+            azure_legacy_key_digest=_legacy_key_digest(raw, "azure"),
+            custom_legacy_key_digest=_legacy_key_digest(raw, "custom"),
             custom_model=_text_setting(merged.get("custom_model")),
             custom_api_mode=custom_api_mode,
             custom_key_command=_text_setting(merged.get("custom_key_command")),
@@ -1009,7 +1018,48 @@ class AppSettings:
         data["discovered_models"] = {
             engine: list(models) for engine, models in self.discovered_models.items()
         }
+        for provider in ENDPOINT_KEY_PROVIDERS:
+            field = f"{provider}_legacy_key_digest"
+            if not data[field]:
+                data.pop(field)
         return data
+
+    def allows_legacy_endpoint_key(self, provider: str, endpoint: str) -> bool:
+        digest = credential_endpoint_digest(provider, endpoint)
+        if not digest:
+            return False
+        saved_digest = getattr(self, f"{provider}_legacy_key_digest")
+        if not saved_digest:
+            saved_digest = credential_endpoint_digest(
+                provider, getattr(self, f"{provider}_endpoint")
+            )
+        return digest == saved_digest
+
+    def with_legacy_key_routes(self, stored: AppSettings) -> AppSettings:
+        """Keep raw keys tied to the first saved route, even while inaccessible."""
+        changes = {}
+        for provider in ENDPOINT_KEY_PROVIDERS:
+            field = f"{provider}_legacy_key_digest"
+            endpoint_field = f"{provider}_endpoint"
+            saved_digest = getattr(stored, field)
+            previous = getattr(stored, endpoint_field)
+            endpoint = getattr(self, endpoint_field)
+            if not saved_digest and previous != endpoint:
+                previous_digest = credential_endpoint_digest(provider, previous)
+                if previous_digest != credential_endpoint_digest(provider, endpoint):
+                    saved_digest = previous_digest or _UNAVAILABLE_LEGACY_KEY_ROUTE
+            if saved_digest != getattr(self, field):
+                changes[field] = saved_digest
+        return replace(self, **changes) if changes else self
+
+
+def _legacy_key_digest(raw: dict[str, Any], provider: str) -> str:
+    field = f"{provider}_legacy_key_digest"
+    return (
+        (_text_setting(raw[field]) or _UNAVAILABLE_LEGACY_KEY_ROUTE)
+        if field in raw
+        else ""
+    )
 
 
 def apply_engine_model_selection(
@@ -1093,6 +1143,34 @@ class SettingsStore:
         with self._lock:
             self.save(replace(self.load_for_edit(), **edits))
 
+    def _read_payload(self) -> tuple[dict[str, Any] | None, str]:
+        # A saved settings object always has fields. Normalizing an empty
+        # primary to defaults would also replace the user's backup and could
+        # turn unlimited history into the default finite retention limit.
+        return load_json_with_backup(self._path, expected_type=dict, is_usable=bool)
+
+    def _backup_history_limit(self) -> int | None:
+        try:
+            with backup_path(self._path).open(encoding="utf-8") as backup:
+                payload = json.load(backup)
+        except (FileNotFoundError, RecursionError, ValueError):
+            return None
+        if not isinstance(payload, dict) or not payload:
+            return None
+        schema_version = _int_or_none(payload.get("schema_version")) or 0
+        return _parse_history_limit(
+            payload.get("history_max_items", DEFAULT_HISTORY_MAX_ITEMS), schema_version
+        )
+
+    def _history_limit_after_reset(self) -> int:
+        history_path = transcript_history_path(root=self._path.parent)
+        count = TranscriptHistoryStore.snapshot_count(history_path)
+        if count is None or count >= DEFAULT_HISTORY_MAX_ITEMS:
+            # Applying the default here could delete existing entries on the
+            # next append. A finite limit can still be chosen in History.
+            return 0
+        return DEFAULT_HISTORY_MAX_ITEMS
+
     def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
             # Both, and this is the worst of the five stores that had
@@ -1101,14 +1179,13 @@ class SettingsStore:
             # `settings.json` silently reset every setting and destroyed the
             # one remaining copy in the same call.
             if not self._path.exists() and not backup_path(self._path).exists():
-                settings = AppSettings()
+                settings = AppSettings(
+                    history_max_items=self._history_limit_after_reset()
+                )
                 self.save(settings)
                 return settings
 
-            payload, source = load_json_with_backup(
-                self._path,
-                expected_type=dict,
-            )
+            payload, source = self._read_payload()
             # The backup answered and the primary is there, unopened.
             # The rewrite below is skipped rather than attempted and refused:
             # `save` probes the file and raises `StoreUnavailableError` for
@@ -1131,11 +1208,33 @@ class SettingsStore:
                 return AppSettings()
             if payload is None:
                 quarantine_corrupt_file(self._path, include_backup=True)
-                return AppSettings()
+                return AppSettings(history_max_items=self._history_limit_after_reset())
 
             raw = dict(payload)
 
             settings = AppSettings.from_dict(raw)
+            can_normalize = not primary_unreadable
+            if (
+                can_normalize
+                and "history_max_items" in raw
+                and _exact_int_or_none(raw["history_max_items"]) is None
+            ):
+                # The rest of this snapshot can still be newer than the backup.
+                try:
+                    limit = (
+                        self._backup_history_limit() if source == "primary" else None
+                    )
+                except OSError as exc:
+                    note_unreadable_store(self._path)
+                    if require_readable:
+                        raise store_unavailable_error(backup_path(self._path)) from exc
+                    # Keep both snapshots until we can recover the actual limit.
+                    can_normalize = False
+                    limit = None
+                if can_normalize:
+                    if limit is None:
+                        limit = self._history_limit_after_reset()
+                    settings = replace(settings, history_max_items=limit)
             payload = settings.to_dict()
             # Keys this build does not know are a newer build's, and dropping
             # them is how a shared settings file loses a setting just because
@@ -1157,7 +1256,7 @@ class SettingsStore:
             # existed: every single `load()` rewrote `settings.json` *and*
             # refreshed its `.bak` -- on the Qt thread, and destroying the one
             # older copy a backup exists to be.
-            if not primary_unreadable and (
+            if can_normalize and (
                 source == "backup" or raw != self._payload_for_save(settings, unknown)
             ):
                 # Guarded: the settings are already parsed and correct.
@@ -1267,17 +1366,32 @@ class SettingsStore:
             # The same recovering read `load` uses: with the primary missing or
             # damaged, the backup still holds the moves, and a save that wrote
             # `[]` here wrote it into the backup too.
-            payload, source = load_json_with_backup(self._path, expected_type=dict)
+            payload, source = self._read_payload()
             if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
                 note_unreadable_store(self._path)
                 raise store_unavailable_error(self._path)
             stored = _valid_moves(_stored_moves(payload)) if payload else []
-            self._write(replace(settings, pending_model_moves=stored), extra)
+            withdraws_insecure_fallback = (
+                not settings.allow_insecure_key_storage
+                and payload is not None
+                and parse_json_bool(payload.get("allow_insecure_key_storage"))
+            )
+            if withdraws_insecure_fallback and source != "primary":
+                # Recovery may not have been able to republish the primary.
+                # Never retire the only usable settings snapshot.
+                raise store_unavailable_error(self._path)
+            self._write(
+                replace(settings, pending_model_moves=stored),
+                extra,
+                retire_backup=withdraws_insecure_fallback,
+            )
 
     def _write(
         self,
         settings: AppSettings,
         extra: dict[str, object] | None,
+        *,
+        retire_backup: bool = False,
     ) -> None:
         with self._lock:
             # Before anything is written: a `settings.json` that is there and
@@ -1305,6 +1419,9 @@ class SettingsStore:
                 payload,
                 ensure_ascii=True,
                 keep_backup=True,
+                # An ordinary backup refresh can fail after the primary commits.
+                # The previous backup must not be able to grant fallback again.
+                publish=publish_after_retiring_backup if retire_backup else None,
             )
 
 

@@ -1686,10 +1686,13 @@ class _GeneralTabMixin:
         self._update_remote_model_note()
         self._schedule_unsaved_changes_refresh()
 
-    def _models_fetch_snapshot(self, engine: str) -> dict[str, str]:
+    def _models_fetch_snapshot(
+        self, engine: str, *, api_key: str | None = None
+    ) -> dict[str, str]:
         """What a model fetch needs, read on the GUI thread."""
-        key_field = self._provider_key_edits.get(engine)
-        api_key = self._resolve_api_key(engine, key_field) if key_field else ""
+        if api_key is None:
+            key_field = self._provider_key_edits.get(engine)
+            api_key = self._resolve_api_key(engine, key_field) if key_field else ""
         if engine in REMOTE_MODEL_LIST_ENGINES:
             region = (
                 self._region_shown(engine)
@@ -1718,11 +1721,15 @@ class _GeneralTabMixin:
             snapshot.get("key_command", ""),
         )
 
-    def _invalidate_model_list_if_auth_changed(self, engine: str) -> None:
+    def _invalidate_model_list_if_auth_changed(
+        self, engine: str, *, api_key: str | None = None
+    ) -> None:
         previous = self._model_list_auth.get(engine)
         if previous is None:
             return
-        current = self._model_list_auth_from(self._models_fetch_snapshot(engine))
+        current = self._model_list_auth_from(
+            self._models_fetch_snapshot(engine, api_key=api_key)
+        )
         if current == previous:
             return
         self._model_list_auth.pop(engine)
@@ -1747,6 +1754,9 @@ class _GeneralTabMixin:
             return
         engine = str(self.engine_combo.currentData() or "")
         if engine not in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
+            return
+        if engine == "custom" and (issue := self._custom_key_command_route_issue()):
+            self._set_model_list_note(engine, issue, error=True)
             return
         self._invalidate_model_list_if_auth_changed(engine)
         snapshot = self._models_fetch_snapshot(engine)

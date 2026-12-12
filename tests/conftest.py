@@ -303,6 +303,7 @@ class FakeTextInserter:
         self.should_fail = should_fail
         self.calls = []
         self.restore_flags = []
+        self.expected_foregrounds = []
 
     def insert_text(self, text, target_hwnd=None):
         self.calls.append((text, target_hwnd))
@@ -316,9 +317,13 @@ class FakeTextInserter:
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        *,
+        expected_foreground_hwnd=None,
+        focus_guard=None,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         self.restore_flags.append(restore_clipboard)
+        self.expected_foregrounds.append(expected_foreground_hwnd)
         if self.should_fail:
             raise TextInsertionError("failed insert")
         return True
@@ -484,6 +489,13 @@ class FakeCapture:
         self.stopped = True
         self.stop_calls.append({"drain": drain})
         return self._wav_bytes
+
+    def seal_for_shutdown(self):
+        pass
+
+    def take_buffered_wav(self):
+        wav_bytes, self._wav_bytes = self._wav_bytes, b""
+        return wav_bytes
 
     def save_wav(self, path, wav_bytes):
         self.last_saved_path = path

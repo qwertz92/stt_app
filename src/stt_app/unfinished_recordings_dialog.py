@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -25,6 +26,10 @@ from .settings_dialog_helpers import (
     ElidingLabel,
     _emit_background_signal,
     exception_reason,
+)
+from .transcript_history import (
+    RecoveryAlreadyTranscribedError,
+    RecoveryAudioLinkedError,
 )
 from .ui_feedback import reserve_button_width_for_texts
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
@@ -51,10 +56,11 @@ _DONE = "done"
 _FAILED = "failed"
 _DELETED = "deleted"
 _MOVED = "moved"
+_LINKED = "linked"
 # Rows an action can still take: not yet handled, or handled and failed.
 _ACTIONABLE = (_PENDING, _FAILED)
 # Rows nothing will be asked about again.
-_RESOLVED = (_DONE, _DELETED, _MOVED)
+_RESOLVED = (_DONE, _DELETED, _MOVED, _LINKED)
 
 _COLUMNS = ("Recorded", "Length", "Size", "Status")
 _LATER_TEXT = "Ask again next start"
@@ -103,7 +109,7 @@ def _confirm_delete(parent: QtWidgets.QWidget, count: int) -> bool:
     box = styled_message_box(
         icon=QtWidgets.QMessageBox.Warning,
         title="Delete recordings",
-        text=f"Delete {noun}? They are not in History and cannot be restored.",
+        text=f"Delete {noun}? Deleted audio cannot be restored.",
         buttons=QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         default_button=QtWidgets.QMessageBox.No,
         parent=parent,
@@ -127,9 +133,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
 
     _row_started = QtCore.Signal(str)
     _row_progress = QtCore.Signal(str, str)
-    # recording id, ok, transcript or error, language that ran, language not
-    # offered (both "" when the recorded language was used)
-    _row_finished = QtCore.Signal(str, bool, str, str, str)
+    # Recording id, ok, transcript or error, language that ran, language not
+    # offered (both "" when the recorded language was used), confirmed History link.
+    _row_finished = QtCore.Signal(str, bool, str, str, str, str)
     _run_finished = QtCore.Signal()
 
     def __init__(
@@ -140,6 +146,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         transcribe: TranscribeRecording,
         keep_dir: Path,
         language_note: LanguageNote | None = None,
+        guard_recovery_audio: Callable[..., AbstractContextManager[None]] | None = None,
         reveal: Callable[[Sequence[Path]], bool] = reveal_paths_in_file_manager,
         confirm_delete: Callable[[QtWidgets.QWidget, int], bool] = _confirm_delete,
         parent: QtWidgets.QWidget | None = None,
@@ -149,6 +156,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._store = store
         self._transcribe = transcribe
         self._language_note = language_note or (lambda _recording: None)
+        self._guard_recovery_audio = guard_recovery_audio or (
+            lambda _path, **_kwargs: nullcontext()
+        )
         self._keep_dir = Path(keep_dir)
         self._reveal = reveal
         self._confirm_delete = confirm_delete
@@ -163,7 +173,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         count = len(self._recordings)
         intro = QtWidgets.QLabel(
             f"{count} recording{'s' if count != 1 else ''} from an earlier session "
-            f"{'was' if count == 1 else 'were'} not transcribed."
+            "may still need transcription."
         )
         intro_font = intro.font()
         intro_font.setBold(True)
@@ -370,6 +380,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._update_buttons()
         transcribe = self._transcribe
         language_note = self._language_note
+        guard_recovery_audio = self._guard_recovery_audio
 
         def _run() -> None:
             # A window closed meanwhile only stops the reports: every
@@ -388,6 +399,19 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                         ok, text = transcribe(item, _progress)
                     except Exception as exc:
                         ok, text = False, exception_reason(exc)
+                    resolved_status = ""
+                    if not ok:
+                        try:
+                            with guard_recovery_audio(
+                                item.path, recording_id=item.recording_id
+                            ):
+                                pass
+                        except RecoveryAudioLinkedError:
+                            resolved_status = "Audio linked in History"
+                        except RecoveryAlreadyTranscribedError:
+                            resolved_status = "Already transcribed, in History"
+                        except OSError:
+                            pass
                     emit(
                         self,
                         "_row_finished",
@@ -396,6 +420,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                         str(text),
                         str(ran),
                         str(not_offered),
+                        resolved_status,
                     )
             finally:
                 emit(self, "_run_finished")
@@ -425,9 +450,17 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             self._set_status_cell(recording_id, message.strip())
 
     def _on_row_finished(
-        self, recording_id: str, ok: bool, text: str, ran: str, not_offered: str
+        self,
+        recording_id: str,
+        ok: bool,
+        text: str,
+        ran: str,
+        not_offered: str,
+        resolved_status: str,
     ) -> None:
-        if ok:
+        if resolved_status:
+            self._mark_linked(recording_id, text, status=resolved_status)
+        elif ok:
             self._states[recording_id] = _DONE
             if ran:
                 # One line: the cell elides on the right, so what says why the
@@ -470,12 +503,20 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                 "recording stays here. Point at its status for the error.",
                 error=True,
             )
-        else:
+        elif done:
             self._set_status(
                 f"{done} transcribed into History and listed on the overlay as "
                 "from an earlier session."
             )
+        else:
+            self._set_status("These recordings are already in History.")
         self._update_buttons()
+
+    def _mark_linked(
+        self, recording_id: str, detail: str, *, status: str = "Audio linked in History"
+    ) -> None:
+        self._states[recording_id] = _LINKED
+        self._set_status_cell(recording_id, status, tooltip=detail)
 
     def _reveal_rows(self) -> None:
         chosen = self._selected() or self._recordings
@@ -495,8 +536,11 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         errors = []
         for item in chosen:
             try:
-                self._store.discard(item)
+                with self._guard_recovery_audio(item.path):
+                    self._store.discard(item)
             except OSError as exc:
+                if isinstance(exc, RecoveryAudioLinkedError):
+                    self._mark_linked(item.recording_id, str(exc))
                 errors.append(f"{item.path.name}: {exc}")
                 continue
             self._states[item.recording_id] = _DELETED
@@ -511,8 +555,11 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         errors = []
         for item in self._actionable(self._recordings):
             try:
-                self._store.move_to(item, self._keep_dir)
+                with self._guard_recovery_audio(item.path):
+                    self._store.move_to(item, self._keep_dir)
             except OSError as exc:
+                if isinstance(exc, RecoveryAudioLinkedError):
+                    self._mark_linked(item.recording_id, str(exc))
                 errors.append(f"{item.path.name}: {exc}")
                 continue
             self._states[item.recording_id] = _MOVED

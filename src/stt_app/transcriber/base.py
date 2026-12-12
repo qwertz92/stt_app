@@ -11,6 +11,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextvars import ContextVar
 from pathlib import Path
+from typing import NoReturn
 
 from ..config import (
     DEFAULT_LANGUAGE_MODE,
@@ -51,6 +52,63 @@ def reset_transcription_shutdown_for_tests() -> None:
     _SHUTDOWN.clear()
 
 
+class StreamAudioCancellation:
+    """One live recording's permission to send queued microphone audio."""
+
+    def __init__(self) -> None:
+        self._canceled = threading.Event()
+        self._lock = threading.Lock()
+        self._on_cancel: Callable[[], None] | None = None
+
+    def requested(self) -> bool:
+        return self._canceled.is_set() or transcription_shutdown_requested()
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._canceled.set()
+            on_cancel, self._on_cancel = self._on_cancel, None
+        if on_cancel is not None:
+            self._notify(on_cancel)
+
+    def on_cancel(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            if not self.requested():
+                self._on_cancel = callback
+                return
+        self._notify(callback)
+
+    def clear_callback(self) -> None:
+        with self._lock:
+            self._on_cancel = None
+
+    @staticmethod
+    def _notify(callback: Callable[[], None]) -> None:
+        try:
+            callback()
+        except Exception:
+            # The stop stays latched and normal teardown can retry.
+            _base_logger.exception(
+                "Could not notify the streaming sender of cancellation."
+            )
+
+
+class RemoteStreamAudio:
+    """Attach a cancellation to one remote stream as it opens."""
+
+    _next_stream_audio_cancellation: StreamAudioCancellation | None = None
+
+    def set_stream_audio_cancellation(
+        self, cancellation: StreamAudioCancellation
+    ) -> None:
+        """Pass the controller's cancellation to the next stream's senders."""
+        self._next_stream_audio_cancellation = cancellation
+
+    def _take_stream_audio_cancellation(self) -> StreamAudioCancellation:
+        cancellation = self._next_stream_audio_cancellation
+        self._next_stream_audio_cancellation = None
+        return cancellation if cancellation is not None else StreamAudioCancellation()
+
+
 class TranscriptionError(RuntimeError):
     pass
 
@@ -79,6 +137,18 @@ class TranscriptionCanceled(Exception):
     this when it returns True. It is intentionally not a ``TranscriptionError``
     so callers can distinguish a user cancel from a real failure.
     """
+
+
+class StreamDrainCanceled(TranscriptionCanceled):
+    """Stop reached the drain boundary without an acknowledgment after Cancel."""
+
+    def __init__(self) -> None:
+        super().__init__("Streaming stopped before queued audio could be sent.")
+
+    def raise_with_partial(self, text: str) -> NoReturn:
+        if text.strip():
+            raise IncompleteStreamError(str(self), text) from self
+        raise self
 
 
 # The statuses vendors answer an unknown or unsupported model with: 400 and
@@ -416,6 +486,12 @@ class ITranscriber(ABC):
         """Stop the current transcription if a cancel was requested."""
         if self._is_cancel_requested():
             raise TranscriptionCanceled()
+
+    def _raise_if_batch_upload_canceled(self) -> None:
+        """Check for Quit or Cancel before sending a new batch audio body."""
+        if transcription_shutdown_requested():
+            raise TranscriptionCanceled("The application is shutting down.")
+        self._raise_if_canceled()
 
     def set_language_mode(self, mode: str) -> None:
         """Apply a language selection to an already-created transcriber.

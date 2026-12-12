@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
 import wave
 from dataclasses import dataclass
 from datetime import datetime
@@ -75,6 +76,7 @@ class UnfinishedRecordingStore:
     def __init__(self, directory: Path | None = None) -> None:
         # Resolved lazily: building a controller must not create folders.
         self._directory = directory
+        self._save_lock = threading.Lock()
 
     @property
     def directory(self) -> Path:
@@ -101,14 +103,15 @@ class UnfinishedRecordingStore:
         safe_id = safe_recording_id(recording_id)
         if not safe_id:
             raise ValueError("a recording id is required")
-        if self.find(safe_id) is not None:
-            return None
         stamp = recorded_at.strftime(_STAMP_FORMAT)
         language = safe_recording_id(language_mode).lower()
         suffix = f".{language}" if language else ""
-        path = self.directory / f"unfinished_{stamp}_{safe_id}{suffix}.wav"
-        atomic_write_bytes(path, bytes(wav_bytes))
-        return path
+        with self._save_lock:
+            if self.find(safe_id) is not None:
+                return None
+            path = self.directory / f"unfinished_{stamp}_{safe_id}{suffix}.wav"
+            atomic_write_bytes(path, bytes(wav_bytes))
+            return path
 
     def find(self, recording_id: str) -> UnfinishedRecording | None:
         safe_id = safe_recording_id(recording_id)

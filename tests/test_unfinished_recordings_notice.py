@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from PySide6 import QtCore, QtWidgets
@@ -91,6 +93,38 @@ def test_the_notice_lists_the_quits_recordings_and_the_last_recording(
     dialog.close()
 
 
+def test_a_blocked_default_archive_does_not_prevent_startup_recovery(
+    app, stores, tmp_path
+):
+    last, history, unfinished = stores
+    archive = tmp_path / "recordings"
+    archive.write_bytes(b"not a directory")
+    state = last.save_recording(b"RIFF-last", keep_after_success=False)
+
+    dialog = main_module._offer_unfinished_recordings(
+        last_recording_store=last,
+        history_store=history,
+        unfinished_store=unfinished,
+        transcribe=lambda *_args: (True, "text"),
+        keep_dir="",
+    )
+
+    assert dialog is not None
+    try:
+        assert dialog._keep_dir == archive
+        recording = unfinished.find(state.recording_id)
+        assert recording.path.read_bytes() == b"RIFF-last"
+        assert not last.audio_path.exists()
+        assert dialog.reveal_button.isEnabled()
+
+        dialog.keep_button.click()
+        assert archive.read_bytes() == b"not a directory"
+        assert recording.path.read_bytes() == b"RIFF-last"
+        assert "Not moved" in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+
 def test_the_last_recordings_language_goes_with_it_into_the_list(app, stores, tmp_path):
     """Owner decision 2026-10-17: a retry uses the language the recording was
     made in. The managed slot is the only place that language is stored
@@ -169,6 +203,210 @@ def test_a_file_a_history_entry_points_at_is_not_deleted(app, stores, tmp_path):
 
     assert _offer(stores, tmp_path) is None
     assert linked.path.exists()
+
+
+def test_partial_history_keeps_linked_audio_out_of_the_startup_notice(
+    app, stores, tmp_path
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "linked1")
+    matched = _keep(unfinished, "matched1")
+    pending = _keep(unfinished, "pending1")
+    linked_entry = _history_entry("Partial transcript with retained audio", "linked1")
+    linked_entry.source_audio_path = str(linked.path)
+    history.save([linked_entry, _history_entry("Already transcribed", "matched1")])
+    intact = json.loads(history.path.read_text(encoding="utf-8"))
+    history.path.write_text(json.dumps([*intact, {"text": None}]), encoding="utf-8")
+
+    dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    assert dialog._recordings == [matched, pending]
+    assert linked.path.exists()
+    assert matched.path.exists()
+    dialog.close()
+
+
+def test_locked_history_backup_protects_linked_audio_without_cleaning_up_by_id(
+    app, stores, tmp_path, files_no_read_gets_past
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "linked1")
+    matched = _keep(unfinished, "matched1")
+    linked_entry = _history_entry("Transcript with retained audio", "linked1")
+    linked_entry.source_audio_path = str(linked.path)
+    history.save([linked_entry, _history_entry("Already transcribed", "matched1")])
+    original_history = history.path.read_bytes()
+
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        assert dialog._recordings == [matched]
+        assert linked.path.exists()
+        assert matched.path.exists()
+        assert history.path.read_bytes() == original_history
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("operation", ["delete", "move"])
+def test_notice_rechecks_history_before_changing_a_recording(
+    app, stores, tmp_path, monkeypatch, files_no_read_gets_past, operation
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "newer")
+    entry = _history_entry("The newer transcript retained its audio", "newer")
+    entry.source_audio_path = str(linked.path)
+    history.save([entry])
+    history.path.with_name(f"{history.path.name}.bak").write_text(
+        "[]", encoding="utf-8"
+    )
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        assert dialog._recordings == [linked]
+        dialog.table.selectRow(0)
+        monkeypatch.setattr(dialog, "_confirm_delete", lambda *_args: True)
+        button = dialog.delete_button if operation == "delete" else dialog.keep_button
+        button.click()
+
+        assert linked.path.read_bytes() == b"RIFF"
+        assert "linked" in dialog.status_label.text().lower()
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+@pytest.fixture
+def aliased_recordings(stores, tmp_path):
+    last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    alias = tmp_path / "aliased"
+    try:
+        alias.symlink_to(unfinished.directory, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Directory links are unavailable: {exc}")
+    return (last, history, UnfinishedRecordingStore(alias)), recording
+
+
+def test_startup_preserves_audio_linked_through_a_directory_alias(
+    app, aliased_recordings, tmp_path
+):
+    stores, recording = aliased_recordings
+    _last, history, _unfinished = stores
+    entry = _history_entry("A language fallback retained audio", recording.recording_id)
+    entry.source_audio_path = str(recording.path)
+    history.save([entry])
+
+    assert _offer(stores, tmp_path) is None
+    assert recording.path.read_bytes() == b"RIFF"
+
+
+@pytest.mark.parametrize("operation", ["delete", "move"])
+def test_notice_retires_a_row_linked_through_a_directory_alias(
+    app, aliased_recordings, tmp_path, monkeypatch, operation
+):
+    stores, recording = aliased_recordings
+    _last, history, _unfinished = stores
+    dialog = _offer(stores, tmp_path)
+    assert dialog is not None
+    try:
+        entry = _history_entry("Imported after the dialog opened", "")
+        entry.source_audio_path = str(recording.path)
+        history.save([entry])
+        dialog.table.selectRow(0)
+        monkeypatch.setattr(dialog, "_confirm_delete", lambda *_args: True)
+        button = dialog.delete_button if operation == "delete" else dialog.keep_button
+        button.click()
+
+        assert recording.path.read_bytes() == b"RIFF"
+        assert "linked" in dialog.table.item(0, 3).text().lower()
+        assert not dialog.transcribe_all_button.isEnabled()
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_startup_leaves_audio_when_its_identity_cannot_be_checked(
+    app, stores, tmp_path, monkeypatch
+):
+    _last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    history.save(
+        [_history_entry("A matching ID is only a hint", recording.recording_id)]
+    )
+    resolve = Path.resolve
+
+    def _resolve(path, *args, **kwargs):
+        if path == recording.path:
+            raise PermissionError("The original path is temporarily unavailable")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _resolve)
+    dialog = _offer(stores, tmp_path)
+    assert dialog is not None
+    try:
+        assert recording.path.read_bytes() == b"RIFF"
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_notice_leaves_audio_in_place_with_partial_history_then_allows_retry(
+    app, stores, tmp_path
+):
+    _last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    history.save([_history_entry("A different recording", "elsewhere")])
+    intact = history.path.read_text(encoding="utf-8")
+    history.path.write_text(
+        json.dumps([*json.loads(intact), {"text": None}]), encoding="utf-8"
+    )
+    dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        dialog.keep_button.click()
+        assert recording.path.read_bytes() == b"RIFF"
+        assert "history" in dialog.status_label.text().lower()
+        assert dialog.reveal_button.isEnabled()
+
+        history.path.write_text(intact, encoding="utf-8")
+        dialog.keep_button.click()
+        assert not recording.path.exists()
+        assert (tmp_path / "recordings" / recording.path.name).read_bytes() == b"RIFF"
+    finally:
+        dialog.close()
+
+
+def test_locked_history_backup_keeps_a_gap_recording_in_the_managed_slot(
+    app, stores, tmp_path, files_no_read_gets_past
+):
+    last, history, unfinished = stores
+    state = last.save_recording(b"RIFF-last", keep_after_success=False)
+    last.mark_failed("Could not keep a separate copy of the recording")
+    history.save(
+        [
+            _history_entry(
+                "Text before [no text returned for 0:10-0:20] and after",
+                state.recording_id,
+            )
+        ]
+    )
+
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    if dialog is not None:
+        dialog.close()
+    assert dialog is None
+    assert last.has_recoverable_recording()
+    assert last.audio_path.read_bytes() == b"RIFF-last"
+    assert unfinished.list_recordings() == []
 
 
 def test_nothing_unfinished_shows_nothing(app, stores, tmp_path):

@@ -5,6 +5,7 @@ import math
 
 import pytest
 
+from stt_app import persistence
 from stt_app.config import (
     DEFAULT_ALLOW_INSECURE_KEY_STORAGE,
     DEFAULT_ASSEMBLYAI_MODEL,
@@ -48,6 +49,230 @@ from stt_app.settings_store import (
     AppSettings,
     SettingsStore,
 )
+
+
+@pytest.mark.parametrize("failure", ["backup read", "backup unlink", "primary replace"])
+def test_storage_opt_out_preserves_settings_if_commit_is_refused(
+    tmp_path, monkeypatch, failure
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    old = AppSettings(allow_insecure_key_storage=True, history_max_items=0)
+    store.save(old, extra={"future_setting": "keep"})
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+    path_type = type(path)
+    read_bytes = path_type.read_bytes
+    unlink = path_type.unlink
+    replace = path_type.replace
+
+    def read_or_refuse(file):
+        if file == backup and failure == "backup read":
+            raise PermissionError("backup read refused")
+        return read_bytes(file)
+
+    def unlink_or_refuse(file, *args, **kwargs):
+        if file == backup and failure == "backup unlink":
+            raise PermissionError("backup unlink refused")
+        return unlink(file, *args, **kwargs)
+
+    def replace_or_refuse(file, target):
+        if target == path and failure == "primary replace":
+            raise PermissionError("primary replace refused")
+        return replace(file, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(path_type, "read_bytes", read_or_refuse)
+        fault.setattr(path_type, "unlink", unlink_or_refuse)
+        fault.setattr(path_type, "replace", replace_or_refuse)
+        with pytest.raises(PermissionError, match="refused"):
+            store.update_fields(allow_insecure_key_storage=False)
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    store.update_fields(allow_insecure_key_storage=False)
+    path.unlink()
+    assert store.load().history_max_items == 0
+    assert not store.load().allow_insecure_key_storage
+    assert json.loads(path.read_bytes())["future_setting"] == "keep"
+
+
+def test_storage_opt_out_preserves_only_copy_when_primary_cannot_be_recovered(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    store.save(AppSettings(allow_insecure_key_storage=True, history_max_items=0))
+    backup_bytes = backup.read_bytes()
+    path.unlink()
+    write = persistence.atomic_write_text
+
+    def refuse_primary(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("primary recovery refused")
+        return write(file, *args, **kwargs)
+
+    monkeypatch.setattr(persistence, "atomic_write_text", refuse_primary)
+    with pytest.raises(StoreUnavailableError):
+        store.update_fields(allow_insecure_key_storage=False)
+
+    assert not path.exists()
+    assert backup.read_bytes() == backup_bytes
+
+
+def test_an_empty_settings_object_does_not_reset_unlimited_history(tmp_path):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0, language_mode="de"))
+    path.write_text("{}", encoding="utf-8")
+
+    restored = store.load_for_edit()
+    assert restored.history_max_items == 0
+    assert restored.language_mode == "de"
+    for candidate in (path, backup_path(path)):
+        assert (
+            json.loads(candidate.read_text(encoding="utf-8"))["history_max_items"] == 0
+        )
+
+
+@pytest.mark.parametrize(
+    ("backed_up_limit", "backup_schema", "expected"),
+    [
+        (0, CURRENT_SCHEMA_VERSION, 0),
+        (800, CURRENT_SCHEMA_VERSION, 800),
+        (20, CURRENT_SCHEMA_VERSION, 20),
+        (20, 15, DEFAULT_HISTORY_MAX_ITEMS),
+    ],
+)
+def test_a_malformed_history_limit_recovers_only_that_field(
+    tmp_path, backed_up_limit, backup_schema, expected
+):
+    path = tmp_path / "settings.json"
+    primary = AppSettings(language_mode="de", overlay_opacity_percent=40).to_dict()
+    primary["history_max_items"] = None
+    path.write_text(json.dumps(primary), encoding="utf-8")
+    backup = backup_path(path)
+    backup.write_text(
+        json.dumps(
+            {"schema_version": backup_schema, "history_max_items": backed_up_limit}
+        ),
+        encoding="utf-8",
+    )
+
+    restored = SettingsStore(path).load_for_edit()
+
+    assert restored.history_max_items == expected
+    for candidate in (path, backup):
+        saved = json.loads(candidate.read_text(encoding="utf-8"))
+        assert saved["history_max_items"] == expected
+        assert saved["language_mode"] == "de"
+        assert saved["overlay_opacity_percent"] == 40
+
+
+@pytest.mark.parametrize(
+    ("primary_retention", "expected"),
+    [({}, DEFAULT_HISTORY_MAX_ITEMS), ({"history_max_items": 20}, 20)],
+)
+def test_valid_or_missing_history_limit_uses_the_primary(
+    tmp_path, primary_retention, expected
+):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    primary = {"schema_version": CURRENT_SCHEMA_VERSION, **primary_retention}
+    path.write_text(json.dumps(primary), encoding="utf-8")
+
+    assert store.load_for_edit().history_max_items == expected
+
+
+@pytest.mark.parametrize("damaged", ["primary", "backup"])
+def test_settings_recover_after_excessive_json_nesting(tmp_path, damaged):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    nested = "[" * 10000 + "0" + "]" * 10000
+    if damaged == "primary":
+        path.write_text(nested, encoding="utf-8")
+        expected = 0
+    else:
+        path.write_text('{"history_max_items": null}', encoding="utf-8")
+        backup_path(path).write_text(nested, encoding="utf-8")
+        expected = DEFAULT_HISTORY_MAX_ITEMS
+
+    assert store.load_for_edit().history_max_items == expected
+
+
+def test_startup_keeps_a_temporarily_unreadable_history_limit_backup(
+    tmp_path, files_no_read_gets_past
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    primary_bytes = b'{"history_max_items": null, "language_mode": "de"}'
+    path.write_bytes(primary_bytes)
+    backup_bytes = backup.read_bytes()
+
+    with files_no_read_gets_past(backup):
+        assert store.load().language_mode == "de"
+        with pytest.raises(StoreUnavailableError):
+            store.load_for_edit()
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    assert store.load_for_edit().history_max_items == 0
+
+
+@pytest.mark.parametrize(
+    ("payload", "entry_count"),
+    [
+        (None, DEFAULT_HISTORY_MAX_ITEMS - 1),
+        (
+            {"history_max_items": DEFAULT_HISTORY_MAX_ITEMS},
+            DEFAULT_HISTORY_MAX_ITEMS + 1,
+        ),
+        (
+            {"schema_version": 15, "history_max_items": 20},
+            DEFAULT_HISTORY_MAX_ITEMS + 1,
+        ),
+        ({"language_mode": "de"}, DEFAULT_HISTORY_MAX_ITEMS + 1),
+    ],
+)
+def test_history_reset_preserves_a_valid_limit_or_a_default_with_room(
+    tmp_path, payload, entry_count
+):
+    path = tmp_path / "settings.json"
+    history_path = tmp_path / "transcript_history.json"
+    history_path.write_text(
+        json.dumps([{"text": "An entry"}] * entry_count), encoding="utf-8"
+    )
+    if payload is not None:
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert (
+        SettingsStore(path).load_for_edit().history_max_items
+        == DEFAULT_HISTORY_MAX_ITEMS
+    )
+
+
+def test_unreadable_history_during_settings_reset_is_kept_when_reads_resume(
+    tmp_path, files_no_read_gets_past
+):
+    path = tmp_path / "settings.json"
+    history_path = tmp_path / "transcript_history.json"
+    history_payload = json.dumps([{"text": "An entry"}] * DEFAULT_HISTORY_MAX_ITEMS)
+    history_path.write_text(history_payload, encoding="utf-8")
+    # An older, smaller backup gives no information about the newer primary.
+    backup_path(history_path).write_text("[]", encoding="utf-8")
+
+    with files_no_read_gets_past(history_path):
+        assert SettingsStore(path).load().history_max_items == 0
+
+    assert history_path.read_text(encoding="utf-8") == history_payload
+    assert backup_path(history_path).read_text(encoding="utf-8") == "[]"
+    assert SettingsStore(path).load_for_edit().history_max_items == 0
 
 
 def test_load_defaults_creates_file(tmp_path):
@@ -1756,6 +1981,23 @@ def test_the_preferred_device_survives_settings_without_the_field():
     assert preferred_onnx_device(SimpleNamespace()) == ""
 
 
+@pytest.mark.parametrize(
+    ("provider", "endpoint"),
+    [
+        ("azure", "a-resource"),
+        ("custom", "https://a.example.invalid/v1"),
+    ],
+)
+def test_an_invalid_legacy_route_does_not_authorize_a_new_server(
+    tmp_path, provider, endpoint
+):
+    store = SettingsStore(tmp_path / "settings.json")
+    initial = AppSettings()
+    edited = dataclasses.replace(initial, **{f"{provider}_endpoint": endpoint})
+    store.save(edited.with_legacy_key_routes(initial))
+    assert not store.load().allows_legacy_endpoint_key(provider, endpoint)
+
+
 def test_the_custom_endpoint_settings_round_trip_and_default(tmp_path):
     from stt_app.settings_store import apply_engine_model_selection
 
@@ -2786,7 +3028,7 @@ def test_a_pending_move_to_a_model_retired_since_lands_on_its_final_successor(
     assert store.load().pending_model_moves == []
 
 
-@pytest.mark.parametrize("primary", ["missing", "damaged"])
+@pytest.mark.parametrize("primary", ["missing", "damaged", "empty"])
 def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary):
     path = tmp_path / "settings.json"
     good = AppSettings().to_dict()
@@ -2796,6 +3038,9 @@ def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary
     backup_path(path).write_text(json.dumps(good), encoding="utf-8")
     if primary == "damaged":
         path.write_text("{nope", encoding="utf-8")
+
+    if primary == "empty":
+        path.write_text("{}", encoding="utf-8")
 
     SettingsStore(path).save(AppSettings())
 

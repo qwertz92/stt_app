@@ -98,8 +98,9 @@ History layout and native runtime cleanup in its
 - **Remote batch parts are independent**: a sentence across a cut is split,
   language detection runs per part, no previous-part prompt (vocabulary goes
   with every part). A cancel between parts discards finished parts (audio
-  stays reachable via Import/recovery, not Retry); a request in flight runs on.
-  Neither Cancel nor Quit ends it; its socket bound does. For Google Gemini
+  stays reachable via Import/recovery, not Retry). Cancel and Quit can stop a
+  new upload after connection setup. An HTTP request whose body has started
+  runs on until its socket bound. For Google Gemini
   that bound is 120 s plus the part's length (`_REQUEST_BASE_TIMEOUT_S`, the
   request is synchronous), so up to about 32 minutes for a 30-minute part.
   By design: a previous-part prompt differs per provider and is not offered
@@ -152,17 +153,12 @@ History layout and native runtime cleanup in its
   re-paste inserts it; and the failed whole-dictation re-paste is the paste
   the user asked for, so its Insert retries exactly that. Keeping the tail's
   Insert instead is ~1 h if the owner prefers it.
-- **A paced Insert of a row-less offer keeps the text it was pressed for**
-  (2026-10-09, P4, from code): an Insert pressed inside the previous
-  paste's restore window is held as `_PendingRepaste`, and
-  `_run_pending_repaste` rebuilds the text from rows when it runs -- F10's
-  waiting rows and an Insert built from rows -- but not for an offer
-  without rows (a streaming tail, a failed re-paste of a text that has no
-  row). An edit saved within those up to 1.5 s moves such an offer, but
-  the held Insert still pastes the old text. Kept: the held Insert runs at
-  most 1.5 s after the press, so an edit would have to be saved within
-  that time; a fix (remember that the request was the offer's and read the
-  offer again when it runs) is ~30 min with its tests.
+- **Live insertion can distinguish native controls by HWND.** A field switch
+  inside Chromium or Electron can keep the same foreground, focus and caret
+  HWNDs. The live insert guard then has no native change to detect. This also
+  applies to other applications that share a native control across fields, and
+  to moving the selection within one control. A Windows test with two editable
+  fields in the same browser window is needed to verify element-level detection.
 - **The paste target check sees only Chromium windows and Win32 carets**
   (2026-10-03). A paste into a non-text element of any other application
   -- a Win32 button, a Qt or Java window, a terminal that draws its own
@@ -300,14 +296,12 @@ History layout and native runtime cleanup in its
   itself is gone after the quit; only its text in history remains. A quit
   that skips the window (SIGINT/SIGTERM, Windows ending the session -- the
   latter not checked) drops held pastes as before; unfinished recordings
-  are still kept by `shutdown`. A streaming finalize tail whose insert
-  fails gets an Insert offer but no row, so the overlay's not-inserted
-  badge does not count it either, and the next recording retires that
-  offer (2026-10-09). Kept: a row store is ~4 h and the
-  owner chose the quit window (2026-10-09). The tail row is not just a
-  missing call: rows keep stripped text and a tail's leading space is what
-  separates it from the streamed words, and F10 would have to order a tail
-  row against failed batch rows (~4 h once decided).
+  are still kept by `shutdown`. A definite foreground streaming tail
+  refusal gets an Insert offer without a row, so the badge does not count
+  it and the next recording retires the offer. An uncertain paced send,
+  a delayed negative check or a refusal behind a newer overlay does leave
+  a row. Such rows preserve the tail's separator and follow delivery order.
+  The owner chose the quit window over persisting rows (2026-10-09).
 - **Rare gaps of the quit window** (2026-10-09, review of 3ee1e23, P3/P4):
   a finished result held for its paste whose history write was refused (an
   unreadable history) exists only in memory, so Quit now drops it although
@@ -380,10 +374,10 @@ History layout and native runtime cleanup in its
   `copy_on_error` fallback (`QGuiApplication.clipboard().setText`) leaves a
   failed paste's transcript on the clipboard as an ordinary copy, so it is
   in Win+V: the user is meant to paste it by hand.
-- **A streaming tail behind live text is not paced** (2026-10-09; the order
+- **A streaming tail behind an unrelated paste can overtake it** (2026-10-09; the order
   part of the old entry is resolved, `docs/agents/text-insertion.md`). A
-  finalize whose dictation already inserted live text pastes its tail at
-  once, even inside the restore window of a paste the finalize's own flush
+  finalize whose dictation already inserted live text can paste its tail at
+  once, inside the restore window of a paste the finalize's own flush
   just made for another window's queued result, or of a re-paste the user
   sent into another window during the stream (2026-10-09; the stream's live
   inserts wait for that one, the tail does not); a late reader of that paste
@@ -440,7 +434,11 @@ History layout and native runtime cleanup in its
 - **The readiness probe cannot see a browser renderer's delay**: for
   `Chrome_RenderWidgetHostHWND` the `WM_NULL` round trip answers for the UI
   thread, not the renderer. `CLIPBOARD_RESTORE_DELAY_S` (1.5 s) bounds it;
-  `keep_transcript_in_clipboard` closes it. Measured 2026-11-25 on Edge
+  `keep_transcript_in_clipboard` closes it for a retained single paste.
+  Keeping a full streamed transcript after live appends has a bounded
+  three-second wait before replacing the last append. A healthy window
+  with a renderer still blocked after that can still fetch the full text.
+  Measured 2026-11-25 on Edge
   and Chrome with a page whose main thread was busy for 2.2 s when the
   keystroke arrived: the textarea received the *previous* clipboard text
   after the 1.5 s restore -- the transcript was reported as inserted and
@@ -452,10 +450,13 @@ History layout and native runtime cleanup in its
   after the keystroke and received the *transcript*, because a transcript
   nobody has fetched is not replaced at 1.5 s. A renderer late by more than
   3 s still gets the old clipboard, and the paste is then reported as not
-  inserted. The owner's log has pastes into the Claude desktop app whose
-  caret check took 754 ms instead of the usual 28 ms, or found the caret
-  only at its third reading, followed by a hand-made re-paste seconds
-  later; a renderer late by more than 1.5 s was not observed directly.
+  inserted. If a second queued transcript has already replaced it when
+  the renderer resumes, both keystrokes can paste the second transcript and
+  the first can be lost from the target. The owner's log has pastes into the
+  Claude desktop app whose caret check took 754 ms instead of the usual
+  28 ms, or found the caret only at its third reading, followed by a
+  hand-made re-paste seconds later. A renderer late by more than 1.5 s
+  was not observed directly.
   Open for Chrome and Edge: a longer restore delay (costs the pace between
   queued pastes), or "Keep transcript in clipboard". Kept 2026-10-03: no
   API says a renderer read the clipboard.
@@ -745,11 +746,6 @@ History layout and native runtime cleanup in its
   - Constructed, not seen from a real model: a mark that flickers on an
     early word in every chunk keeps live typing at zero words until the
     final, which then inserts everything.
-  - The wider edge marks extend the known coincidental-overlap case to the
-    ellipsis, quotes and brackets: partials `["der is is…", "is is"]` with
-    the final "is is is" type "der" and then freeze (the same input with "."
-    already did before). It needs a partial that drops the dictation's
-    head, which providers that send the whole session's text do not send.
 - **Edge cases of the move from a retired local model to its successor**
   (accepted 2026-11-26 after five review rounds, P3/P4, `controller.py`,
   `settings_dialog_local.py`):

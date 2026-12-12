@@ -502,3 +502,17 @@ class TestOpenAIStreaming:
             t.stop_stream()
         with pytest.raises(NotImplementedError, match="disabled"):
             t.abort_stream()
+
+
+def test_cancel_during_request_preparation_stops_openai_upload():
+    transcriber = OpenAITranscriber(api_key="synthetic")
+    progress = []
+    transcriber.set_progress_callback(progress.append)
+    transcriber.set_cancel_check(lambda: bool(progress))
+    with (
+        patch("stt_app.transcriber.openai_provider.open_request") as send,
+        pytest.raises(TranscriptionCanceled),
+    ):
+        transcriber.transcribe_batch(b"RIFF fake")
+    assert progress
+    send.assert_not_called()

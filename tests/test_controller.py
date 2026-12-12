@@ -50,7 +50,7 @@ from stt_app.settings_store import (
     SettingsStore,
     apply_engine_model_selection,
 )
-from stt_app.text_inserter import TextInsertionError
+from stt_app.text_inserter import TextInserter, TextInsertionError
 from stt_app.transcript_history import TranscriptHistoryStore
 
 
@@ -156,8 +156,33 @@ def test_controller_restores_target_focus_before_insert():
 
     assert focus_helper.restore_calls == [555]
     assert inserter.calls == [("hello world", 555, settings.paste_mode)]
+    assert inserter.expected_foregrounds == [555]
 
     controller.shutdown()
+    _ = app
+
+
+def test_controller_sends_the_top_level_target_and_the_focused_paste_child():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    inserter = FakeTextInserter()
+    focus = FakeWindowFocusHelper()
+    controller = DictationController(
+        settings_store=FakeSettingsStore(AppSettings(paste_mode="auto")),
+        hotkey_manager=FakeHotkeyManager(),
+        cancel_hotkey_manager=FakeHotkeyManager(),
+        overlay=FakeOverlay(),
+        text_inserter=inserter,
+        logger=logging.getLogger("test.controller"),
+        window_focus_helper=focus,
+    )
+    try:
+        assert controller._insert_text_at_target(
+            "hello", restore_focus=True, target_handle=focus.captured
+        )
+        assert inserter.calls == [("hello", focus.captured_caret, "auto")]
+        assert inserter.expected_foregrounds == [focus.captured]
+    finally:
+        controller.shutdown()
     _ = app
 
 
@@ -314,6 +339,7 @@ def test_controller_preserves_clipboard_on_contention_error(monkeypatch):
             target_hwnd=None,
             paste_mode="auto",
             restore_clipboard=True,
+            **_kwargs,
         ):
             raise TextInsertionError(
                 "Clipboard changed during paste.",
@@ -357,6 +383,7 @@ def test_failed_insert_shows_the_transcript_and_copies_only_it(monkeypatch):
             target_hwnd=None,
             paste_mode="auto",
             restore_clipboard=True,
+            **_kwargs,
         ):
             raise TextInsertionError("Target window did not accept the paste.")
 
@@ -965,6 +992,73 @@ def test_controller_streaming_aborts_when_focus_control_changes(monkeypatch):
     _ = app
 
 
+def test_live_streaming_does_not_insert_into_a_new_child_during_clipboard_settle():
+    focus = FakeWindowFocusHelper()
+
+    class Clipboard:
+        def __init__(self):
+            self.text = "original clipboard"
+            self.insertions = []
+
+        def get_foreground_window(self):
+            return focus.current
+
+        def capture_clipboard_state(self):
+            return self.text
+
+        def get_clipboard_text(self):
+            return self.text
+
+        def set_clipboard_text(self, text, exclude_from_history=False):
+            self.text = text
+
+        def restore_clipboard_state(self, text):
+            self.text = text
+
+        def send_ctrl_v(self):
+            self.insertions.append((focus.current_focus, self.text))
+
+    change_focus = True
+
+    def settle_clipboard(_delay):
+        if change_focus:
+            focus.current_focus = focus.current_caret = 999
+
+    clipboard = Clipboard()
+    inserter = TextInserter(
+        backend=clipboard, sleep_fn=settle_clipboard, schedule_fn=lambda *_args: None
+    )
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(paste_mode="send_input", keep_transcript_in_clipboard=False)
+        ),
+        text_inserter=inserter,
+        window_focus_helper=focus,
+    )
+    controller._streaming_recording = True
+    controller._audio_capture = FakeCapture()
+    controller._target_window_handle = focus.captured
+    controller._target_focus_signature = focus.capture_target_signature()
+
+    try:
+        controller._on_transcription_partial("hello world this is")
+        controller._on_transcription_partial("hello world this is working now")
+
+        assert clipboard.insertions == []
+        assert clipboard.text == "original clipboard"
+        assert controller._stream_committed_text == ""
+
+        change_focus = False
+        focus.current_focus = focus.captured_focus
+        focus.current_caret = focus.captured_caret
+        controller._on_transcription_partial("hello world this is working now today")
+
+        assert clipboard.insertions == [(focus.captured_focus, "hello world this is")]
+        assert controller._stream_committed_text == "hello world this is"
+    finally:
+        controller.shutdown()
+
+
 def test_streaming_partial_insertions_continue_after_revisions():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings = AppSettings(
@@ -1055,16 +1149,12 @@ def test_streaming_partial_revision_can_shrink_live_tail():
     _ = app
 
 
-def test_streaming_partial_insertions_handle_rolling_local_windows():
+def test_streaming_insertion_handles_a_retracted_whole_session_partial():
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         mode="streaming",
-        # A streaming-capable model explicitly. These tests call the partial
-        # handlers directly, so they never reach the controller's refusal --
-        # but a settings object describing a combination the app rejects is
-        # not what any of them means to set up.
-        model_size="small",
+        engine="soniox",
         keep_transcript_in_clipboard=False,
     )
     inserter = FakeTextInserter()
@@ -1079,26 +1169,28 @@ def test_streaming_partial_insertions_handle_rolling_local_windows():
         window_focus_helper=focus_helper,
     )
     controller._streaming_recording = True
+    controller._active_session_mode = "streaming"
     controller._audio_capture = object()
     controller._target_window_handle = focus_helper.captured
     controller._target_focus_signature = focus_helper.capture_target_signature()
 
-    controller._on_transcription_partial("hello world this is")
-    controller._on_transcription_partial("world this is working now")
-    controller._on_transcription_partial("this is working now today")
+    try:
+        controller._on_transcription_partial("we should not ship this we should")
+        controller._on_transcription_partial("we should")
 
-    assert inserter.calls == [
-        ("hello world", focus_helper.captured_caret, settings.paste_mode),
-        (" this is", focus_helper.captured_caret, settings.paste_mode),
-    ]
-    assert controller._stream_committed_text == "hello world this is"
-    assert controller._stream_live_text == "hello world this is working now today"
-    assert controller._overlay.states[-1] == (
-        "Listening",
-        "Live: hello world this is working now today",
-    )
+        assert inserter.calls == []
+        assert controller._overlay.states[-1] == ("Listening", "Live: we should")
 
-    controller.shutdown()
+        controller._audio_capture = None
+        final_text = "we should proceed today"
+        controller._on_transcription_ready(final_text)
+        assert inserter.calls == [
+            (final_text, focus_helper.captured_caret, settings.paste_mode)
+        ]
+        assert controller._overlay.states[-1] == ("Done", final_text)
+    finally:
+        controller._audio_capture = None
+        controller.shutdown()
     _ = app
 
 
@@ -1936,6 +2028,29 @@ def test_on_settings_changed_preloads_for_local_engine():
     assert len(preload_called) == 1
     # Should have set "Processing" before preloading
     assert any(s[0] == "Processing" for s in overlay.states)
+    controller.shutdown()
+    _ = app
+
+
+def test_settings_change_notice_keeps_running_settings_when_primary_is_unreadable():
+    class _SettingsWithUnreadablePrimary(FakeSettingsStore):
+        def load_for_edit(self):
+            raise PermissionError("primary settings are locked")
+
+    running = AppSettings(engine="groq", allow_insecure_key_storage=True)
+    store = _SettingsWithUnreadablePrimary(running)
+    hotkeys = FakeHotkeyManager()
+    overlay = FakeOverlay()
+    controller, app = make_controller(
+        settings_store=store, hotkey_manager=hotkeys, overlay=overlay
+    )
+    store.save(AppSettings())
+
+    controller.on_settings_changed()
+
+    assert controller.settings == running
+    assert hotkeys.calls == []
+    assert overlay.always_on_top_values == []
     controller.shutdown()
     _ = app
 
@@ -3042,11 +3157,11 @@ def test_a_failed_live_insert_offers_the_same_words_again():
     # The locked prefix needs two partials to agree before anything is
     # inserted, so the failing paste is the one the second partial triggers.
     controller._on_transcription_partial("hello world this is")
-    controller._on_transcription_partial("world this is working now")
+    controller._on_transcription_partial("hello world this is working now")
     assert [call[0] for call in inserter.calls] == ["hello world"], inserter.calls
 
     inserter.should_fail = False
-    controller._on_transcription_partial("this is working now today")
+    controller._on_transcription_partial("hello world this is working now today")
 
     assert [call[0] for call in inserter.calls] == [
         "hello world",
@@ -3076,7 +3191,9 @@ def test_a_streaming_abort_over_rejected_inserts_says_why(monkeypatch):
     )
     inserter = FakeTextInserter()
 
-    def _refused(text, target_hwnd=None, paste_mode="auto", restore_clipboard=True):
+    def _refused(
+        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True, **_kwargs
+    ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         raise TextInsertionError(reason)
 
@@ -3104,9 +3221,9 @@ def test_a_streaming_abort_over_rejected_inserts_says_why(monkeypatch):
 
     for partial in (
         "hello world this is",
-        "world this is working now",
-        "this is working now today",
-        "is working now today again",
+        "hello world this is working now",
+        "hello world this is working now today",
+        "hello world this is working now today again",
     ):
         controller._on_transcription_partial(partial)
         if aborts:

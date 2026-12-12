@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -233,6 +234,210 @@ def test_soniox_lists_from_the_saved_region(script, monkeypatch):
     script.listing_case(checks, "soniox", _KeyStore(), {"soniox_region": "eu"})
 
     assert calls == ["eu"]
+
+
+def test_damaged_settings_stop_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    profile = tmp_path / "stt_app"
+    profile.mkdir()
+    (profile / "settings.json").write_text("{damaged", encoding="utf-8")
+    (profile / "settings.json.bak").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["release_check_providers.py", "--clip", str(clip)]
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+
+def _make_profile_redirect(redirect: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(redirect), str(target)],
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode or not redirect.is_junction():
+            pytest.skip("mklink /J is not available here")
+    else:
+        redirect.symlink_to(target, target_is_directory=True)
+
+
+def test_an_unavailable_profile_redirect_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    target = tmp_path / "profile-volume"
+    profile = target / "Roaming" / "stt_app"
+    profile.mkdir(parents=True)
+    (profile / "settings.json").write_text('{"deepgram_region":"eu"}', encoding="utf-8")
+    redirect = tmp_path / "RedirectedAppData"
+    _make_profile_redirect(redirect, target)
+    appdata = redirect / "Roaming"
+    assert script.plan.real_settings_fields(appdata) == {"deepgram_region": "eu"}
+    target.rename(tmp_path / "unavailable-profile-volume")
+
+    monkeypatch.setattr(script, "REAL_APPDATA", appdata)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "deepgram", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+
+@pytest.mark.parametrize("was_legacy", [True, False])
+def test_profile_change_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path, was_legacy
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    legacy = tmp_path / "tts_app"
+    current = tmp_path / "stt_app"
+    if was_legacy:
+        legacy.mkdir()
+        (legacy / "settings.json").write_text(
+            '{"soniox_region":"eu"}', encoding="utf-8"
+        )
+    existing_appdata_root = script.plan.existing_appdata_root
+
+    def concurrent_startup(**kwargs):
+        profile = existing_appdata_root(**kwargs)
+        if not current.exists():
+            if was_legacy:
+                legacy.rename(current)
+            else:
+                current.mkdir()
+                (current / "settings.json").write_text(
+                    '{"soniox_region":"eu"}', encoding="utf-8"
+                )
+        return profile
+
+    monkeypatch.setattr(script.plan, "existing_appdata_root", concurrent_startup)
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "soniox", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+    assert (current / "settings.json").read_text(encoding="utf-8") == (
+        '{"soniox_region":"eu"}'
+    )
+
+
+@pytest.mark.parametrize("redirected", [False, True], ids=["same-path", "retarget"])
+def test_readable_profile_replacement_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path, redirected
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    for directory, region in ((original, "global"), (replacement, "eu")):
+        profile = directory / "stt_app"
+        profile.mkdir(parents=True)
+        (profile / "settings.json").write_text(
+            f'{{"deepgram_region":"{region}"}}', encoding="utf-8"
+        )
+    appdata = original
+    if redirected:
+        appdata = tmp_path / "redirect"
+        _make_profile_redirect(appdata, original)
+
+    load = script.plan.load_json_with_backup
+    replaced = False
+
+    def replace_profile_after_read(path, **kwargs):
+        nonlocal replaced
+        snapshot = load(path, **kwargs)
+        assert snapshot == ({"deepgram_region": "global"}, "primary")
+        if redirected:
+            if sys.platform == "win32":
+                appdata.rmdir()
+            else:
+                appdata.unlink()
+            _make_profile_redirect(appdata, replacement)
+        else:
+            original.rename(tmp_path / "old-profile")
+            replacement.rename(original)
+        replaced = True
+        return snapshot
+
+    monkeypatch.setattr(
+        script.plan, "load_json_with_backup", replace_profile_after_read
+    )
+    monkeypatch.setattr(script, "REAL_APPDATA", appdata)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "deepgram", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+    assert replaced
+    assert (appdata / "stt_app" / "settings.json").read_text(encoding="utf-8") == (
+        '{"deepgram_region":"eu"}'
+    )
+
+
+def test_the_provider_check_uses_the_recovered_region(script, monkeypatch, tmp_path):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    profile = tmp_path / "stt_app"
+    profile.mkdir()
+    (profile / "settings.json.bak").write_text(
+        '{"soniox_region":"eu"}', encoding="utf-8"
+    )
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "soniox", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script,
+        "KeyringSecretStore",
+        lambda **_: SimpleNamespace(has_api_key=lambda engine: engine == "soniox"),
+    )
+    calls = []
+
+    def fake_case(checks, engine, *args):
+        settings = script.settings_for(engine, "de", args[-1])
+        calls.append(settings.soniox_region)
+        checks.passed(engine)
+        return {}
+
+    for name in ("batch_case", "streaming_case", "listing_case"):
+        monkeypatch.setattr(script, name, fake_case)
+
+    assert script.main() == 0
+    assert calls == ["eu", "eu", "eu"]
+    assert not (profile / "settings.json").exists()
 
 
 @pytest.mark.parametrize("has_key", [True, False])

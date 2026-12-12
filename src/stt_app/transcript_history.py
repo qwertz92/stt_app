@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
+import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
@@ -14,16 +18,19 @@ from .app_paths import transcript_history_path
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
+    StoreUnavailableError,
     atomic_write_json,
     backup_path,
     load_json_with_backup,
     lock_for_path,
     note_unreadable_store,
+    publish_after_retiring_backup,
     quarantine_corrupt_file,
     store_unavailable_error,
 )
 
 _LOGGER = logging.getLogger(__name__)
+_SOURCE_PARTIAL = "partial"
 
 HistoryStorageSignature = tuple[int, int] | None
 DISPLAY_TIMEZONE_LOCAL = "local"
@@ -56,6 +63,75 @@ def failure_reason(message: str) -> str:
     return split_unsaved_transcript(message)[0]
 
 
+def recording_audio_path_key(path: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _resolved_recording_audio_key(path: Path | str) -> str:
+    try:
+        return recording_audio_path_key(Path(path).resolve(strict=True))
+    except (RuntimeError, ValueError) as exc:
+        raise StoreUnavailableError(
+            f"The audio path could not be checked: {path}"
+        ) from exc
+
+
+class RecoveryAudioLinkedError(StoreUnavailableError):
+    """History already owns the audio of a stale recovery row."""
+
+    def __init__(self) -> None:
+        super().__init__("A transcript in History is linked to this recording.")
+
+
+class RecoveryAlreadyTranscribedError(StoreUnavailableError):
+    """An Import already saved a transcript for this recovery row."""
+
+    def __init__(self) -> None:
+        super().__init__("A transcript for this recording is already in History.")
+
+
+class RecoveryAudioLinks:
+    """Look up recovery audio while avoiding unrelated History filesystem paths."""
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        self._paths_by_name: dict[str, set[str]] = {}
+        self._short_paths: set[str] = set()
+        for path in paths:
+            if not path:
+                continue
+            key = recording_audio_path_key(path)
+            name = os.path.basename(key)
+            self._paths_by_name.setdefault(name, set()).add(key)
+            if os.name == "nt" and re.fullmatch(r"[^~]+~[0-9]+\.wav", name):
+                self._short_paths.add(key)
+
+    def contains(self, path: Path) -> bool:
+        key = recording_audio_path_key(path)
+        named = self._paths_by_name.get(os.path.basename(key), ())
+        if key in named:
+            return True
+        # Reveal resolves the recovery path before opening Explorer. A History
+        # import of that path can spell a junction or a file link differently.
+        resolved = _resolved_recording_audio_key(path)
+        real_named = self._paths_by_name.get(os.path.basename(resolved), ())
+        if resolved in real_named:
+            return True
+        for candidate in {*named, *real_named, *self._short_paths}:
+            try:
+                if _resolved_recording_audio_key(candidate) == resolved:
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                # History can retain entries whose audio was removed.
+                continue
+        return False
+
+
+@dataclass(slots=True)
+class _AudioReservation:
+    exclusive: bool
+    count: int = 1
+
+
 @dataclass(frozen=True, slots=True)
 class HistoryEntryListChange:
     kind: str
@@ -77,9 +153,10 @@ class TranscriptHistoryEntry:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TranscriptHistoryEntry:
+        text = raw.get("text")
         return cls(
             created_at=str(raw.get("created_at", "")),
-            text=str(raw.get("text", "")),
+            text=text if isinstance(text, str) else "",
             engine=str(raw.get("engine", "")),
             model=str(raw.get("model", "")),
             mode=str(raw.get("mode", "")),
@@ -108,6 +185,11 @@ class TranscriptHistoryEntry:
             source_recording_id=str(source_recording_id or "").strip(),
             source_audio_path=str(source_audio_path or "").strip(),
         )
+
+
+def imported_recording_id(entry: TranscriptHistoryEntry) -> str:
+    """Only an Import proves that the recording has been processed for recovery."""
+    return entry.source_recording_id if entry.mode == "import" else ""
 
 
 def edited_entry(entry: TranscriptHistoryEntry, text: str) -> TranscriptHistoryEntry:
@@ -147,12 +229,10 @@ class TranscriptHistoryStore:
         self._path = path or transcript_history_path()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = lock_for_path(self._path)
-        # Whether the last `load()` through this instance reached the file.
-        # Written only by `load()` and read only by `_refuse_when_unreadable`,
-        # both under `self._lock`, and every read-modify-write below holds
-        # that lock across the two -- so the flag always describes the read
-        # the write is about to act on.
-        self._last_read_unreadable = False
+        self._audio_reservations: dict[tuple[str, str], _AudioReservation] = {}
+        self._audio_reservation_lock = threading.Lock()
+        # Read-modify-write callers hold the path lock across both steps.
+        self._last_read_source = "missing"
 
     @property
     def path(self) -> Path:
@@ -169,37 +249,169 @@ class TranscriptHistoryStore:
 
     def load(self) -> list[TranscriptHistoryEntry]:
         with self._lock:
-            entries, self._last_read_unreadable = self._load_from_path(self._path)
+            entries, self._last_read_source = self._load_from_path(self._path)
             return entries
 
     def load_for_edit(self) -> list[TranscriptHistoryEntry]:
-        """Read history for a decision that could delete stored audio."""
+        """Require a complete history for a decision that could delete data."""
         with self._lock:
             entries = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             return entries
 
-    def _refuse_when_unreadable(self) -> None:
-        """Stop a read-modify-write whose read never reached the file.
+    def load_for_recording_recovery(self) -> tuple[list[TranscriptHistoryEntry], bool]:
+        """Return rows used to protect audio and whether they can authorize cleanup."""
+        with self._lock:
+            entries = self.load()
+            if self._last_read_source in (
+                _SOURCE_PARTIAL,
+                SOURCE_BACKUP_PRIMARY_UNREADABLE,
+            ):
+                return entries, False
+            self._refuse_after_read()
+            return entries, True
 
-        See `persistence.StoreUnavailableError`: the alternative is writing
-        the empty default over every transcript the file holds.
-        """
-        if self._last_read_unreadable:
+    @contextmanager
+    def reserve_recording_audio(
+        self, path: Path | str, *, recovery: bool = False
+    ) -> Iterator[None]:
+        """Keep Import and recovery from acting on the same WAV at once."""
+        resolved = _resolved_recording_audio_key(path)
+        with self._reserve_audio(("path", resolved), exclusive=recovery):
+            # A move can win between resolution and reservation. Once we hold
+            # it, another app action cannot remove the file before we use it.
+            Path(resolved).stat()
+            yield
+
+    def reserve_recovery_recording(
+        self, recording_id: str
+    ) -> AbstractContextManager[None]:
+        """Serialize recovery and managed Import even when they use different WAVs."""
+        return self._reserve_audio(("recording", recording_id), exclusive=True)
+
+    @contextmanager
+    def _reserve_audio(
+        self, key: tuple[str, str], *, exclusive: bool
+    ) -> Iterator[None]:
+        with self._audio_reservation_lock:
+            reservation = self._audio_reservations.get(key)
+            if reservation is None:
+                reservation = _AudioReservation(exclusive)
+                self._audio_reservations[key] = reservation
+            elif exclusive or reservation.exclusive:
+                raise StoreUnavailableError(
+                    "This recording is in use by another transcription or recovery action."
+                )
+            else:
+                reservation.count += 1
+        try:
+            yield
+        finally:
+            with self._audio_reservation_lock:
+                reservation.count -= 1
+                if reservation.count == 0:
+                    del self._audio_reservations[key]
+
+    @contextmanager
+    def change_recovery_audio(
+        self, path: Path, *, recording_id: str = ""
+    ) -> Iterator[None]:
+        """Reserve a recovery WAV and prevent new links during a move or delete."""
+        with (
+            self.reserve_recording_audio(path, recovery=True),
+            self.guard_recovery_audio(path, recording_id=recording_id),
+        ):
+            yield
+
+    @contextmanager
+    def guard_recovery_audio(
+        self, path: Path, *, recording_id: str = ""
+    ) -> Iterator[None]:
+        """Prevent a recovery action from removing or moving linked audio."""
+        with self._lock:
+            entries = self.load_for_edit()
+            links = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
+            if links.contains(path):
+                raise RecoveryAudioLinkedError()
+            if recording_id and any(
+                imported_recording_id(entry) == recording_id for entry in entries
+            ):
+                raise RecoveryAlreadyTranscribedError()
+            # A different app worker cannot link the path until the action ends.
+            yield
+
+    @contextmanager
+    def guard_recording_audio_link(self, path: Path) -> Iterator[None]:
+        """Check an original still exists under the same lock as its removal."""
+        with self._lock:
+            path.stat()
+            yield
+
+    def _refuse_after_read(self) -> None:
+        self._require_writable_source(self._last_read_source)
+
+    def _require_writable_source(self, source: str) -> None:
+        if source == _SOURCE_PARTIAL:
+            raise StoreUnavailableError(
+                "Transcript history is partially damaged. Its history files were "
+                "left unchanged. Keep both copies before restoring an intact snapshot."
+            )
+        if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
             raise store_unavailable_error(self._path)
 
     def count(self) -> int:
         return len(self.load())
 
+    @classmethod
+    def snapshot_count(cls, path: Path) -> int | None:
+        """Count a readable snapshot without locking or repairing the history.
+
+        Settings recovery already holds the settings lock. History appends take
+        these locks in the opposite order, so only inspect the atomic files.
+        """
+        try:
+            entries, source = cls._read_payload(path)
+        except OSError:
+            return None
+        if source in (
+            SOURCE_UNREADABLE,
+            SOURCE_BACKUP_PRIMARY_UNREADABLE,
+            _SOURCE_PARTIAL,
+        ):
+            return None
+        return len(entries) if entries is not None else 0
+
     def save(self, entries: list[TranscriptHistoryEntry]) -> None:
         with self._lock:
-            payload = [asdict(item) for item in entries]
-            atomic_write_json(
-                self._path,
-                payload,
-                ensure_ascii=True,
-                keep_backup=True,
-            )
+            _, source = self._read_payload(self._path)
+            self._require_writable_source(source)
+            self._write(entries)
+
+    def _write(
+        self,
+        entries: list[TranscriptHistoryEntry],
+        *,
+        publish: Callable[[Path, Path], None] | None = None,
+    ) -> None:
+        atomic_write_json(
+            self._path,
+            [asdict(item) for item in entries],
+            ensure_ascii=True,
+            keep_backup=True,
+            publish=publish,
+        )
+
+    def _write_without_stale_backup(
+        self, entries: list[TranscriptHistoryEntry]
+    ) -> None:
+        """Publish a deletion or edit only when the old backup can be removed."""
+        # Recovery normally republishes the primary. If it could not, the
+        # backup may still be the only copy, so it cannot be removed first.
+        _, source = self._read_payload(self._path)
+        self._require_writable_source(source)
+        if source != "primary":
+            raise store_unavailable_error(self._path)
+        self._write(entries, publish=publish_after_retiring_backup)
 
     def add_entry(
         self, entry: TranscriptHistoryEntry, max_items: int | Callable[[], int]
@@ -217,15 +429,20 @@ class TranscriptHistoryStore:
             return 0
         with self._lock:
             current = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             # A queued file import must not trim with the former limit after
             # another history operation changed the committed retention.
-            limit = max_items() if callable(max_items) else max_items
+            limit = _normalize_limit(max_items() if callable(max_items) else max_items)
             merged = self._trim_entries(current + incoming, max_items=limit)
             retained_ids = {id(item) for item in merged}
             retained = sum(id(item) in retained_ids for item in incoming)
             if retained:
-                self.save(merged)
+                # An append can be the first writer to apply a lower limit
+                # after settings commit. Retire the pre-reduction backup too.
+                if 0 < limit < len(current):
+                    self._write_without_stale_backup(merged)
+                else:
+                    self._write(merged)
             return retained
 
     def append_import_entries(
@@ -245,7 +462,7 @@ class TranscriptHistoryStore:
         limit = _normalize_limit(max_items)
         with self._lock:
             current = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             available = min(confirmed_count, len(incoming))
             if limit:
                 available = min(available, limit - len(current))
@@ -253,25 +470,26 @@ class TranscriptHistoryStore:
                 return 0
             if available < len(incoming):
                 incoming = select_newest_entries(incoming, max_items=available)
-            self.save(self._trim_entries(current + incoming, max_items=0))
+            self._write(self._trim_entries(current + incoming, max_items=0))
         return len(incoming)
 
     def apply_max_items(self, max_items: int) -> int:
+        """Delete entries after the user explicitly changes the history limit."""
         with self._lock:
             entries = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             trimmed = self._trim_entries(entries, max_items=max_items)
             removed = len(entries) - len(trimmed)
             if removed > 0:
-                self.save(trimmed)
+                self._write_without_stale_backup(trimmed)
             return removed
 
     def clear(self) -> int:
         with self._lock:
             removed = self.count()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             if removed:
-                self.save([])
+                self._write_without_stale_backup([])
             return removed
 
     def delete_entry(self, entry: TranscriptHistoryEntry) -> int:
@@ -290,7 +508,7 @@ class TranscriptHistoryStore:
             return 0
         with self._lock:
             current = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             removed = 0
             for entry in entries:
                 try:
@@ -300,7 +518,7 @@ class TranscriptHistoryStore:
                 current.pop(index)
                 removed += 1
             if removed > 0:
-                self.save(current)
+                self._write_without_stale_backup(current)
                 _LOGGER.info("history_entries_deleted count=%d", removed)
             return removed
 
@@ -319,7 +537,7 @@ class TranscriptHistoryStore:
             return 0
         with self._lock:
             current = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
             if current.count(original) > 1:
                 raise ValueError(
                     "This transcript has identical copies in History. "
@@ -330,7 +548,7 @@ class TranscriptHistoryStore:
             except ValueError:
                 return 0
             current[index] = updated
-            self.save(current)
+            self._write_without_stale_backup(current)
             return 1
 
     def recent_entries(self, limit: int = 10) -> list[TranscriptHistoryEntry]:
@@ -354,6 +572,10 @@ class TranscriptHistoryStore:
         return list(reversed(selected))
 
     def export_to_file(self, path: Path) -> int:
+        if path.resolve() in {self._path.resolve(), backup_path(self._path).resolve()}:
+            raise ValueError(
+                "Choose a different destination. This file is used by transcript history."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
             # The destination is a file the user picked in a Save dialog, and
@@ -363,7 +585,7 @@ class TranscriptHistoryStore:
             # destroyed the copy it was supposed to duplicate. The refusal
             # reaches `run_history_export`'s existing "Export failed" box.
             entries = self.load()
-            self._refuse_when_unreadable()
+            self._refuse_after_read()
         payload = [asdict(item) for item in entries]
         atomic_write_json(path, payload, ensure_ascii=True, keep_backup=False)
         return len(entries)
@@ -371,6 +593,11 @@ class TranscriptHistoryStore:
     def import_from_file(self, path: Path) -> list[TranscriptHistoryEntry]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            # Only recordings handled by this profile establish audio links.
+            return [
+                replace(entry, source_recording_id="", source_audio_path="")
+                for entry in self._entries_from_payload(payload)
+            ]
         except OSError as exc:
             raise ValueError(f"Failed to read import file: {exc}") from exc
         except UnicodeDecodeError as exc:
@@ -386,7 +613,8 @@ class TranscriptHistoryStore:
             ) from exc
         except json.JSONDecodeError as exc:
             raise ValueError("Selected file is not valid JSON.") from exc
-        return self._entries_from_payload(payload)
+        except RecursionError as exc:
+            raise ValueError("Selected file contains JSON nested too deeply.") from exc
 
     def _trim_entries(
         self,
@@ -432,47 +660,38 @@ class TranscriptHistoryStore:
         return entries
 
     @classmethod
-    def _payload_is_usable(cls, payload: Any) -> bool:
-        """Does this list carry anything this store can read?
+    def _read_payload(
+        cls, path: Path
+    ) -> tuple[list[TranscriptHistoryEntry] | None, str]:
+        entries: list[TranscriptHistoryEntry] = []
 
-        Empty means a cleared history and is usable. Non-empty that yields no
-        entry means the members are not entries at all, which no code path here
-        can write -- so it is external damage and the backup should be tried.
-        """
-        if not payload:
-            return True
-        try:
-            return bool(cls._entries_from_payload(payload))
-        except ValueError:
-            return False
+        def has_history(payload: list[Any]) -> bool:
+            nonlocal entries
+            entries = cls._entries_from_payload(payload)
+            # An empty list is a cleared history. A nonempty list with no
+            # readable rows is unusable and lets the loader try the backup.
+            return not payload or bool(entries)
+
+        payload, source = load_json_with_backup(
+            path, expected_type=list, is_usable=has_history
+        )
+        if payload is None:
+            return None, source
+        if source != SOURCE_BACKUP_PRIMARY_UNREADABLE and len(entries) != len(payload):
+            # The good rows may be newer than the backup. Neither replacing
+            # one snapshot with the other nor merging them is safe.
+            source = _SOURCE_PARTIAL
+        return entries, source
 
     @classmethod
     def _load_from_path(
         cls,
         path: Path,
-    ) -> tuple[list[TranscriptHistoryEntry], bool]:
-        """The stored entries, and whether the read never reached the file.
-
-        The second half is what `load()` records for `_refuse_when_unreadable`;
-        an empty list means "no transcripts" only when it is `False`.
-        """
-        # Both, not just the primary. An external deletion of
-        # `transcript_history.json` -- a sync tool, an antivirus quarantine, a
-        # user tidying `%APPDATA%` -- left the `.bak` holding every transcript
-        # the user had, and this returned `[]` without ever looking at it. The
-        # next dictation then saved that empty list over the backup too:
-        # measured, five entries became one.
+    ) -> tuple[list[TranscriptHistoryEntry], str]:
+        """Return readable rows and their snapshot's state for later writes."""
         if not path.exists() and not backup_path(path).exists():
-            return [], False
-        # `expected_type=list` alone was too weak: any JSON list satisfied it,
-        # so a primary rewritten as `["a", 1, null]` or as dicts with no `text`
-        # key counted as the good copy, the intact backup was never opened, and
-        # the next dictation saved that emptiness over the backup too --
-        # measured, five transcripts became one, with no quarantine and no log
-        # line. An *empty* list is a cleared history and must still win.
-        payload, source = load_json_with_backup(
-            path, expected_type=list, is_usable=cls._payload_is_usable
-        )
+            return [], "missing"
+        entries, source = cls._read_payload(path)
         # The backup answered and the primary is there, unopened. Its content
         # is unknown, so the recovery below must not run: the quarantine would
         # rename the primary out from under the name the next load reads and
@@ -480,26 +699,14 @@ class TranscriptHistoryStore:
         # tell which of the two copies is the newer one. The data is answered
         # from the backup in memory, and the unreadable flag keeps every
         # read-modify-write off the file until it can be read again.
-        primary_unreadable = source == SOURCE_BACKUP_PRIMARY_UNREADABLE
-        if primary_unreadable:
+        if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
             note_unreadable_store(path)
-        if source == SOURCE_UNREADABLE:
-            # The file is there and could not be opened. Quarantining it would
-            # rename intact transcripts out from under the name the next load
-            # reads, so nothing is moved and nothing is written; the refusal
-            # in `_refuse_when_unreadable` keeps the next dictation from
-            # saving an empty history over it.
-            note_unreadable_store(path)
-            return [], True
-        if payload is None:
+            return entries or [], source
+        if source == _SOURCE_PARTIAL:
+            _LOGGER.warning("history_store_partially_damaged path=%s", path.name)
+        if entries is None:
             quarantine_corrupt_file(path, include_backup=True)
-            return [], False
-        try:
-            entries = cls._entries_from_payload(payload)
-        except ValueError:
-            if not primary_unreadable:
-                quarantine_corrupt_file(path)
-            return [], primary_unreadable
+            return [], source
         if source == "backup":
             # Whatever is in the primary lost to the backup, so it is unusable
             # by definition; keep it under a `.corrupt.` name instead of having
@@ -518,7 +725,7 @@ class TranscriptHistoryStore:
                 cls(path=path).save(entries)
             except OSError:
                 _LOGGER.exception("Could not republish %s from its backup", path)
-        return entries, primary_unreadable
+        return entries, source
 
 
 def select_newest_entries(
@@ -680,8 +887,11 @@ def format_history_timestamp(value: str, display_timezone: str = "local") -> str
     mode = str(display_timezone or DISPLAY_TIMEZONE_LOCAL).strip().lower()
     if mode not in VALID_HISTORY_DISPLAY_TIMEZONES:
         mode = DISPLAY_TIMEZONE_LOCAL
-    if dt.tzinfo is None:
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
-    if mode == DISPLAY_TIMEZONE_UTC:
-        return f"{dt.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC"
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        if dt.tzinfo is None:
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        if mode == DISPLAY_TIMEZONE_UTC:
+            return f"{dt.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC"
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, OverflowError, ValueError):
+        return value

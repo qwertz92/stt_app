@@ -21,7 +21,7 @@ from stt_app.audio_devices import (
     InputDeviceNotFoundError,
 )
 from stt_app.config import AUDIO_INPUT_BUFFER_S, AUDIO_NO_SIGNAL_LEVEL
-from stt_app.vad import VadDecision
+from stt_app.vad import EnergyVad, VadDecision
 
 
 def _wait_until(condition, timeout=2.0):
@@ -270,6 +270,101 @@ def test_warm_attach_requires_matching_device_key(monkeypatch):
     assert FakeInputStream.instances[1].kwargs["device"] == 7
     capture.stop()
     warm.close()
+
+
+def test_an_inactive_warm_stream_falls_back_to_cold_and_restarts_after_stop(
+    monkeypatch,
+):
+    class Stream(FakeInputStream):
+        @property
+        def active(self):
+            return self.started
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", Stream)
+    FakeInputStream.instances = []
+    warm = WarmMicrophoneStream()
+    assert warm.ensure_started()
+    stale = FakeInputStream.instances[0]
+    stale.started = False
+    capture = AudioCapture(warm_stream=warm)
+
+    try:
+        capture.start()
+        assert not capture.uses_warm_stream
+        assert len(FakeInputStream.instances) == 2
+        cold = FakeInputStream.instances[1]
+        cold.kwargs["callback"](_block(), 1600, None, None)
+
+        assert _wav_frames(capture.stop(drain=False)) == 1600
+        assert cold.closed
+        assert _wait_until(lambda: warm.stream_is_active() is True)
+        assert stale.closed
+        assert len(FakeInputStream.instances) == 3
+    finally:
+        capture.stop(drain=False)
+        warm.close()
+
+
+def test_a_successful_cold_stop_retries_a_failed_dead_stream_reopen(monkeypatch):
+    class Stream(FakeInputStream):
+        @property
+        def active(self):
+            return self.started
+
+    opens = []
+
+    def open_stream(**kwargs):
+        opens.append(kwargs)
+        if len(opens) == 3:
+            raise RuntimeError("device temporarily unavailable during warm reopen")
+        return Stream(**kwargs)
+
+    FakeInputStream.instances = []
+    warm = WarmMicrophoneStream()
+    monkeypatch.setattr(warm, "_spawn", lambda target, _name: target())
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+
+    try:
+        assert warm.ensure_started()
+        FakeInputStream.instances[0].started = False
+        first_capture = AudioCapture(warm_stream=warm)
+        first_capture.start()
+        first_capture.stop(drain=False)
+        assert len(opens) == 3
+        assert not warm.is_running
+
+        second_capture = AudioCapture(warm_stream=warm)
+        second_capture.start()
+        assert not second_capture.uses_warm_stream
+        second_capture.stop(drain=False)
+        assert len(opens) == 5
+        assert warm.stream_is_active() is True
+    finally:
+        warm.close()
+
+
+def test_a_default_change_invalidates_an_open_already_in_flight(monkeypatch):
+    warm = WarmMicrophoneStream()
+    FakeInputStream.instances = []
+
+    def open_stream(**kwargs):
+        if not FakeInputStream.instances:
+            # The default changes after the open began, before it publishes.
+            warm.invalidate_default_device()
+        return FakeInputStream(**kwargs)
+
+    def consumer(*_args):
+        pass
+
+    monkeypatch.setattr("stt_app.audio_capture.sd.InputStream", open_stream)
+    try:
+        assert warm.ensure_started()
+        assert not warm.attach(consumer, SYSTEM_DEFAULT_INPUT_DEVICE)
+        assert warm.close_if_idle()
+        assert warm.ensure_started()
+        assert warm.attach(consumer, SYSTEM_DEFAULT_INPUT_DEVICE)
+    finally:
+        warm.close()
 
 
 def test_cold_open_with_missing_selected_device_raises(monkeypatch):
@@ -2761,6 +2856,36 @@ def test_health_counts_consecutive_digital_silence(monkeypatch):
     callback(_block(value=AUDIO_NO_SIGNAL_LEVEL * 2), 1600, None, None)
     assert capture.health().no_signal_s == 0.0
     capture.stop(drain=False)
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf])
+def test_invalid_samples_do_not_mask_digital_silence(monkeypatch, invalid):
+    clock = _Clock()
+    streamed = []
+    vad = EnergyVad(energy_threshold=AUDIO_NO_SIGNAL_LEVEL, min_speech_ms=100)
+    capture, callback = _cold_capture(
+        monkeypatch, clock, vad=vad, chunk_callback=streamed.append
+    )
+    silence = _block(value=0.0)
+    silence[0, 0] = invalid
+
+    for _ in range(20):
+        clock.now += 0.1
+        callback(silence, 1600, None, None)
+
+    assert not capture.health().signal_seen
+    assert capture.health().no_signal_s == pytest.approx(2.0)
+    assert not vad.has_detected_speech
+    assert all(chunk == bytes(3200) for chunk in streamed)
+    signal = _block(value=AUDIO_NO_SIGNAL_LEVEL * 2)
+    signal[0, 0] = invalid
+    clock.now += 0.1
+    callback(signal, 1600, None, None)
+    assert capture.health().signal_seen
+    assert capture.health().no_signal_s == 0.0
+    assert vad.has_detected_speech
+    with wave.open(BytesIO(capture.stop(drain=False)), "rb") as recording:
+        assert recording.readframes(20 * 1600) == bytes(20 * 3200)
 
 
 def test_a_quiet_room_is_signal(monkeypatch):

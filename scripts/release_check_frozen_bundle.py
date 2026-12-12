@@ -73,14 +73,14 @@ import _release_check_common as common
 
 common.add_src_to_sys_path()
 
-from stt_app.config import LOCAL_WEBGPU_MODEL_SIZES  # noqa: E402
+from stt_app.config import LOCAL_MODEL_RUNTIME, LOCAL_WEBGPU_MODEL_SIZES  # noqa: E402
+from stt_app.local_model_scan import load_scan_cached_models_payload  # noqa: E402
 from stt_app.update_checker import SKIP_STARTUP_UPDATE_CHECK_ENV_VAR  # noqa: E402
 
 EVENT_PREFIX = "@@STTBENCH@@"
 
-# One model per local runtime, in the order they are preferred. Only the
-# first cached faster-whisper size is taken: they are one runtime, and a
-# second size measures nothing new here.
+# One preferred model per local runtime. An installed model from the same
+# runtime can exercise the bundle when the preferred one is missing.
 PREFERRED = (
     "parakeet-tdt-0.6b-v3",  # onnx-asr, whose graphs are package data files
     "large-v3-turbo",  # faster-whisper / CTranslate2
@@ -89,24 +89,26 @@ PREFERRED = (
     # The app's own numpy features, the CPU ONNX Runtime and `tokenizers`.
     "granite-5.0-470m-turboctc-multi",
 )
-WHISPER_SIZES = ("large-v3-turbo",)
 NODE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 NODE_DEVICES = ("webgpu", "cpu")
 
 
 def plan_models(cached: list[str]) -> tuple[list[str], list[str]]:
-    """The preferred models to run, and the preferred ones that are not cached.
-
-    Only the first cached faster-whisper size is run (see `PREFERRED`), so a
-    second cached size is neither run nor reported missing.
-    """
-    whisper = next((name for name in WHISPER_SIZES if name in cached), None)
-    models = [
-        name
-        for name in PREFERRED
-        if name in cached and (name not in WHISPER_SIZES or name == whisper)
-    ]
-    missing = [name for name in PREFERRED if name not in cached]
+    """Choose a cached model per runtime and name the uncovered runtimes."""
+    models = []
+    missing = []
+    for preferred in PREFERRED:
+        selected: str | None = preferred
+        if preferred not in cached:
+            runtime = LOCAL_MODEL_RUNTIME[preferred]
+            selected = next(
+                (name for name in cached if LOCAL_MODEL_RUNTIME.get(name) == runtime),
+                None,
+            )
+        if selected is None:
+            missing.append(preferred)
+        else:
+            models.append(selected)
     return models, missing
 
 
@@ -168,6 +170,7 @@ def parse_benchmark_events(
                 {
                     "model": case.get("model"),
                     "device": case.get("device"),
+                    "requested_device": case.get("requested_device"),
                     "error": case.get("error"),
                     "load_seconds": round(case.get("load_seconds") or 0.0, 2),
                     "rtf": [round(run.get("real_time_factor", 0.0), 3) for run in runs],
@@ -210,7 +213,10 @@ def run_benchmark_pass(
     seconds = round(time.perf_counter() - started, 2)
     checks.verdict(
         f"frozen.{label}.worker_exits_cleanly",
-        completed.returncode == 0 and not errors,
+        completed.returncode == 0
+        and "done" in kinds
+        and "canceled" not in kinds
+        and not errors,
         f"exit={completed.returncode} {seconds}s events={sorted(set(kinds))} "
         f"worker_errors={[common.ascii_safe(item)[:160] for item in errors]}",
     )
@@ -221,17 +227,42 @@ def run_benchmark_pass(
         measured >= set(requested),
         f"requested={requested} measured={sorted(measured)}",
     )
+    verify_devices = label == "node"
+    if verify_devices:
+        expected_devices = {
+            (model, device) for model in requested for device in NODE_DEVICES
+        }
+        measured_devices = {
+            (str(case["model"]), str(case["requested_device"]))
+            for case in cases
+            if case["device"] == case["requested_device"]
+            and not case["error"]
+            and str(case["transcript"]).strip()
+        }
+        missing_devices = expected_devices - measured_devices
+        checks.verdict(
+            f"frozen.{label}.every_requested_device_was_measured",
+            not missing_devices,
+            f"requested={sorted(expected_devices)} missing={sorted(missing_devices)}",
+        )
     for case in cases:
         text = str(case["transcript"])
+        requested_device = case["requested_device"]
+        actual_device = case["device"]
         detail = (
             f"rtf={case['rtf']} load={case['load_seconds']}s chars={len(text)} "
             f'text="{common.ascii_safe(" ".join(text.split()))[:60]}"'
         )
         if case["error"]:
             detail = f"error={common.ascii_safe(case['error'])[:200]}"
+        if verify_devices:
+            detail = f"requested={requested_device} actual={actual_device} {detail}"
+        case_device = requested_device if verify_devices else actual_device
         checks.verdict(
-            f"frozen.{label}.{case['model']}.{case['device']}",
-            not case["error"] and bool(text.strip()),
+            f"frozen.{label}.{case['model']}.{case_device}",
+            not case["error"]
+            and bool(text.strip())
+            and (not verify_devices or actual_device == requested_device),
             detail,
         )
     return {
@@ -263,16 +294,7 @@ def scan_pass(
         checks.failed("frozen.scan.worker_exits_cleanly", f"no exit: {exc}")
         checks.skipped("frozen.scan.lists_the_cached_models", "the worker did not exit")
         return []
-    cached: list[str] = []
-    # A worker that crashed or was killed while writing leaves half a file,
-    # and that is a finding about the bundle, not a reason to end the run.
-    unreadable = ""
-    if scan_out.exists():
-        try:
-            payload = json.loads(scan_out.read_text(encoding="utf-8"))
-            cached = [str(name) for name in payload.get("cached_models") or []]
-        except (OSError, ValueError, AttributeError, TypeError) as exc:
-            unreadable = f" unreadable_output={type(exc).__name__}: {exc}"[:200]
+    cached = load_scan_cached_models_payload(scan_out)
     seconds = round(time.perf_counter() - started, 2)
     checks.verdict(
         "frozen.scan.worker_exits_cleanly",
@@ -282,16 +304,20 @@ def scan_pass(
     )
     checks.verdict(
         "frozen.scan.lists_the_cached_models",
-        bool(cached),
-        f"{len(cached)} cached: {cached}{unreadable}",
+        cached is not None,
+        f"{len(cached)} cached: {cached}"
+        if cached is not None
+        else "The worker did not write a readable inventory with a cached_models list.",
     )
     checks.details["scan"] = {
         "exit": completed.returncode,
         "seconds": seconds,
-        "cached_models": cached,
+        "cached_models": cached or [],
         "stderr_tail": completed.stderr[-600:],
     }
-    return cached
+    if completed.returncode != 0:
+        return []
+    return cached or []
 
 
 def gui_pass(checks: common.Checks, exe: Path, sandbox: Path) -> None:
@@ -417,10 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--node-models",
         action="store_true",
-        help=(
-            "Add a pass over all three Node.js models on webgpu and on cpu "
-            "(about a minute)."
-        ),
+        help="Run each cached Node.js model on WebGPU and CPU (about a minute).",
     )
     common.add_report_argument(parser)
     return parser
@@ -440,14 +463,16 @@ def main() -> int:
     cached = scan_pass(checks, args.exe, sandbox, model_dir)
 
     models, missing = plan_models(cached)
-    # One line per preferred model that is not covered: without it a missing
-    # default model would silently drop out of the check.
+    # Name every runtime that could not be exercised from the local cache.
     for name in missing:
-        checks.skipped(f"frozen.benchmark.{name}", f"{name} is not on this PC")
+        checks.skipped(
+            f"frozen.benchmark.{name}",
+            f"{name} is not on this PC and no alternative for its runtime is cached",
+        )
     if not models:
         checks.skipped(
             "frozen.benchmark.worker_exits_cleanly",
-            "none of the preferred models is cached on this machine",
+            "no model for the requested runtimes is cached on this machine",
         )
     if models:
         checks.details["benchmark"] = run_benchmark_pass(
@@ -460,6 +485,12 @@ def main() -> int:
 
     if args.node_models:
         node_models = [name for name in NODE_MODELS if name in cached]
+        for name in NODE_MODELS:
+            if name not in cached:
+                for device in NODE_DEVICES:
+                    checks.skipped(
+                        f"frozen.node.{name}.{device}", f"{name} is not on this PC"
+                    )
         if not node_models:
             checks.skipped(
                 "frozen.node.worker_exits_cleanly",

@@ -86,6 +86,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     nothing pastes) arms the same retry with the counter read before the
     read-back, because the transcript most likely replaced the user's
     content. `flush_pending_restore` at shutdown does not retry.
+    If a verification read fails after a confirmed transcript write, the
+    transaction arms the same guarded restore. Before the keystroke the paste
+    is still refused. After synchronous WM_PASTE the result still reports that
+    the transcript may have landed. Both paths forbid replacing the clipboard
+    with the copy-on-error fallback.
   - *Whether the clipboard is still ours goes by Windows' sequence counter*
     (`TextInserter._restore_check`, owner's decision 2026-10-01). The record
     keeps `GetClipboardSequenceNumber` read right after our own last write:
@@ -123,7 +128,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     back as an empty state and the restore wiped it. An open that fails on a
     later attempt raises the operation's `exhausted_error` (after our
     `EmptyClipboard`, `ClipboardEmptiedError`, so the transaction restores);
-    a failed first open stays the plain error. Worst case on the Qt thread:
+    a failed first open also forbids the automatic copy fallback. An explicit
+    Copy still works once the clipboard is available. Worst case on the Qt thread:
     about 0.33 s per operation, and one paste runs up to four (capture,
     write, the read-back after a lost close, the changed-after-set read), so
     about 1.3 s. This survives the race; an owner window would close it and
@@ -181,9 +187,29 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     SendInput keystroke's restore window ends (0 after a WM_PASTE or before
     any paste); the controller paces queued pastes by it (below).
   - *The foreground is re-read immediately before `send_paste_with_mode`*
-    (SendInput goes to the focus, not `target_hwnd`); a change from the
-    snapshot raises retryable `TextInsertionError` and restores at once; an
-    unreadable (None) foreground is no change. WM_PASTE skips it.
+    (SendInput goes to the focus). The controller passes the selected
+    top-level handle separately from the WM_PASTE control. The raw foreground
+    must match it at transaction entry, before sending, and after any
+    modifier wait or zero-event retry. A different or unavailable foreground
+    raises retryable `TextInsertionError`. When the clipboard was already
+    touched, the guarded restore puts it back. WM_PASTE addresses the selected
+    control directly. For a paste that began in its selected foreground window,
+    the native caret or focus HWND and the raw foreground must still match at
+    dispatch, including Auto's fallback. The controller requires that match
+    for every selected window, including a recording window it brings forward
+    for a queued result. A direct caller omitting the expected foreground may
+    address a background control with explicit WM_PASTE. When the controller
+    supplies the expected foreground, `GetAncestor(GA_ROOT)` must identify
+    the selected top-level window.
+    `GetGUIThreadInfo` runs after the foreground sample and may have reported
+    a control in another top-level window on the same GUI thread. A missing or
+    different root refuses the paste.
+    The controller checks the native focus and caret again in every paste
+    mode, including a zero-event SendInput retry. A non-live paste uses the
+    field it found after bringing the selected window forward. A live partial
+    uses the recording's original field. Changing between native edit fields
+    during the clipboard or modifier wait refuses the paste even when the
+    top-level window stayed the same. A refused live partial stays uncommitted.
   - `wait_for_modifier_release` (bounded poll) runs before the clipboard is
     touched, or a hotkey's held Ctrl/Alt turns Ctrl+V into a no-op. WM_PASTE
     skips it.
@@ -298,13 +324,59 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     is no longer intact (the user copied something else). A target still
     busy at `CLIPBOARD_RESTORE_MAX_WAIT_S` keeps the transcript as before;
     its receipt is then `unknown reason=transcript_stays` and the offer is
-    released.
+    released. After a short SendInput that may have pasted or a WM_PASTE
+    timeout, the released offer still informs the next queued paste's pace
+    until a program reads it, a copy replaces it, or the receipt window
+    ends. This does not schedule a restore or report a paste receipt.
+    A short send or timeout without a receipt uses the full receipt window.
+    A streaming dictation waits for its own ambiguous live send's pace before
+    sending either another partial or its final tail. A waiting tail goes
+    through the existing queue with its leading separator intact. It forms
+    a separate group even if a batch result arrives for the same window.
+    Only the missing suffix goes to the field or to the foreground Insert
+    offer on refusal. F10 after success still addresses the full transcript.
+    Editing a queued tail changes just the remaining suffix. Removing the
+    suffix retires it. If the prefix changed or cannot be identified, stop
+    automatic delivery and ask the user to check the field. Use the prefix
+    actually sent, since the provider may revise its punctuation in the final
+    text. A short send gets a possibly-inserted row to guard the full-text
+    fallback. A successful dispatch gets the normal target and read checks.
+    A negative verdict or a failure behind another result's overlay leaves
+    a recoverable append. That row retains the separator and the original
+    prefix through edits, manual Insert and re-paste. A late receipt cannot
+    take another dictation's Edit target.
+    F10 recovers one live ending at a time before joining other eligible
+    rows. The user places the caret after the live prefix. Even a second
+    failure or an intervening edit preserves this boundary. A whole result
+    matching the suffix by text alone cannot retire its check. A queued F10
+    follows the requested History entry through edits and a late negative
+    verdict. If the retry may have landed, neither full-text fallback may
+    bypass the warning, even after the original Done screen was cleared.
+    The live append's delivery identity survives a failed History write.
+    A new recovery row takes over a held F10 immediately, so dismissing
+    that row also stops that request. If the provider revised the casing
+    or punctuation of already pasted words, an edit can preserve the exact
+    displayed prefix and replace just the words after its original boundary.
+    For a definite foreground refusal without a row, the explicit F10
+    action still requests the entire dictation. Insert retries the ending.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no
     `WM_DESTROYCLIPBOARD`. A read would be served by our own window and use
     the receipt up. Once that fails, what is there is someone else's and is
     read like any content.
+  - **Keeping a complete streamed transcript takes a guarded second write**
+    when the last live append or final tail differs from the full text. A
+    completed WM_PASTE allows immediate replacement. Ctrl+V gives the target
+    the full receipt window first, then checks responsiveness off the Qt
+    thread. The replacement requires the original append's clipboard
+    sequence, captured while its write held the clipboard and checked under
+    the replacement's own open. A new paste, explicit Copy, or external
+    copy wins, including a same-text copy. A still-busy target keeps the last
+    append and the complete text remains available through Copy and History.
+    Saving an edit in the overlay is an automatic clipboard write. It must
+    wait for the in-flight paste. Edits in History and in the overlay update
+    the text of the same pending replacement without a second timer.
   - *Clipboard sync programs are refused* (`CLIPBOARD_SYNC_PROGRAMS`:
     `msrdc.exe`). WSLg's `msrdc.exe` asked for the text 1-3 ms after every
     write on the owner's PC, before any keystroke; served, every receipt
@@ -364,7 +436,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     as it stands. Before, a copy of the pasted transcript itself (tray,
     "Copy last transcript" right after a paste) was undone 1.5 s later: the
     restore found its own text on the clipboard and took it for its own
-    write. A write that fails leaves the pending restore alone.
+    write. The Win32 copy captures what it will replace under the same open
+    clipboard, or reuses the pending restore's snapshot when an intact offer
+    or the verified sequence of a partial mutation proves ownership. For a
+    plain transcript, the sequence and the text must both match under the
+    open clipboard. A sequence read after closing the earlier write could
+    already describe a foreign copy. A write that fails before modifying the
+    clipboard leaves the pending restore alone. A destructive or unconfirmed
+    copy retries from the saved contents only while the sequence observed
+    inside its original write still matches. After an eager write, verify the
+    clipboard is still open before trusting that sequence. This protects a
+    later copy of identical text with different formatting, whether the retry
+    timer fires or another paste takes over the restore. Without a verified
+    sequence, report the failure and leave the current clipboard alone.
   - `copy_text` answers False instead of raising, and a caller shows
     "Copied" only for True (the clipboard can be held by another program).
   - Gate: `tests/test_clipboard_copy.py` parses every module of the package
@@ -575,9 +659,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   `QTextEdit`, `QPlainTextEdit` or spin box and an editable combo box take
   text; everything else does not, and a `QKeySequenceEdit` never does (it
   would record Ctrl+V as the new hotkey). "Does not" raises
-  `TextInsertionError` -- the ordinary "Not inserted" report with Insert, a
-  row and history, no clipboard write and no keystroke. A foreign window
-  answers None and nothing changes.
+  `TextInsertionError` with the copy-on-error fallback disabled. The ordinary
+  "Not inserted" report still offers Insert and keeps the row and History
+  entry. A foreign window answers None and nothing changes.
 - **Cancel, Retry and Insert share one fixed-size overlay slot.** A
   successful transcription whose insert failed uses
   `error_action=OVERLAY_ERROR_ACTION_INSERT` (`insert_again_requested` ->
@@ -635,8 +719,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   (2026-10-03, `paste_target_check.PasteTargetCheck`, wired in `main.py`;
   the controller's `paste_target_check` argument defaults to None = no
   check, which every test that does not pass one gets). After a foreground
-  batch paste, a queued paste and a re-paste (not streaming live inserts or
-  the finalize tail) `_check_paste_target` hands a `_PasteCheck` to the
+  batch paste, a queued paste (including a paced final suffix) and a
+  re-paste `_check_paste_target` hands a `_PasteCheck` to the
   worker thread (MTA COM, one check at a time; a second request while one
   runs is refused, never queued) and returns; the answer comes back through
   `paste_target_checked`, or `PASTE_TARGET_CHECK_TIMEOUT_MS` (1 s) answers
@@ -774,7 +858,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   completion tone keeps its timing (it follows the target check), so an
   `unread` report can come up to 3 s after a tone. `quit_pending_work`
   counts only running target checks as `paste_settling`; the pace covers
-  the receipt wait. Streaming live inserts and the finalize tail get a
+  the receipt wait. Streaming live inserts and an immediate final tail get a
   `paste_receipt` log line and no report.
 - **The overlay's Insert pastes the text that failed** (a streaming
   finalize's tail past `committed_text`, not all of `_last_transcript`).
@@ -837,9 +921,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     re-paste fallback; a shown coalesced row's joined text, which has no
     entry, takes the rejoined row text so Copy yields the edit, while Edit
     still refuses there) and the offer -- rejoined from its rows, or for a
-    row-less offer `streaming_text.retarget_tail` against its own entry
-    (`_insert_action_entry`: the dictation whose streaming tail it is, or
-    the one a failed re-paste pasted whole): the words in front of the tail
+    row-less offer against its own entry (`_insert_action_entry`). For a
+    live suffix, use the exact prefix recorded in `_insert_action_append`,
+    including punctuation that the provider revised. Otherwise use
+    `streaming_text.retarget_tail`. The words in front of the tail
     are in the document, so an edit can only move the tail; an edit that
     removes it retires the offer, one that changes those words keeps the
     offer and says so. Matched against the shown transcript instead, a
@@ -869,6 +954,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     built from the check's copy, that row kept the old text for good); a
     re-paste's check keeps each pasted row's `(entry, text)` parts, so the
     row a joined F10 leaves behind is reachable too.
+  - **An overlay Edit follows a retained paste through its read window.**
+    When the clipboard holds a single dictation, the edit is applied once the
+    recipient has had time to read the dispatched text. Retiring a waiting
+    stream tail through an edit uses the captured live paste for retention.
+    Each replacement checks the clipboard sequence and records the new
+    sequence inside its write, so a racing History edit can follow an in-flight
+    retention write and another program's copy still wins. A manual F10 or
+    Insert of one saved transcript associates the edit with the retry's
+    clipboard sequence. A joined retry leaves its delivered text on the
+    clipboard. Editing only writes through a verified kept paste for the
+    edited entry. Copy is available to put edited text on the clipboard
+    after other pastes or failed sends. A successful Insert that takes over
+    the idle overlay also takes over Edit with its own History entry, or
+    leaves no editable entry for a joined result.
   - **The offer carries its own action**: after a post-keystroke failure (six
     `TextMayHaveBeenPastedError` raise sites in `text_inserter.py`, two via
     the `combined_error` alias and `_ClipboardContentionAfterPaste`) Insert
@@ -936,7 +1035,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   leaves it held, and the stream's end starts the pace timer
   (`_release_stream_held_repaste`, from `_reset_streaming_state` and from
   `_finish_transcription_job`): a runtime failure that leaves the finalize
-  in flight (`keep_session_text=True`, `_stream_kept_finalize_token`) is not
+  in flight (`keep_finalize_token=...`, `_stream_kept_finalize_token`) is not
   the end -- that finalize still pastes the tail, so the hold lasts until
   its job ends (`_stream_still_delivering`). It then runs after the stream's end, rebuilt from its rows like any held
   re-paste, at whatever has the focus then. A failed or doubtful insert still shows briefly in the tray and
@@ -953,7 +1052,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   Inside the previous paste's restore window a re-paste or the overlay's
   Insert is held as one `_PendingRepaste` (a later request replaces it) and
   `_on_paste_pace_timeout` runs it after the held results, re-checking the
-  refusals and dropping rows dismissed meanwhile (`repaste_paced`). The
+  refusals and dropping rows dismissed meanwhile (`repaste_paced`).
+  Both Insert and F10 rebuild the text from the rows still selected.
+  Dismiss also stops any outstanding unread report for that specific row.
+  Clearing the offer itself withdraws its pending Insert but leaves the
+  queue available for a separate F10. An old receipt can still report its
+  own failure in the tray without taking a newer, identical Done screen.
+  Joined results have no single Edit target, even if an unrelated History
+  entry has exactly the same text. An Insert for an offer without a row remembers which offer the user pressed.
+  An edit to the same offer supplies its current text when the wait ends.
+  Clearing, replacing or marking that offer possibly inserted drops the
+  request, including when a replacement has identical text. The
   shown transcript while its own job is still in the paste queue
   (`_shown_transcript_token`, by identity) is not pasted by the fallback --
   it was pasted twice, once by F10 and once by the timer -- and the tray
@@ -970,3 +1079,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   stopping it diverted the newest dictation to history only. The retry stops
   only the jobs of its own recording (`_live_jobs_of_the_slot`), never another
   dictation's.
+- **Retry snapshots the focused window when it is requested.** The shared
+  recording target can still belong to an unrelated batch job, so each retry
+  captures its own target in `_register_transcription_job`. With the
+  current-window setting, the insertion still uses the window focused at
+  delivery when available.

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 
 import pytest
 
-from stt_app.secret_store import KeyringSecretStore
+from stt_app.secret_store import KeyringSecretStore, PartialCredentialChangeError
 
 
 class FakeKeyringBackend:
@@ -78,12 +78,120 @@ def test_keyring_secret_store_set_get_delete():
     assert store.get_api_key("openai") is None
 
 
+@pytest.mark.parametrize("insecure", [False, True])
+@pytest.mark.parametrize(
+    ("provider", "endpoint", "equivalent", "other"),
+    [
+        (
+            "custom",
+            "https://example.invalid/v1",
+            " https://example.invalid/v1/models/ ",
+            "https://example.invalid/alternate/v1",
+        ),
+        (
+            "azure",
+            "synthetic-resource",
+            "https://SYNTHETIC-RESOURCE.cognitiveservices.azure.com",
+            "another-resource",
+        ),
+    ],
+)
+def test_endpoint_key_is_checked_after_restart(
+    insecure, provider, endpoint, equivalent, other
+):
+    backend = FailingKeyringBackend() if insecure else FakeKeyringBackend()
+    store = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    if insecure:
+        with store.use_insecure_fallback_for_save(True) as staged:
+            store.set_endpoint_api_key(provider, "synthetic-key", endpoint)
+            assert not store._insecure_path.exists()
+        store.set_insecure_fallback_enabled(True)
+        store.commit_staged_fallback_keys(staged)
+        raw = json.loads(store._insecure_path.read_text(encoding="utf-8"))[provider]
+    else:
+        store.set_endpoint_api_key(provider, "synthetic-key", endpoint)
+        raw = backend.get_password(store._service_name, provider)
+
+    reopened = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    reopened.set_insecure_fallback_enabled(insecure)
+    assert endpoint not in raw
+    assert "\n" in raw  # old builds reject this value as an HTTP header
+    assert reopened.get_api_key(provider) == "synthetic-key"
+    assert reopened.get_endpoint_api_key(provider, equivalent) == "synthetic-key"
+    assert reopened.get_endpoint_api_key(provider, other) is None
+    assert reopened.get_endpoint_api_key(provider, "") is None
+    assert reopened.get_endpoint_api_key_source(provider, other) == "different-endpoint"
+
+
+def test_store_preserves_raw_legacy_endpoint_key():
+    backend = FakeKeyringBackend()
+    store = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    store.set_api_key("azure", "existing-synthetic-key")
+
+    assert (
+        store.get_endpoint_api_key("azure", "current-resource")
+        == "existing-synthetic-key"
+    )
+    assert (
+        store.get_endpoint_api_key("azure", "another-resource", allow_legacy=False)
+        is None
+    )
+    assert (
+        backend.get_password(store._service_name, "azure") == "existing-synthetic-key"
+    )
+
+
+def test_bound_key_backend_error_reports_partial_write_without_echoing_credential():
+    class EchoingBackend(FakeKeyringBackend):
+        def set_password(self, service_name, username, password):
+            super().set_password(service_name, username, password)
+            raise OSError(f"The credential vault returned {password!r}")
+
+    store = KeyringSecretStore(
+        keyring_backend=EchoingBackend(), legacy_service_names=()
+    )
+    with pytest.raises(PartialCredentialChangeError, match="may have changed") as error:
+        store.set_endpoint_api_key("azure", "synthetic-new-key", "synthetic-resource")
+
+    assert "synthetic-new-key" not in str(error.value)
+    assert "synthetic-resource" not in str(error.value)
+    assert (
+        store.get_endpoint_api_key("azure", "synthetic-resource") == "synthetic-new-key"
+    )
+    assert store.get_endpoint_api_key("azure", "other-resource") is None
+
+
 def test_keyring_secret_store_missing_delete_is_safe():
     backend = FakeKeyringBackend()
     store = KeyringSecretStore(keyring_backend=backend, service_name="stt-app-test")
 
     store.delete_api_key("azure")
     assert store.get_api_key("azure") is None
+
+
+def test_legacy_lookup_does_not_replace_primary_after_read_error():
+    backend = FakeKeyringBackend()
+    store = KeyringSecretStore(
+        keyring_backend=backend,
+        service_name="primary",
+        legacy_service_names=("legacy",),
+    )
+    store.set_endpoint_api_key("azure", "synthetic-new-key", "new-resource")
+    backend.set_password("legacy", "azure", "synthetic-older-key")
+    read_password = backend.get_password
+
+    def read_during_outage(service, provider):
+        if service == "primary":
+            raise OSError("temporary Credential Manager read failure")
+        return read_password(service, provider)
+
+    with pytest.MonkeyPatch.context() as outage:
+        outage.setattr(backend, "get_password", read_during_outage)
+        assert not store.get_endpoint_api_key(
+            "azure", "new-resource", allow_legacy=False
+        )
+    assert store.get_endpoint_api_key("azure", "new-resource") == "synthetic-new-key"
+    assert backend.get_password("legacy", "azure") == "synthetic-older-key"
 
 
 def test_keyring_secret_store_reads_legacy_service_and_migrates():
@@ -178,7 +286,7 @@ def test_keyring_secret_store_reports_source_variants(tmp_path, monkeypatch):
         legacy_service_names=("tts-app-test",),
     )
     store.set_insecure_fallback_enabled(False)
-    store._set_insecure_api_key("deepgram", "plain")
+    store._save_insecure_api_keys({"deepgram": "plain"})
 
     assert store.get_api_key_source("openai") == "keyring"
     assert store.get_api_key_source("groq") == "legacy-keyring"
@@ -196,11 +304,8 @@ def test_insecure_fallback_disabled_raises_on_set(tmp_path, monkeypatch):
         service_name="stt-app-test",
     )
 
-    try:
+    with pytest.raises(PartialCredentialChangeError, match="backend unavailable"):
         store.set_api_key("openai", "sk-test")
-        assert False, "set_api_key should raise when fallback is disabled"
-    except FileNotFoundError:
-        pass
 
 
 def test_insecure_fallback_stores_and_reads_key(tmp_path, monkeypatch):
@@ -372,7 +477,7 @@ def test_an_empty_keyring_answer_is_nothing_stored(tmp_path, monkeypatch):
     assert store.get_api_key_source("groq") == "none"
 
     store.set_insecure_fallback_enabled(True)
-    store._set_insecure_api_key("openai", "sk-fallback")
+    store._save_insecure_api_keys({"openai": "sk-fallback"})
     assert store.get_api_key("openai") == "sk-fallback"
     assert store.get_api_key_source("openai") == "insecure"
 
@@ -595,6 +700,36 @@ def test_a_keyring_write_still_succeeds_over_a_damaged_insecure_store(
     assert backend.get_password("stt-app-test", "openai") == "sk-test"
 
 
+@pytest.mark.parametrize("operation", ["replace", "delete"])
+def test_a_secure_key_change_is_reported_when_fallback_cleanup_fails(
+    tmp_path, monkeypatch, operation
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    backend = FakeKeyringBackend()
+    store = KeyringSecretStore(
+        keyring_backend=backend,
+        service_name="stt-app-test",
+        legacy_service_names=(),
+    )
+    store.set_api_key("openai", "old-key")
+    store._write_insecure_store({"openai": "fallback-key"})
+
+    def refuse(_payload):
+        raise PermissionError("fallback store is locked")
+
+    monkeypatch.setattr(store, "_write_insecure_store", refuse)
+    with pytest.raises(PartialCredentialChangeError):
+        if operation == "replace":
+            store.set_api_key("openai", "new-key")
+        else:
+            store.delete_api_key("openai")
+
+    assert store.get_api_key("openai") == (
+        "new-key" if operation == "replace" else None
+    )
+    assert store._get_insecure_api_key("openai") == "fallback-key"
+
+
 def test_a_missing_insecure_store_is_not_treated_as_damaged(tmp_path, monkeypatch):
     """The whole point of the distinction: a first run still stores its key."""
     monkeypatch.setenv("APPDATA", str(tmp_path))
@@ -608,3 +743,31 @@ def test_a_missing_insecure_store_is_not_treated_as_damaged(tmp_path, monkeypatc
     store.set_api_key("azure", "az-value")
 
     assert store.get_api_key("azure") == "az-value"
+
+
+def test_a_failed_delete_and_failed_verification_report_uncertain_change(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    class _DeletesThenLosesAccess(FakeKeyringBackend):
+        available = True
+
+        def delete_password(self, service, provider):
+            super().delete_password(service, provider)
+            self.available = False
+            raise PermissionError("the vault lost access during deletion")
+
+        def get_password(self, service, provider):
+            if not self.available:
+                raise PermissionError("the vault cannot verify the deletion")
+            return super().get_password(service, provider)
+
+    backend = _DeletesThenLosesAccess()
+    store = KeyringSecretStore(
+        keyring_backend=backend, service_name="stt-app-test", legacy_service_names=()
+    )
+    store.set_api_key("openai", "synthetic-key")
+    with pytest.raises(PartialCredentialChangeError, match="confirm deletion"):
+        store.delete_api_key("openai")
+    assert FakeKeyringBackend.get_password(backend, "stt-app-test", "openai") is None

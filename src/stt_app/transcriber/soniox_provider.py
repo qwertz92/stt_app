@@ -64,8 +64,10 @@ from .base import (
     AudioInput,
     ITranscriber,
     ProgressReporter,
+    RemoteStreamAudio,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -112,7 +114,7 @@ def fit_terms(terms: list[str]) -> list[str]:
     return kept
 
 
-class SonioxTranscriber(ProgressReporter, ITranscriber):
+class SonioxTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
     def __init__(
         self,
         api_key: str,
@@ -209,6 +211,9 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             request,
             timeout=timeout_s or self._request_timeout_s,
             provider_name=_PROVIDER,
+            check_upload=self._raise_if_batch_upload_canceled
+            if method == "POST" and path == "/files"
+            else None,
         )
 
     def _job_request(self, path: str, job_id: str):
@@ -230,7 +235,7 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("soniox", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -332,13 +337,14 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
         try:
             if progress_text:
                 self._emit_progress(progress_text)
+                self._raise_if_batch_upload_canceled()
             with self._request(
                 "POST", path, data=data, content_type=content_type
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
             raise TranscriptionError(self._http_failure(exc, doing)) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(
@@ -600,6 +606,7 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             start_message=self._start_message(),
             on_partial=on_partial,
             on_error=on_error,
+            audio_cancellation=self._take_stream_audio_cancellation(),
         )
         with self._stream_lock:
             if self._stream_session is not None:

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -19,10 +19,14 @@ async function loadRuntimeDependencies() {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
+const FAILED_RUNTIME_RELEASE_MS = 500;
 const GRANITE_MAX_CHUNK_SECONDS = 30;
 const GRANITE_BOUNDARY_CONTEXT_SECONDS = 5;
 const GRANITE_MIN_ENERGY_WINDOW_SAMPLES = 1600;
+// Match the Python import decoder's minimum source rate (telephony).
+const MIN_WAV_SAMPLE_RATE = 8000;
 const MAX_WAV_DATA_BYTES = 512 * 1024 * 1024;
+const MAX_WAV_CONTAINER_OVERHEAD_BYTES = 16 * 1024 * 1024;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
@@ -31,7 +35,7 @@ const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
 // 16-byte SubFormat GUID).
 const EXTENSIBLE_FMT_BYTES = 40;
 const EXTENSIBLE_EXTENSION_BYTES = 22;
-const MAX_WAV_FRAMES = 16000 * 60 * 60 * 8;
+const MAX_WAV_FRAMES = TARGET_SAMPLE_RATE * 60 * 60 * 8;
 const MAX_PROTOCOL_LINE_CHARS = 1024 * 1024;
 
 // The model that loads through the high-level Transformers.js
@@ -49,6 +53,8 @@ function parseArgs(argv) {
     // older Python caller sends no --prefer and the default keeps the normal
     // auto order.
     prefer: "",
+    startAt: 0,
+    reportAttempt: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
@@ -76,6 +82,14 @@ function parseArgs(argv) {
       index += 1;
       continue;
     }
+    if (value === "--start-at") {
+      args.startAt = Number(argv[++index]);
+      continue;
+    }
+    if (value === "--report-attempt") {
+      args.reportAttempt = true;
+      continue;
+    }
     if (value === "--prefer") {
       args.prefer = argv[index + 1] || "";
       index += 1;
@@ -85,7 +99,12 @@ function parseArgs(argv) {
 }
 
 function writeJson(payload) {
-  process.stdout.write(`${JSON.stringify(payload)}\n`);
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${JSON.stringify(payload)}\n`, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
 }
 
 function formatError(error) {
@@ -210,14 +229,10 @@ function readExtensibleFormatCode(buffer, fmt) {
   return subFormat;
 }
 
-function resampleLinear(audio, sourceRate, targetRate) {
+function resampleLinear(audio, sourceRate, targetRate, targetLength) {
   if (sourceRate === targetRate) {
     return audio;
   }
-  if (sourceRate <= 0 || targetRate <= 0) {
-    throw new Error(`Invalid WAV sample rate: ${sourceRate}`);
-  }
-  const targetLength = Math.max(1, Math.round(audio.length * targetRate / sourceRate));
   const output = new Float32Array(targetLength);
   const ratio = sourceRate / targetRate;
   for (let index = 0; index < targetLength; index += 1) {
@@ -230,8 +245,29 @@ function resampleLinear(audio, sourceRate, targetRate) {
   return output;
 }
 
+function readWavFile(audioPath) {
+  const file = openSync(audioPath, "r");
+  try {
+    const { size } = fstatSync(file);
+    if (size > MAX_WAV_DATA_BYTES + MAX_WAV_CONTAINER_OVERHEAD_BYTES) {
+      throw new Error("WAV file is too large for the local ONNX runtime.");
+    }
+    // Read only the measured bytes, even if another process appends during the read.
+    const buffer = Buffer.allocUnsafe(size);
+    let read = 0;
+    while (read < size) {
+      const count = readSync(file, buffer, read, size - read);
+      if (count === 0) break;
+      read += count;
+    }
+    return buffer.subarray(0, read);
+  } finally {
+    closeSync(file);
+  }
+}
+
 export function decodeWavFile(audioPath, targetSampleRate) {
-  const buffer = readFileSync(audioPath);
+  const buffer = readWavFile(audioPath);
   if (
     buffer.length < 44 ||
     readAscii(buffer, 0, 4) !== "RIFF" ||
@@ -300,6 +336,19 @@ export function decodeWavFile(audioPath, targetSampleRate) {
   if (frameCount > MAX_WAV_FRAMES) {
     throw new Error("WAV input contains too many audio frames.");
   }
+  if (sampleRate < MIN_WAV_SAMPLE_RATE) {
+    throw new Error(
+      `The WAV file declares a sample rate of ${sampleRate} Hz. ` +
+      `The local ONNX runtime requires at least ${MIN_WAV_SAMPLE_RATE} Hz.`,
+    );
+  }
+  if (!Number.isSafeInteger(targetSampleRate) || targetSampleRate <= 0) {
+    throw new Error(`Invalid target sample rate: ${targetSampleRate}.`);
+  }
+  const targetFrames = Math.max(1, Math.round(frameCount * targetSampleRate / sampleRate));
+  if (targetFrames > MAX_WAV_FRAMES) {
+    throw new Error(`WAV input contains too many frames at ${targetSampleRate} Hz.`);
+  }
   const mono = new Float32Array(frameCount);
 
   for (let frame = 0; frame < frameCount; frame += 1) {
@@ -315,7 +364,7 @@ export function decodeWavFile(audioPath, targetSampleRate) {
     mono[frame] = Math.max(-1, Math.min(1, sum / channelCount));
   }
 
-  return resampleLinear(mono, sampleRate, targetSampleRate);
+  return resampleLinear(mono, sampleRate, targetSampleRate, targetFrames);
 }
 
 function findQuietestSplitPoint(audio, start, end, windowSamples) {
@@ -519,6 +568,7 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
       device,
       gpuAvailable: accelerated,
       webgpuAvailable: runtimeWebGpuAvailable,
+      dispose: () => transcriber.dispose(),
       async transcribe(request) {
         // Cohere v2 detects a language in each part when none is given.
         // It uses the export's generation limit and transcript style.
@@ -542,6 +592,7 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
       device,
       gpuAvailable: accelerated,
       webgpuAvailable: runtimeWebGpuAvailable,
+      dispose: () => model.dispose(),
       async transcribe(request) {
         const audio = request.audio;
         const audioChunks = splitAudioAtQuietBoundaries(
@@ -569,101 +620,54 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
   throw new Error(`Unsupported model: ${options.model}`);
 }
 
-async function loadRuntime(options) {
-  const webgpuAvailable = await hasWebGpuAdapter();
-  const candidateDevices = resolveDevice(options.device, options.prefer);
-  const errors = [];
-  for (let index = 0; index < candidateDevices.length; index += 1) {
-    const device = candidateDevices[index];
-    try {
-      return {
-        runtime: await loadRuntimeForDevice(options, device, webgpuAvailable),
-        candidateDevices,
-        index,
-        webgpuAvailable,
-        fallbackErrors: errors,
-      };
-    } catch (error) {
-      errors.push(`${device}: ${conciseError(error)}`);
-    }
-  }
-  throw new Error(
-    `Failed to load ${options.model}. Tried devices: ${candidateDevices.join(", ")}\n\n${errors.join("\n\n")}`,
-  );
-}
-
 async function runServer(options) {
   let runtime;
   let candidateDevices = [];
-  let runtimeIndex = -1;
-  let webgpuAvailable = false;
-  let fallbackErrors = [];
+  const runtimeIndex = options.startAt;
   try {
     await loadRuntimeDependencies();
-    const loaded = await loadRuntime(options);
-    runtime = loaded.runtime;
-    candidateDevices = loaded.candidateDevices;
-    runtimeIndex = loaded.index;
-    webgpuAvailable = loaded.webgpuAvailable;
-    fallbackErrors = loaded.fallbackErrors;
-    writeJson({
-      type: "ready",
-      ok: true,
-      model: options.model,
-      device: runtime.device,
-      gpuAvailable: runtime.gpuAvailable,
-      webgpuAvailable: runtime.webgpuAvailable,
-      fallbackErrors,
-    });
-  } catch (error) {
-    writeJson({ type: "ready", ok: false, error: formatError(error) });
-    process.exitCode = 1;
-    return;
-  }
-
-  async function transcribeWithFallback(request) {
-    const audio = decodeWavFile(request.audioPath, TARGET_SAMPLE_RATE);
-    const preparedRequest = { ...request, audio };
-    try {
-      return {
-        text: await runtime.transcribe(preparedRequest),
-        fallbackErrors,
-      };
-    } catch (error) {
-      if (!["auto", "gpu"].includes(options.device)) {
-        throw error;
-      }
-      const errors = [`${runtime.device}: ${conciseError(error)}`];
-      for (let index = runtimeIndex + 1; index < candidateDevices.length; index += 1) {
-        const nextDevice = candidateDevices[index];
-        try {
-          runtime = await loadRuntimeForDevice(options, nextDevice, webgpuAvailable);
-          runtimeIndex = index;
-          fallbackErrors = [...fallbackErrors, ...errors];
-          return {
-            text: await runtime.transcribe(preparedRequest),
-            fallbackErrors,
-          };
-        } catch (nextError) {
-          errors.push(`${nextDevice}: ${conciseError(nextError)}`);
-        }
-      }
-      throw new Error(
-        `ONNX runtime failed during transcription on all fallback devices.\n\n${errors.join("\n\n")}`,
-      );
+    const webgpuAvailable = await hasWebGpuAdapter();
+    candidateDevices = resolveDevice(options.device, options.prefer);
+    const device = candidateDevices[runtimeIndex];
+    if (!device) throw new Error("No remaining inference device.");
+    if (options.reportAttempt) {
+      await writeJson({
+        type: "device-attempt", device,
+        retryLoad: runtimeIndex + 1 < candidateDevices.length,
+      });
     }
+    runtime = await loadRuntimeForDevice(options, device, webgpuAvailable);
+  } catch (error) {
+    // A failed load may leave an encoder session alive without returning
+    // a pipeline to dispose. Only the parent can retry in a clean process.
+    const device = candidateDevices[runtimeIndex];
+    await writeJson({
+      type: "ready", ok: false, error: formatError(error),
+      retryLoad: runtimeIndex + 1 < candidateDevices.length,
+      fallbackErrors: device ? [`${device}: ${conciseError(error)}`] : [],
+    });
+    return 1;
   }
+  await writeJson({
+    type: "ready",
+    ok: true,
+    model: options.model,
+    device: runtime.device,
+    gpuAvailable: runtime.gpuAvailable,
+    webgpuAvailable: runtime.webgpuAvailable,
+    fallbackErrors: [],
+  });
 
   // The async iterator provides strict request serialization. A second stdin
-  // line cannot enter inference or mutate fallback runtime state until the
-  // first request has produced its response.
+  // line cannot enter inference until the first request has produced its
+  // response.
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const rawLine of lines) {
     let request;
     try {
       request = parseProtocolRequestLine(rawLine);
     } catch (error) {
-      writeJson({ ok: false, error: formatError(error) });
+      await writeJson({ ok: false, error: formatError(error) });
       continue;
     }
     if (request === null) {
@@ -671,16 +675,11 @@ async function runServer(options) {
     }
 
     if (request.command === "shutdown") {
-      // Leaving the loop is not enough: ONNX Runtime's WebGPU device and
-      // worker threads keep Node's event loop alive, so the process used to
-      // outlive the request by the parent's whole 2 s grace period and then
-      // be killed. Every response was written synchronously (stdout is a
-      // pipe, and pipes are synchronous on Windows), so nothing is lost.
-      process.exit(0);
+      break;
     }
 
     if (request.command !== "transcribe") {
-      writeJson({
+      await writeJson({
         id: request.id,
         ok: false,
         error: `Unsupported command: ${request.command}`,
@@ -688,32 +687,76 @@ async function runServer(options) {
       continue;
     }
 
+    let audio;
     try {
-      const result = await transcribeWithFallback(request);
-      writeJson({
-        id: request.id,
-        ok: true,
-        text: result.text,
-        device: runtime.device,
-        gpuAvailable: runtime.gpuAvailable,
-        webgpuAvailable: runtime.webgpuAvailable,
-        fallbackErrors: result.fallbackErrors,
-      });
+      audio = decodeWavFile(request.audioPath, TARGET_SAMPLE_RATE);
     } catch (error) {
-      writeJson({ id: request.id, ok: false, error: formatError(error) });
+      await writeJson({ id: request.id, ok: false, error: formatError(error) });
+      continue;
     }
+
+    let text;
+    try {
+      text = await runtime.transcribe({ ...request, audio });
+    } catch (error) {
+      let deviceError = `${runtime.device}: ${conciseError(error)}`;
+      // The failed child is never reused. Do not make the next device
+      // wait through the full request timeout for an unsettled release.
+      let timer;
+      try {
+        await Promise.race([
+          runtime.dispose(),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("release timed out")),
+              FAILED_RUNTIME_RELEASE_MS,
+            );
+          }),
+        ]);
+      } catch (disposeError) {
+        deviceError += ` (release: ${conciseError(disposeError)})`;
+      } finally {
+        clearTimeout(timer);
+      }
+      // Model disposal releases sessions. An interrupted generation can
+      // leave GPU output tensors behind even after the sessions are gone.
+      // Only the parent can retry on the next device in a fresh process.
+      await writeJson({
+        id: request.id,
+        ok: false,
+        error: formatError(error),
+        runtimeFailed: true,
+        retryLoad: runtimeIndex + 1 < candidateDevices.length,
+        fallbackErrors: [deviceError],
+      });
+      return 1;
+    }
+
+    await writeJson({
+      id: request.id,
+      ok: true,
+      text,
+      device: runtime.device,
+      gpuAvailable: runtime.gpuAvailable,
+      webgpuAvailable: runtime.webgpuAvailable,
+      fallbackErrors: [],
+    });
   }
+  return 0;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.server) {
-    writeJson({ ok: false, error: "Only --server mode is supported." });
+    await writeJson({ ok: false, error: "Only --server mode is supported." });
     process.exitCode = 2;
     return;
   }
 
-  await runServer(args);
+  // WebGPU's native handles can keep the event loop alive after shutdown or
+  // stdin EOF (including when the parent crashes). Wait for the final write
+  // first: pipes on POSIX are asynchronous and process.exit can truncate them.
+  process.exit(await runServer(args));
 }
 
 if (

@@ -36,7 +36,9 @@ from .config import APP_DISPLAY_NAME, APP_LOGGER_NAME, TRAY_MESSAGE_MAX_CHARS
 WM_DESTROY = 0x0002
 WM_COMMAND = 0x0111
 WM_CONTEXTMENU = 0x007B
+WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONUP = 0x0205
 WM_MBUTTONUP = 0x0208
 WM_NULL = 0x0000
 WM_APP = 0x8000
@@ -91,7 +93,9 @@ _MAX_TIP_CHARS = 127
 _MAX_INFO_TITLE_CHARS = 63
 
 LRESULT = ctypes.c_ssize_t
-WNDPROC = ctypes.WINFUNCTYPE(
+# Only Windows installs the callback. Keep the structures importable for
+# the Qt fallback and platform-independent message handling tests.
+WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
     LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
 )
 
@@ -238,6 +242,8 @@ class Win32TrayApi:
         user32.DestroyIcon.restype = wintypes.BOOL
         user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
         user32.GetSystemMetrics.restype = ctypes.c_int
+        user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+        user32.GetCursorPos.restype = wintypes.BOOL
         user32.CreatePopupMenu.argtypes = ()
         user32.CreatePopupMenu.restype = wintypes.HMENU
         user32.AppendMenuW.argtypes = (
@@ -407,6 +413,12 @@ class Win32TrayApi:
 
     # -- menu ------------------------------------------------------------
 
+    def cursor_position(self) -> tuple[int, int]:
+        point = wintypes.POINT()
+        if not self._user32.GetCursorPos(ctypes.byref(point)):
+            raise OSError(f"GetCursorPos failed: {ctypes.get_last_error()}")
+        return point.x, point.y
+
     def track_menu(self, hwnd: int, entries, x: int, y: int) -> int:
         """Show a native shortcut menu and return the chosen 1-based index.
 
@@ -472,6 +484,7 @@ class WindowsTrayIcon(QtCore.QObject):
         self._tooltip = str(tooltip or "")
         self._context_menu: QtWidgets.QMenu | None = None
         self._visible = False
+        self._legacy_callbacks = False
         self._closed = False
         # What the app asked for, as opposed to what the shell has accepted.
         # A retry needs to know the difference: `hide()` must cancel a pending
@@ -561,6 +574,7 @@ class WindowsTrayIcon(QtCore.QObject):
             # Keeping it and reporting beats retrying, which would add a
             # second icon.
             self._visible = True
+            self._legacy_callbacks = True
             self._logger.exception("tray_icon_version_not_set")
             return
         except Exception:
@@ -581,6 +595,7 @@ class WindowsTrayIcon(QtCore.QObject):
             QtCore.QTimer.singleShot(delay, lambda: self._attempt_add(generation))
             return
         self._visible = True
+        self._legacy_callbacks = False
         self._add_attempt = 0
 
     def isVisible(self) -> bool:
@@ -681,6 +696,13 @@ class WindowsTrayIcon(QtCore.QObject):
         # NOTIFYICON_VERSION_4: the event is in the low word of lParam and the
         # screen coordinates are in wParam.
         event = low_word(lparam)
+        if self._legacy_callbacks:
+            # Legacy wParam is the icon ID. Only translate mouse releases
+            # in this mode, or a version 4 click can activate twice.
+            if event == WM_LBUTTONUP:
+                event = NIN_SELECT
+            elif event == WM_RBUTTONUP:
+                event = WM_CONTEXTMENU
         if event in (NIN_SELECT, NIN_KEYSELECT):
             self.activated.emit(QtWidgets.QSystemTrayIcon.Trigger)
         elif event == WM_LBUTTONDBLCLK:
@@ -689,8 +711,10 @@ class WindowsTrayIcon(QtCore.QObject):
             self.activated.emit(QtWidgets.QSystemTrayIcon.MiddleClick)
         elif event == WM_CONTEXTMENU:
             self.activated.emit(QtWidgets.QSystemTrayIcon.Context)
-            # Signed: these are screen coordinates, not a message id.
-            self._show_context_menu(signed_word(wparam), signed_word(int(wparam) >> 16))
+            if self._legacy_callbacks:
+                self._show_context_menu(*self._api.cursor_position())
+            else:
+                self._show_context_menu(signed_word(wparam), signed_word(wparam >> 16))
         return True
 
     def _show_context_menu(self, x: int, y: int) -> None:

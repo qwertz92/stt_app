@@ -14,7 +14,11 @@ import pytest
 
 from stt_app.transcriber import _job_poll as job_poll_module
 from stt_app.transcriber.assemblyai_provider import AssemblyAITranscriber
-from stt_app.transcriber.base import IncompleteStreamError, TranscriptionError
+from stt_app.transcriber.base import (
+    IncompleteStreamError,
+    TranscriptionCanceled,
+    TranscriptionError,
+)
 
 # ---------------------------------------------------------------------------
 # Fake assemblyai module for injection
@@ -68,6 +72,32 @@ def _make_fake_aai(transcript_text: str = "hello world", error: str | None = Non
     FakeTranscriber.calls = []
 
     return aai
+
+
+@pytest.mark.parametrize("with_progress", [False, True])
+def test_cancel_during_assemblyai_setup_prevents_the_first_sdk_upload(with_progress):
+    fake_aai = _make_fake_aai()
+    fake_transcriber = fake_aai.Transcriber
+    canceled = False
+
+    def cancel():
+        nonlocal canceled
+        canceled = True
+
+    def build_transcriber():
+        if not with_progress:
+            cancel()
+        return fake_transcriber()
+
+    fake_aai.Transcriber = build_transcriber
+    transcriber = AssemblyAITranscriber(api_key="local-test-key", aai_module=fake_aai)
+    transcriber.set_cancel_check(lambda: canceled)
+    if with_progress:
+        transcriber.set_progress_callback(lambda _message: cancel())
+
+    with pytest.raises(TranscriptionCanceled):
+        transcriber.transcribe_batch(b"synthetic audio")
+    assert fake_transcriber.calls == []
 
 
 class FakeStreamingClient:
@@ -586,7 +616,7 @@ class TestAssemblyAIStreaming:
         def _cannot_start_a_thread(*_args, **_kwargs):
             raise RuntimeError("can't start new thread")
 
-        monkeypatch.setattr(t, "_shutdown_streaming_client", _cannot_start_a_thread)
+        monkeypatch.setattr(t, "_start_stream_disconnect", _cannot_start_a_thread)
 
         with pytest.raises(RuntimeError, match="new thread"):
             t.abort_stream()
@@ -1979,3 +2009,67 @@ class TestAssemblyAIRegion:
             assert [options.api_host for options in built] == [host]
         finally:
             t.abort_stream()
+
+
+def test_explicit_abort_does_not_ask_sdk_to_drain_audio():
+    transcriber, clients = _make_streaming_transcriber()
+    transcriber.start_stream()
+    transcriber.push_audio_chunk(b"queued")
+    transcriber.abort_stream()
+    assert not clients[0].connected
+    assert not clients[0].terminated
+
+
+def test_cancel_during_graceful_stop_requests_immediate_sdk_disconnect():
+    from stt_app.transcriber.base import StreamAudioCancellation
+
+    stop_started = threading.Event()
+    allow_disconnect = threading.Event()
+    aborted = threading.Event()
+    transcriber, clients = _make_streaming_transcriber()
+    cancellation = StreamAudioCancellation()
+    transcriber.set_stream_audio_cancellation(cancellation)
+    transcriber.start_stream()
+    client = clients[0]
+    original_disconnect = client.disconnect
+
+    def disconnect(terminate=False):
+        if terminate:
+            stop_started.set()
+            assert allow_disconnect.wait(2)
+        else:
+            aborted.set()
+        original_disconnect(terminate)
+
+    client.disconnect = disconnect
+    stop = threading.Thread(target=transcriber.stop_stream)
+    stop.start()
+    try:
+        assert stop_started.wait(2)
+        cancellation.cancel()
+        assert aborted.wait(2)
+    finally:
+        allow_disconnect.set()
+        stop.join(timeout=3)
+        transcriber.abort_stream()
+
+
+def test_completed_stream_does_not_disconnect_again_on_late_cancel():
+    from stt_app.transcriber.base import StreamAudioCancellation
+
+    transcriber, clients = _make_streaming_transcriber()
+    cancellation = StreamAudioCancellation()
+    transcriber.set_stream_audio_cancellation(cancellation)
+    transcriber.start_stream()
+    client = clients[0]
+    calls = []
+    original_disconnect = client.disconnect
+
+    def disconnect(terminate=False):
+        calls.append(terminate)
+        original_disconnect(terminate)
+
+    client.disconnect = disconnect
+    transcriber.stop_stream()
+    cancellation.cancel()
+    assert calls == [True]

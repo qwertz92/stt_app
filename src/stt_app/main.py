@@ -15,7 +15,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import __version__, dependency_check
 from .app_icon import load_app_icon
-from .app_paths import appdata_root, resolve_recordings_dir
+from .app_paths import appdata_root, existing_appdata_root, resolve_recordings_dir
 from .clipboard_copy import copy_text, set_text_writer
 from .clipboard_owner import ClipboardOwner
 from .config import (
@@ -26,6 +26,7 @@ from .config import (
     DEFAULT_ENGINE,
     DEFAULT_REPASTE_HOTKEY_ID,
     DEFAULT_SHOW_OVERLAY_HOTKEY_ID,
+    LEGACY_APP_NAME,
     QUIT_WATCHDOG_TIMEOUT_S,
     SESSION_START_LOG_MARKER,
     TRAY_CANCEL_ACTION_LABEL,
@@ -55,7 +56,12 @@ from .transcriber.local_webgpu_asr import (
     NODE_PACKAGES_NOTICE_TITLE,
     set_node_packages_notice_handler,
 )
-from .transcript_history import TranscriptHistoryStore
+from .transcript_history import (
+    RecoveryAudioLinkedError,
+    RecoveryAudioLinks,
+    TranscriptHistoryStore,
+    imported_recording_id,
+)
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from .update_checker import (
@@ -221,6 +227,25 @@ def _connect_tray_notifications(tray_icon, controller) -> None:
     set_node_packages_notice_handler(controller.node_packages_not_updated.emit)
 
 
+def _report_profile_failure(location: str) -> None:
+    styled_message_box(
+        icon=QtWidgets.QMessageBox.Critical,
+        title=APP_DISPLAY_NAME,
+        text=(
+            f"{APP_DISPLAY_NAME} could not open its settings folder, lock, or log. "
+            f"Check that you can write to this location and try again.\n\n{location}"
+        ),
+        buttons=QtWidgets.QMessageBox.Ok,
+        default_button=QtWidgets.QMessageBox.Ok,
+    ).exec()
+
+
+def _try_profile_lock(profile: Path) -> tuple[QtCore.QLockFile, bool]:
+    instance_lock = QtCore.QLockFile(str(profile / "stt_app.lock"))
+    instance_lock.setStaleLockTime(0)
+    return instance_lock, instance_lock.tryLock(0)
+
+
 def run() -> int:
     # SSL: trust OS certificate store (handles corporate proxies like Zscaler)
     # and synchronize env vars so all HTTP libraries use the same CA bundle.
@@ -238,9 +263,25 @@ def run() -> int:
     # including the ones built by the QMessageBox convenience statics.
     install_selectable_message_text(app)
 
-    instance_lock = QtCore.QLockFile(str(appdata_root() / "stt_app.lock"))
-    instance_lock.setStaleLockTime(0)
-    if not instance_lock.tryLock(0):
+    try:
+        profile = appdata_root()
+        instance_lock, acquired = _try_profile_lock(profile)
+        if profile.name == LEGACY_APP_NAME:
+            # A launch may have migrated the directory between discovering
+            # it and taking this lock. The current profile must share one lock.
+            current_profile = existing_appdata_root()
+            if current_profile is not None and current_profile != profile:
+                if acquired:
+                    instance_lock.unlock()
+                profile = current_profile
+                instance_lock, acquired = _try_profile_lock(profile)
+    except OSError as exc:
+        _report_profile_failure(exc.filename or str(exc))
+        return 1
+    if not acquired:
+        if instance_lock.error() != QtCore.QLockFile.LockError.LockFailedError:
+            _report_profile_failure(str(profile))
+            return 1
         styled_message_box(
             icon=QtWidgets.QMessageBox.Information,
             title=APP_DISPLAY_NAME,
@@ -250,7 +291,11 @@ def run() -> int:
         ).exec()
         return 0
 
-    app_logger = AppLogger()
+    try:
+        app_logger = AppLogger()
+    except OSError as exc:
+        _report_profile_failure(exc.filename or str(profile))
+        return 1
     logger = app_logger.get_logger(APP_LOGGER_NAME)
     # Marks where a session begins. "Copy diagnostics" cuts here so the copied
     # text covers exactly the current run instead of an arbitrary line count.
@@ -398,14 +443,20 @@ def run() -> int:
             unfinished_store=unfinished_recording_store,
             transcribe=controller.transcribe_unfinished_recording,
             language_note=controller.unfinished_recording_language_note,
-            keep_dir=resolve_recordings_dir(controller.settings.recordings_dir),
+            keep_dir=controller.settings.recordings_dir,
         )
 
     QtCore.QTimer.singleShot(0, _show_unfinished_recordings)
 
-    # Before any shutdown work, so that a step that hangs is still bounded.
+    # Stop new audio handoffs before the tray or Settings teardown can wait
+    # on a worker. The tray's confirmation and optional wait have ended.
+    app.aboutToQuit.connect(controller.begin_transcription_shutdown)
+    # Arm the watchdog before teardown so a step that hangs is still bounded.
     app.aboutToQuit.connect(lambda: _arm_quit_watchdog(crash_log, logger))
-    # First: a hand-registered icon must be removed explicitly, or a dead icon
+    # Save work before native audio and Settings teardown can wait on drivers
+    # or workers. The controller still releases the handles below.
+    app.aboutToQuit.connect(controller.preserve_transcription_on_shutdown)
+    # A hand-registered icon must be removed explicitly, or a dead icon
     # stays in the tray until the user hovers over it. Doing it before the
     # shutdown work below also makes it disappear immediately instead of after
     # however long stopping the runtimes takes.
@@ -1019,7 +1070,11 @@ def _restore_overlay_after_settings_save(
     overlay: OverlayUI,
     settings_store: SettingsStore,
 ) -> None:
-    settings = settings_store.load()
+    load = getattr(settings_store, "load_for_edit", settings_store.load)
+    try:
+        settings = load()
+    except OSError:
+        return
     overlay.set_always_on_top(settings.overlay_always_on_top)
     overlay.apply_corner_setting(settings.overlay_corner)
     # Not `ensure_compact_size`: saving settings while a transcript is on the
@@ -1081,7 +1136,7 @@ def _offer_unfinished_recordings(
     history_store: TranscriptHistoryStore | None,
     unfinished_store: UnfinishedRecordingStore,
     transcribe,
-    keep_dir: Path,
+    keep_dir: Path | str,
     language_note=None,
 ) -> UnfinishedRecordingsDialog | None:
     """Show the recordings an earlier session did not transcribe, if any.
@@ -1123,8 +1178,13 @@ def _offer_unfinished_recordings(
         recordings=recordings,
         store=unfinished_store,
         transcribe=transcribe,
-        keep_dir=keep_dir,
+        keep_dir=resolve_recordings_dir(
+            str(keep_dir), existing_profile=last_recording_store.state_path.parent
+        ),
         language_note=language_note,
+        guard_recovery_audio=(
+            history_store.change_recovery_audio if history_store is not None else None
+        ),
     )
     if problems:
         dialog.show_problem(" ".join(problems))
@@ -1200,10 +1260,6 @@ def _local_time(created_at: str) -> datetime | None:
     return moment.astimezone().replace(tzinfo=None)
 
 
-def _path_key(path) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
-
-
 def _without_transcribed_recordings(
     recordings: list[UnfinishedRecording],
     history_store: TranscriptHistoryStore | None,
@@ -1222,28 +1278,30 @@ def _without_transcribed_recordings(
     any entry links, whatever its mode, is neither offered nor deleted: a
     dictation's gap copy whose move failed stays in this folder as the only
     audio of its entry (review 2026-11-25), and the notice's Delete or
-    Transcribe would remove or move it under that entry. An unreadable
-    history answers no entries, and every recording is offered: nothing is
-    deleted on a guess.
+    Transcribe would remove or move it under that entry. Readable links in a
+    partial history or a backup of a locked primary still protect their audio.
+    Only a complete history authorizes automated cleanup by recording ID.
     """
+    if history_store is None:
+        return recordings
     try:
-        entries = history_store.load_for_edit() if history_store is not None else []
+        entries, can_discard = history_store.load_for_recording_recovery()
     except Exception:
-        entries = []
+        return recordings
     texts_by_id: dict[str, list[str]] = {}
-    linked_audio: set[str] = set()
+    linked_audio = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
     for entry in entries:
-        audio = str(getattr(entry, "source_audio_path", "") or "").strip()
-        if audio:
-            linked_audio.add(_path_key(audio))
-        recording_id = str(getattr(entry, "source_recording_id", "") or "").strip()
-        if recording_id and str(getattr(entry, "mode", "") or "") == "import":
+        recording_id = imported_recording_id(entry)
+        if can_discard and recording_id:
             texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
     offered = []
     for recording in recordings:
-        if _path_key(recording.path) in linked_audio:
-            # An entry links to this very file (a gap transcript, or one whose
-            # move to the recordings folder failed): the only audio.
+        try:
+            if linked_audio.contains(recording.path):
+                continue
+        except OSError:
+            # An uncertain path identity can never authorize startup cleanup.
+            offered.append(recording)
             continue
         texts = texts_by_id.get(recording.recording_id)
         if texts is None:
@@ -1251,11 +1309,15 @@ def _without_transcribed_recordings(
             continue
         if not any(transcript_has_gap(text) for text in texts):
             try:
-                unfinished_store.discard(recording)
+                with history_store.change_recovery_audio(recording.path):
+                    unfinished_store.discard(recording)
+            except RecoveryAudioLinkedError:
+                continue
             except OSError:
                 logging.getLogger(APP_LOGGER_NAME).exception(
                     "Failed to delete a transcribed recording"
                 )
+                offered.append(recording)
     return offered
 
 
@@ -1266,8 +1328,9 @@ def _last_recording_already_transcribed(
     state=None,
 ) -> bool:
     """Whether the managed last recording's transcript is in History, told
-    by its recording id alone; a match completes the slot (unless the
-    transcript has a gap marker).
+    by its recording id alone. A match in complete history can complete the
+    slot. A gap marker protects its audio even when only a partial history
+    or the backup of a locked primary is readable.
 
     No id, or no entry with it, answers False, and the caller offers the
     recording in the unfinished-recordings notice: a second transcript costs
@@ -1290,7 +1353,7 @@ def _last_recording_already_transcribed(
         or getattr(current_state, "created_at", "")
     ).strip()
     try:
-        entries = history_store.load_for_edit()
+        entries, can_discard = history_store.load_for_recording_recovery()
     except OSError:
         return False
     matching = [
@@ -1304,6 +1367,8 @@ def _last_recording_already_transcribed(
         return False
     if any(transcript_has_gap(entry.text) for entry in matching):
         return True
+    if not can_discard:
+        return False
     if getattr(current_state, "status", "") == "failed":
         # A failed slot can hold the only audio of a fallback-language
         # transcript. Only a successful completion may release it.

@@ -57,6 +57,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -254,7 +255,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("azure", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -278,8 +279,12 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             # of the base timeout (an hour-long part is what the 120 s alone
             # cut off). Audio whose duration cannot be read keeps the base.
             timeout = self._request_timeout_s + wav_seconds(audio_source)
+            self._raise_if_batch_upload_canceled()
             with open_request(
-                req, timeout=timeout, provider_name="Azure LLM Speech"
+                req,
+                timeout=timeout,
+                provider_name="Azure LLM Speech",
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 return self._parse_transcript(resp.read())
         except FileNotFoundError as exc:
@@ -288,7 +293,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
                 "This can happen when the input file does not exist or when "
                 "TEMP/TMP points to a non-existent folder."
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except urllib.error.HTTPError as exc:
             raise self._http_error(exc) from exc
@@ -385,7 +390,10 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
         try:
             req = self._build_request(_silent_wav_bytes(), "connection-test.wav")
             with open_request(
-                req, timeout=20, provider_name="Azure LLM Speech"
+                req,
+                timeout=20,
+                provider_name="Azure LLM Speech",
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 if 200 <= resp.status < 300:
                     self._parse_transcript(resp.read())

@@ -51,8 +51,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
 - **Inventories live in their own JSON cache, not `settings.json`**, so the
   Models/Benchmark tabs render at once without mutating settings; disk
   verification follows after paint and at startup. The scan runs in a
-  subprocess so it cannot stall Qt. Timings are logged as `settings_timing`;
-  the lists keep `AdjustToContents` (check the log before changing that).
+  subprocess so it cannot stall Qt. A result must contain a `cached_models`
+  list. An empty list is a verified empty cache. A missing or malformed list
+  leaves the last verified inventory in place. A mixed list keeps recognized
+  current and retired model names. A nonempty list without any recognized
+  names is malformed, including in the frozen-bundle check.
+  Timings are logged as `settings_timing`. The lists keep
+  `AdjustToContents` (check the log before changing that).
   The tray prepares a hidden settings dialog after startup; it reloads
   settings before showing.
 - **Every caller parked in the download slot is registered**
@@ -914,8 +919,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - Never under a live runner, in any process of the user: every runner
     child holds a `RunnerPresence` (an OS lock file under
     `locks/node-runners`, `file_lock.is_lock_held` reads it) from before its
-    `Popen` until `_terminate_process` sees it exit; an update with a held
-    presence is deferred to the next start. Registration and the update
+    `Popen` until the last child exits. A device fallback keeps the same
+    presence, runner paths and model snapshot across the process change.
+    Repeating package checks could block the request on a concurrent npm
+    update beyond the original deadline. Cancel, timeout or failure to
+    spawn a successor releases the presence once the last child has
+    exited. An update with a held presence is deferred to the next start.
+    Registration and the update
     both run under `package_root_lock` (cross-process) inside
     `_JS_RUNTIME_LOCK` (in-process), so neither can slip between the
     other's check and act. Measured: Windows renames `node_modules` while a
@@ -1422,7 +1432,35 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
 - **A CPU fallback triggers at most one restart**: `resolveDevice("auto")`
   returns `["webgpu", "dml", "cpu"]`, so GPU-less machines always report
   `fallbackErrors` and reloaded per dictation. `_MAX_CPU_FALLBACK_RESTARTS`
-  bounds it; the counter resets when an accelerated device comes up.
+  bounds it. Only successful accelerated inference resets the counter.
+  A GPU graph that repeatedly loads and then fails inference still leaves
+  the CPU runtime warm after the one retry.
+- **Run each attempted device in its own process**.
+  A partial load can leave native sessions without a returned model.
+  An interrupted Cohere generation can leave GPU output tensors even when
+  the model's disposal releases its ONNX sessions. The runner attempts
+  disposal after inference errors. An asynchronous release has 500 ms
+  to settle because the child must exit anyway. A rejection or timeout
+  is reported with the original failure. Python waits for that child to
+  exit before advancing to the next device and resends the same request. Each attempt
+  consumes one device in the current policy order and uses the current
+  deadline for the reply. After the devices are exhausted, Retry starts
+  from the original policy. WAV decoding errors preserve the loaded model.
+  A hung native call still requires the parent's timeout or cancellation.
+  The runner can announce its policy's current device before loading it.
+  If it exits with a nonzero status without the awaited reply, the parent
+  can advance on that announcement within the same deadline. Wait for
+  reader EOF and an empty queue before deciding the reply is missing.
+  A live process that closed its output is a protocol error. A pinned
+  device has no successor.
+- **Bound native RIFF/WAV imports before allocating audio buffers**
+  (2026-12-12). The Node reader accepts source rates from 8 kHz, matching
+  the Python import decoder. Check the source frame count and the frame
+  count at 16 kHz before allocating either float buffer. The existing
+  512 MiB PCM data limit also bounds the whole file, with 16 MiB of additional
+  space for RIFF headers and optional chunks. The reader reads at most the
+  size measured on its open descriptor. A refused WAV reports an audio
+  error and leaves the loaded Node runtime available for the next request.
 - **The ONNX child's stdout queue is bounded and drops the oldest line**
   (`_push_bounded`): only `_read_json_message` drains it, so a chatty or
   discarded child parked the reader in `Queue.put`, leaking `Popen` and pipes

@@ -38,6 +38,8 @@ from ._http_utils import format_ssl_error_message, key_redactor
 from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
+    StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -147,6 +149,7 @@ class ElevenLabsRealtimeSession:
         websocket_module,
         on_partial: StreamingCallback | None,
         on_error: StreamingErrorCallback | None,
+        audio_cancellation: StreamAudioCancellation,
     ) -> None:
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
@@ -154,6 +157,7 @@ class ElevenLabsRealtimeSession:
         self._websocket = websocket_module
         self._on_partial = on_partial
         self._on_error = on_error
+        self._audio_cancellation = audio_cancellation
         self._lock = threading.Lock()
         self._state = "starting"  # starting -> active -> retiring
         self._ws = None
@@ -482,7 +486,10 @@ class ElevenLabsRealtimeSession:
             self._queue.put(payload, timeout=max(0.0, float(block_timeout_s)))
         except queue.Full as exc:
             with self._lock:
+                prior_error = self._error
                 self._record_queue_full_locked()
+            if prior_error is not None:
+                raise TranscriptionError(prior_error) from None
             raise self._queue_full_error() from exc
 
     def _record_queue_full_locked(self) -> None:
@@ -508,6 +515,8 @@ class ElevenLabsRealtimeSession:
             if item is _SENTINEL:
                 self._sender_drained.set()
                 return
+            if self._audio_cancellation.requested():
+                return
             # Not the state: a stop retires the session first and still needs
             # every queued chunk written before its final commit.
             if self._halted.is_set():
@@ -528,6 +537,8 @@ class ElevenLabsRealtimeSession:
                 message, idle_s_next = _chunk_message(_SILENCE, commit=False), idle_s
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
+            if self._audio_cancellation.requested():
+                return
             try:
                 ws.send(message)
             except Exception as exc:
@@ -551,6 +562,7 @@ class ElevenLabsRealtimeSession:
             # A normal close after the commit is not a runtime failure.
             self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+        drain_interrupted = False
         try:
             if self._failed_or_closed():
                 self._keep_error(
@@ -578,13 +590,18 @@ class ElevenLabsRealtimeSession:
                         "the last words may be missing from the text."
                     )
             else:
-                self._keep_error(
-                    f"{_PROVIDER} failed: queued audio could not be sent in time."
-                )
-                logger.warning(
-                    "ElevenLabs streaming: queued audio could not be sent before the "
-                    "stop; the last words may be missing from the text."
-                )
+                with self._lock:
+                    drain_interrupted = (
+                        self._error is None and self._audio_cancellation.requested()
+                    )
+                if not drain_interrupted:
+                    self._keep_error(
+                        f"{_PROVIDER} failed: queued audio could not be sent in time."
+                    )
+                    logger.warning(
+                        "ElevenLabs streaming: queued audio could not be sent before "
+                        "the stop; the last words may be missing from the text."
+                    )
         finally:
             self._close_socket()
             if sender is not None and sender.is_alive():
@@ -595,6 +612,8 @@ class ElevenLabsRealtimeSession:
             text = self._combined_locked()
             error = self._error
             self._on_partial = None
+        if drain_interrupted:
+            StreamDrainCanceled().raise_with_partial(text)
         if error is not None:
             if text:
                 raise IncompleteStreamError(error, text)
@@ -640,10 +659,8 @@ class ElevenLabsRealtimeSession:
                 if not sender.is_alive() or time.monotonic() >= deadline:
                     return False
                 time.sleep(0.01)
-        if not self._sender_drained.wait(timeout=max(0.0, deadline - time.monotonic())):
-            return False
-        sender.join(timeout=0.5)
-        return not sender.is_alive()
+        sender.join(timeout=max(0.0, deadline - time.monotonic()))
+        return self._sender_drained.is_set() and not sender.is_alive()
 
     def abort(self) -> None:
         """Drop the session without waiting for text."""
