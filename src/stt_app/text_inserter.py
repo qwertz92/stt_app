@@ -164,10 +164,13 @@ class _ClipboardNotOpenError(TextInsertionError):
 class _ClipboardOpenFailedError(TextInsertionError):
     """`OpenClipboard` kept failing through every one of its retries.
 
-    A `TextInsertionError` to every caller outside the backend, as it always
-    was; `Win32ClipboardBackend._with_reopen` tells it apart because on a
-    later attempt it means something else (see there).
+    Leave the clipboard alone on a first open failure. `_with_reopen` handles
+    a later open failure separately because an earlier attempt may have
+    already emptied it.
     """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, allow_clipboard_fallback=False)
 
 
 class _ClipboardWriteUnconfirmedError(ClipboardContentionError):
@@ -492,8 +495,8 @@ class Win32ClipboardBackend:
         again, and never write over the clipboard". So does an open that fails
         on a later attempt: by then an earlier attempt may have emptied the
         clipboard, and only `exhausted_error` knows whether it has to be put
-        back. A first open that fails stays the plain open failure it always
-        was, since nothing of ours has touched the clipboard yet.
+        back. A first open failure remains distinct and refuses the automatic
+        copy fallback because the paste has not touched the clipboard.
 
         Each call can spend `reopen_attempts` opens, each with its own open
         retries; one paste runs several calls (capture, write, the read-back
@@ -1746,6 +1749,15 @@ class Win32ClipboardBackend:
                     "The paste control is no longer in the selected window. "
                     "Focus the field you want and choose Insert."
                 )
+            if (
+                self._get_focused_hwnd(prefer_caret=True) != hwnd
+                or self.get_foreground_window() != expected_top_level_hwnd
+            ):
+                raise TextInsertionError(
+                    "The focused field changed before the paste. "
+                    "Focus the field you want and choose Insert.",
+                    allow_clipboard_fallback=False,
+                )
         sent, last_error = self._send_message_timeout_result(
             hwnd, WM_PASTE, WM_PASTE_TIMEOUT_MS
         )
@@ -1811,22 +1823,24 @@ class Win32ClipboardBackend:
         )
         return bool(ok), 0 if ok else ctypes.get_last_error()
 
-    def _get_focused_hwnd(self) -> int | None:
-        foreground = int(self._user32.GetForegroundWindow() or 0)
-        if foreground == 0:
+    def _get_focused_hwnd(self, *, prefer_caret: bool = False) -> int | None:
+        foreground = self.get_foreground_window()
+        if foreground is None:
             return None
 
+        fallback = None if prefer_caret else foreground
         thread_id = int(self._user32.GetWindowThreadProcessId(foreground, None) or 0)
         if thread_id == 0:
-            return foreground
+            return fallback
 
         info = GUITHREADINFO()
         info.cbSize = ctypes.sizeof(GUITHREADINFO)
         ok = bool(self._user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)))
         if not ok:
-            return foreground
-        focus = int(info.hwndFocus or 0)
-        return focus or foreground
+            return fallback
+        if prefer_caret and info.hwndCaret:
+            return int(info.hwndCaret)
+        return int(info.hwndFocus) if info.hwndFocus else fallback
 
 
 class TextInserter:
@@ -2123,11 +2137,10 @@ class TextInserter:
                     allow_unknown=expected_foreground_hwnd is None,
                 )
 
-        # Explicit WM_PASTE addresses its child directly. Live streaming also
-        # requires that control to stay in focus, whichever mode sends it.
-        if expected_foreground_hwnd is not None and (
-            requested_mode != "wm_paste" or live_focus_guard is not None
-        ):
+        # The controller requests a foreground window even when a queued
+        # result brings its original window forward. A direct WM_PASTE call
+        # can address a background control without binding the foreground.
+        if expected_foreground_hwnd is not None:
             self._require_same_foreground(expected_foreground_hwnd, foreground_at_start)
         if requested_mode != "wm_paste":
             # A held hotkey modifier would turn the injected Ctrl+V into
@@ -2162,7 +2175,8 @@ class TextInserter:
                 raise
             except Exception as exc:
                 raise TextInsertionError(
-                    f"The current clipboard contents could not be read: {exc}"
+                    f"The current clipboard contents could not be read: {exc}",
+                    allow_clipboard_fallback=False,
                 ) from exc
         clipboard_marker: int | None = None
         restore_sequence: int | None = None

@@ -1663,24 +1663,30 @@ def test_an_unchanged_foreground_still_pastes():
     )
 
 
-def test_the_wm_paste_road_does_not_re_read_the_foreground():
-    """WM_PASTE addresses a window handle, so the focus is irrelevant to it."""
-    backend = ForegroundAwareBackend(foreground=4242)
-    backend.paste_mode = "wm_paste"
-
-    def sleep(_seconds):
-        backend.foreground = 9999
-
-    inserter = TextInserter(backend=backend, sleep_fn=sleep)
+def test_a_deliberate_background_wm_paste_does_not_re_read_the_foreground(monkeypatch):
+    """A direct background send already has the control it should address."""
+    clipboard = _NotOpenClipboard()
+    backend = _backend_on(clipboard, monkeypatch)
+    foreground_reads = []
+    sent = []
+    monkeypatch.setattr(
+        backend, "get_foreground_window", lambda: foreground_reads.append(4242) or 4242
+    )
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
 
     assert inserter.insert_text_with_options(
         "hello",
         target_hwnd=123,
         paste_mode="wm_paste",
-        expected_foreground_hwnd=5555,
     )
 
-    assert "paste:123" in backend.calls
+    assert sent == [(123, text_inserter.WM_PASTE)]
+    assert foreground_reads == [4242]
 
 
 class ModifierAwareBackend(ForegroundAwareBackend):
@@ -2992,6 +2998,38 @@ def _copy_after_next_close(clipboard):
     clipboard.CloseClipboard = close_and_copy
 
 
+@pytest.mark.parametrize("opens_before_contention", [0, 1], ids=["capture", "write"])
+def test_an_initial_open_failure_forbids_automatic_copy(
+    monkeypatch, opens_before_contention
+):
+    original_formats = {CF_UNICODETEXT: _GUTEN_TAG, CF_DIB: b"screenshot"}
+    clipboard = _NotOpenClipboard(contents=original_formats.items(), text="Guten Tag")
+    backend, pasted = _not_open_backend(clipboard, monkeypatch)
+    backend._retry_sleep_s = 0
+    open_clipboard = clipboard.OpenClipboard
+    opens = 0
+
+    def open_around_contention():
+        nonlocal opens
+        opens += 1
+        if 0 < opens - opens_before_contention <= backend._retry_count:
+            raise clipboard.Win32Error("Another process has the clipboard open")
+        return open_clipboard()
+
+    clipboard.OpenClipboard = open_around_contention
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+
+    with pytest.raises(TextInsertionError, match="Failed to open clipboard") as raised:
+        inserter.insert_text_with_options("transcript")
+
+    assert not raised.value.allow_clipboard_fallback
+    assert not pasted
+    assert clipboard.payloads == original_formats
+
+    inserter.copy_text("explicitly copied transcript")
+    assert clipboard.text == "explicitly copied transcript"
+
+
 @pytest.mark.parametrize("restore_clipboard", [True, False])
 @pytest.mark.parametrize("copy_at_write_open", [True, False])
 def test_a_copy_after_capture_is_left_untouched(
@@ -3526,11 +3564,8 @@ def test_native_wm_paste_keeps_the_control_in_the_selected_window(
         contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
     )
     backend = _backend_on(clipboard, monkeypatch)
-    # Auto still has the selected window in front after its zero-event retry.
-    # Explicit WM_PASTE may address a valid control in a background window.
-    monkeypatch.setattr(
-        backend, "get_foreground_window", lambda: 100 if mode == "auto" else 200
-    )
+    monkeypatch.setattr(backend, "get_foreground_window", lambda: 100)
+    monkeypatch.setattr(backend, "_get_focused_hwnd", lambda **_options: target)
     monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
     monkeypatch.setattr(backend, "modifiers_released", lambda: True)
 
@@ -3570,6 +3605,64 @@ def test_native_wm_paste_keeps_the_control_in_the_selected_window(
 
     assert clipboard.text == "Guten Tag"
     assert send_input_attempts == ([True] if mode == "auto" else [])
+
+
+@pytest.mark.parametrize("mode", ["wm_paste", "auto"])
+@pytest.mark.parametrize("change", ["field", "window", "before_entry"])
+def test_a_native_wm_paste_refuses_focus_changed_since_selection(
+    monkeypatch, mode, change
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    foreground = 200 if change == "before_entry" else 100
+    focused = 101
+    clipboard.user32.GetForegroundWindow = _Win32Stub(lambda: foreground)
+    clipboard.user32.GetWindowThreadProcessId = _Win32Stub(lambda *_args: 1)
+    clipboard.user32.GetAncestor = _Win32Stub(lambda *_args: 100)
+
+    def read_gui_thread(_thread_id, info):
+        info._obj.hwndFocus = focused
+        return True
+
+    clipboard.user32.GetGUIThreadInfo = _Win32Stub(read_gui_thread)
+    sent = []
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+
+    def change_focus():
+        nonlocal focused, foreground
+        if change == "field":
+            focused = 102
+        else:
+            foreground = 200
+
+    def send_no_input(**_kwargs):
+        change_focus()
+        raise text_inserter._SendInputNoEventsError("SendInput sent no events.")
+
+    monkeypatch.setattr(backend, "send_ctrl_v", send_no_input)
+
+    def settle(_seconds):
+        if mode == "wm_paste":
+            change_focus()
+
+    inserter = TextInserter(backend=backend, sleep_fn=settle)
+
+    with pytest.raises(TextInsertionError, match="changed") as raised:
+        inserter.insert_text_with_options(
+            "transcript", target_hwnd=101, paste_mode=mode, expected_foreground_hwnd=100
+        )
+
+    assert not isinstance(raised.value, TextMayHaveBeenPastedError)
+    if change == "field":
+        assert not raised.value.allow_clipboard_fallback
+    assert sent == []
+    assert clipboard.text == "Guten Tag"
 
 
 @pytest.mark.parametrize("mode", ["send_input", "auto"])

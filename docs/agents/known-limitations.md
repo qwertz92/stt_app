@@ -164,6 +164,12 @@ History layout and native runtime cleanup in its
   most 1.5 s after the press, so an edit would have to be saved within
   that time; a fix (remember that the request was the offer's and read the
   offer again when it runs) is ~30 min with its tests.
+- **Live insertion can distinguish native controls by HWND.** A field switch
+  inside Chromium or Electron can keep the same foreground, focus and caret
+  HWNDs. The live insert guard then has no native change to detect. This also
+  applies to other applications that share a native control across fields, and
+  to moving the selection within one control. A Windows test with two editable
+  fields in the same browser window is needed to verify element-level detection.
 - **The paste target check sees only Chromium windows and Win32 carets**
   (2026-10-03). A paste into a non-text element of any other application
   -- a Win32 button, a Qt or Java window, a terminal that draws its own

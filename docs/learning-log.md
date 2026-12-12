@@ -57,6 +57,20 @@ refuses the write, and retires a successful retry's matching audio. Synthetic
 workers exercised cleanup, queued and delivered signals, both Cancel
 orderings, a refused write, and a result after the cutoff.
 
+## 2026-12-12: Preserve the clipboard and recheck native paste controls
+
+A failed initial clipboard open during capture or write reached the automatic
+copy fallback. If the other program released the clipboard by then, the fallback
+overwrote the contents even though the paste had been refused. The busy paste
+now leaves the transcript in the Insert offer. An explicit Copy can write it
+once the clipboard is available again.
+
+WM_PASTE sends directly to the selected child, so a foreground check alone
+cannot catch a switch between two fields in the same window. The focused native
+child is checked again at dispatch, including Auto's WM_PASTE fallback. A field
+change refuses the paste and preserves the Insert offer. Live focus checks use
+native handles, which some applications share between different fields.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback

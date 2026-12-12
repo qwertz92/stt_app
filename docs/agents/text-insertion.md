@@ -128,7 +128,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     back as an empty state and the restore wiped it. An open that fails on a
     later attempt raises the operation's `exhausted_error` (after our
     `EmptyClipboard`, `ClipboardEmptiedError`, so the transaction restores);
-    a failed first open stays the plain error. Worst case on the Qt thread:
+    a failed first open also forbids the automatic copy fallback. An explicit
+    Copy still works once the clipboard is available. Worst case on the Qt thread:
     about 0.33 s per operation, and one paste runs up to four (capture,
     write, the read-back after a lost close, the changed-after-set read), so
     about 1.3 s. This survives the race; an owner window would close it and
@@ -191,12 +192,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     must match it at transaction entry, before sending, and after any
     modifier wait or zero-event retry. A different or unavailable foreground
     raises retryable `TextInsertionError`. When the clipboard was already
-    touched, the guarded restore puts it back. Explicit WM_PASTE addresses
-    the selected control directly and skips the foreground check. For that
-    send and Auto's fallback, `GetAncestor(GA_ROOT)` must identify the
-    selected top-level window. `GetGUIThreadInfo` runs after the foreground
-    sample and may have reported a control in another top-level window on
-    the same GUI thread. A missing or different root refuses the paste.
+    touched, the guarded restore puts it back. WM_PASTE addresses the selected
+    control directly. For a paste that began in its selected foreground window,
+    the native caret or focus HWND and the raw foreground must still match at
+    dispatch, including Auto's fallback. The controller requires that match
+    for every selected window, including a recording window it brings forward
+    for a queued result. A direct caller omitting the expected foreground may
+    address a background control with explicit WM_PASTE. When the controller
+    supplies the expected foreground, `GetAncestor(GA_ROOT)` must identify
+    the selected top-level window.
+    `GetGUIThreadInfo` runs after the foreground sample and may have reported
+    a control in another top-level window on the same GUI thread. A missing or
+    different root refuses the paste.
     A live streaming partial additionally requires the recorded focus and
     caret at dispatch in every paste mode. Changing edit fields inside the
     same window during the clipboard or modifier wait otherwise redirects
