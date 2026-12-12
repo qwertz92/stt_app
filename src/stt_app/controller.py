@@ -3173,6 +3173,16 @@ class DictationController(QtCore.QObject):
         with self._stream_preconnect_lock:
             return self._stream_connect_failures.get(job.connect_generation)
 
+    def _stream_failure_on_cancel(self, job: _TranscriptionJob | None) -> str | None:
+        failure = self._stream_connect_failure_for(job)
+        if failure is not None:
+            return failure.text
+        cancellation = job.stream_audio_cancellation if job is not None else None
+        if cancellation is not None and cancellation.provider_failed_before_cancel():
+            # The provider records its failure before notifying the controller.
+            return "The speech service failed before the stream was canceled."
+        return None
+
     def _on_stream_connect_finished(
         self, generation: int, ok: bool, error_text: str
     ) -> None:
@@ -6720,9 +6730,7 @@ class DictationController(QtCore.QObject):
             job.insertion_deferred = False
             self._finish_transcription_job(request_token)
             return
-        if (
-            cancellation is not None and cancellation.provider_failed_before_cancel()
-        ) or self._stream_connect_failure_for(job) is not None:
+        if self._stream_failure_on_cancel(job) is not None:
             job.keep_audio_after_cancel = True
         ends_current_stream = (
             request_token == self._active_request_token
@@ -6757,15 +6765,15 @@ class DictationController(QtCore.QObject):
                 canceled_before_start = False
         if canceled_before_start:
             self._release_stream_job_runtime(job, abort=True)
-            connect_failure = self._stream_connect_failure_for(job)
-            if connect_failure is not None:
-                self._on_transcription_failed(
-                    connect_failure.text,
-                    request_token=request_token,
-                    flush_deferred=False,
-                )
-            else:
+            failure_text = self._stream_failure_on_cancel(job)
+            if failure_text is None:
                 self._finish_canceled_transcription(request_token)
+                return
+            self._on_transcription_failed(
+                failure_text,
+                request_token=request_token,
+                flush_deferred=False,
+            )
         else:
             # Hide the aborting row while the worker winds down.
             self._update_queue_overlay()
@@ -8475,6 +8483,13 @@ class DictationController(QtCore.QObject):
             "stop, so the transcript is incomplete."
         )
 
+    def _raise_if_stream_finalize_canceled(self, job: _TranscriptionJob | None) -> None:
+        if transcription_shutdown_requested() or (job is not None and job.aborting):
+            failure_text = self._stream_failure_on_cancel(job)
+            if failure_text is not None:
+                raise TranscriptionError(failure_text)
+            raise TranscriptionCanceled()
+
     def _finalize_stream_worker(
         self,
         request_token: int,
@@ -8488,30 +8503,20 @@ class DictationController(QtCore.QObject):
         if job is not None:
             job.runtime_transcriber = transcriber
         try:
-            if transcription_shutdown_requested() or (job is not None and job.aborting):
-                connect_failure = self._stream_connect_failure_for(job)
-                if connect_failure is not None:
-                    raise TranscriptionError(connect_failure.text)
-                raise TranscriptionCanceled()
+            self._raise_if_stream_finalize_canceled(job)
             if transcriber is None:
                 raise TranscriptionError("Streaming session was not initialized.")
             # A provider that outlived the join remains leased until the
             # handshake or buffered audio push returns, including on Cancel.
             interrupt_connect = not self._await_stream_connect(job)
-            canceled = transcription_shutdown_requested() or (
-                job is not None and job.aborting
-            )
-            connect_failure = self._stream_connect_failure_for(job)
-            if connect_failure is not None and (
-                not connect_failure.from_runtime_callback
-                or interrupt_connect
-                or canceled
-            ):
-                raise TranscriptionError(connect_failure.text)
             # A successful handshake can return after Cancel or Quit.
             # Do not start draining the provider in that case.
-            if canceled:
-                raise TranscriptionCanceled()
+            self._raise_if_stream_finalize_canceled(job)
+            connect_failure = self._stream_connect_failure_for(job)
+            if connect_failure is not None and (
+                not connect_failure.from_runtime_callback or interrupt_connect
+            ):
+                raise TranscriptionError(connect_failure.text)
             if interrupt_connect:
                 raise TranscriptionError(
                     self._stream_handshake_outlived_the_stop_text()

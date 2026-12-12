@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Preserve known failures when a queued streaming finalizer is canceled
+
+The provider records a failure before calling the controller. Cancel could
+remove a queued finalizer during that handoff, after the failure was recorded
+but before the callback ran. A finalizer that had just started could lose
+the same recording. Both paths now promote the audio for Retry even if the
+callback had no time to supply the detailed cause. The regression holds
+the provider's error callback across Cancel and checks that only one
+failure is reported.
+
 ## 2026-12-12. Match archive imports before Quit
 
 After a live failure, the Settings file picker can open the new archive

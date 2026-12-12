@@ -327,9 +327,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   A failure known to the finalizer is also recorded before runtime cleanup
   or Qt delivery, including for local providers without a sender. The same
   lock excludes errors that follow a cancellation. If Cancel already knows
-  of a failure, its recording
-  remains recoverable when another dictation replaces the managed WAV and
-  Quit overtakes the worker. If the sender already failed, a bounded push
+  of a failure, its recording remains recoverable when another dictation
+  replaces the managed WAV and Quit overtakes the worker. If Cancel removes
+  a queued finalizer before its provider callback arrives, the recorded
+  failure still keeps that recording for Retry. The rule also covers a
+  running finalizer that notices cancellation before asking the provider to
+  stop. The notification uses the callback's cause when available. If the
+  sender already failed, a bounded push
   that finds its queue full reports that error instead of saturation.
   If the finalizer produces no text but the controller has a stashed partial,
   it links the WAV in the unfinished store before releasing the request.

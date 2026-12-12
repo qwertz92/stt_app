@@ -4,7 +4,7 @@ import json
 from concurrent.futures import Future
 from pathlib import Path
 from queue import Empty, Full, Queue
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -790,7 +790,9 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
         controller.shutdown()
 
 
-@pytest.mark.parametrize("ending", ["cancel", "stop"])
+@pytest.mark.parametrize(
+    "ending", ["cancel", "cancel-before-notification", "cancel-at-worker-start", "stop"]
+)
 def test_completed_handoff_retains_failure_while_finalize_is_queued(
     monkeypatch, tmp_path, ending
 ):
@@ -824,6 +826,8 @@ def test_completed_handoff_retains_failure_while_finalize_is_queued(
     )
     finalized = Event()
     release_executor = Event()
+    worker_starting = Event()
+    allow_worker_check = Event()
     stop_stream = provider.stop_stream
 
     def observe_stop_stream():
@@ -831,6 +835,15 @@ def test_completed_handoff_retains_failure_while_finalize_is_queued(
         return stop_stream()
 
     monkeypatch.setattr(provider, "stop_stream", observe_stop_stream)
+    if ending == "cancel-at-worker-start":
+        finalize_worker = controller._finalize_stream_worker
+
+        def pause_worker(*args):
+            worker_starting.set()
+            assert allow_worker_check.wait(5)
+            return finalize_worker(*args)
+
+        monkeypatch.setattr(controller, "_finalize_stream_worker", pause_worker)
     occupied_worker = controller._stream_finalize_executor.submit(
         release_executor.wait, 8
     )
@@ -843,6 +856,9 @@ def test_completed_handoff_retains_failure_while_finalize_is_queued(
     previous_retry = b"RIFF older failed recording"
     wav = b"RIFF captured synthetic audio"
     controller._hold_failed_audio_for_retry(previous_retry, "")
+    notification_waiting = Event()
+    allow_notification = Event()
+    error_thread = None
     try:
         controller.start_recording()
         controller._stream_connect_done.result(timeout=3)
@@ -852,23 +868,65 @@ def test_completed_handoff_retains_failure_while_finalize_is_queued(
         controller.stop_recording()
         job = controller._jobs[controller._active_request_token]
         assert not job.future.running()
-        socket.on_error(socket, OSError("the network failed after the handoff"))
+        error = OSError("the network failed after the handoff")
+        if ending in {"cancel-before-notification", "cancel-at-worker-start"}:
+            notify = provider._notify_stream_error
+
+            def pause_notification(*args, **kwargs):
+                notification_waiting.set()
+                assert allow_notification.wait(5)
+                return notify(*args, **kwargs)
+
+            monkeypatch.setattr(provider, "_notify_stream_error", pause_notification)
+            error_thread = Thread(target=socket.on_error, args=(socket, error))
+            error_thread.start()
+            assert notification_waiting.wait(3)
+            assert job.stream_audio_cancellation.provider_failed_before_cancel()
+        else:
+            socket.on_error(socket, error)
         app.processEvents()
         assert background_failures == terminal_failures == []
-        if ending == "cancel":
+        if ending != "stop":
+            if ending == "cancel-at-worker-start":
+                release_executor.set()
+                assert worker_starting.wait(3)
             controller.cancel_current_action()
-            assert job.future.cancelled()
+            if ending == "cancel-at-worker-start":
+                assert not job.future.cancelled()
+                allow_worker_check.set()
+                job.future.result(timeout=3)
+            else:
+                assert job.future.cancelled()
             assert not finalized.is_set()
+            if error_thread is not None:
+                allow_notification.set()
+                error_thread.join(timeout=3)
+                assert not error_thread.is_alive()
+                app.processEvents()
         else:
             release_executor.set()
             job.future.result(timeout=3)
             app.processEvents()
             assert finalized.is_set()
-        [failure] = background_failures + terminal_failures
-        assert "the network failed after the handoff" in failure
         assert controller._last_failed_wav_bytes == wav
         assert controller._older_failed_audio == [(previous_retry, "")]
+        expected = (
+            "The speech service failed before the stream was canceled."
+            if error_thread is not None
+            else str(error)
+        )
+        if ending == "cancel-at-worker-start":
+            # One terminal signal leads to one background notification.
+            assert terminal_failures == [expected]
+            [failure] = background_failures
+        else:
+            [failure] = background_failures + terminal_failures
+        assert expected in failure
     finally:
+        allow_notification.set()
+        allow_worker_check.set()
+        if error_thread is not None:
+            error_thread.join(timeout=3)
         release_executor.set()
         occupied_worker.result(timeout=3)
         controller.shutdown()
