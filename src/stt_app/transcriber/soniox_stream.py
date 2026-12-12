@@ -500,8 +500,10 @@ class SonioxStreamSession:
             except queue.Empty:
                 item = _KEEPALIVE_DUE
                 idle_s += _KEEPALIVE_INTERVAL_S
-            if item is _SENDER_STOP or self._audio_cancellation.requested():
+            if item is _SENDER_STOP:
                 self._sender_drained.set()
+                return
+            if self._audio_cancellation.requested():
                 return
             with self._lock:
                 if self._state not in ("active", "ending"):
@@ -533,7 +535,6 @@ class SonioxStreamSession:
                     ws.send(_KEEPALIVE_MESSAGE)
                 else:
                     if self._audio_cancellation.requested():
-                        self._sender_drained.set()
                         return
                     ws.send(item, opcode=self._websocket.ABNF.OPCODE_BINARY)
                     idle_s = 0.0

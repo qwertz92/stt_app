@@ -508,8 +508,10 @@ class ElevenLabsRealtimeSession:
             except queue.Empty:
                 item = None
                 idle_s += _KEEPALIVE_S
-            if item is _SENTINEL or self._audio_cancellation.requested():
+            if item is _SENTINEL:
                 self._sender_drained.set()
+                return
+            if self._audio_cancellation.requested():
                 return
             # Not the state: a stop retires the session first and still needs
             # every queued chunk written before its final commit.
@@ -532,7 +534,6 @@ class ElevenLabsRealtimeSession:
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
             if self._audio_cancellation.requested():
-                self._sender_drained.set()
                 return
             try:
                 ws.send(message)
@@ -646,10 +647,8 @@ class ElevenLabsRealtimeSession:
                 if not sender.is_alive() or time.monotonic() >= deadline:
                     return False
                 time.sleep(0.01)
-        if not self._sender_drained.wait(timeout=max(0.0, deadline - time.monotonic())):
-            return False
-        sender.join(timeout=0.5)
-        return not sender.is_alive()
+        sender.join(timeout=max(0.0, deadline - time.monotonic()))
+        return self._sender_drained.is_set() and not sender.is_alive()
 
     def abort(self) -> None:
         """Drop the session without waiting for text."""

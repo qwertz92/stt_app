@@ -916,8 +916,10 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             except queue.Empty:
                 item = _STREAM_KEEPALIVE_DUE
                 idle_s += _STREAM_KEEPALIVE_INTERVAL_S
-            if item is _STREAM_SEND_SENTINEL or audio_cancellation.requested():
+            if item is _STREAM_SEND_SENTINEL:
                 sender_drained.set()
+                return
+            if audio_cancellation.requested():
                 return
             with self._stream_lock:
                 if (
@@ -970,7 +972,6 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     ws.send(_control_message("KeepAlive"))
                 else:
                     if audio_cancellation.requested():
-                        sender_drained.set()
                         return
                     ws.send(item, opcode=websocket.ABNF.OPCODE_BINARY)
                     audio_sent = True

@@ -62,7 +62,10 @@ disconnect promptly and keeps graceful termination for normal Stop. The
 SDK owns its writer queue and can send until it receives that disconnect.
 Fakes cover an in-flight first frame followed by a queued frame at Quit,
 Cancel after a normal Stop starts, and both AssemblyAI disconnect paths.
-The Azure Test button now checks for Quit before uploading its silent WAV.
+A canceled sender never acknowledges a normal drain. A quit during the
+drain keeps partial text with the WAV, and a complete result ready before
+Quit still goes to History. The Azure Test button now checks for Quit
+before uploading its silent WAV.
 
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 

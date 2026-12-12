@@ -301,8 +301,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   Cancel marks it before saving the recording, including after Stop handed
   it to a running finalizer. Confirmed Quit marks it in the first transcription
   shutdown hook, before Settings, tray and controller teardown.
-  Deepgram, ElevenLabs and Soniox check it at the socket sender. A frame
-  already entering the socket can finish. AssemblyAI's public streaming SDK
+  Deepgram, ElevenLabs and Soniox check it at the socket sender. Dropping
+  queued audio does not acknowledge a normal drain. If a finalizer was
+  already running, it can preserve the received text and recording as an
+  incomplete transcript. A frame already entering the socket can finish.
+  AssemblyAI's public streaming SDK
   owns its writer queue. The app stops offering it audio and starts
   `disconnect(terminate=False)` on a helper as soon as cancellation arrives.
   That call tells the SDK to stop its writer, while normal Stop's

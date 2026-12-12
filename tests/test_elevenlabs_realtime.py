@@ -625,7 +625,7 @@ def test_abort_ignores_everything_after_it():
     assert errors == [] and session._error is None
 
 
-def test_quit_drops_queued_audio_before_socket_cleanup():
+def test_quit_drops_queued_audio_and_cannot_report_it_as_drained():
     from stt_app.transcriber.base import request_transcription_shutdown
 
     transcriber = _transcriber()
@@ -640,6 +640,10 @@ def test_quit_drops_queued_audio_before_socket_cleanup():
     transcriber.start_stream()
     socket = _FakeSocket.instances[-1]
     sender = transcriber._stream_session._sender
+    socket.say(message_type="committed_transcript", text="first text")
+    _FakeSocket.on_commit = lambda ws: ws.say(
+        message_type="committed_transcript", text="clean stop"
+    )
     try:
         transcriber.push_audio_chunk(b"first frame")
         assert entered.wait(2)
@@ -651,6 +655,93 @@ def test_quit_drops_queued_audio_before_socket_cleanup():
             b"first frame"
         ]
         assert not sender.is_alive()
+        with pytest.raises(IncompleteStreamError) as stopped:
+            transcriber.stop_stream()
+        assert stopped.value.partial_text == "first text"
+        assert not any(item["commit"] for item in socket.sent)
     finally:
         release.set()
         transcriber.abort_stream()
+
+
+@pytest.mark.parametrize("quit_during_drain", [False, True])
+def test_quit_saves_already_ready_stream_text_and_keeps_a_cut_short_recording(
+    monkeypatch, tmp_path, quit_during_drain
+):
+    from pathlib import Path
+
+    from conftest import FakeCapture, FakeSettingsStore, make_controller
+
+    from stt_app.settings_store import AppSettings
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    transcriber = _transcriber()
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    settings = AppSettings(
+        engine="elevenlabs",
+        mode="streaming",
+        has_elevenlabs_key=True,
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    draining = threading.Event()
+
+    def block_audio(_socket):
+        entered.set()
+        assert release.wait(3)
+
+    _FakeSocket.on_chunk = staticmethod(block_audio)
+    _FakeSocket.on_commit = lambda ws: ws.say(
+        message_type="committed_transcript", text="clean stop"
+    )
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: transcriber
+    )
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(settings), history_store=history
+    )
+    wav = b"RIFF captured synthetic audio"
+
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        capture = controller._audio_capture
+        capture._wav_bytes = wav
+        socket = _FakeSocket.instances[-1]
+        socket.say(message_type="committed_transcript", text="first text")
+        session = transcriber._stream_session
+        original_drain = session._drain_sender
+
+        def record_drain(sender):
+            draining.set()
+            return original_drain(sender)
+
+        monkeypatch.setattr(session, "_drain_sender", record_drain)
+        capture.chunk_callback(b"first frame")
+        assert entered.wait(3)
+        capture.chunk_callback(b"second frame")
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert draining.wait(3)
+
+        if quit_during_drain:
+            controller.begin_transcription_shutdown()
+        release.set()
+        job.future.result(timeout=3)
+        assert history.load() == []
+
+        controller.shutdown()
+        [entry] = history.load()
+        assert entry.text == (
+            "first text" if quit_during_drain else "first text clean stop"
+        )
+        if quit_during_drain:
+            assert Path(entry.source_audio_path).read_bytes() == wav
+        else:
+            assert entry.source_audio_path == ""
+        assert controller._text_inserter.calls == []
+    finally:
+        release.set()
+        controller.shutdown()
