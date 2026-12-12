@@ -165,15 +165,16 @@ def resolve_recordings_dir(
     return path
 
 
-# The name of a file "Archive every recording" wrote, `recording_<date>_<time>_
-# <six digits>.wav` (a kept unfinished recording that joins the archive takes the
-# same shape). The one definition of "an archived recording": "Use last
+# The name of a file "Archive every recording" wrote. A dictation archived
+# on Stop may carry its managed recording ID after the timestamp. Older WAVs
+# and unfinished recordings that join the archive can have only the timestamp.
+# The one definition of "an archived recording": "Use last
 # recording" considers only these, because the recordings folder also holds
 # copies of audio that History entries link and untranscribed recordings the
 # startup notice's "Keep files and close" moved there
 # (`unfinished_<date>_<time>_<id>.wav`).
 ARCHIVED_RECORDING_NAME_RE = re.compile(
-    r"^recording_[0-9]{8}_[0-9]{6}_[0-9]{6}\.wav$",
+    r"^recording_[0-9]{8}_[0-9]{6}_[0-9]{6}(?:_(?P<recording_id>[a-f0-9]{32}))?\.wav$",
     re.IGNORECASE,
 )
 # A kept copy: the audio of a transcript that History links, moved to the

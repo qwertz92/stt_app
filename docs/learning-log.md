@@ -14211,3 +14211,20 @@ provider received the replacement audio. The picker now captures the current
 ID through the last-recording store even when the selected path is an alias.
 Start verifies the ID before submitting any audio. Regression tests run the
 file-selection signal and advance the slot before starting Import.
+
+### The archive can hold the same capture as an open recovery row
+
+Startup can adopt a pending recording and clear the last-recording slot while
+the archive keeps a separate WAV. “Use last recording” then selects the archive,
+and a successful Import previously left “Transcribe all” free to send the same
+audio again. An archive from Stop now carries the slot UUID when available.
+Import checks the configured folder, UUID and exact WAV bytes before using the
+same reservation and History identity as the recovery row. A partial result
+links the unfinished WAV outside archive retention. Archive WAVs with old names
+still appear in the picker and retention count. A matching UUID and verified
+archive path are required even when two WAVs have identical bytes.
+
+Tests cover Stop, the startup dialog, and the Import controller with synthetic
+audio. Replaced bytes, an identical file in a different folder, and an old
+archive name all leave the recovery row actionable. Both concurrent start
+orders, an explicit repeat import and archive pruning after a gap are covered.

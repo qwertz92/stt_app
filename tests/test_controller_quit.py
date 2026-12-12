@@ -33,7 +33,10 @@ from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
 from stt_app.main import _offer_unfinished_recordings, _without_transcribed_recordings
 from stt_app.settings_store import AppSettings
-from stt_app.transcriber.base import request_transcription_shutdown
+from stt_app.transcriber.base import (
+    request_transcription_shutdown,
+    reset_transcription_shutdown_for_tests,
+)
 from stt_app.transcriber.openai_provider import OpenAITranscriber
 from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
@@ -1670,3 +1673,176 @@ def test_managed_import_retires_an_open_recovery_row_by_recording_id(
     finally:
         dialog.close()
         controller.shutdown()
+
+
+@pytest.fixture
+def archived_capture_recovery(monkeypatch, tmp_path):
+    archive = tmp_path / "recordings"
+    settings = {
+        "save_last_wav": False,
+        "save_all_recordings": True,
+        "recordings_dir": str(archive),
+    }
+    original, _app, *_stores = _controller(monkeypatch, tmp_path, **settings)
+    monkeypatch.setattr(
+        FakeCapture, "save_wav", lambda _self, path, data: path.write_bytes(data)
+    )
+    audio = b"RIFF-archived-speech"
+    try:
+        _record(original, audio)
+    finally:
+        original.shutdown()
+        reset_transcription_shutdown_for_tests()
+
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, **settings
+    )
+    last = controller._last_recording_store
+    controller._executor = _DoneExecutor()
+    dialog = _offer_unfinished_recordings(
+        last_recording_store=last,
+        history_store=history,
+        unfinished_store=unfinished,
+        transcribe=controller.transcribe_unfinished_recording,
+        keep_dir=archive,
+    )
+    try:
+        assert dialog is not None
+        assert not last.audio_path.exists()
+        [recovery] = unfinished.list_recordings()
+        selection = last.selectable_recording(archive)
+        assert selection is not None and selection.recording_id is None
+        yield controller, app, dialog, recovery, selection.path, history, audio
+    finally:
+        if dialog is not None:
+            dialog.close()
+        controller.shutdown()
+
+
+def _wait_for_archive_recovery_notice(app, dialog):
+    deadline = time.monotonic() + 5
+    while dialog._running and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert not dialog._running
+
+
+@pytest.mark.parametrize(
+    ("import_case", "resolves_recovery"),
+    [
+        ("archive", True),
+        ("archive_with_gap", True),
+        ("changed_archive", False),
+        ("other_folder", False),
+        ("legacy_archive", False),
+    ],
+)
+def test_archive_import_associates_only_verified_capture_with_open_recovery(
+    monkeypatch, tmp_path, archived_capture_recovery, import_case, resolves_recovery
+):
+    controller, app, dialog, recovery, archived, history, audio = (
+        archived_capture_recovery
+    )
+    sources = []
+    result = "Imported transcript"
+    if import_case == "archive_with_gap":
+        result += " [no text returned for 0:00-0:01]"
+
+    def transcribe(audio_source, *_args):
+        sources.append(Path(audio_source).read_bytes())
+        return result if len(sources) == 1 else "Next transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    chosen = archived
+    if import_case == "changed_archive":
+        archived.write_bytes(b"RIFF-replaced-speech")
+    elif import_case == "other_folder":
+        chosen = tmp_path / archived.name
+        chosen.write_bytes(audio)
+    elif import_case == "legacy_archive":
+        chosen = archived.parent / "recording_20260101_010000_000000.wav"
+        chosen.write_bytes(audio)
+
+    assert controller.transcribe_audio_file(str(chosen)) == (True, result)
+    [imported] = history.load()
+    expected_sources = [chosen.read_bytes()]
+    if not resolves_recovery:
+        expected_sources.append(audio)
+    dialog.transcribe_all_button.click()
+    _wait_for_archive_recovery_notice(app, dialog)
+    assert sources == expected_sources
+    assert len(history.load()) == len(expected_sources)
+    assert imported.source_recording_id == (
+        recovery.recording_id if resolves_recovery else ""
+    )
+    assert not dialog.transcribe_all_button.isEnabled()
+    assert "History" in dialog.table.item(0, 3).text()
+    assert archived.is_file()
+
+    if import_case == "archive":
+        assert controller.transcribe_audio_file(str(archived)) == (
+            True,
+            "Next transcript",
+        )
+        assert sources == [audio, audio]
+        assert len(history.load()) == 2
+    elif import_case == "archive_with_gap":
+        assert Path(imported.source_audio_path) == recovery.path
+        newer = archived.parent / "recording_20260101_020000_000000.wav"
+        newer.write_bytes(b"RIFF-newer")
+        os.utime(archived, (1, 1))
+        controller._prune_recordings(str(archived.parent), 1)
+        assert not archived.exists()
+        assert recovery.path.read_bytes() == audio
+
+
+@pytest.mark.parametrize("archive_first", [True, False])
+def test_archive_import_and_recovery_reserve_the_same_capture(
+    monkeypatch, archived_capture_recovery, archive_first
+):
+    controller, app, dialog, _recovery, archived, history, audio = (
+        archived_capture_recovery
+    )
+    entered = threading.Event()
+    finish = threading.Event()
+    sources = []
+    imported = []
+
+    def transcribe(audio_source, *_args):
+        sources.append(Path(audio_source).read_bytes())
+        if len(sources) == 1:
+            entered.set()
+            assert finish.wait(5)
+        return "Transcribed audio"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    worker = threading.Thread(
+        target=lambda: imported.append(controller.transcribe_audio_file(str(archived)))
+    )
+
+    try:
+        if archive_first:
+            worker.start()
+        else:
+            dialog.transcribe_all_button.click()
+        assert entered.wait(5)
+        if archive_first:
+            dialog.transcribe_all_button.click()
+            _wait_for_archive_recovery_notice(app, dialog)
+            assert "in use" in dialog.table.item(0, 3).text()
+        else:
+            ok, detail = controller.transcribe_audio_file(str(archived))
+            assert not ok and "in use" in detail
+    finally:
+        finish.set()
+        if archive_first:
+            worker.join(5)
+        _wait_for_archive_recovery_notice(app, dialog)
+    assert sources == [audio]
+    assert len(history.load()) == 1
+    if archive_first:
+        assert imported == [(True, "Transcribed audio")]
+        dialog.transcribe_all_button.click()
+        _wait_for_archive_recovery_notice(app, dialog)
+        assert sources == [audio]
+        assert "History" in dialog.table.item(0, 3).text()

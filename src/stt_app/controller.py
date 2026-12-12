@@ -4197,12 +4197,6 @@ class DictationController(QtCore.QObject):
             persisted = not stream_push_failure and self._persist_last_recording_audio(
                 wav_bytes, self._open_recording_language()
             )
-            source_audio_path = self._save_recording_artifacts(capture, wav_bytes)
-            if stream_push_failure:
-                self._on_transcription_failed(
-                    stream_push_failure, stopped_audio=(wav_bytes, source_audio_path)
-                )
-                return
             # The job's recording is the one this persist wrote, under the
             # id the write handed back. Registered from the store's slot, a
             # job whose write was refused -- a full disk, a locked file --
@@ -4219,6 +4213,14 @@ class DictationController(QtCore.QObject):
             # deleted that recording's audio and state (the wave-18 reach
             # lens, on the real store).
             source_recording_id = self._last_persisted_recording_id if persisted else ""
+            source_audio_path = self._save_recording_artifacts(
+                capture, wav_bytes, recording_id=source_recording_id
+            )
+            if stream_push_failure:
+                self._on_transcription_failed(
+                    stream_push_failure, stopped_audio=(wav_bytes, source_audio_path)
+                )
+                return
 
             if self._streaming_recording:
                 self._focus_poll_timer.stop()
@@ -4731,6 +4733,8 @@ class DictationController(QtCore.QObject):
         self,
         capture: AudioCapture,
         wav_bytes: bytes,
+        *,
+        recording_id: str = "",
     ) -> str:
         if not wav_bytes:
             return ""
@@ -4753,7 +4757,10 @@ class DictationController(QtCore.QObject):
             target_dir = os.path.abspath(root)
             os.makedirs(target_dir, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")  # noqa: DTZ005 (local time on purpose: this names a file the user browses)
-            path = os.path.join(target_dir, f"recording_{stamp}.wav")
+            name = f"recording_{stamp}_{recording_id}.wav"
+            if not ARCHIVED_RECORDING_NAME_RE.fullmatch(name):
+                name = f"recording_{stamp}.wav"
+            path = os.path.join(target_dir, name)
             with self._audio_file_in_use(path):
                 capture.save_wav(Path(path), wav_bytes)
                 self._prune_recordings(target_dir, self._settings.recordings_max_count)
@@ -12810,6 +12817,34 @@ class DictationController(QtCore.QObject):
                     with self._audio_files_in_use_lock:
                         self._failed_file_transcriptions += 1
 
+    def _matching_archive_recovery(self, path: Path) -> UnfinishedRecording | None:
+        """Associate an app archive with unfinished audio of the same capture."""
+        match = ARCHIVED_RECORDING_NAME_RE.fullmatch(path.name)
+        if match is None or not (recording_id := match["recording_id"]):
+            return None
+        try:
+            archive = resolve_recordings_dir(
+                self._settings.recordings_dir,
+                existing_profile=self._last_recording_store.state_path.parent,
+            )
+            resolved = path.resolve(strict=True)
+            if resolved.parent != archive.resolve(strict=True) or os.path.normcase(
+                resolved.name
+            ) != os.path.normcase(path.name):
+                return None
+            recording = self._unfinished_recording_store.find(recording_id.lower())
+            if recording is None:
+                return None
+            with resolved.open("rb") as selected, recording.path.open("rb") as original:
+                for chunk in iter(partial(selected.read, 1024 * 1024), b""):
+                    if original.read(len(chunk)) != chunk:
+                        return None
+                if original.read(1):
+                    return None
+        except OSError:
+            return None
+        return recording
+
     def _transcribe_audio_file_in_use(
         self,
         path: str,
@@ -12897,6 +12932,32 @@ class DictationController(QtCore.QObject):
                         )
                     except OSError as exc:
                         return False, str(exc)
+            elif not managed_last_recording:
+                archived_recovery = self._matching_archive_recovery(Path(path))
+                if archived_recovery is not None:
+                    try:
+                        recovery_reservation.enter_context(
+                            self._history_store.reserve_recovery_recording(
+                                archived_recovery.recording_id
+                            )
+                        )
+                        recovery_reservation.enter_context(
+                            self._history_store.reserve_recording_audio(
+                                archived_recovery.path, recovery=True
+                            )
+                        )
+                    except (FileNotFoundError, NotADirectoryError):
+                        # The recovery action already finished. The user can
+                        # still explicitly transcribe the archived copy.
+                        recovery_reservation.close()
+                    except OSError as exc:
+                        return False, str(exc)
+                    else:
+                        recording_id = archived_recovery.recording_id
+                        recovery_path = archived_recovery.path
+                        # Submit the bytes whose identity we verified, even
+                        # if something replaces the user-selected archive.
+                        audio_source = str(recovery_path)
             base_settings = settings_override or self._settings
             settings = replace(
                 _settings_with_displayed_local_language(base_settings), mode="batch"
@@ -12951,6 +13012,10 @@ class DictationController(QtCore.QObject):
                         kept_path = self._copy_managed_import_audio(
                             recording_id, recovery_path
                         )
+            elif gap and recovery_path is not None:
+                # A partial result must keep recoverable audio outside the
+                # pruned archive.
+                kept_path = os.path.abspath(recovery_path)
             entry = self._append_transcript_history(
                 text,
                 settings,
