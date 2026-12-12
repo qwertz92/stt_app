@@ -16,6 +16,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   as saving or deleting a key. The app's single-instance guard protects
   regular app sessions. Separately launched keyring consumers have their
   own lifecycle.
+- **New Azure and custom endpoint keys belong to their destination.** The
+  existing keyring slot or fallback entry holds one versioned value containing
+  the key and a digest of the provider's normalized destination. One write
+  replaces both. Runtime and widget requests ask for the key at the endpoint
+  they will use. Read precedence still applies when the first record belongs
+  to a different endpoint. Old raw keys remain usable with their saved
+  configuration and are never repacked on read. The new records contain a
+  newline, which older versions reject as an HTTP header. Re-enter a key when
+  downgrading. Credential Manager's size limit also applies to the record
+  metadata, and a refused write leaves the typed value available for retry.
 - **The fallback mode revision advances only on a committed mode change.**
   `KeyringSecretStore` increments it under the credential lock. The temporary
   mode used by a save to stage or inspect credentials leaves this revision

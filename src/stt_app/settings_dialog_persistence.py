@@ -31,7 +31,12 @@ from .config import (
 )
 from .hotkey import parse_hotkey
 from .persistence import lock_for_path
-from .secret_store import PartialCredentialChangeError
+from .secret_store import (
+    ENDPOINT_KEY_PROVIDERS,
+    PartialCredentialChangeError,
+    credential_endpoint,
+    credential_key_redactor,
+)
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_IMMEDIATE_UI_VALUE,
     _REMOTE_API_KEY_PROVIDERS,
@@ -470,19 +475,6 @@ class _PersistenceMixin:
         if callable(setter) and enabled != self._active_insecure_key_storage():
             setter(enabled)
 
-    def _stored_provider_keys(self) -> dict[str, str]:
-        keys: dict[str, str] = {}
-        key_getter = getattr(self._secret_store, "get_api_key", None)
-        for provider in _REMOTE_API_KEY_PROVIDERS:
-            if not callable(key_getter):
-                keys[provider] = ""
-                continue
-            try:
-                keys[provider] = str(key_getter(provider) or "")
-            except Exception:
-                keys[provider] = ""
-        return keys
-
     def _persist_provider_key_changes(
         self,
     ) -> tuple[dict[str, bool], list[str], list[str], dict[str, str]]:
@@ -503,6 +495,41 @@ class _PersistenceMixin:
             if value or provider in self._provider_pending_clear:
                 edits[provider] = (self._provider_label(provider), value)
 
+        endpoint_setter = getattr(self._secret_store, "set_endpoint_api_key", None)
+        endpoint_routes = {}
+        if callable(endpoint_setter):
+            try:
+                saved = self._load_settings_for_edit()
+            except OSError:
+                if ENDPOINT_KEY_PROVIDERS.intersection(edits):
+                    return (
+                        {},
+                        ["Could not read the saved endpoints. Retry the key changes."],
+                        [],
+                        {},
+                    )
+                saved = self._loaded_settings
+            for provider in ENDPOINT_KEY_PROVIDERS:
+                field = f"{provider}_endpoint"
+                shown = self._provider_endpoint_shown(provider) or ""
+                populated = getattr(self._populated_settings, field)
+                current = getattr(saved, field)
+                # An untouched route merges onto the current settings. Read
+                # key availability for that route, not for the stale widget.
+                endpoint_routes[provider] = current if shown == populated else shown
+                shown_route = credential_endpoint(provider, shown)
+                if (
+                    provider in edits
+                    and shown_route == credential_endpoint(provider, populated)
+                    and shown_route != credential_endpoint(provider, current)
+                ):
+                    label = self._provider_label(provider)
+                    errors.append(
+                        f"{label}: The saved endpoint changed. Review the endpoint before saving its key."
+                    )
+            if errors:
+                return {}, errors, [], {}
+
         enabled = self.insecure_key_storage_checkbox.isChecked()
         if enabled == self._populated_settings.allow_insecure_key_storage:
             # This dialog may have opened before another save disabled fallback.
@@ -519,7 +546,13 @@ class _PersistenceMixin:
             for provider, (label, value) in edits.items():
                 possibly_changed = False
                 try:
-                    if value:
+                    if value and provider in endpoint_routes:
+                        possibly_changed = endpoint_setter(
+                            provider,
+                            value,
+                            self._provider_endpoint_shown(provider) or "",
+                        )
+                    elif value:
                         possibly_changed = self._secret_store.set_api_key(
                             provider, value
                         )
@@ -538,7 +571,18 @@ class _PersistenceMixin:
                         continue
                     completed.add(provider)
                 changed.append(provider)
-            keys = self._stored_provider_keys()
+            keys = {
+                provider: self._stored_api_key(
+                    provider, endpoint=endpoint_routes.get(provider)
+                )
+                for provider in _REMOTE_API_KEY_PROVIDERS
+            }
+            model_keys = {
+                provider: self._resolve_api_key(
+                    provider, self._provider_key_edits[provider]
+                )
+                for provider in self._model_list_auth
+            }
 
         for provider in changed:
             label, value = edits[provider]
@@ -556,14 +600,7 @@ class _PersistenceMixin:
         self._pending_model_list_key_changes.update(
             set(changed).intersection(LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES)
         )
-        for provider in tuple(self._model_list_auth):
-            key_field = self._provider_key_edits.get(provider)
-            typed = key_field.text().strip() if key_field is not None else ""
-            api_key = typed or (
-                ""
-                if provider in self._provider_pending_clear
-                else keys.get(provider, "")
-            )
+        for provider, api_key in model_keys.items():
             self._invalidate_model_list_if_auth_changed(provider, api_key=api_key)
         self._refresh_provider_key_statuses()
         self._update_import_engine_note()
@@ -690,11 +727,15 @@ class _PersistenceMixin:
         # Do not ask the keyring while the settings lock is held. This covers
         # only credentials the opt-in makes usable, not secure edits made
         # independently during this save.
+        saved = self._load_settings_for_edit()
         existing_fallback = {
             provider
             for provider in _REMOTE_API_KEY_PROVIDERS
             if getattr(widget_settings, f"has_{provider}_key")
-            and self._secret_store.get_api_key_source(provider) == "insecure-disabled"
+            and self._stored_key_source(
+                provider, endpoint=getattr(saved, f"{provider}_endpoint", None)
+            )
+            == "insecure-disabled"
         }
         path = getattr(self._settings_store, "path", None)
         affected: set[str] = set()
@@ -727,7 +768,7 @@ class _PersistenceMixin:
         )
         self._mark_widgets_clean((self.insecure_key_storage_checkbox,))
         self._pending_model_list_key_changes.update(affected)
-        redact = key_redactor(short_secrets=tuple(staged.values()))
+        redact = credential_key_redactor(*staged.values())
         try:
             self._secret_store.commit_staged_fallback_keys(staged)
         except Exception as exc:

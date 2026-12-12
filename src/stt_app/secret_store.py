@@ -2,17 +2,75 @@ from __future__ import annotations
 
 import json
 import logging
+from base64 import urlsafe_b64encode
 from collections.abc import Iterator
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from .app_paths import insecure_keys_path
 from .config import KEYRING_SERVICE_NAME, LEGACY_KEYRING_SERVICE_NAMES
 from .persistence import atomic_write_json, lock_for_path
 from .transcriber._http_utils import key_redactor
+from .transcriber.base import TranscriptionError
 
 logger = logging.getLogger(__name__)
+ENDPOINT_KEY_PROVIDERS = frozenset({"azure", "custom"})
+_ENDPOINT_KEY_MARKER = "stt_app:endpoint-key:"
+_ENDPOINT_KEY_VERSION = _ENDPOINT_KEY_MARKER + "1"
+
+
+def credential_endpoint(provider: str, endpoint: str) -> str:
+    """The provider's request destination, or an empty string if invalid."""
+    try:
+        if provider == "azure":
+            from .transcriber.azure_provider import normalize_azure_endpoint
+
+            # The validated host names the resource. The API version and
+            # spelling of the fixed transcription path do not change it.
+            return urlsplit(normalize_azure_endpoint(endpoint)).hostname or ""
+        if provider == "custom":
+            from .transcriber.custom_endpoint_provider import normalize_custom_endpoint
+
+            return normalize_custom_endpoint(endpoint)
+    except TranscriptionError:
+        pass
+    return ""
+
+
+def _endpoint_digest(destination: str) -> str:
+    return urlsafe_b64encode(sha256(destination.encode()).digest()).decode().rstrip("=")
+
+
+def _unpack_endpoint_key(value: str) -> tuple[str, str]:
+    """Return the raw key and its optional destination digest."""
+    if not value.startswith(_ENDPOINT_KEY_MARKER):
+        return value, ""
+    version, _, body = value.partition("\n")
+    digest, _, key = body.partition("\n")
+    if version != _ENDPOINT_KEY_VERSION or not digest:
+        return "", ""
+    return key, digest
+
+
+def credential_key_redactor(*values: str):
+    return key_redactor(
+        short_secrets=(*values, *(_unpack_endpoint_key(value)[0] for value in values))
+    )
+
+
+def provider_api_key(
+    store, provider: str, *, endpoint: str | None = None, allow_legacy: bool = True
+) -> str:
+    """Read a key for an actual request. Older store interfaces hold raw keys."""
+    if store is None:
+        return ""
+    read_endpoint = getattr(store, "get_endpoint_api_key", None)
+    if endpoint is not None and callable(read_endpoint):
+        return read_endpoint(provider, endpoint, allow_legacy=allow_legacy) or ""
+    return store.get_api_key(provider) or ""
 
 
 class PartialCredentialChangeError(RuntimeError):
@@ -334,48 +392,99 @@ class KeyringSecretStore:
                 raise
             return unverified
 
+    def set_endpoint_api_key(self, provider: str, api_key: str, endpoint: str) -> bool:
+        destination = credential_endpoint(provider, endpoint)
+        if not destination:
+            raise ValueError("Enter a valid endpoint before saving its API key.")
+        # One backend write publishes the credential and binding together.
+        # Older builds cannot put a value containing an LF in an HTTP header.
+        value = f"{_ENDPOINT_KEY_VERSION}\n{_endpoint_digest(destination)}\n{api_key}"
+        try:
+            return self.set_api_key(provider, value)
+        except Exception as exc:
+            # Do not expose the record or key, including backend-specific
+            # representations of the encoded value in an exception.
+            if isinstance(exc, PartialCredentialChangeError):
+                raise PartialCredentialChangeError(
+                    "The endpoint's API key may have changed. Check credential storage and retry."
+                ) from None
+            raise RuntimeError(
+                "Credential storage refused the endpoint's API key. Check the storage backend and retry."
+            ) from None
+
+    def _read_api_key(
+        self, provider: str, *, migrate: bool, include_disabled: bool = False
+    ) -> tuple[str, str]:
+        """Return the backend value and its source, in key read order."""
+        value = self._get_keyring_value(self._service_name, provider)
+        if value is not None:
+            return value, "keyring"
+        for legacy_name in self._legacy_service_names:
+            legacy_value = self._get_keyring_value(legacy_name, provider)
+            if legacy_value is None:
+                continue
+            if migrate and self._migrate_legacy_keys:
+                try:
+                    self._keyring.set_password(
+                        self._service_name, provider, legacy_value
+                    )
+                    self._keyring.delete_password(legacy_name, provider)
+                except Exception:
+                    pass
+            return legacy_value, "legacy-keyring"
+        if self._insecure_fallback_enabled or include_disabled:
+            value = self._get_insecure_api_key(provider)
+            if value is not None:
+                return (
+                    value,
+                    "insecure"
+                    if self._insecure_fallback_enabled
+                    else "insecure-disabled",
+                )
+        return "", "none"
+
     def get_api_key(self, provider: str) -> str | None:
         with self._lock:
-            value = self._get_keyring_value(self._service_name, provider)
-            if value is not None:
-                return value
-            for legacy_name in self._legacy_service_names:
-                legacy_value = self._get_keyring_value(legacy_name, provider)
-                if legacy_value is None:
-                    continue
-                if self._migrate_legacy_keys:
-                    try:
-                        self._keyring.set_password(
-                            self._service_name,
-                            provider,
-                            legacy_value,
-                        )
-                        self._keyring.delete_password(legacy_name, provider)
-                    except Exception:
-                        pass
-                return legacy_value
-            if self._insecure_fallback_enabled:
-                return self._get_insecure_api_key(provider)
-            return None
+            value, _ = self._read_api_key(provider, migrate=True)
+            if provider in ENDPOINT_KEY_PROVIDERS:
+                return _unpack_endpoint_key(value)[0] or None
+            return value or None
 
     def get_api_key_source(self, provider: str) -> str:
         with self._lock:
-            value = self._get_keyring_value(self._service_name, provider)
-            if value is not None:
-                return "keyring"
+            return self._read_api_key(provider, migrate=False, include_disabled=True)[1]
 
-            for legacy_name in self._legacy_service_names:
-                legacy_value = self._get_keyring_value(legacy_name, provider)
-                if legacy_value is not None:
-                    return "legacy-keyring"
+    @staticmethod
+    def _key_at_endpoint(
+        provider: str, value: str, endpoint: str, allow_legacy: bool
+    ) -> str | None:
+        key, digest = _unpack_endpoint_key(value)
+        if not digest:
+            return (key or None) if allow_legacy else None
+        destination = credential_endpoint(provider, endpoint)
+        if destination and _endpoint_digest(destination) == digest:
+            return key or None
+        return None
 
-            insecure_value = self._get_insecure_api_key(provider)
-            if insecure_value is not None:
-                if self._insecure_fallback_enabled:
-                    return "insecure"
-                return "insecure-disabled"
+    def get_endpoint_api_key(
+        self, provider: str, endpoint: str, *, allow_legacy: bool = True
+    ) -> str | None:
+        with self._lock:
+            value, _ = self._read_api_key(provider, migrate=True)
+            return self._key_at_endpoint(provider, value, endpoint, allow_legacy)
 
-            return "none"
+    def get_endpoint_api_key_source(
+        self, provider: str, endpoint: str, *, allow_legacy: bool = True
+    ) -> str:
+        with self._lock:
+            value, source = self._read_api_key(
+                provider, migrate=False, include_disabled=True
+            )
+            if value and not self._key_at_endpoint(
+                provider, value, endpoint, allow_legacy
+            ):
+                return "different-endpoint"
+            return source
 
     def delete_api_key(self, provider: str) -> None:
         with self._lock:
@@ -392,7 +501,7 @@ class KeyringSecretStore:
                 try:
                     self._keyring.delete_password(service_name, provider)
                 except Exception as exc:
-                    redact = key_redactor(short_secrets=(str(existing),))
+                    redact = credential_key_redactor(str(existing))
                     errors.append(f"{service_name}: {redact(str(exc))}")
                     # Some backends raise after the deletion has taken effect.
                     try:

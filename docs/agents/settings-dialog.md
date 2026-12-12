@@ -707,6 +707,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   New remote leases use that mode even when the settings notification cannot
   reload the file, including when the opt-in commits before a staged key
   fails to publish. Settings are persisted before history is trimmed.
+- **Azure and custom endpoint keys use the address shown when saving.** Both
+  Save buttons reject a key edit on an untouched endpoint field when another
+  dialog has since saved a different destination. Availability metadata uses
+  the endpoint the settings merge will keep. A stored key for another address
+  gets its own badge and can still be removed. Connection tests and custom
+  model listings use an explicitly typed key or a saved key available at the
+  widget's address. A legacy raw key is available for the saved address.
 - **Error text must be selectable.** One app-wide event filter,
   `dialog_style.install_selectable_message_text`, is the only way to reach
   the `QMessageBox.critical`-style statics; keep it unless every static is

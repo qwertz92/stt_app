@@ -44,6 +44,18 @@ The entry point publishes transcription shutdown before removing the tray
 icon or waiting for Settings workers. Opening the quit question still lets
 transcription run while the user decides or waits.
 
+## 2026-12-12: Keep custom and Azure credentials with their request destination
+
+Either Settings Save could publish a replacement static key before writing
+the new endpoint. A delayed or overlapping job could also still hold the
+previous endpoint after a successful save. Across both providers and both
+buttons, 12 synthetic checks reproduced creation of a client for the previous
+destination after changing the key. Both factory paths now read a versioned
+credential against the job's endpoint, and an already leased client keeps
+its original pairing. The same rule applies to connection tests and custom
+model listings. Synthetic checks exercise a refused settings write, staged
+fallback, a fresh credential store, and edits from a stale Settings window.
+
 ## 2026-12-12: Use the committed credential storage mode for new jobs
 
 After either Save button committed plaintext fallback opt-out, a locked

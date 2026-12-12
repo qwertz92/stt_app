@@ -3537,6 +3537,18 @@ def _refusing_keyring():
     return SimpleNamespace(get_password=lambda *_: None, set_password=refuse)
 
 
+def _memory_keyring():
+    vault = {}
+
+    def set_password(service, name, value):
+        vault[service, name] = value
+
+    return vault, SimpleNamespace(
+        get_password=lambda service, name: vault.get((service, name)),
+        set_password=set_password,
+    )
+
+
 def _storage_mode_session(tmp_path, monkeypatch, settings, keyring):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     store = SettingsStore(tmp_path / "settings.json")
@@ -3569,6 +3581,165 @@ def _storage_mode_session(tmp_path, monkeypatch, settings, keyring):
     dialog.provider_keys_changed.connect(controller.invalidate_transcriber_credentials)
     dialog.settings_changed.connect(reload_while_locked)
     return store, secrets, hotkeys, controller, dialog
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("provider", ["custom", "azure"])
+@pytest.mark.parametrize("case", ["queued", "leased", "failed", "staged"])
+def test_saved_static_key_cannot_cross_endpoints(
+    tmp_path, monkeypatch, save_method, provider, case
+):
+    def endpoint(name):
+        if provider == "azure":
+            return f"https://{name}.cognitiveservices.azure.com"
+        return f"https://{name}.example.invalid/v1"
+
+    endpoint_field = f"{provider}_endpoint"
+    old = AppSettings(engine=provider, **{endpoint_field: endpoint("a")})
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(old)
+    vault, backend = _memory_keyring()
+    secrets = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    secrets.set_api_key(provider, "synthetic-key-a")
+    controller, _app = make_controller(settings_store=store, secret_store=secrets)
+    monkeypatch.setattr(controller_module, "create_transcriber", create_transcriber)
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    dialog.provider_keys_changed.connect(controller.invalidate_transcriber_credentials)
+    dialog.settings_changed.connect(controller.on_settings_changed)
+    held = controller._acquire_transcriber_runtime(controller.settings)
+
+    original_save = store.save
+
+    def refuse_route_changes(settings):
+        if getattr(settings, endpoint_field) == endpoint("b"):
+            raise PermissionError("settings are read-only")
+        original_save(settings)
+
+    try:
+        if case != "leased":
+            held.release()
+        if case == "staged":
+            vault.clear()
+            backend.set_password = _refusing_keyring().set_password
+            dialog.insecure_key_storage_checkbox.setChecked(True)
+        getattr(dialog, f"{endpoint_field}_edit").setText(endpoint("b"))
+        dialog._provider_key_edits[provider].setText("synthetic-key-b")
+        failed = case in {"failed", "staged"}
+        with monkeypatch.context() as settings_failure:
+            if failed:
+                settings_failure.setattr(store, "save", refuse_route_changes)
+            getattr(dialog, save_method)()
+
+        assert held.transcriber._api_key == "synthetic-key-a"
+        assert getattr(store.load(), endpoint_field) == endpoint("a" if failed else "b")
+        assert store.load().allow_insecure_key_storage is (case == "staged")
+        with pytest.raises(TranscriptionError, match="key is missing"):
+            controller._acquire_transcriber_runtime(old).release()
+        if failed:
+            getattr(dialog, save_method)()
+        held.release()
+
+        restart_store = KeyringSecretStore(
+            keyring_backend=backend, legacy_service_names=()
+        )
+        restart_store.set_insecure_fallback_enabled(
+            store.load().allow_insecure_key_storage
+        )
+        with pytest.raises(TranscriptionError, match="key is missing"):
+            create_transcriber(old, secret_store=restart_store)
+        current = create_transcriber(store.load(), secret_store=restart_store)
+        assert current._api_key == "synthetic-key-b"
+    finally:
+        held.release()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize(
+    ("provider", "initial", "replacement", "unused"),
+    [
+        (
+            "custom",
+            "https://a.example.invalid/v1",
+            "https://b.example.invalid/v1",
+            "https://c.example.invalid/v1",
+        ),
+        ("azure", "synthetic-a", "synthetic-b", "synthetic-c"),
+    ],
+)
+def test_endpoint_credential_reads_follow_the_widget_and_saves_follow_its_route(
+    monkeypatch, save_method, provider, initial, replacement, unused
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    field = f"{provider}_endpoint"
+    flag = f"has_{provider}_key"
+    store = _FakeSettingsStore(
+        AppSettings(engine=provider, **{field: initial, flag: True})
+    )
+    _, backend = _memory_keyring()
+    secrets = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    # The old format still serves the active endpoint without a rewrite.
+    secrets.set_api_key(provider, "legacy-synthetic-key")
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    stale = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    key_input = dialog._provider_key_edits[provider]
+    widget = getattr(dialog, f"{field}_edit")
+
+    def assert_widget_key(expected):
+        assert dialog._connection_test_snapshot(provider, key_input).api_key == expected
+        if provider == "custom":
+            assert dialog._models_fetch_snapshot(provider)["api_key"] == expected
+
+    assert_widget_key("legacy-synthetic-key")
+    widget.setText(replacement)
+    assert_widget_key("")
+    assert not dialog._provider_test_buttons[provider].isEnabled()
+    key_input.setText("replacement-synthetic-key")
+    assert_widget_key("replacement-synthetic-key")
+    assert dialog._provider_test_buttons[provider].isEnabled()
+    getattr(dialog, save_method)()
+    assert key_input.text() == ""
+    assert_widget_key("replacement-synthetic-key")
+
+    getattr(stale, save_method)()
+    assert getattr(store.load(), field) == replacement
+    assert getattr(store.load(), flag)
+    stale._provider_key_edits[provider].setText("stale-synthetic-key")
+    getattr(stale, save_method)()
+    assert stale._provider_key_edits[provider].text() == "stale-synthetic-key"
+    assert "saved endpoint changed" in stale.key_storage_status_label.text()
+    assert (
+        secrets.get_endpoint_api_key(provider, replacement)
+        == "replacement-synthetic-key"
+    )
+
+    widget.setText(initial)
+    assert_widget_key("")
+    assert dialog._provider_status_labels[provider].text() == "Different endpoint"
+    assert dialog._provider_remove_buttons[provider].isEnabled()
+    widget.setText(unused)
+    getattr(dialog, save_method)()
+    assert getattr(store.load(), field) == unused
+    assert not getattr(store.load(), flag)
+    assert (
+        secrets.get_endpoint_api_key(provider, replacement)
+        == "replacement-synthetic-key"
+    )
+
+    def fail_source(*_args, **_kwargs):
+        raise OSError("credential source unreadable")
+
+    monkeypatch.setattr(secrets, "get_endpoint_api_key_source", fail_source)
+    dialog._refresh_provider_key_status(provider)
+    assert not dialog._provider_test_buttons[provider].isEnabled()
+    assert dialog._provider_status_labels[provider].text() == "Not configured"
+    _ = app
 
 
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])

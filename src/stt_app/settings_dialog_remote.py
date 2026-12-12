@@ -19,6 +19,7 @@ from .config import (
     DEFAULT_LANGUAGE_MODE,
 )
 from .dialog_style import make_label_selectable
+from .secret_store import ENDPOINT_KEY_PROVIDERS, credential_endpoint, provider_api_key
 from .settings_dialog_helpers import (
     _REMOTE_PROVIDER_GRID_SPACING_PX,
     _REMOTE_PROVIDER_LABEL_EXTRA_PX,
@@ -706,7 +707,37 @@ class _RemoteProvidersMixin:
     def _provider_label(self, provider: str) -> str:
         return _remote_provider_label(provider)
 
-    def _stored_key_source(self, provider: str) -> str:
+    def _provider_endpoint_shown(self, provider: str) -> str | None:
+        if provider in ENDPOINT_KEY_PROVIDERS:
+            field = getattr(self, f"{provider}_endpoint_edit", None)
+            if field is not None:
+                return field.text().strip()
+        return None
+
+    def _legacy_key_applies(self, provider: str, endpoint: str | None) -> bool:
+        if endpoint is None:
+            return True
+        saved = getattr(self._loaded_settings, f"{provider}_endpoint")
+        return credential_endpoint(provider, endpoint) == credential_endpoint(
+            provider, saved
+        )
+
+    def _stored_key_source(self, provider: str, *, endpoint: str | None = None) -> str:
+        allow_legacy = True
+        if endpoint is None:
+            endpoint = self._provider_endpoint_shown(provider)
+            allow_legacy = self._legacy_key_applies(provider, endpoint)
+        endpoint_source = getattr(
+            self._secret_store, "get_endpoint_api_key_source", None
+        )
+        if endpoint is not None and callable(endpoint_source):
+            try:
+                return str(
+                    endpoint_source(provider, endpoint, allow_legacy=allow_legacy)
+                    or "none"
+                )
+            except Exception:
+                return "none"
         source_getter = getattr(self._secret_store, "get_api_key_source", None)
         if callable(source_getter):
             try:
@@ -836,6 +867,17 @@ class _RemoteProvidersMixin:
                     "A plain-text fallback key exists, but insecure fallback "
                     "storage is currently disabled."
                 ),
+            )
+            return
+
+        if source == "different-endpoint":
+            self._set_provider_status_badge(
+                provider,
+                "Different endpoint",
+                text_color="#7a4a00",
+                background="#fff3e0",
+                border="#ffcc80",
+                tooltip="Enter the key for this endpoint or restore the previous endpoint.",
             )
             return
 
@@ -1192,14 +1234,25 @@ class _RemoteProvidersMixin:
             return api_key
         if provider in self._provider_pending_clear:
             return ""
-        return self._stored_api_key(provider)
+        endpoint = self._provider_endpoint_shown(provider)
+        return self._stored_api_key(
+            provider,
+            endpoint=endpoint,
+            allow_legacy=self._legacy_key_applies(provider, endpoint),
+        )
 
-    def _stored_api_key(self, provider: str) -> str:
-        key_getter = getattr(self._secret_store, "get_api_key", None)
-        if not callable(key_getter):
-            return ""
+    def _stored_api_key(
+        self, provider: str, *, endpoint: str | None = None, allow_legacy: bool = True
+    ) -> str:
         try:
-            return str(key_getter(provider) or "")
+            return str(
+                provider_api_key(
+                    self._secret_store,
+                    provider,
+                    endpoint=endpoint,
+                    allow_legacy=allow_legacy,
+                )
+            )
         except Exception:
             return ""
 
@@ -1324,7 +1377,9 @@ class _RemoteProvidersMixin:
         self, provider: str, snapshot: _ConnectionTestSnapshot, settings: AppSettings
     ) -> bool:
         fields = _PROVIDER_TEST_SETTINGS_FIELDS.get(provider, {})
-        return snapshot.api_key == self._stored_api_key(provider) and all(
+        return snapshot.api_key == self._stored_api_key(
+            provider, endpoint=getattr(settings, f"{provider}_endpoint", None)
+        ) and all(
             getattr(snapshot, test_field) == getattr(settings, settings_field)
             for test_field, settings_field in fields.items()
         )
