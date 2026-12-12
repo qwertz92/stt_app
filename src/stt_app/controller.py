@@ -2915,14 +2915,13 @@ class DictationController(QtCore.QObject):
             # must be answered with the identity of the session it was
             # registered for, never with whatever is live by then.
             with self._stream_preconnect_lock:
-                if (
-                    self._stream_preconnect_chunks is not None
-                    and not self._stream_audio_retired(generation)
-                    and (cancellation is None or not cancellation.requested())
+                if not self._stream_audio_retired(generation) and (
+                    cancellation is None or not cancellation.requested()
                 ):
-                    # Stop owns errors during its buffered handoff. Store the
-                    # provider's cause before the queued Qt signal can be
-                    # ignored by Stop or by Cancel's retired session token.
+                    # Stop owns errors through the provider's finalization.
+                    # Keep the cause even after the buffered handoff: a
+                    # queued finalize may be canceled before it can ask the
+                    # provider, and the abort clears the provider's state.
                     self._stream_connect_failures.setdefault(
                         generation,
                         _StreamConnectFailure(error_text, from_runtime_callback=True),
@@ -8332,10 +8331,10 @@ class DictationController(QtCore.QObject):
             # A provider that outlived the join remains leased until the
             # handshake or buffered audio push returns, including on Cancel.
             interrupt_connect = not self._await_stream_connect(job)
-            connect_failure = self._stream_connect_failure_for(job)
             canceled = transcription_shutdown_requested() or (
                 job is not None and job.aborting
             )
+            connect_failure = self._stream_connect_failure_for(job)
             if connect_failure is not None and (
                 not connect_failure.from_runtime_callback
                 or interrupt_connect

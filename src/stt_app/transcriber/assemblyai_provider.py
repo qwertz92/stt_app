@@ -53,6 +53,7 @@ from .base import (
     ProgressReporter,
     RemoteStreamAudio,
     StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionCanceled,
@@ -1027,15 +1028,23 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 text = self._stream_combined_text_locked()
                 error = self._stream_error or disconnect_error
                 if error is None and not self._stream_terminated:
-                    error = RuntimeError(
-                        "the service did not acknowledge the end of the stream with Termination"
-                    )
+                    cancellation = self._stream_audio_cancellation
+                    # The SDK's immediate disconnect wakes a graceful one
+                    # without a Termination frame. That is a user cancellation.
+                    if cancellation is not None and cancellation.requested():
+                        error = StreamDrainCanceled()
+                    else:
+                        error = RuntimeError(
+                            "the service did not acknowledge the end of the stream with Termination"
+                        )
                 self._reset_stream_state_locked()
                 retired = True
         finally:
             if not retired:
                 self._retire_stream_state_if_ours(generation, client)
 
+        if isinstance(error, StreamDrainCanceled):
+            error.raise_with_partial(text)
         if error is not None:
             message = self._format_stream_error(error)
             if text:

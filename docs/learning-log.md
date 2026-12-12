@@ -3,6 +3,18 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Preserve the outcome when a stream is canceled after Stop
+
+The AssemblyAI SDK's immediate disconnect wakes an in-flight graceful Stop
+without a Termination frame. Treat the interrupted stop as a cancellation,
+preserve usable partial text with its WAV and report an actual provider error
+when one was recorded. Once the buffered handoff finished, a provider error
+could also be lost if the user canceled a queued finalizer before it could ask
+the provider. Preserve its first reported cause for the same session so its
+own WAV remains retryable. Regression tests use the installed AssemblyAI SDK
+with a synthetic WebSocket and a queued Deepgram finalizer. They cover Cancel,
+Quit and the normal Stop paths without contacting either provider.
+
 ## 2026-12-12. Keep a live ending separate across manual recovery
 
 A combined F10 could place a failed batch between the live words and their

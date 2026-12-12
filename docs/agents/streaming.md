@@ -317,9 +317,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   still takes its failure path. The same cancellation rule applies to a
   preconnect push or join that runs out of time after retirement. A
   recorded handshake failure is still reported by its own finalizer.
-  A provider error reported during the buffered handoff is recorded under
-  the same handshake generation. If the sender already failed, a bounded
-  push that finds its queue full reports that error instead of saturation.
+  A provider error reported before cancellation is recorded under the same
+  session generation, even after the buffered handoff. If the sender already
+  failed, a bounded push that finds its queue full reports that error instead
+  of saturation.
   If the finalizer produces no text but the controller has a stashed partial,
   it links the WAV in the unfinished store before releasing the request.
   This also covers a canceled queued finalizer and a Quit before the worker
@@ -329,9 +330,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   owns its writer queue. The app stops offering it audio and starts
   `disconnect(terminate=False)` on a helper as soon as cancellation arrives.
   That call tells the SDK to stop its writer, while normal Stop's
-  `terminate=True` drains the queue. The SDK may still send a frame until
-  the helper reaches its disconnect. The app cannot interrupt a write
-  already in progress or promise when the provider stops metering a session.
+  `terminate=True` drains the queue. Both disconnects use the same SDK stop
+  event. If Cancel or Quit wakes the graceful disconnect before Termination
+  and there is no real error, the stop reports a cancellation with any usable
+  text. The SDK may still send a frame until the helper reaches its disconnect.
+  The app cannot interrupt a write already in progress or promise when the
+  provider stops metering a session.
 - **Stop/abort never race an in-flight handshake** (a stop refused mid
   `start_stream()` left an orphan session: "Streaming session already
   active"): `_submit_stream_finalize` hands the connect thread to the job and
@@ -351,11 +355,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     still True, so "Finalizing..." is not overwritten; clear it per session.
   - The connect thread records its failure in `_stream_connect_failures`
     (dict by generation, under `_stream_preconnect_lock`) before emitting.
-    A runtime failure reported while its buffer is still draining also goes
-    there, before the Qt signal. The joining worker consumes the record via
-    `job.connect_generation`, aborts the runtime and raises the cause. The
-    `not ok` arm returns while finalization is pending. The next handshake
-    prunes records no registered job can read. Cancel's reset keeps them.
+    A runtime failure from the same generation also goes there before the Qt
+    signal. A canceled or timed-out finalize uses that cause when it cannot
+    ask the provider. An ordinary finalize still calls `stop_stream()` for a
+    runtime failure so the provider can return partial text. The `not ok` arm
+    returns while finalization is pending. The next handshake prunes records
+    no registered job can read. Cancel's reset keeps them.
   - Cancel and capture failure still retire the handshake
     (`_abort_streaming_session`, `_teardown_pending_stream_connect`; a test
     pins it).

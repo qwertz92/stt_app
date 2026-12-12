@@ -3,7 +3,7 @@
 import json
 from concurrent.futures import Future
 from pathlib import Path
-from queue import Full
+from queue import Empty, Full, Queue
 from threading import Event
 from types import SimpleNamespace
 
@@ -15,6 +15,7 @@ from stt_app.config import FALLBACK_HOTKEY
 from stt_app.last_recording_store import LastRecordingStore
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import deepgram_provider, elevenlabs_realtime, soniox_stream
+from stt_app.transcriber.assemblyai_provider import AssemblyAITranscriber
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
 from stt_app.transcriber.soniox_provider import SonioxTranscriber
@@ -426,6 +427,215 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
     finally:
         allow_drain.set()
         release_send.set()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("ending", "outcome"),
+    [
+        ("cancel", "empty"),
+        ("cancel", "partial"),
+        ("cancel", "provider-error"),
+        ("quit", "partial"),
+        ("stop", "acknowledged"),
+    ],
+)
+def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
+    monkeypatch, tmp_path, ending, outcome
+):
+    from assemblyai.streaming.v3 import StreamingEvents
+    from assemblyai.streaming.v3 import client as sdk_client
+    from websockets.uri import parse_uri
+
+    incoming = Queue()
+    terminate_sent = Event()
+    partial_seen = Event()
+    closing = Event()
+    allow_close = Event()
+
+    class Socket:
+        def __init__(self, uri, **_options):
+            self.protocol = SimpleNamespace(uri=parse_uri(uri))
+
+        def send(self, payload):
+            if isinstance(payload, str) and json.loads(payload)["type"] == "Terminate":
+                terminate_sent.set()
+
+        def recv(self, timeout):
+            try:
+                return json.dumps(incoming.get(timeout=min(timeout, 0.05)))
+            except Empty:
+                raise TimeoutError from None
+
+        def close(self):
+            closing.set()
+            # The SDK dispatches a server error before closing and setting
+            # its shared Stop event. Hold that close to order Cancel in between.
+            if outcome == "provider-error":
+                assert allow_close.wait(5)
+
+    monkeypatch.setattr(sdk_client, "websocket_connect", Socket)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    provider = AssemblyAITranscriber(api_key="synthetic")
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(engine="assemblyai", mode="streaming", has_assemblyai_key=True)
+        ),
+        history_store=history,
+        unfinished_recording_store=UnfinishedRecordingStore(tmp_path / "unfinished"),
+    )
+    previous_retry = b"RIFF older failed recording"
+    wav = b"RIFF captured synthetic audio"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    failures = []
+    controller.transcription_failed.connect(
+        lambda _token, error: failures.append(error)
+    )
+    try:
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=3)
+        if outcome == "partial":
+            provider._stream_client.on(
+                StreamingEvents.Turn, lambda *_: partial_seen.set()
+            )
+            incoming.put(
+                {
+                    "type": "Turn",
+                    "turn_order": 0,
+                    "turn_is_formatted": False,
+                    "end_of_turn": False,
+                    "transcript": "known text",
+                    "end_of_turn_confidence": 0.5,
+                    "words": [],
+                }
+            )
+            assert partial_seen.wait(3)
+        controller._audio_capture._wav_bytes = wav
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert terminate_sent.wait(3)
+        if outcome == "provider-error":
+            incoming.put({"type": "Error", "error": "the service rejected the stream"})
+            assert closing.wait(3)
+        if ending == "cancel":
+            controller.cancel_current_action()
+        elif ending == "quit":
+            controller.begin_transcription_shutdown()
+            controller.preserve_transcription_on_shutdown()
+        else:
+            incoming.put({"type": "Termination"})
+        allow_close.set()
+        job.future.result(timeout=3)
+        app.processEvents()
+        assert closing.wait(3)
+        assert controller._text_inserter.calls == []
+        if outcome == "partial":
+            [entry] = history.load()
+            assert entry.text == "known text"
+            assert Path(entry.source_audio_path).read_bytes() == wav
+            assert job.stream_incomplete_reason == (
+                "Streaming stopped before queued audio could be sent."
+            )
+        else:
+            assert history.load() == []
+        if outcome == "provider-error":
+            [failure] = failures
+            assert "the service rejected the stream" in failure
+            assert controller._last_failed_wav_bytes == wav
+        else:
+            assert failures == []
+            assert controller._last_failed_wav_bytes == previous_retry
+    finally:
+        allow_close.set()
+        incoming.put({"type": "Termination"})
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("ending", ["cancel", "stop"])
+def test_completed_handoff_retains_failure_while_finalize_is_queued(
+    monkeypatch, tmp_path, ending
+):
+    class Socket:
+        def __init__(self, _url, header, on_open, on_message, on_error, on_close):
+            self.on_open = on_open
+            self.on_error = on_error
+            self.on_close = on_close
+
+        def run_forever(self):
+            self.on_open(self)
+
+        def send(self, *_args, **_kwargs):
+            pass
+
+        def close(self):
+            self.on_close(self, 1000, "")
+
+    provider = deepgram_provider.DeepgramTranscriber(api_key="synthetic")
+    module = SimpleNamespace(WebSocketApp=Socket, ABNF=SimpleNamespace(OPCODE_BINARY=2))
+    monkeypatch.setattr(provider, "_get_websocket_module", lambda: module)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(engine="deepgram", mode="streaming", has_deepgram_key=True)
+        ),
+        unfinished_recording_store=UnfinishedRecordingStore(tmp_path / "unfinished"),
+    )
+    finalized = Event()
+    release_executor = Event()
+    stop_stream = provider.stop_stream
+
+    def observe_stop_stream():
+        finalized.set()
+        return stop_stream()
+
+    monkeypatch.setattr(provider, "stop_stream", observe_stop_stream)
+    occupied_worker = controller._stream_finalize_executor.submit(
+        release_executor.wait, 8
+    )
+    background_failures = []
+    terminal_failures = []
+    controller.background_transcription_failed.connect(background_failures.append)
+    controller.transcription_failed.connect(
+        lambda _token, error: terminal_failures.append(error)
+    )
+    previous_retry = b"RIFF older failed recording"
+    wav = b"RIFF captured synthetic audio"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    try:
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=3)
+        assert controller._stream_preconnect_chunks is None
+        socket = provider._stream_ws
+        controller._audio_capture._wav_bytes = wav
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert not job.future.running()
+        socket.on_error(socket, OSError("the network failed after the handoff"))
+        app.processEvents()
+        assert background_failures == terminal_failures == []
+        if ending == "cancel":
+            controller.cancel_current_action()
+            assert job.future.cancelled()
+            assert not finalized.is_set()
+        else:
+            release_executor.set()
+            job.future.result(timeout=3)
+            app.processEvents()
+            assert finalized.is_set()
+        [failure] = background_failures + terminal_failures
+        assert "the network failed after the handoff" in failure
+        assert controller._last_failed_wav_bytes == wav
+        assert controller._older_failed_audio == [(previous_retry, "")]
+    finally:
+        release_executor.set()
+        occupied_worker.result(timeout=3)
         controller.shutdown()
 
 
