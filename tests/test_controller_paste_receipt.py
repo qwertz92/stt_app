@@ -28,13 +28,15 @@ from stt_app.config import (
     GRANITE_CTC_MODEL_SIZE,
     NEMOTRON_MODEL_SIZE,
     OVERLAY_ERROR_ACTION_INSERT,
+    OVERLAY_ERROR_ACTION_NONE,
     OVERLAY_WARNING_NOT_INSERTED,
     PARAKEET_MODEL_SIZE,
     PASTE_READ_RECEIPT_WAIT_S,
 )
 from stt_app.paste_target_check import VERDICT_NOT_TEXT_FIELD, VERDICT_TEXT_FIELD
 from stt_app.settings_store import AppSettings
-from stt_app.text_inserter import TextInsertionError
+from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
+from stt_app.transcript_history import TranscriptHistoryStore
 
 EVIDENCE = "reason=test reader=- read_ms=- refused=0"
 
@@ -75,6 +77,12 @@ class ReceiptInserter(FakeTextInserter):
 
     def pending_receipt_id(self):
         return self.pending
+
+    def insert_with_uncertain_outcome(
+        self, text, *, target_hwnd, paste_mode, **_kwargs
+    ):
+        self.calls.append((text, target_hwnd, paste_mode))
+        raise TextMayHaveBeenPastedError("short send")
 
     def settle(self, app, transaction_id, verdict):
         """The inserter reports the paste's final receipt."""
@@ -361,6 +369,135 @@ def test_joined_f10_retires_old_receipts_for_the_rows_it_retries(
         assert [row.text for row in controller._insertable_undelivered()] == (
             ["first second"] if retry_receipt == RECEIPT_UNREAD else []
         )
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("has_history", [False, True])
+def test_uncertain_whole_f10_blocks_only_its_own_result(
+    monkeypatch, tmp_path, background, has_history
+):
+    if not has_history:
+        monkeypatch.setattr(
+            TranscriptHistoryStore, "add_entry", lambda *_args, **_kwargs: False
+        )
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, immediate_insert=background
+    )
+    text = "same words"
+    send = inserter.insert_text_with_options
+
+    try:
+        _dictate(controller, text)
+        if background:
+            controller.start_recording()
+            controller.stop_recording()
+            token = controller._active_request_token
+            controller.start_recording()
+            controller._on_transcription_ready(text, request_token=token)
+            controller.cancel_current_action()
+            assert controller._delivered_after_shown is not None
+        attempts = len(inserter.calls)
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == attempts + 1
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_NONE
+        overlay.set_state("Idle", "")
+        controller.on_overlay_detail_cleared(text)
+
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == attempts + 1
+        assert "may already have been inserted" in overlay.detail
+
+        # The old receipt describes the first send, before the uncertain
+        # repeat. It must not offer another paste of the same result.
+        inserter.settle(app, 102 if background else 101, RECEIPT_UNREAD)
+        assert _rows(overlay) == []
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == attempts + 1
+
+        if background:
+            # The shown transcript has identical words and is a different
+            # dictation. Its fallback must not inherit the background guard.
+            controller._repaste_last_unless_possibly_inserted()
+            assert len(inserter.calls) == attempts + 2
+        else:
+            _dictate(controller, text)
+            controller.repaste_last_transcript()
+            assert len(inserter.calls) == attempts + 3
+    finally:
+        controller.shutdown()
+
+
+def test_uncertain_held_f10_leaves_a_new_identical_result_available(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        TranscriptHistoryStore, "add_entry", lambda *_args, **_kwargs: False
+    )
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    text = "same words"
+    send = inserter.insert_text_with_options
+    wait_s = 0.0
+    monkeypatch.setattr(
+        inserter, "paste_pace_remaining_s", lambda: wait_s, raising=False
+    )
+
+    try:
+        _dictate(controller, text)
+        wait_s = CLIPBOARD_RESTORE_DELAY_S
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == 1
+        wait_s = 0.0
+        _dictate(controller, text)
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller._on_paste_pace_timeout()
+        assert len(inserter.calls) == 3
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_NONE
+
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        assert _rows(overlay) == []
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == 4
+    finally:
+        controller.shutdown()
+
+
+def test_uncertain_insert_of_a_rowless_f10_offer_blocks_f10(monkeypatch, tmp_path):
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    text = "ordinary transcript"
+    send = inserter.insert_text_with_options
+
+    try:
+        _dictate(controller, text)
+        inserter.settle(app, 101, RECEIPT_READ)
+        inserter._fail_texts.add(text)
+        controller.repaste_last_transcript()
+        assert _rows(overlay) == []
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        monkeypatch.setattr(
+            inserter, "insert_text_with_options", inserter.insert_with_uncertain_outcome
+        )
+        controller.insert_failed_text()
+        assert len(inserter.calls) == 3
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_NONE
+
+        inserter._fail_texts.clear()
+        monkeypatch.setattr(inserter, "insert_text_with_options", send)
+        controller.repaste_last_transcript()
+        assert len(inserter.calls) == 3
     finally:
         controller.shutdown()
 

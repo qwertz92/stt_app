@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Remember an uncertain whole-transcript re-paste
+
+An F10 that dispatched its keystroke before failing could still send the
+same text on the next press. The rowless fallback now remembers that
+outcome for its own result, through the paste wait and after clearing the
+warning. Insert after a definite F10 refusal retains the same protection.
+A delayed receipt for an earlier send of that result can no
+longer offer another attempt. Equal words in a separate dictation still
+work, including when History refused both entries.
+
 ## 2026-12-12. Protect archived audio opened through a directory alias
 
 Explorer can show an archived WAV under its physical directory while the

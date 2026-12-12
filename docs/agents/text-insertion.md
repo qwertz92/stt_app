@@ -1047,12 +1047,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   re-paste, at whatever has the focus then. A failed or doubtful insert still shows briefly in the tray and
   stays as a row; a re-paste that inserts that row retires it.
   A failed re-paste whose keystroke went out marks its rows possibly
-  inserted, never pasted again. The `_last_transcript` fallback
-  (`_repaste_last_unless_possibly_inserted`) refuses, with the reason shown,
-  only when the shown transcript's own row is possibly inserted
-  (`_shown_transcript_row`, by identity): another dictation with the same
-  text is a different paste. Nothing pastes a possibly-inserted row, so
-  only Dismiss or Clear queue take it away. The no-window refusal
+  inserted, never pasted again. A whole F10 without a row records an
+  uncertain send on the exact result it selected, whether shown or
+  background-delivered. A held request and the Insert offer from a definite
+  refusal keep that identity even when another dictation takes the overlay.
+  Clearing the warning leaves the
+  uncertain outcome intact, and an older clipboard receipt cannot offer the
+  same result again. A distinct dictation with identical words remains
+  insertable even when neither result has a History entry. The shown
+  transcript fallback also checks its own possibly-inserted row by identity
+  (`_shown_transcript_row`). Dismiss or Clear queue can remove that row.
+  The no-window refusal
   reveals the overlay once (`show_overlay_error` reveals only when it
   paints). The hotkey may not equal the recording, cancel or overlay one.
   Inside the previous paste's restore window a re-paste or the overlay's
