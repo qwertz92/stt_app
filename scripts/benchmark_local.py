@@ -497,22 +497,32 @@ def _run_case(
     webgpu_device: str | None = None,
     download_seconds: float = 0.0,
 ) -> BenchmarkCase:
-    cases = _shared_run_benchmark_cases(
-        audio_path=audio_path,
-        model_names=[model_name],
-        device=device,
-        compute_type=compute_type,
-        runs=runs,
-        beam_size=beam_size,
-        language=language,
-        vad_filter=vad_filter,
-        warmup=warmup,
-        threads=threads,
-        webgpu_devices=[webgpu_device] if webgpu_device is not None else None,
-        offline_mode=True,
-        progress_callback=lambda text: print(f"  {text}", flush=True),
-        cancel_check=_cancel_check,
-    )
+    from huggingface_hub import constants as hub_constants
+
+    # Inventory may already have imported the Hub. Set its request-time flag
+    # for CLI measurement, after any confirmed downloads. This also guards
+    # Whisper's tokenizer lookup if the cached file disappears during load.
+    previous_offline = hub_constants.HF_HUB_OFFLINE
+    try:
+        hub_constants.HF_HUB_OFFLINE = True
+        cases = _shared_run_benchmark_cases(
+            audio_path=audio_path,
+            model_names=[model_name],
+            device=device,
+            compute_type=compute_type,
+            runs=runs,
+            beam_size=beam_size,
+            language=language,
+            vad_filter=vad_filter,
+            warmup=warmup,
+            threads=threads,
+            webgpu_devices=[webgpu_device] if webgpu_device is not None else None,
+            offline_mode=True,
+            progress_callback=lambda text: print(f"  {text}", flush=True),
+            cancel_check=_cancel_check,
+        )
+    finally:
+        hub_constants.HF_HUB_OFFLINE = previous_offline
     if not cases:
         return BenchmarkCase(
             model=model_name,

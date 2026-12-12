@@ -91,7 +91,9 @@ def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
     values = payload.get("cached_models")
     if not isinstance(values, list):
         return None
-    return [value for value in values if isinstance(value, str)]
+    models = [value for value in values if isinstance(value, str)]
+    # A malformed nonempty list cannot verify that the cache is empty.
+    return models if models or not values else None
 
 
 def _package_source_dir() -> Path:

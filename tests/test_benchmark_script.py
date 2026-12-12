@@ -1691,6 +1691,70 @@ def test_a_canceled_download_cleans_up_only_when_it_holds_the_slot(
     assert active.model_name == name
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_the_cli_keeps_tokenizer_lookup_offline_during_measurement(
+    monkeypatch, tmp_path, failure
+):
+    import huggingface_hub
+    from huggingface_hub import constants
+    from tokenizers import Tokenizer
+
+    module = _load_benchmark_module()
+    model = "large-v3"
+    calls = []
+
+    class OfflineTokenizerLookup(Exception):
+        pass
+
+    def fake_hub_download(*_args, **_kwargs):
+        calls.append(constants.is_offline_mode())
+        raise OfflineTokenizerLookup
+
+    def measure(**kwargs):
+        assert kwargs["offline_mode"] is True
+        # faster-whisper tries this lookup when a cached tokenizer disappears
+        # after its snapshot was checked. Do not open a connection in this test.
+        with pytest.raises(OfflineTokenizerLookup):
+            Tokenizer.from_pretrained("synthetic/tokenizer")
+        if failure:
+            raise RuntimeError("Measurement failed")
+        return [
+            module.BenchmarkCase(
+                model=model,
+                device="cpu",
+                compute_type="int8",
+                download_seconds=0.0,
+                load_seconds=0.0,
+                runs=[],
+            )
+        ]
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hub_download)
+    monkeypatch.setattr(module, "_shared_run_benchmark_cases", measure)
+    params = {
+        "audio_path": tmp_path / "sample.wav",
+        "model_name": model,
+        "device": "cpu",
+        "compute_type": "int8",
+        "runs": 1,
+        "beam_size": 5,
+        "language": None,
+        "vad_filter": False,
+        "warmup": False,
+        "threads": 0,
+    }
+
+    if failure:
+        with pytest.raises(RuntimeError, match="Measurement failed"):
+            module._run_case(**params)
+    else:
+        assert module._run_case(**params).model == model
+
+    assert calls == [True]
+    assert not constants.is_offline_mode()
+
+
 @pytest.mark.parametrize(
     ("target", "expected_order"),
     [

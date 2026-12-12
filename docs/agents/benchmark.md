@@ -16,6 +16,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   Whisper requires a complete snapshot and passes its absolute path to
   faster-whisper. The GUI launches the worker with `HF_HUB_OFFLINE=1` so a
   tokenizer removed during construction cannot trigger a Hub request.
+  The standalone CLI enables the Hub's offline flag for each measured case
+  and restores it on exit from that case. The cache inventory can import the
+  Hub before measurement begins, so setting the environment then is too late.
+  Confirmed downloads and requested model metadata lookups precede the guard.
   Nemotron follows the CLI device choice. Granite uses real automatic
   language detection. Cases measured across devices are labeled mixed and
   cannot choose the automatic device for later dictation. Exports keep

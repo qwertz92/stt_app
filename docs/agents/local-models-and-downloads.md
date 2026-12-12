@@ -53,9 +53,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   verification follows after paint and at startup. The scan runs in a
   subprocess so it cannot stall Qt. A result must contain a `cached_models`
   list. An empty list is a verified empty cache. A missing or malformed list
-  leaves the last verified inventory in place. Timings are logged as
-  `settings_timing`. The lists keep `AdjustToContents` (check the log before
-  changing that).
+  leaves the last verified inventory in place. A mixed list keeps its string
+  entries. A nonempty list without any strings is malformed, including in the
+  frozen-bundle check. Timings are logged as `settings_timing`. The lists keep
+  `AdjustToContents` (check the log before changing that).
   The tray prepares a hidden settings dialog after startup; it reloads
   settings before showing.
 - **Every caller parked in the download slot is registered**

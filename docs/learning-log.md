@@ -31,6 +31,21 @@ directory creation error or an "already running" message and a successful
 exit. Startup now shows the affected location and exits with an error.
 The normal second-launch path stays informational.
 
+## 2026-12-12: Distinguish an empty inventory and keep CLI measurement local
+
+The model scan treated a nonempty response containing only invalid elements
+as a verified empty cache. The shared reader now rejects that response,
+preserving the previous inventory and failing the frozen scan check. A valid
+empty list and the valid entries of a mixed response are still usable.
+
+The cached-only benchmark CLI could reach the Hub if a Whisper tokenizer
+vanished after the snapshot check. The CLI now sets and restores the Hub's
+offline flag around a measurement. Model inventory can import the Hub first,
+so the environment alone cannot set the flag at that point. Optional metadata
+checks and explicitly confirmed model downloads happen outside this scope.
+The regression exercises Tokenizers' actual Hub call with a synthetic callback
+and verifies restoration on success and failure, without network access.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback
