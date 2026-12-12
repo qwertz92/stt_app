@@ -269,16 +269,15 @@ class ElevenLabsRealtimeSession:
 
     # -- socket callbacks ---------------------------------------------------------
 
-    def _keep_error_locked(self, message: str, *, provider_failure: bool) -> None:
+    def _keep_error_locked(self, message: str) -> None:
         if self._error is None:
             self._error = message
-            if provider_failure:
-                self._audio_cancellation.record_provider_failure()
+            self._audio_cancellation.record_provider_failure()
 
     def _fail(self, message: str) -> None:
         """Keep the first reason the session failed; tell the user once if it ran."""
         with self._lock:
-            self._keep_error_locked(message, provider_failure=True)
+            self._keep_error_locked(message)
             notify = (
                 self._state == "active"
                 and self._on_error is not None
@@ -416,7 +415,6 @@ class ElevenLabsRealtimeSession:
             if awaiting_answer and kind == "commit_throttled":
                 self._keep_error(
                     f"{_PROVIDER} failed: the service throttled the final commit.",
-                    provider_failure=True,
                 )
         elif kind == "warning":
             logger.warning(
@@ -499,8 +497,9 @@ class ElevenLabsRealtimeSession:
             raise self._queue_full_error() from exc
 
     def _record_queue_full_locked(self) -> None:
-        if self._error is None:
-            self._error = f"{_PROVIDER} failed: the connection cannot keep up with microphone audio."
+        self._keep_error_locked(
+            f"{_PROVIDER} failed: the connection cannot keep up with microphone audio."
+        )
 
     @staticmethod
     def _queue_full_error() -> TranscriptionError:
@@ -647,9 +646,9 @@ class ElevenLabsRealtimeSession:
         with self._lock:
             return self._error is not None or self._closed.is_set()
 
-    def _keep_error(self, message: str, *, provider_failure: bool = False) -> None:
+    def _keep_error(self, message: str) -> None:
         with self._lock:
-            self._keep_error_locked(message, provider_failure=provider_failure)
+            self._keep_error_locked(message)
 
     def _drain_sender(self, sender: threading.Thread | None) -> bool:
         """Put the sentinel behind every queued chunk; true once the sender is done."""

@@ -1035,6 +1035,8 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         error = RuntimeError(
                             "the service did not acknowledge the end of the stream with Termination"
                         )
+                if error is not None:
+                    self._keep_stream_error_locked(error)
                 self._reset_stream_state_locked()
                 retired = True
         finally:
@@ -1133,6 +1135,13 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         "per session."
                     )
 
+    def _keep_stream_error_locked(self, error: Exception) -> None:
+        if self._stream_error is None:
+            self._stream_error = error
+            cancellation = self._stream_audio_cancellation
+            if cancellation is not None and not isinstance(error, StreamDrainCanceled):
+                cancellation.record_provider_failure()
+
     def _on_stream_termination(
         self, generation: int, expected_client, callback_client
     ) -> None:
@@ -1148,8 +1157,7 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             error = RuntimeError(
                 "the service terminated the stream before it was stopped"
             )
-            if self._stream_error is None:
-                self._stream_error = error
+            self._keep_stream_error_locked(error)
         self._notify_stream_error(error, generation=generation, client=expected_client)
 
     def _on_stream_error_event(
@@ -1174,11 +1182,7 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 )
             ):
                 return
-            if self._stream_error is None:
-                self._stream_error = error
-                cancellation = self._stream_audio_cancellation
-                if cancellation is not None:
-                    cancellation.record_provider_failure()
+            self._keep_stream_error_locked(error)
         self._notify_stream_error(
             error,
             generation=generation,

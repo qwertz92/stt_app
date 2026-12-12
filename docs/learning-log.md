@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Record the first streaming failure before teardown
+
+The provider's Stop can encounter a failure after callback delivery ends.
+Storing an error and notifying the UI are separate decisions. Tests pause
+teardown after a failed control frame, a sender timeout, an early SDK
+termination and a failed finalizer. Cancel, a second dictation and Quit
+lost the original audio on every path. All now preserve the failed audio.
+A normal cancellation without an earlier failure still leaves no extra WAV.
+
 ## 2026-12-12. Retire Insert when a later paste supersedes its doubtful row
 
 F10 recovered a definite refusal and removed an older doubtful row from

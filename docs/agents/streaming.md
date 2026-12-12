@@ -321,7 +321,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   session generation, even after the buffered handoff. During graceful Stop
   the finalizer owns error reporting. The provider records an observed
   failure on the session's cancellation object while runtime-error callbacks
-  are muted. If Cancel already knows of a failure, its recording
+  are muted. The first stored error counts even if sending the last
+  control frame failed or the expected acknowledgement never arrived.
+  A failure known to the finalizer is also recorded before runtime cleanup
+  or Qt delivery, including for local providers without a sender. The same
+  lock excludes errors that follow a cancellation. If Cancel already knows
+  of a failure, its recording
   remains recoverable when another dictation replaces the managed WAV and
   Quit overtakes the worker. If the sender already failed, a bounded push
   that finds its queue full reports that error instead of saturation.

@@ -561,13 +561,11 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         self._stream_message_parse_failed = False
         self._stream_last_message_at = 0.0
 
-    def _keep_stream_error_locked(
-        self, error: Exception, *, provider_failure: bool
-    ) -> None:
+    def _keep_stream_error_locked(self, error: Exception) -> None:
         if self._stream_error is None:
             self._stream_error = error
             cancellation = self._stream_audio_cancellation
-            if provider_failure and cancellation is not None:
+            if cancellation is not None and not isinstance(error, StreamDrainCanceled):
                 cancellation.record_provider_failure()
 
     def _record_stream_error(
@@ -581,7 +579,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         with self._stream_lock:
             if not self._stream_session_matches_locked(generation, ws):
                 return
-            self._keep_stream_error_locked(error, provider_failure=notify)
+            self._keep_stream_error_locked(error)
         if notify:
             self._notify_stream_error(
                 error,
@@ -675,7 +673,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     # after an abort): the session asked for it, so it is
                     # neither stored nor reported.
                     return
-                self._keep_stream_error_locked(error, provider_failure=True)
+                self._keep_stream_error_locked(error)
                 if self._stream_state == "starting":
                     connected.set()
             self._notify_stream_error(
@@ -698,9 +696,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         unexpected_error = RuntimeError(
                             "WebSocket connection closed unexpectedly."
                         )
-                        self._keep_stream_error_locked(
-                            unexpected_error, provider_failure=True
-                        )
+                        self._keep_stream_error_locked(unexpected_error)
                     if self._stream_state == "starting":
                         connected.set()
             if unexpected_error is not None:
@@ -800,7 +796,7 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     send_thread.start()
                 except Exception as exc:
                     error = exc
-                    self._stream_error = exc
+                    self._keep_stream_error_locked(exc)
                     self._stream_state = "retiring"
                     self._stream_on_partial = None
                     self._stream_on_error = None
@@ -897,10 +893,9 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
 
     def _record_audio_queue_full_locked(self) -> None:
         """Keep the first reason this stream failed. The caller holds the lock."""
-        if self._stream_error is None:
-            self._stream_error = RuntimeError(
-                "audio queue is full because the WebSocket sender fell behind"
-            )
+        self._keep_stream_error_locked(
+            RuntimeError("audio queue is full because the WebSocket sender fell behind")
+        )
 
     def _stream_send_worker(
         self,
@@ -1314,6 +1309,8 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 error = RuntimeError(
                     "the service closed the stream without sending its final Metadata message"
                 )
+            if error is not None:
+                self._keep_stream_error_locked(error)
             self._reset_stream_state_locked()
         return text, error
 

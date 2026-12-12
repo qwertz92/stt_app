@@ -202,17 +202,17 @@ class SonioxStreamSession:
 
     # -- errors -------------------------------------------------------------
 
-    def _keep_error_locked(self, error: Exception, *, provider_failure: bool) -> None:
+    def _keep_error_locked(self, error: Exception) -> None:
         if self._error is None:
             self._error = error
-            if provider_failure:
+            if not isinstance(error, StreamDrainCanceled):
                 self._audio_cancellation.record_provider_failure()
 
     def _record_error(self, error: Exception, *, notify: bool) -> None:
         with self._lock:
             if self._state in ("closed", "new"):
                 return
-            self._keep_error_locked(error, provider_failure=notify)
+            self._keep_error_locked(error)
         if notify:
             self._notify(error)
 
@@ -304,7 +304,7 @@ class SonioxStreamSession:
                     or (self._state == "ending" and not normal)
                 ):
                     unexpected = self._closed_by_service(status, str(reason or ""))
-                    self._keep_error_locked(unexpected, provider_failure=True)
+                    self._keep_error_locked(unexpected)
         if unexpected is not None:
             self._notify(unexpected)
 
@@ -356,7 +356,7 @@ class SonioxStreamSession:
                     )
                 self._finished.set()
             if error is not None:
-                self._keep_error_locked(error, provider_failure=True)
+                self._keep_error_locked(error)
         if emit and callback is not None:
             try:
                 callback(combined)
@@ -424,7 +424,7 @@ class SonioxStreamSession:
                         sender.start()
                     except Exception as exc:
                         failure = exc
-                        self._error = exc
+                        self._keep_error_locked(exc)
                     else:
                         self._state = "active"
                         return
@@ -484,10 +484,9 @@ class SonioxStreamSession:
                 raise self._queue_full_error() from exc
 
     def _queue_full_locked(self) -> None:
-        if self._error is None:
-            self._error = RuntimeError(
-                "audio queue is full because the WebSocket sender fell behind"
-            )
+        self._keep_error_locked(
+            RuntimeError("audio queue is full because the WebSocket sender fell behind")
+        )
 
     @staticmethod
     def _queue_full_error() -> TranscriptionError:

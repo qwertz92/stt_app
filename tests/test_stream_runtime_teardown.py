@@ -48,6 +48,63 @@ def _quit_after_replacing_canceled_recording(
         assert kept.path.read_bytes() == expected_wav
 
 
+def test_cancel_before_failed_finalizer_cleanup_keeps_its_audio(monkeypatch, tmp_path):
+    cleaning = Event()
+    allow_cleanup = Event()
+
+    class Provider:
+        def start_stream(self, **kwargs):
+            pass
+
+        def stop_stream_cancellable(self, is_canceled):
+            assert not is_canceled()
+            raise TranscriptionError("finalization failed before cleanup")
+
+        def abort_stream(self):
+            pass
+
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *a, **k: Provider()
+    )
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+    last = LastRecordingStore(
+        audio_path=tmp_path / "last.wav", state_path=tmp_path / "last.json"
+    )
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(engine="deepgram", mode="streaming", has_deepgram_key=True)
+        ),
+        history_store=TranscriptHistoryStore(tmp_path / "history.json"),
+        last_recording_store=last,
+        unfinished_recording_store=unfinished,
+    )
+    release = controller._release_stream_job_runtime
+    wav = b"RIFF captured synthetic audio"
+
+    def pause_cleanup(job, **kwargs):
+        if not cleaning.is_set():
+            cleaning.set()
+            assert allow_cleanup.wait(5)
+        release(job, **kwargs)
+
+    monkeypatch.setattr(controller, "_release_stream_job_runtime", pause_cleanup)
+    try:
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=3)
+        controller._audio_capture._wav_bytes = wav
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert cleaning.wait(3)
+        controller.cancel_current_action()
+        _quit_after_replacing_canceled_recording(
+            controller, job, last, unfinished, expected_wav=wav
+        )
+    finally:
+        allow_cleanup.set()
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("end_recording", ["cancel", "provider failure"])
 def test_a_live_teardown_does_not_send_old_buffered_audio_into_the_next_stream(
     monkeypatch, end_recording
@@ -290,6 +347,8 @@ def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeyp
         ("quit", "partial"),
         ("cancel-and-quit", "empty"),
         ("cancel-and-quit", "provider-error"),
+        ("cancel-and-quit", "control-error"),
+        ("cancel-and-quit", "drain-timeout"),
         ("stop", "empty"),
     ],
 )
@@ -300,6 +359,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
     release_send = Event()
     entered_drain = Event()
     allow_drain = Event()
+    closing = Event()
+    allow_close = Event()
     sent_audio = []
     controls = []
     socket = None
@@ -330,6 +391,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 sent_audio.append(payload)
             else:
                 controls.append(payload)
+                if outcome == "control-error" and entered_send.is_set():
+                    raise OSError("connection broke sending the last control")
                 return
             entered_send.set()
             assert release_send.wait(5)
@@ -421,9 +484,26 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             return drain(*args, **kwargs)
 
         monkeypatch.setattr(drain_owner, drain_name, pause_drain)
+        if outcome in {"drain-timeout", "control-error"}:
+            close_name = (
+                "_close_streaming_socket" if engine == "deepgram" else "_close_socket"
+            )
+            close = getattr(drain_owner, close_name)
+
+            def pause_close(*args):
+                closing.set()
+                assert allow_close.wait(5)
+                return close(*args)
+
+            monkeypatch.setattr(drain_owner, close_name, pause_close)
         controller.stop_recording()
         job = controller._jobs[controller._active_request_token]
         assert entered_drain.wait(3)
+        if outcome in {"drain-timeout", "control-error"}:
+            if outcome == "control-error":
+                release_send.set()
+            allow_drain.set()
+            assert closing.wait(3)
         if outcome == "provider-error":
             socket.on_error(socket, OSError("connection broke during Stop"))
         if ending in {"cancel", "cancel-and-quit"}:
@@ -434,18 +514,19 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 job,
                 last_recording,
                 unfinished,
-                expected_wav=wav if outcome == "provider-error" else None,
+                expected_wav=wav if outcome != "empty" else None,
             )
         elif ending == "quit":
             controller.begin_transcription_shutdown()
+        allow_close.set()
         allow_drain.set()
         job.future.result(timeout=3)
         if ending in {"quit", "cancel-and-quit"}:
             controller.shutdown()
         else:
             app.processEvents()
-        assert len(sent_audio) == 1
-        assert controls == []
+        assert len(sent_audio) == (2 if outcome == "control-error" else 1)
+        assert len(controls) == (1 if outcome == "control-error" else 0)
         assert controller._text_inserter.calls == []
         if outcome == "partial":
             [entry] = history.load()
@@ -471,6 +552,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             assert failures == []
             assert controller._last_failed_wav_bytes == previous_retry
     finally:
+        allow_close.set()
         allow_drain.set()
         release_send.set()
         controller.shutdown()
@@ -485,6 +567,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         ("quit", "partial"),
         ("cancel-and-quit", "empty"),
         ("cancel-and-quit", "provider-error"),
+        ("cancel-and-quit", "early-termination"),
         ("stop", "acknowledged"),
     ],
 )
@@ -497,6 +580,8 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
 
     incoming = Queue()
     terminate_sent = Event()
+    early_failure = Event()
+    allow_notify = Event()
     partial_seen = Event()
     closing = Event()
     allow_close = Event()
@@ -572,10 +657,22 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
                 }
             )
             assert partial_seen.wait(3)
+        if outcome == "early-termination":
+            notify = provider._notify_stream_error
+
+            def pause_notify(*args, **kwargs):
+                early_failure.set()
+                assert allow_notify.wait(5)
+                return notify(*args, **kwargs)
+
+            monkeypatch.setattr(provider, "_notify_stream_error", pause_notify)
+            incoming.put({"type": "Termination"})
+            assert early_failure.wait(3)
         controller._audio_capture._wav_bytes = wav
         controller.stop_recording()
         job = controller._jobs[controller._active_request_token]
-        assert terminate_sent.wait(3)
+        if outcome != "early-termination":
+            assert terminate_sent.wait(3)
         if outcome == "provider-error":
             incoming.put({"type": "Error", "error": "the service rejected the stream"})
             assert closing.wait(3)
@@ -583,19 +680,21 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
             controller.cancel_current_action()
         elif ending == "cancel-and-quit":
             controller.cancel_current_action()
-            assert closing.wait(3)
+            if outcome != "early-termination":
+                assert closing.wait(3)
             _quit_after_replacing_canceled_recording(
                 controller,
                 job,
                 last_recording,
                 unfinished,
-                expected_wav=wav if outcome == "provider-error" else None,
+                expected_wav=wav if outcome != "empty" else None,
             )
         elif ending == "quit":
             controller.begin_transcription_shutdown()
             controller.preserve_transcription_on_shutdown()
         else:
             incoming.put({"type": "Termination"})
+        allow_notify.set()
         allow_close.set()
         job.future.result(timeout=3)
         app.processEvents()
@@ -618,6 +717,7 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
             assert failures == []
             assert controller._last_failed_wav_bytes == previous_retry
     finally:
+        allow_notify.set()
         allow_close.set()
         incoming.put({"type": "Termination"})
         controller.shutdown()

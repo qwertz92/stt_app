@@ -6972,7 +6972,11 @@ class DictationController(QtCore.QObject):
         )
         job.runtime_transcriber = transcriber
         job.runtime_lease = runtime_lease
-        job.stream_audio_cancellation = self._active_stream_audio_cancellation
+        # Local providers do not take a sender token. Their finalizer can
+        # still fail before Cancel while the result is waiting for Qt.
+        job.stream_audio_cancellation = (
+            self._active_stream_audio_cancellation or StreamAudioCancellation()
+        )
         self._active_stream_audio_cancellation = None
         # Capture has stopped, so no later microphone block can change this
         # session's loss marker. Keep it with the job across a Cancel or reset.
@@ -8504,6 +8508,12 @@ class DictationController(QtCore.QObject):
         finally:
             if terminal_kind == "ready":
                 self._publish_final_transcript(job, terminal_payload)
+            elif terminal_kind == "failed" and job is not None:
+                # A failure outside the provider (for example a handshake
+                # timeout) can also precede runtime cleanup and Qt delivery.
+                cancellation = job.stream_audio_cancellation
+                if cancellation is not None:
+                    cancellation.record_provider_failure()
             if job is not None:
                 self._release_stream_job_runtime(
                     job, abort=abort, interrupt_connect=interrupt_connect
