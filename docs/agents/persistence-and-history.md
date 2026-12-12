@@ -267,6 +267,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   `SHOpenFolderAndSelectItems` on a short-lived thread (Explorer's
   `/select,` takes one file), opening the folder when that fails; the test
   guard in `conftest.py` blocks that call and `os.startfile`.
+- **History reports a folder it cannot open.** The recordings shortcut
+  rereads the saved folder on each click and creates the default archive
+  when possible. A blocked directory or file-manager failure is reported
+  in History with a pointer to Settings > Audio.
 - **A retranscription's worker never holds a Qt widget; closing its dialog
   does not stop it, and its transcript always reaches history** (owner's
   crash, 2026-10-23: History > Retranscribe, the dialog closed during the

@@ -3,6 +3,14 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Report recordings folder failures from History
+
+The History shortcut could raise in its Qt slot when a file occupied the
+default archive path. It now reports the failure and points to the Audio
+settings. A usable default is still created on request, and a changed
+directory is used on the next click. Tests cover both paths and a file
+manager that declines the request or raises an error.
+
 ## 2026-12-12. Keep the audio of stashed streaming text
 
 Cancel can leave the controller with usable live text even when the provider

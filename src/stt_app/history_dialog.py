@@ -544,19 +544,34 @@ class HistoryDialog(QtWidgets.QDialog):
         return resolve_history_audio_path(entry, self._last_recording_store)
 
     def _open_recordings_folder(self) -> None:
-        # Re-read the setting: it can change while this dialog stays open.
-        settings = self._settings_store.load()
-        directory = resolve_recordings_dir(
-            str(getattr(settings, "recordings_dir", "") or "")
-        )
-        if not directory.is_dir():
-            QtWidgets.QMessageBox.information(
-                self,
-                "No recordings folder",
-                f"The recordings folder does not exist yet:\n{directory}",
+        directory = None
+        try:
+            # Re-read the setting: it can change while this dialog stays open.
+            settings = self._settings_store.load()
+            directory = resolve_recordings_dir(
+                str(getattr(settings, "recordings_dir", "") or "")
             )
-            return
-        open_directory(directory)
+            if not directory.is_dir():
+                QtWidgets.QMessageBox.information(
+                    self,
+                    "No recordings folder",
+                    f"The recordings folder does not exist yet:\n{directory}",
+                )
+                return
+            if open_directory(directory):
+                return
+            detail = "The file manager could not open this folder."
+        except (OSError, ValueError) as exc:
+            detail = exception_reason(exc)
+            if isinstance(exc, OSError) and exc.filename:
+                directory = directory or Path(exc.filename)
+                detail = exc.strerror or detail
+        location = f"\n{directory}" if directory is not None else ""
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Recordings folder",
+            f"{detail}{location}\n\nCheck the folder in Settings > Audio.",
+        )
 
     def _show_selected_audio_file(self) -> None:
         entries = self._selected_entries()

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
 
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, history_dialog
 from stt_app.config import DEFAULT_HISTORY_MAX_ITEMS
 from stt_app.history_dialog import HistoryDialog
 from stt_app.persistence import backup_path
@@ -944,6 +944,78 @@ def _record_message_boxes(monkeypatch, *, kind="warning") -> list[tuple[str, str
 
     monkeypatch.setattr(QtWidgets.QMessageBox, kind, record)
     return shown
+
+
+def test_open_recordings_folder_warns_when_default_is_blocked(monkeypatch):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore()
+    archive = settings_store.path.parent / "recordings"
+    archive.write_bytes(b"not a directory")
+    shown = _record_message_boxes(monkeypatch)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    dialog._open_recordings_button.click()
+
+    [(title, message)] = shown
+    assert title == "Recordings folder"
+    assert str(archive) in message
+    assert "Settings > Audio" in message
+    assert archive.read_bytes() == b"not a directory"
+    _ = app
+
+
+def test_open_recordings_folder_creates_default_and_uses_a_new_setting(
+    monkeypatch, tmp_path
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore()
+    archive = settings_store.path.parent / "recordings"
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    opened = []
+
+    def open_directory(path):
+        opened.append(path)
+        return True
+
+    monkeypatch.setattr(history_dialog, "open_directory", open_directory)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    assert not archive.exists()
+    dialog._open_recordings_button.click()
+    settings_store.save(AppSettings(recordings_dir=str(replacement)))
+    dialog._open_recordings_button.click()
+
+    assert archive.is_dir()
+    assert opened == [archive, replacement]
+    _ = app
+
+
+@pytest.mark.parametrize("raise_error", [False, True])
+def test_open_recordings_folder_reports_file_manager_failure(
+    monkeypatch, tmp_path, raise_error
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(recordings_dir=str(tmp_path)))
+    shown = _record_message_boxes(monkeypatch)
+
+    def open_directory(path):
+        assert path == tmp_path
+        if raise_error:
+            raise OSError("File manager unavailable")
+        return False
+
+    monkeypatch.setattr(history_dialog, "open_directory", open_directory)
+    dialog = HistoryDialog(TranscriptHistoryStore(), settings_store)
+
+    dialog._open_recordings_button.click()
+
+    [(title, message)] = shown
+    assert title == "Recordings folder"
+    assert str(tmp_path) in message
+    assert "Settings > Audio" in message
+    _ = app
 
 
 def _answer_yes(monkeypatch) -> None:
