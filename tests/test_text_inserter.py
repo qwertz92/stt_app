@@ -3226,22 +3226,28 @@ def test_an_overlay_edit_cannot_replace_a_joined_manual_paste(monkeypatch, tmp_p
         controller.shutdown()
 
 
-def test_kept_manual_batch_paste_follows_its_offer_with_same_text_on_the_overlay(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize("background", ["same text", "other text", "joined result"])
+def test_kept_manual_batch_paste_and_edit_follow_the_successful_offer(
+    monkeypatch, tmp_path, background
 ):
-    controller, clipboard, backend, _scheduler, clock = _batch_clipboard_controller(
+    controller, clipboard, backend, scheduler, clock = _batch_clipboard_controller(
         monkeypatch, tmp_path
     )
     text = "same text"
     shown = controller._append_transcript_history(
         text, controller.settings, "batch", source_recording_id="shown"
     )
-    other = controller._append_transcript_history(
-        text, controller.settings, "batch", source_recording_id="other"
+    other = (
+        None
+        if background == "joined result"
+        else controller._append_transcript_history(
+            background, controller.settings, "batch", source_recording_id="other"
+        )
     )
-    assert shown is not None and other is not None
+    assert shown is not None
+    assert (other is None) == (background == "joined result")
     controller._set_last_transcript(text, shown)
-    controller._delivered_after_shown = (text, other)
+    controller._delivered_after_shown = (background, other)
 
     def refuse_send(*_args, **_kwargs):
         raise TextInsertionError("Paste was not sent")
@@ -3253,12 +3259,27 @@ def test_kept_manual_batch_paste_follows_its_offer_with_same_text_on_the_overlay
         assert controller._insert_action_entry == other
         assert not controller._insert_action_rows
         controller.insert_failed_text()
-        assert clipboard.text == text
+        assert clipboard.text == background
+        assert (controller._last_transcript, controller._last_history_entry) == (
+            background,
+            other,
+        )
 
-        clock.advance(3)
-        _edit_stream(controller, monkeypatch, True, "shown edit")
-        assert controller._last_history_entry.text == "shown edit"
-        assert clipboard.text == text
+        if other is None:
+            assert not controller.edit_last_transcript()
+            assert clipboard.text == background
+        else:
+            _edit_stream(controller, monkeypatch, True, "other edit")
+            assert controller._last_history_entry.text == "other edit"
+            assert (
+                controller._last_history_entry.source_recording_id
+                == other.source_recording_id
+            )
+            assert clipboard.text == background
+            clock.advance(3)
+            assert scheduler.fire_pending() == 1
+            assert clipboard.text == "other edit"
+        assert shown in controller._history_store.load()
     finally:
         controller.shutdown()
 

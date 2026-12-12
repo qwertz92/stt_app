@@ -21,6 +21,16 @@ settings. A usable default is still created on request, and a changed
 directory is used on the next click. Tests cover both paths and a file
 manager that declines the request or raises an error.
 
+## 2026-12-12. Follow the actual live paste even without a History entry
+
+An unread receipt can arrive after F10 was pressed but before it runs.
+Bind the request to the new recovery row at once, even if the History save
+failed, so dismissing that row cannot cause a whole-transcript fallback.
+An edit of just the displayed ending remains an append after the provider
+revises the live punctuation. After a successful Insert of a background
+offer, Edit follows its History entry even if a previous result read the
+same. A joined result does not inherit an unrelated edit target.
+
 ## 2026-12-12. Check settings links at the point of fallback
 
 The diagnostic profile check rejected an unavailable settings link but the

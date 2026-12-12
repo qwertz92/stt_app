@@ -352,6 +352,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     follows the requested History entry through edits and a late negative
     verdict. If the retry may have landed, neither full-text fallback may
     bypass the warning, even after the original Done screen was cleared.
+    The live append's delivery identity survives a failed History write.
+    A new recovery row takes over a held F10 immediately, so dismissing
+    that row also stops that request. If the provider revised the casing
+    or punctuation of already pasted words, an edit can preserve the exact
+    displayed prefix and replace just the words after its original boundary.
+    For a definite foreground refusal without a row, the explicit F10
+    action still requests the entire dictation. Insert retries the ending.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no
@@ -958,7 +965,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     clipboard sequence. A joined retry leaves its delivered text on the
     clipboard. Editing only writes through a verified kept paste for the
     edited entry. Copy is available to put edited text on the clipboard
-    after other pastes or failed sends.
+    after other pastes or failed sends. A successful Insert that takes over
+    the idle overlay also takes over Edit with its own History entry, or
+    leaves no editable entry for a joined result.
   - **The offer carries its own action**: after a post-keystroke failure (six
     `TextMayHaveBeenPastedError` raise sites in `text_inserter.py`, two via
     the `combined_error` alias and `_ClipboardContentionAfterPaste`) Insert

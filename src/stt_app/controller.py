@@ -158,9 +158,9 @@ from .settings_store import _REMOTE_REGION_FIELDS as _ENGINE_REGION_FIELDS
 from .settings_store import AppSettings, SettingsStore, preferred_onnx_device
 from .streaming_text import (
     StreamingTextState,
+    edited_append_tail,
     normalize_stream_text,
     retarget_tail,
-    tail_after_prefix,
     tail_prefix,
 )
 from .text_inserter import (
@@ -648,6 +648,9 @@ class _PasteCheck:
     # (`_UndeliveredInsert.parts`); empty for a single result.
     parts: tuple[tuple[TranscriptHistoryEntry | None, str], ...] = ()
     stream_append: _StreamAppend | None = None
+    # When F10 repeats a complete stream, identify the suffix it includes
+    # even if the History write failed.
+    whole_delivery: object | None = None
     # The paste's transaction id while its read receipt is still to come
     # (`TextInserter.pending_receipt_id`); None when it has none.
     receipt_id: int | None = None
@@ -671,6 +674,7 @@ class _PendingRepaste:
     # The original F10 target can be edited or acquire a recovery row
     # before the clipboard is free, even when the overlay has moved on.
     whole_entry: TranscriptHistoryEntry | None = None
+    whole_delivery: object | None = None
     rowless_offer_revision: int | None = None
     # Held until the streaming dictation into the paste's window has ended
     # (`_repaste`), not by the pace; `_reset_streaming_state` lets it go.
@@ -5397,6 +5401,8 @@ class DictationController(QtCore.QObject):
         # partial, an edit, a takeover -- goes through here.
         self._transcript_delivery_revision += 1
         self._shown_transcript = text
+        self._shown_append_delivery: object | None = None
+        self._delivered_append_delivery: object | None = None
         self._delivered_after_shown = None
         self._shown_transcript_token = None
         self._shown_transcript_row = None
@@ -6299,6 +6305,20 @@ class DictationController(QtCore.QObject):
             stream_append=stream_append,
         )
         self._undelivered_inserts.append(entry)
+        # A late receipt may change an already requested whole F10 into
+        # recovery. Bind now so dismissal before the timer fires wins too.
+        held = self._pending_repaste
+        if held is not None and (
+            (
+                held.whole_delivery is not None
+                and stream_append is not None
+                and stream_append.delivery is held.whole_delivery
+            )
+            or (held.whole_entry is not None and held.whole_entry == history_entry)
+        ):
+            self._pending_repaste = replace(
+                held, undelivered=(entry,), whole_entry=None, whole_delivery=None
+            )
         self._logger.info(
             "undelivered_insert_recorded row=%d may_have_pasted=%s "
             "outside_text_field=%s from_earlier_session=%s chars=%d waiting=%d",
@@ -9203,13 +9223,6 @@ class DictationController(QtCore.QObject):
         text = pending.text
         display_entry = pending.display_entry
         undelivered = pending.undelivered
-        if pending.whole_entry is not None:
-            # A verdict arrived after F10. Follow only this request's own
-            # row, including its missing suffix instead of the whole text.
-            for row in reversed(self._undelivered_inserts):
-                if row.history_entry == pending.whole_entry:
-                    undelivered = (row,)
-                    break
         if undelivered:
             # Rows dismissed or delivered meanwhile are not pasted.
             still_waiting = [
@@ -9260,7 +9273,8 @@ class DictationController(QtCore.QObject):
             display_entry=display_entry,
             undelivered=undelivered,
             offer_rows=offer_rows,
-            whole_entry=None if undelivered else pending.whole_entry,
+            whole_entry=pending.whole_entry,
+            whole_delivery=pending.whole_delivery,
             rowless_offer_revision=pending.rowless_offer_revision,
             announce_hold=not pending.after_stream,
         )
@@ -9600,6 +9614,9 @@ class DictationController(QtCore.QObject):
             return owns_overlay
         self._transcript_delivery_revision += 1
         self._delivered_after_shown = (job.stream_tail_for, job.history_entry)
+        self._delivered_append_delivery = append.delivery
+        if self._shown_transcript_token == job.token:
+            self._shown_append_delivery = append.delivery
         self._check_paste_target(
             self._paste_check(
                 tail,
@@ -9665,6 +9682,7 @@ class DictationController(QtCore.QObject):
             # coalesced paste delivered its joined text and has no single
             # history entry.
             self._transcript_delivery_revision += 1
+            self._delivered_append_delivery = None
             self._delivered_after_shown = (
                 text,
                 job.history_entry if job_count == 1 else None,
@@ -9876,6 +9894,7 @@ class DictationController(QtCore.QObject):
         takes_shown_pair: bool,
         parts: Sequence[tuple[TranscriptHistoryEntry | None, str]] = (),
         stream_append: _StreamAppend | None = None,
+        whole_delivery: object | None = None,
     ) -> _PasteCheck:
         """The check of the paste that just reported success.
 
@@ -9907,6 +9926,7 @@ class DictationController(QtCore.QObject):
             capture=self._audio_capture,
             parts=tuple(parts),
             receipt_id=self._pending_receipt_id(),
+            whole_delivery=whole_delivery,
             stream_append=stream_append,
         )
 
@@ -10009,9 +10029,7 @@ class DictationController(QtCore.QObject):
         if (
             previous is not None
             and current is None
-            and waiting.history_entry is not None
-            and waiting.history_entry == pending.history_entry
-            and pending.text == previous.whole
+            and previous.delivery is pending.whole_delivery
         ):
             # Repeating this entire result also repeats its own suffix.
             return True
@@ -11589,7 +11607,12 @@ class DictationController(QtCore.QObject):
         delivered = self._delivered_after_shown
         if delivered is not None:
             text, entry = delivered
-            self._repaste(text, display_entry=entry, whole_entry=entry)
+            self._repaste(
+                text,
+                display_entry=entry,
+                whole_entry=entry,
+                whole_delivery=self._delivered_append_delivery,
+            )
             return
         self._repaste_last_unless_possibly_inserted()
 
@@ -11630,7 +11653,11 @@ class DictationController(QtCore.QObject):
                 about_insert=True,
             )
             return
-        self._repaste(text, whole_entry=self._last_history_entry)
+        self._repaste(
+            text,
+            whole_entry=self._last_history_entry,
+            whole_delivery=self._shown_append_delivery,
+        )
 
     def insert_failed_text(self) -> None:
         """Insert the text the overlay's Error state offered Insert for.
@@ -11667,6 +11694,7 @@ class DictationController(QtCore.QObject):
         undelivered: Sequence[_UndeliveredInsert] = (),
         offer_rows: Sequence[_UndeliveredInsert] = (),
         whole_entry: TranscriptHistoryEntry | None = None,
+        whole_delivery: object | None = None,
         rowless_offer_revision: int | None = None,
         announce_hold: bool = True,
     ) -> None:
@@ -11724,6 +11752,7 @@ class DictationController(QtCore.QObject):
                 undelivered=tuple(undelivered),
                 offer_rows=tuple(offer_rows),
                 whole_entry=whole_entry,
+                whole_delivery=whole_delivery,
                 rowless_offer_revision=rowless_offer_revision,
                 after_stream=True,
             )
@@ -11752,6 +11781,7 @@ class DictationController(QtCore.QObject):
                 undelivered=tuple(undelivered),
                 offer_rows=tuple(offer_rows),
                 whole_entry=whole_entry,
+                whole_delivery=whole_delivery,
                 rowless_offer_revision=rowless_offer_revision,
             )
             self._logger.info(
@@ -11920,6 +11950,7 @@ class DictationController(QtCore.QObject):
             if display_entry is not self._KEEP_DISPLAY:
                 self._transcript_delivery_revision += 1
                 self._delivered_after_shown = (displayed, display_entry)
+                self._delivered_append_delivery = append.delivery if append else None
             self._check_paste_target(
                 self._paste_check(
                     text,
@@ -11930,12 +11961,16 @@ class DictationController(QtCore.QObject):
                     takes_shown_pair=False,
                     parts=row_parts,
                     stream_append=append,
+                    whole_delivery=whole_delivery,
                 ),
                 tone_if_refused=False,
             )
             return
-        if display_entry is not self._KEEP_DISPLAY:
-            self._set_last_transcript(displayed, display_entry)
+        if display_entry is not self._KEEP_DISPLAY or carried:
+            # A successful Insert takes over the idle overlay. Edit must
+            # open this result, even when another entry had the same text.
+            self._set_last_transcript(displayed, text_entry)
+            self._shown_append_delivery = append.delivery if append else None
         if carried:
             # A rowless Insert confirms precisely the suffix the button
             # offered. Copy, History and F10 keep the complete transcript.
@@ -11961,6 +11996,7 @@ class DictationController(QtCore.QObject):
                 takes_shown_pair=False,
                 parts=row_parts,
                 stream_append=append,
+                whole_delivery=whole_delivery,
             ),
             tone_if_refused=False,
         )
@@ -12207,7 +12243,9 @@ class DictationController(QtCore.QObject):
             if not any(is_original(entry) for entry, _part in row.parts):
                 continue
             if row.stream_append is not None:
-                tail = tail_after_prefix(row.stream_append.prefix, new_text)
+                tail = edited_append_tail(
+                    row.stream_append.prefix, original.text, row.text, new_text
+                )
                 if not tail:
                     if not row.may_have_pasted:
                         # A held Insert can still refer to this object after
@@ -12237,7 +12275,9 @@ class DictationController(QtCore.QObject):
             if not any(is_original(entry) for entry, _part in check_parts):
                 continue
             if check.stream_append is not None:
-                tail = tail_after_prefix(check.stream_append.prefix, new_text)
+                tail = edited_append_tail(
+                    check.stream_append.prefix, original.text, check.text, new_text
+                )
                 if not tail:
                     del self._paste_checks[check_id]
                     continue
@@ -12284,7 +12324,9 @@ class DictationController(QtCore.QObject):
                 # Already inserted words cannot be rewritten by an append.
                 # If the edit no longer has that prefix, retire automatic
                 # delivery rather than guessing or sending the entire edit.
-                tail = tail_after_prefix(job.stream_prefix, new_text)
+                tail = edited_append_tail(
+                    job.stream_prefix, original.text, _pending_text, new_text
+                )
                 if not tail:
                     self._retain_stream_text(
                         new_text, updated, job.stream_prefix_kept_paste
@@ -12352,7 +12394,9 @@ class DictationController(QtCore.QObject):
             append = self._insert_action_append
             if append is not None:
                 self._insert_action_append = replace(append, whole=new_text)
-                tail = tail_after_prefix(append.prefix, new_text)
+                tail = edited_append_tail(
+                    append.prefix, original.text, pending, new_text
+                )
             else:
                 tail = retarget_tail(original.text, new_text, pending)
             if tail:

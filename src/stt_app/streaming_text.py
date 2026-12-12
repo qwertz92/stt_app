@@ -135,6 +135,34 @@ def retarget_tail(old_whole: str, new_whole: str, tail: str) -> str | None:
     return tail_after_prefix(prefix, new_whole)
 
 
+def edited_append_tail(
+    prefix: str, old_whole: str, old_tail: str, new_whole: str
+) -> str | None:
+    """Follow an edit after the actual or unchanged displayed prefix.
+
+    A provider may revise case or punctuation between a live paste and its
+    final text. An edit of just the visible ending preserves that boundary.
+    Require the same committed words, and never add revised punctuation
+    from a different spelling behind the already pasted prefix.
+    """
+    tail = tail_after_prefix(prefix, new_whole)
+    if tail is not None:
+        return tail
+    visible = tail_prefix(old_whole, old_tail)
+    if not visible or visible == prefix:
+        return None
+    words = split_stream_words(prefix)
+    shown = split_stream_words(visible)
+    if len(words) != len(shown) or _same_words_prefix_len(words, shown) != len(words):
+        return None
+    edited = normalize_stream_text(new_whole)
+    if edited == visible:
+        return ""
+    if not edited.startswith(visible + " "):
+        return None
+    return stream_insertion_text(prefix, edited[len(visible) :])
+
+
 def tail_after_prefix(prefix: str, new_whole: str) -> str | None:
     """An edit's exact suffix after the words actually sent to the window."""
     folded_new = normalize_stream_text(new_whole)

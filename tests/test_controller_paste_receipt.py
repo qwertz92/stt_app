@@ -846,3 +846,80 @@ def test_an_uncertain_rowless_insert_blocks_whole_f10(monkeypatch, tmp_path):
     controller.repaste_last_transcript()
     assert attempts == [" second"]
     controller.shutdown()
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_suffix_recovery_has_a_delivery_identity_even_if_history_rejected_it(
+    monkeypatch, tmp_path, held, shown
+):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    def locked(*_args, **_kwargs):
+        raise PermissionError("locked history")
+
+    monkeypatch.setattr(TranscriptHistoryStore, "add_entry", locked)
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    assert controller._last_history_entry is None
+    if shown:
+        controller._delivered_after_shown = None
+    if held:
+        monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0)
+    controller.repaste_last_transcript()
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    if held:
+        monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+        controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [
+        " second",
+        " second" if held else "first second",
+    ]
+    assert not controller._insertable_undelivered()
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("when", ["queued", "check", "recovery", "offer"])
+def test_editing_only_the_visible_ending_after_live_punctuation_changed(
+    monkeypatch, tmp_path, when
+):
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, committed="first."
+    )
+    if when == "offer":
+        inserter._fail_texts.add(" second")
+    if when != "queued":
+        controller._on_paste_pace_timeout()
+    if when == "recovery":
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+    _correct_transcript(controller, "first revised")
+    if when == "check":
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+    if when == "queued":
+        controller._on_paste_pace_timeout()
+    elif when == "offer":
+        controller.insert_failed_text()
+    else:
+        controller.repaste_last_transcript()
+    assert inserter.calls[-1][0] == " revised"
+    controller.shutdown()
+
+
+def test_dismissing_a_late_suffix_row_also_stops_the_f10_already_waiting(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    controller._on_paste_pace_timeout()
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0)
+    controller.repaste_last_transcript()
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    (row,) = controller._insertable_undelivered()
+    controller._dismiss_undelivered(row.row_id)
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" second"]
+    controller.shutdown()
