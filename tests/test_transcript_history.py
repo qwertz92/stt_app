@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from stt_app.persistence import backup_path
+from stt_app.persistence import StoreUnavailableError, backup_path
 from stt_app.transcript_history import (
     TranscriptHistoryEntry,
     TranscriptHistoryStore,
+    format_history_timestamp,
     join_recent_entries_for_clipboard,
     map_recent_entry_rows,
     recent_entries_change_plan,
@@ -649,7 +650,13 @@ def test_a_list_primary_that_holds_no_entry_falls_through_to_the_backup(tmp_path
     dictation saved that emptiness over it too. Measured: five transcripts
     became one.
     """
-    for index, damaged in enumerate((["a", 1, None], [{"engine": "local"}], [{}, {}])):
+    malformed_payloads = (
+        ["a", 1, None],
+        [{"engine": "local"}],
+        [{}, {}],
+        [{"text": None}, {"text": False}, {"text": ["not transcript text"]}],
+    )
+    for index, damaged in enumerate(malformed_payloads):
         # One directory per case, so a `.corrupt.` file left by an earlier
         # iteration cannot satisfy the assertion for a later one.
         folder = tmp_path / f"case{index}"
@@ -692,3 +699,107 @@ def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):
         "the backup of a cleared history was moved aside"
     )
     assert not [item for item in tmp_path.iterdir() if ".corrupt." in item.name]
+
+
+@pytest.mark.parametrize("operation", ["clear", "delete"])
+@pytest.mark.parametrize("blocked", ["read backup", "remove backup", "replace primary"])
+def test_explicit_history_deletion_leaves_both_copies_on_failure(
+    tmp_path, monkeypatch, operation, blocked
+):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    old = _dated("2026-08-30T09:00:00+00:00", "old transcript")
+    new = _dated("2026-08-31T09:00:00+00:00", "new transcript")
+    store.save([old, new])
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+
+    read_bytes = Path.read_bytes
+    unlink = Path.unlink
+    replace = Path.replace
+
+    def read_or_refuse(file):
+        if file == backup and blocked == "read backup":
+            raise PermissionError("backup read blocked")
+        return read_bytes(file)
+
+    def unlink_or_refuse(file, *args, **kwargs):
+        if file == backup and blocked == "remove backup":
+            raise PermissionError("backup unlink blocked")
+        return unlink(file, *args, **kwargs)
+
+    def replace_or_refuse(file, target):
+        if target == path and blocked == "replace primary":
+            raise PermissionError("primary replace blocked")
+        return replace(file, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "read_bytes", read_or_refuse)
+        fault.setattr(Path, "unlink", unlink_or_refuse)
+        fault.setattr(Path, "replace", replace_or_refuse)
+        with pytest.raises(PermissionError, match="blocked"):
+            if operation == "clear":
+                store.clear()
+            else:
+                store.delete_entry(old)
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    assert store.load() == [old, new]
+
+
+def test_clear_does_not_delete_only_copy_when_primary_recovery_cannot_write(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    store.save([_dated("2026-08-30T09:00:00+00:00", "backup transcript")])
+    backup_bytes = backup.read_bytes()
+    path.unlink()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("profile is read-only")
+
+    monkeypatch.setattr("stt_app.persistence.atomic_write_text", refuse)
+    with pytest.raises(StoreUnavailableError):
+        store.clear()
+
+    assert not path.exists()
+    assert backup.read_bytes() == backup_bytes
+
+
+def test_clear_cannot_resurrect_transcripts_after_backup_refresh_failure(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    store.save([_dated("2026-08-30T09:00:00+00:00", "deleted transcript")])
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("backup cannot be recreated")
+
+    with monkeypatch.context() as fault:
+        fault.setattr("stt_app.persistence.atomic_write_text", refuse)
+        assert store.clear() == 1
+
+    assert store.load() == []
+    assert not backup.exists()
+    path.unlink()
+    assert store.load() == []
+
+
+def test_imported_timestamp_outside_convertible_utc_range_still_displays(tmp_path):
+    path = tmp_path / "history.json"
+    import_path = tmp_path / "import.json"
+    timestamp = "0001-01-01T00:00:00+01:00"
+    import_path.write_text(
+        json.dumps([{"created_at": timestamp, "text": "imported"}]),
+        encoding="utf-8",
+    )
+    store = TranscriptHistoryStore(path)
+    imported = store.import_from_file(import_path)
+    assert store.append_import_entries(imported, max_items=0, confirmed_count=1) == 1
+    assert format_history_timestamp(store.load()[0].created_at, "utc") == timestamp

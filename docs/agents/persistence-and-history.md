@@ -32,6 +32,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   and audio import read the committed retention when ready to write under
   that same lock. Unreadable settings let a finished transcript be saved
   without trimming until the actual limit can be read.
+- **An empty settings object cannot supersede a usable backup.** The app
+  always writes fields. Normalizing `{}` to defaults would replace both
+  copies, resetting unlimited history to the default limit. Partial legacy
+  settings and fields from other builds remain valid.
 - **Settings writes require the current readable settings.** Startup may
   show defaults or a readable backup when current settings are unavailable.
   Settings, both history surfaces and benchmark device updates require a
@@ -92,6 +96,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   republishes it: `LastRecordingStore.clear()` brought back a state pointing
   at a deleted WAV (`_orphaned_audio_state()` unreachable). An undeletable
   backup refuses the clear.
+- **Clear History and selected transcript deletion retire the old backup
+  before publishing the new primary.** The old primary must be readable
+  and usable. Stage the update, remove the readable backup, and replace the
+  primary. A refused backup removal leaves the original primary in place.
+  A refused primary replacement keeps the live history and attempts to
+  restore the old backup. A failed backup refresh after a successful deletion
+  leaves no stale copy to restore. History accepts only nonblank string
+  transcripts, so a list containing nulls or other non-text values cannot
+  supersede a usable backup. An imported timestamp outside the display
+  timezone's supported range is shown as stored.
 - **`quarantine_corrupt_file(include_backup=True)` only for a backup known
   unusable** (the `payload is None` arm); a parsed payload of the wrong shape
   quarantines only its `source` file (`ProviderConnectionTestStore` lost both).

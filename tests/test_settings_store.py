@@ -50,6 +50,21 @@ from stt_app.settings_store import (
 )
 
 
+def test_an_empty_settings_object_does_not_reset_unlimited_history(tmp_path):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0, language_mode="de"))
+    path.write_text("{}", encoding="utf-8")
+
+    restored = store.load_for_edit()
+    assert restored.history_max_items == 0
+    assert restored.language_mode == "de"
+    for candidate in (path, backup_path(path)):
+        assert (
+            json.loads(candidate.read_text(encoding="utf-8"))["history_max_items"] == 0
+        )
+
+
 def test_load_defaults_creates_file(tmp_path):
     settings_path = tmp_path / "settings.json"
     store = SettingsStore(settings_path)
@@ -2786,7 +2801,7 @@ def test_a_pending_move_to_a_model_retired_since_lands_on_its_final_successor(
     assert store.load().pending_model_moves == []
 
 
-@pytest.mark.parametrize("primary", ["missing", "damaged"])
+@pytest.mark.parametrize("primary", ["missing", "damaged", "empty"])
 def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary):
     path = tmp_path / "settings.json"
     good = AppSettings().to_dict()
@@ -2796,6 +2811,9 @@ def test_a_save_keeps_pending_moves_that_only_the_backup_holds(tmp_path, primary
     backup_path(path).write_text(json.dumps(good), encoding="utf-8")
     if primary == "damaged":
         path.write_text("{nope", encoding="utf-8")
+
+    if primary == "empty":
+        path.write_text("{}", encoding="utf-8")
 
     SettingsStore(path).save(AppSettings())
 

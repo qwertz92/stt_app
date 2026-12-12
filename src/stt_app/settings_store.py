@@ -1093,6 +1093,12 @@ class SettingsStore:
         with self._lock:
             self.save(replace(self.load_for_edit(), **edits))
 
+    def _read_payload(self) -> tuple[dict[str, Any] | None, str]:
+        # A saved settings object always has fields. Normalizing an empty
+        # primary to defaults would also replace the user's backup and could
+        # turn unlimited history into the default finite retention limit.
+        return load_json_with_backup(self._path, expected_type=dict, is_usable=bool)
+
     def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
             # Both, and this is the worst of the five stores that had
@@ -1105,10 +1111,7 @@ class SettingsStore:
                 self.save(settings)
                 return settings
 
-            payload, source = load_json_with_backup(
-                self._path,
-                expected_type=dict,
-            )
+            payload, source = self._read_payload()
             # The backup answered and the primary is there, unopened.
             # The rewrite below is skipped rather than attempted and refused:
             # `save` probes the file and raises `StoreUnavailableError` for
@@ -1267,7 +1270,7 @@ class SettingsStore:
             # The same recovering read `load` uses: with the primary missing or
             # damaged, the backup still holds the moves, and a save that wrote
             # `[]` here wrote it into the backup too.
-            payload, source = load_json_with_backup(self._path, expected_type=dict)
+            payload, source = self._read_payload()
             if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
                 note_unreadable_store(self._path)
                 raise store_unavailable_error(self._path)

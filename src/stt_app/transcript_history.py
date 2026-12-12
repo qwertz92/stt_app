@@ -14,11 +14,13 @@ from .app_paths import transcript_history_path
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
+    atomic_write_bytes,
     atomic_write_json,
     backup_path,
     load_json_with_backup,
     lock_for_path,
     note_unreadable_store,
+    publish_new_file,
     quarantine_corrupt_file,
     store_unavailable_error,
 )
@@ -77,9 +79,10 @@ class TranscriptHistoryEntry:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> TranscriptHistoryEntry:
+        text = raw.get("text")
         return cls(
             created_at=str(raw.get("created_at", "")),
-            text=str(raw.get("text", "")),
+            text=text if isinstance(text, str) else "",
             engine=str(raw.get("engine", "")),
             model=str(raw.get("model", "")),
             mode=str(raw.get("mode", "")),
@@ -193,13 +196,56 @@ class TranscriptHistoryStore:
 
     def save(self, entries: list[TranscriptHistoryEntry]) -> None:
         with self._lock:
-            payload = [asdict(item) for item in entries]
-            atomic_write_json(
-                self._path,
-                payload,
-                ensure_ascii=True,
-                keep_backup=True,
-            )
+            self._write(entries)
+
+    def _write(
+        self,
+        entries: list[TranscriptHistoryEntry],
+        *,
+        publish: Callable[[Path, Path], None] | None = None,
+    ) -> None:
+        atomic_write_json(
+            self._path,
+            [asdict(item) for item in entries],
+            ensure_ascii=True,
+            keep_backup=True,
+            publish=publish,
+        )
+
+    def _write_after_deletion(self, entries: list[TranscriptHistoryEntry]) -> None:
+        """Publish a deletion only when the old backup can be removed."""
+        # Recovery normally republishes the primary. If it could not, the
+        # backup may still be the only copy, so it cannot be removed first.
+        _, source = load_json_with_backup(
+            self._path, expected_type=list, is_usable=self._payload_is_usable
+        )
+        if source != "primary":
+            raise store_unavailable_error(self._path)
+        backup = backup_path(self._path)
+
+        def publish(staged: Path, path: Path) -> None:
+            # The old primary remains authoritative until the staged JSON is
+            # installed. Preserve the backup too if installation is refused.
+            try:
+                previous_backup = backup.read_bytes()
+            except FileNotFoundError:
+                previous_backup = None
+            backup.unlink(missing_ok=True)
+            try:
+                staged.replace(path)
+            except OSError:
+                if previous_backup is not None:
+                    try:
+                        atomic_write_bytes(
+                            backup, previous_backup, publish=publish_new_file
+                        )
+                    except OSError:
+                        _LOGGER.exception(
+                            "Could not restore the history backup %s", backup
+                        )
+                raise
+
+        self._write(entries, publish=publish)
 
     def add_entry(
         self, entry: TranscriptHistoryEntry, max_items: int | Callable[[], int]
@@ -271,7 +317,7 @@ class TranscriptHistoryStore:
             removed = self.count()
             self._refuse_when_unreadable()
             if removed:
-                self.save([])
+                self._write_after_deletion([])
             return removed
 
     def delete_entry(self, entry: TranscriptHistoryEntry) -> int:
@@ -300,7 +346,7 @@ class TranscriptHistoryStore:
                 current.pop(index)
                 removed += 1
             if removed > 0:
-                self.save(current)
+                self._write_after_deletion(current)
                 _LOGGER.info("history_entries_deleted count=%d", removed)
             return removed
 
@@ -680,8 +726,11 @@ def format_history_timestamp(value: str, display_timezone: str = "local") -> str
     mode = str(display_timezone or DISPLAY_TIMEZONE_LOCAL).strip().lower()
     if mode not in VALID_HISTORY_DISPLAY_TIMEZONES:
         mode = DISPLAY_TIMEZONE_LOCAL
-    if dt.tzinfo is None:
-        return dt.strftime("%Y-%m-%d %H:%M:%S")
-    if mode == DISPLAY_TIMEZONE_UTC:
-        return f"{dt.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC"
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        if dt.tzinfo is None:
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        if mode == DISPLAY_TIMEZONE_UTC:
+            return f"{dt.astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC"
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (OSError, OverflowError, ValueError):
+        return value

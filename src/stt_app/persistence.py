@@ -211,9 +211,13 @@ def atomic_write_json(
     *,
     ensure_ascii: bool = True,
     keep_backup: bool = False,
+    publish: Callable[[Path, Path], None] | None = None,
 ) -> None:
     text = json.dumps(payload, indent=2, ensure_ascii=ensure_ascii)
-    atomic_write_text(path, text)
+    if publish is None:
+        atomic_write_text(path, text)
+    else:
+        atomic_write_bytes(path, text.encode("utf-8"), publish=publish)
     if keep_backup:
         # The backup is redundancy only; a failed backup write must not turn
         # an already successful primary write into an error.
