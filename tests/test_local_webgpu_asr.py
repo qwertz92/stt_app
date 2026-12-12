@@ -1871,8 +1871,7 @@ def test_a_machine_without_a_gpu_stops_restarting_the_child(monkeypatch, tmp_pat
 
 
 def test_a_gpu_that_comes_back_re_arms_the_retry(monkeypatch, tmp_path):
-    """The cap is per fallback event, not per process: once a GPU load has
-    succeeded, the next fallback is a new event and gets its own retry."""
+    """A successful GPU transcription lets the next fallback get a fresh retry."""
     runner = tmp_path / "runner.mjs"
     runner.write_text("", encoding="utf-8")
     processes: list[_FakeProcess] = []
@@ -2348,3 +2347,22 @@ def test_the_granite_runner_sends_ibms_instruction_and_loads_the_published_dtype
     assert 'decoder_model_merged: "q4f16"' in source
     assert "audio_encoder: dtype" in source
     assert 'new Set(["granite-speech-5.0-2b"])' in source
+
+
+def test_exited_runner_still_delivers_its_final_stdout_line():
+    transcriber = LocalOnnxWebGpuTranscriber(model_size="cohere-transcribe-2.0")
+    process = _FakeProcess()
+
+    class ExitAtPoll(queue.Queue):
+        def get(self, *args, **kwargs):
+            if process.returncode is None:
+                process.returncode = 1
+                self.put('{"retryLoad":true}')
+                state.stdout_done.set()
+                raise queue.Empty
+            return super().get(*args, **kwargs)
+
+    state = local_webgpu_asr._NodeProcessState(process, ExitAtPoll(), deque())
+    assert transcriber._read_json_message(state, time.monotonic() + 1) == {
+        "retryLoad": True
+    }

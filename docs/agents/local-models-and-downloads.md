@@ -1422,7 +1422,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
 - **A CPU fallback triggers at most one restart**: `resolveDevice("auto")`
   returns `["webgpu", "dml", "cpu"]`, so GPU-less machines always report
   `fallbackErrors` and reloaded per dictation. `_MAX_CPU_FALLBACK_RESTARTS`
-  bounds it; the counter resets when an accelerated device comes up.
+  bounds it. Only successful accelerated inference resets the counter.
+  A GPU graph that repeatedly loads and then fails inference still leaves
+  the CPU runtime warm after the one retry.
+- **Release failed native sessions before loading a fallback device**.
+  `webgpu_asr_runner.mjs` awaits Cohere's pipeline or Granite's model disposal
+  before trying the next device. The runner stops if disposal fails or no
+  device completes inference. It flushes a `runtimeFailed` response so the
+  Python parent discards this child and Retry starts from the original device
+  policy. WAV decoding errors occur before inference and keep the loaded
+  runtime ready for the next request.
+  A partial load or failed disposal can leave native sessions behind. The
+  runner then exits and Python waits for the child to die before advancing
+  to the next device in a fresh process. Each attempt consumes one device
+  in the same policy order and shares the current deadline. A hung native
+  call still requires the parent's timeout or cancellation. A child may
+  exit before its reader thread has queued the last reply, so only reader
+  EOF plus an empty queue marks a missing reply.
 - **The ONNX child's stdout queue is bounded and drops the oldest line**
   (`_push_bounded`): only `_read_json_message` drains it, so a chatty or
   discarded child parked the reader in `Queue.put`, leaking `Popen` and pipes
