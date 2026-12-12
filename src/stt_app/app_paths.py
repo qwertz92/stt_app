@@ -27,6 +27,10 @@ def appdata_root() -> Path:
         try:
             legacy_path.replace(path)
         except OSError:
+            # Another launch may have moved the directory after the check.
+            # Both launches must use the same profile and instance lock.
+            if path.is_dir():
+                return path
             # If atomic move fails, continue using legacy location.
             legacy_path.mkdir(parents=True, exist_ok=True)
             return legacy_path
@@ -143,8 +147,8 @@ KEPT_RECORDING_NAME_RE = re.compile(
 )
 
 
-def transcript_history_path() -> Path:
-    return appdata_root() / "transcript_history.json"
+def transcript_history_path(*, root: Path | None = None) -> Path:
+    return (root if root is not None else appdata_root()) / "transcript_history.json"
 
 
 def benchmark_history_path() -> Path:

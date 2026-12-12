@@ -53,6 +53,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   backup cannot be opened, startup uses the readable settings in memory
   and leaves both files intact. Edit reads raise an error so completed
   transcripts can be saved without trimming while the limit is unknown.
+- **A settings reset preserves full or unreadable history.** When neither
+  settings copy supplies a usable snapshot, or an explicitly malformed
+  limit cannot be recovered, check the history in that same profile.
+  Use unlimited retention if history already has at least 500 entries or
+  its current contents cannot be read. Below that count, use the default.
+  A usable settings snapshot without a limit still uses its schema
+  default. The check reads primary and backup without repairing either
+  file or acquiring the history lock, since history appends already hold
+  that lock when reading the committed setting. A later finite limit
+  selected in History or Settings uses the usual deletion confirmation.
 - **Settings writes require the current readable settings.** Startup may
   show defaults or a readable backup when current settings are unavailable.
   Settings, both history surfaces and benchmark device updates require a
@@ -368,6 +378,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **Nothing that only reads may call `appdata_root`** (it creates the folder
   and migrates a legacy `tts_app` install). Use `existing_appdata_root` /
   `existing_settings_path`. `SettingsStore` is the one legitimate caller.
+- **Concurrent launches use the migrated profile once it exists.** If
+  renaming the legacy folder fails, recheck the current folder before
+  falling back. Another launch may already have moved the data and taken
+  the instance lock there.
 - **`file_lock` writes `_held_key` before registering in `_HELD_RESOURCES`,
   and every exit goes through `_close_handle`** (the only remover, also from
   `release()`'s early return); the reverse order stranded the key, so every

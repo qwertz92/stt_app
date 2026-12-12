@@ -104,6 +104,16 @@ overwriting the store or its backup with an earlier snapshot.
 
 ## 2026-12-12: Preserve work across storage and runtime failures
 
+- Losing both settings copies applied the default history limit at the next
+  dictation, deleting two entries from a 501-entry history. The recovered
+  limit is unlimited when an append at the default would delete an entry or
+  history cannot be read. This also covers an explicit malformed limit
+  without a recoverable setting. A subsequent finite reduction still asks
+  for confirmation. An in-process read of the atomic history snapshot avoids
+  taking its lock while the settings lock is held.
+- A simultaneous launch could finish moving the legacy profile while the
+  first launch was about to rename it. The failed rename now checks the
+  current folder again so both launches find the same instance lock.
 - Explicit history deletion must retire the old backup before publishing the
   new history. This includes deletions confirmed when reducing the history
   limit. An empty settings object must not override unlimited retention.

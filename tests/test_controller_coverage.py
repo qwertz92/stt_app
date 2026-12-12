@@ -4541,6 +4541,77 @@ def test_a_dictation_keeps_history_when_a_malformed_limit_has_a_backup(
         controller.shutdown()
 
 
+@pytest.mark.parametrize(
+    ("settings_state", "existing_count", "backup_only"),
+    [
+        ("missing", DEFAULT_HISTORY_MAX_ITEMS, False),
+        ("removed after startup", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+        ("corrupt", DEFAULT_HISTORY_MAX_ITEMS + 1, True),
+        ("malformed primary limit", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+        ("malformed backup limit", DEFAULT_HISTORY_MAX_ITEMS + 1, False),
+    ],
+)
+def test_dictation_preserves_history_at_the_limit_after_settings_loss(
+    monkeypatch, tmp_path, settings_state, existing_count, backup_only
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    settings_store = SettingsStore()
+    history = TranscriptHistoryStore()
+    settings = AppSettings(history_max_items=0)
+    settings_store.save(settings)
+    entries = [
+        TranscriptHistoryEntry.new(
+            text=f"Dictation {index}", engine="local", model="small", mode="batch"
+        )
+        for index in range(existing_count)
+    ]
+    history.save(entries)
+    if backup_only:
+        history.path.unlink()
+
+    # Main loads settings before constructing the controller.
+    still_running = settings_state == "removed after startup"
+    if still_running:
+        settings_store.load()
+        controller, _app = _make_controller(
+            settings_store=settings_store, history_store=history
+        )
+
+    settings_backup = backup_path(settings_store.path)
+    if settings_state in {"missing", "removed after startup"}:
+        settings_store.path.unlink()
+        settings_backup.unlink()
+    elif settings_state == "corrupt":
+        settings_store.path.write_text("{broken", encoding="utf-8")
+        settings_backup.write_text("{broken", encoding="utf-8")
+    else:
+        primary = settings.to_dict()
+        primary["history_max_items"] = None
+        if settings_state == "malformed primary limit":
+            settings_store.path.write_text(json.dumps(primary), encoding="utf-8")
+            settings_backup.unlink()
+        else:
+            settings_store.path.unlink()
+            settings_backup.write_text(json.dumps(primary), encoding="utf-8")
+
+    if not still_running:
+        settings_store.load()
+        if backup_only:
+            assert not history.path.exists()
+        controller, _app = _make_controller(
+            settings_store=settings_store, history_store=history
+        )
+    try:
+        controller._on_transcription_ready("New dictation")
+        assert [entry.text for entry in history.load()] == [
+            *(entry.text for entry in entries),
+            "New dictation",
+        ]
+        assert SettingsStore().load().history_max_items == 0
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_a_transcribed_file_history_refused_is_a_failure_that_keeps_the_text(
     monkeypatch, tmp_path, managed

@@ -225,6 +225,56 @@ def test_startup_keeps_a_temporarily_unreadable_history_limit_backup(
     assert store.load_for_edit().history_max_items == 0
 
 
+@pytest.mark.parametrize(
+    ("payload", "entry_count"),
+    [
+        (None, DEFAULT_HISTORY_MAX_ITEMS - 1),
+        (
+            {"history_max_items": DEFAULT_HISTORY_MAX_ITEMS},
+            DEFAULT_HISTORY_MAX_ITEMS + 1,
+        ),
+        (
+            {"schema_version": 15, "history_max_items": 20},
+            DEFAULT_HISTORY_MAX_ITEMS + 1,
+        ),
+        ({"language_mode": "de"}, DEFAULT_HISTORY_MAX_ITEMS + 1),
+    ],
+)
+def test_history_reset_preserves_a_valid_limit_or_a_default_with_room(
+    tmp_path, payload, entry_count
+):
+    path = tmp_path / "settings.json"
+    history_path = tmp_path / "transcript_history.json"
+    history_path.write_text(
+        json.dumps([{"text": "An entry"}] * entry_count), encoding="utf-8"
+    )
+    if payload is not None:
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert (
+        SettingsStore(path).load_for_edit().history_max_items
+        == DEFAULT_HISTORY_MAX_ITEMS
+    )
+
+
+def test_unreadable_history_during_settings_reset_is_kept_when_reads_resume(
+    tmp_path, files_no_read_gets_past
+):
+    path = tmp_path / "settings.json"
+    history_path = tmp_path / "transcript_history.json"
+    history_payload = json.dumps([{"text": "An entry"}] * DEFAULT_HISTORY_MAX_ITEMS)
+    history_path.write_text(history_payload, encoding="utf-8")
+    # An older, smaller backup gives no information about the newer primary.
+    backup_path(history_path).write_text("[]", encoding="utf-8")
+
+    with files_no_read_gets_past(history_path):
+        assert SettingsStore(path).load().history_max_items == 0
+
+    assert history_path.read_text(encoding="utf-8") == history_payload
+    assert backup_path(history_path).read_text(encoding="utf-8") == "[]"
+    assert SettingsStore(path).load_for_edit().history_max_items == 0
+
+
 def test_load_defaults_creates_file(tmp_path):
     settings_path = tmp_path / "settings.json"
     store = SettingsStore(settings_path)

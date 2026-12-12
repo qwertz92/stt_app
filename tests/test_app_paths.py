@@ -123,6 +123,47 @@ def test_appdata_root_migrates_legacy_folder(monkeypatch, tmp_path):
     assert legacy.exists() is False
 
 
+def test_appdata_root_uses_the_winner_of_a_concurrent_migration(monkeypatch, tmp_path):
+    from stt_app.app_paths import appdata_root
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    legacy = tmp_path / "tts_app"
+    current = tmp_path / "stt_app"
+    legacy.mkdir()
+    (legacy / "settings.json").write_text("{}", encoding="utf-8")
+    replace = Path.replace
+
+    def migrate_in_another_launch(path, target):
+        if path == legacy and target == current:
+            replace(legacy, current)
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", migrate_in_another_launch)
+
+    assert appdata_root() == current
+    assert (current / "settings.json").is_file()
+    assert not legacy.exists()
+
+
+def test_appdata_root_keeps_legacy_location_when_migration_is_blocked(
+    monkeypatch, tmp_path
+):
+    from stt_app.app_paths import appdata_root
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    legacy = tmp_path / "tts_app"
+    legacy.mkdir()
+
+    def refuse_migration(path, target):
+        raise PermissionError("blocked migration")
+
+    monkeypatch.setattr(Path, "replace", refuse_migration)
+
+    assert appdata_root() == legacy
+    assert legacy.is_dir()
+    assert not (tmp_path / "stt_app").exists()
+
+
 def test_the_read_only_resolvers_create_nothing_and_move_nothing(monkeypatch, tmp_path):
     """A lookup must not migrate the user's data folder.
 

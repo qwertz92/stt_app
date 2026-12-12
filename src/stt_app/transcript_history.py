@@ -193,6 +193,21 @@ class TranscriptHistoryStore:
     def count(self) -> int:
         return len(self.load())
 
+    @classmethod
+    def snapshot_count(cls, path: Path) -> int | None:
+        """Count a readable snapshot without locking or repairing the history.
+
+        Settings recovery already holds the settings lock. History appends take
+        these locks in the opposite order, so only inspect the atomic files.
+        """
+        try:
+            payload, source = cls._read_payload(path)
+        except OSError:
+            return None
+        if source in (SOURCE_UNREADABLE, SOURCE_BACKUP_PRIMARY_UNREADABLE):
+            return None
+        return len(cls._entries_from_payload(payload)) if payload is not None else 0
+
     def save(self, entries: list[TranscriptHistoryEntry]) -> None:
         with self._lock:
             self._write(entries)
@@ -217,9 +232,7 @@ class TranscriptHistoryStore:
         """Publish a deletion or edit only when the old backup can be removed."""
         # Recovery normally republishes the primary. If it could not, the
         # backup may still be the only copy, so it cannot be removed first.
-        _, source = load_json_with_backup(
-            self._path, expected_type=list, is_usable=self._payload_is_usable
-        )
+        _, source = self._read_payload(self._path)
         if source != "primary":
             raise store_unavailable_error(self._path)
         self._write(entries, publish=publish_after_retiring_backup)
@@ -482,6 +495,12 @@ class TranscriptHistoryStore:
             return False
 
     @classmethod
+    def _read_payload(cls, path: Path) -> tuple[list[Any] | None, str]:
+        return load_json_with_backup(
+            path, expected_type=list, is_usable=cls._payload_is_usable
+        )
+
+    @classmethod
     def _load_from_path(
         cls,
         path: Path,
@@ -505,9 +524,7 @@ class TranscriptHistoryStore:
         # the next dictation saved that emptiness over the backup too --
         # measured, five transcripts became one, with no quarantine and no log
         # line. An *empty* list is a cleared history and must still win.
-        payload, source = load_json_with_backup(
-            path, expected_type=list, is_usable=cls._payload_is_usable
-        )
+        payload, source = cls._read_payload(path)
         # The backup answered and the primary is there, unopened. Its content
         # is unknown, so the recovery below must not run: the quarantine would
         # rename the primary out from under the name the next load reads and

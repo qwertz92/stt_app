@@ -6,6 +6,7 @@ import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from stt_app import clipboard_copy
+from stt_app.config import DEFAULT_HISTORY_MAX_ITEMS
 from stt_app.history_dialog import HistoryDialog
 from stt_app.persistence import backup_path
 from stt_app.settings_store import AppSettings, SettingsStore
@@ -224,6 +225,32 @@ def test_reducing_limit_confirms_and_trims(monkeypatch, tmp_path):
     assert dialog._table.rowCount() == 2
     assert dialog._table.item(0, 3) is newest_item
     _ = app
+
+
+def test_a_recovered_history_can_be_reduced_to_the_default_after_confirmation(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    history = TranscriptHistoryStore()
+    entries = [
+        _entry(f"Entry {index}") for index in range(DEFAULT_HISTORY_MAX_ITEMS + 1)
+    ]
+    history.save(entries)
+    settings = SettingsStore()
+    dialog = HistoryDialog(history, settings)
+    answers = iter([QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes])
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox, "question", lambda *args, **kwargs: next(answers)
+    )
+
+    dialog._max_items_spin.setValue(DEFAULT_HISTORY_MAX_ITEMS)
+    assert dialog._max_items_spin.value() == 0
+    assert history.load() == entries
+
+    dialog._max_items_spin.setValue(DEFAULT_HISTORY_MAX_ITEMS)
+    assert settings.load().history_max_items == DEFAULT_HISTORY_MAX_ITEMS
+    assert history.load() == entries[1:]
+    assert backup_path(history.path).read_bytes() == history.path.read_bytes()
 
 
 def test_typing_larger_limit_does_not_confirm_intermediate_digits(

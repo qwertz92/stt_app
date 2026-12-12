@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .app_paths import settings_path
+from .app_paths import settings_path, transcript_history_path
 from .config import (
     CONCURRENT_TRANSCRIPTION_MODE_CANCEL,
     CONCURRENT_TRANSCRIPTION_MODE_INSERT,
@@ -129,6 +129,7 @@ from .persistence import (
     refuse_to_overwrite_unreadable,
     store_unavailable_error,
 )
+from .transcript_history import TranscriptHistoryStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1105,10 +1106,21 @@ class SettingsStore:
                 payload = json.load(backup)
         except (FileNotFoundError, RecursionError, ValueError):
             return None
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or not payload:
             return None
         schema_version = _int_or_none(payload.get("schema_version")) or 0
-        return _parse_history_limit(payload.get("history_max_items"), schema_version)
+        return _parse_history_limit(
+            payload.get("history_max_items", DEFAULT_HISTORY_MAX_ITEMS), schema_version
+        )
+
+    def _history_limit_after_reset(self) -> int:
+        history_path = transcript_history_path(root=self._path.parent)
+        count = TranscriptHistoryStore.snapshot_count(history_path)
+        if count is None or count >= DEFAULT_HISTORY_MAX_ITEMS:
+            # Applying the default here could delete existing entries on the
+            # next append. A finite limit can still be chosen in History.
+            return 0
+        return DEFAULT_HISTORY_MAX_ITEMS
 
     def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
@@ -1118,7 +1130,9 @@ class SettingsStore:
             # `settings.json` silently reset every setting and destroyed the
             # one remaining copy in the same call.
             if not self._path.exists() and not backup_path(self._path).exists():
-                settings = AppSettings()
+                settings = AppSettings(
+                    history_max_items=self._history_limit_after_reset()
+                )
                 self.save(settings)
                 return settings
 
@@ -1145,20 +1159,22 @@ class SettingsStore:
                 return AppSettings()
             if payload is None:
                 quarantine_corrupt_file(self._path, include_backup=True)
-                return AppSettings()
+                return AppSettings(history_max_items=self._history_limit_after_reset())
 
             raw = dict(payload)
 
             settings = AppSettings.from_dict(raw)
             can_normalize = not primary_unreadable
             if (
-                source == "primary"
+                can_normalize
                 and "history_max_items" in raw
                 and _exact_int_or_none(raw["history_max_items"]) is None
             ):
                 # The rest of this snapshot can still be newer than the backup.
                 try:
-                    limit = self._backup_history_limit()
+                    limit = (
+                        self._backup_history_limit() if source == "primary" else None
+                    )
                 except OSError as exc:
                     note_unreadable_store(self._path)
                     if require_readable:
@@ -1166,7 +1182,9 @@ class SettingsStore:
                     # Keep both snapshots until we can recover the actual limit.
                     can_normalize = False
                     limit = None
-                if limit is not None:
+                if can_normalize:
+                    if limit is None:
+                        limit = self._history_limit_after_reset()
                     settings = replace(settings, history_max_items=limit)
             payload = settings.to_dict()
             # Keys this build does not know are a newer build's, and dropping
