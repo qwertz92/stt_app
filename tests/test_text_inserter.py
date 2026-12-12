@@ -7,6 +7,7 @@ import pytest
 from conftest import FakeSettingsStore, FakeWindowFocusHelper, make_controller
 
 import stt_app.text_inserter as text_inserter
+from stt_app import clipboard_copy
 from stt_app.clipboard_owner import RECEIPT_READ, RECEIPT_UNREAD, PasteReceipt
 from stt_app.config import (
     CLIPBOARD_RESTORE_RETRY_ATTEMPTS,
@@ -2990,6 +2991,120 @@ def _not_open_backend(clipboard, monkeypatch):
     return backend, pasted
 
 
+def _streaming_clipboard_controller(monkeypatch, *, keep):
+    clipboard = _NotOpenClipboard()
+    backend, _pasted = _not_open_backend(clipboard, monkeypatch)
+    focus = FakeWindowFocusHelper()
+    monkeypatch.setattr(backend, "get_foreground_window", focus.get_foreground_window)
+    scheduler = RecordingScheduler()
+    clock = FakeClock()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler, clock=clock
+    )
+    monkeypatch.setattr(clipboard_copy, "_writer", inserter.copy_text)
+    settings = AppSettings(keep_transcript_in_clipboard=keep)
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(settings),
+        text_inserter=inserter,
+        window_focus_helper=focus,
+    )
+    controller._streaming_recording = True
+    controller._active_session_mode = "streaming"
+    controller._audio_capture = object()
+    controller._target_window_handle = focus.current
+    controller._target_focus_signature = focus.get_focus_signature()
+    controller._stream_text_state.stable_word_guard = 0
+    controller._stream_text_state.revision_word_window = 0
+    return controller, clipboard, backend, scheduler, clock
+
+
+@pytest.mark.parametrize("has_tail", [True, False])
+@pytest.mark.parametrize("new_copy", [None, "other text", "same text"])
+def test_keeping_full_stream_transcript_waits_for_the_last_paste(
+    monkeypatch, has_tail, new_copy
+):
+    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._on_transcription_partial("first words")
+    controller._on_transcription_partial("first words")
+    assert clipboard.text == "first words"
+    controller._audio_capture = None
+    transcript = "First words again." if has_tail else "First words."
+    controller._on_transcription_ready(transcript)
+    pending_text = " again." if has_tail else "first words"
+
+    # Ctrl+V reaches the target on a later event-loop turn.
+    assert clipboard.text == pending_text
+    assert len(scheduler.pending) == 1
+    if new_copy == "same text":
+        opens = _count_opens_from_now(clipboard)
+
+        def copy_on_open():
+            opens["hook"] = None
+            clipboard.EmptyClipboard()
+            clipboard.SetClipboardText(pending_text, CF_UNICODETEXT)
+
+        opens["hook"] = copy_on_open
+    elif new_copy:
+        clipboard.EmptyClipboard()
+        clipboard.SetClipboardText(new_copy, CF_UNICODETEXT)
+    clock.advance(scheduler.pending[0].delay_s)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == (
+        pending_text if new_copy == "same text" else new_copy or transcript
+    )
+    assert scheduler.pending == []
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_stream_waits_for_its_own_ambiguous_live_paste(monkeypatch, final):
+    controller, clipboard, backend, _scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    delivered = []
+
+    def send(_mode, **_kwargs):
+        delivered.append(clipboard.text)
+        if len(delivered) == 1:
+            raise TextMayHaveBeenPastedError("slow target")
+        return "send_input"
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", send)
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    assert clipboard.text == "first"
+    if final:
+        controller._audio_capture = None
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "streaming", source_recording_id=""
+        )
+        controller._on_transcription_ready("first second", request_token=1)
+    else:
+        controller._on_transcription_partial("first second")
+        controller._on_transcription_partial("first second")
+
+    assert clipboard.text == "first"
+    assert delivered == ["first"]
+    clock.advance(2)
+    if final:
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_partial("first second")
+    assert delivered == ["first"]
+    clock.advance(1)
+    if final:
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_partial("first second")
+        controller._audio_capture = None
+
+    assert delivered == ["first", " second"]
+    controller.shutdown()
+
+
 def _copy_after_next_close(clipboard):
     close = clipboard.CloseClipboard
 
@@ -4973,7 +5088,7 @@ def test_paste_pace_is_zero_after_a_wm_paste():
     assert inserter.paste_pace_remaining_s() == 0.0
 
 
-def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
+def test_paste_pace_gives_an_ambiguous_plain_send_the_full_read_window():
     clock = FakeClock(100.0)
     backend = SequencedGatedBackend()
 
@@ -4987,6 +5102,7 @@ def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
         schedule_fn=RecordingScheduler(),
         clock=clock,
         restore_delay_s=1.5,
+        receipt_wait_s=3,
     )
 
     with pytest.raises(TextMayHaveBeenPastedError):
@@ -4994,7 +5110,7 @@ def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
             "transcript A", target_hwnd=321, paste_mode="send_input"
         )
 
-    assert inserter.paste_pace_remaining_s() == pytest.approx(1.5)
+    assert inserter.paste_pace_remaining_s() == pytest.approx(3.0)
 
 
 @pytest.mark.parametrize("mode", ["send_input", "wm_paste"])

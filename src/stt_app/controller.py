@@ -162,6 +162,7 @@ from .streaming_text import (
     tail_prefix,
 )
 from .text_inserter import (
+    KeptPaste,
     TextInserter,
     TextInsertionError,
     TextMayHaveBeenPastedError,
@@ -477,6 +478,9 @@ class _TranscriptionJob:
     # list it and Clear queue or its Cancel cannot drop it. Cleared when a
     # recording or a window defers it again, which lists it as before.
     pace_held: bool = False
+    # Set when an already live-inserted stream is completing through the
+    # queue. The paste is only its tail, but the clipboard keeps the whole.
+    full_clipboard_text: str = ""
 
     def needs_audio_for(self, text: str) -> bool:
         return bool(
@@ -1227,6 +1231,8 @@ class DictationController(QtCore.QObject):
         # A re-paste went into another window during the stream: its next
         # live insert waits for that paste's restore window.
         self._stream_waits_for_paste_pace = False
+        self._stream_insert_ambiguous = False
+        self._stream_kept_paste: KeptPaste | None = None
         # The finalize a stream's runtime failure left in flight
         # (`_reset_streaming_state(keep_finalize_token=...)`): it still pastes
         # the tail, so a re-paste held for the stream waits for it too.
@@ -4762,6 +4768,8 @@ class DictationController(QtCore.QObject):
         if keep_finalize_token is None:
             self._stream_text_state.reset()
             self._active_session_mode = "batch"
+            self._stream_insert_ambiguous = False
+            self._stream_kept_paste = None
         self._active_batch_settings = None
         self._streaming_recording = False
         self._target_window_handle = None
@@ -8804,28 +8812,40 @@ class DictationController(QtCore.QObject):
             final_insertion, final_text = self._stream_text_state.finalize_append_only(
                 text
             )
+            tail_waits_for_paste = (
+                not nothing_inserted
+                and self._stream_insert_ambiguous
+                and self._paste_pace_wait_s() > 0.0
+            )
             if (
                 final_insertion
-                and nothing_inserted
                 and job is not None
                 and (
-                    self._earlier_result_waits_for(job.target_handle, before=job.token)
-                    or self._paste_pace_wait_s() > 0.0
+                    tail_waits_for_paste
+                    or (
+                        nothing_inserted
+                        and (
+                            self._earlier_result_waits_for(
+                                job.target_handle, before=job.token
+                            )
+                            or self._paste_pace_wait_s() > 0.0
+                        )
+                    )
                 )
             ):
-                # None of this dictation is in the document, so it is a paste
-                # like a batch result's: behind an earlier result for its
-                # window that the pace or a recording still holds (owner's
-                # rule 2026-10-09, order per window; pasted at once it went
-                # in ahead of that result), and after the previous paste's
-                # restore window.
+                # A whole stream result follows earlier results for its
+                # window, like a batch result. A tail also waits when this
+                # stream's own prior send may still read a live append.
                 self._deliver_foreground_through_paste_queue(
-                    job, final_insertion, history_entry, shown=final_text
+                    job,
+                    final_insertion,
+                    history_entry,
+                    shown=final_text,
+                    full_clipboard_text=text if tail_waits_for_paste else "",
                 )
                 return
-            # Otherwise exempt from the paste pace: the live inserts pace
-            # themselves through the locked prefix, and this tail is the rest
-            # of a dictation whose words are already in the document.
+            # Ordinary live appends advance with the locked prefix. A tail
+            # that follows those appends can go directly to the same field.
             if final_insertion and not self._insert_text_at_target(
                 final_insertion,
                 restore_focus=True,
@@ -8840,6 +8860,14 @@ class DictationController(QtCore.QObject):
                 self._reset_streaming_state()
                 return
             self._show_transcription_result(job, final_text)
+            if self._settings.keep_transcript_in_clipboard:
+                paste = (
+                    getattr(self._text_inserter, "last_kept_paste", None)
+                    if final_insertion
+                    else self._stream_kept_paste
+                )
+                if paste is not None:
+                    self._text_inserter.keep_full_transcript(text, paste)
         else:
             if not self._insert_text_at_target(
                 text,
@@ -8892,7 +8920,7 @@ class DictationController(QtCore.QObject):
         # Bring the (possibly floating/hidden) overlay forward so the finished
         # transcript is actually visible for a quick confirmation.
         self._reveal_overlay_result(is_error=bool(job and job.stream_incomplete_reason))
-        if self._settings.keep_transcript_in_clipboard:
+        if session_mode != "streaming" and self._settings.keep_transcript_in_clipboard:
             copy_text(text)
         self._mark_last_recording_completed(job, text)
         self._last_transcribe_settings = None
@@ -8905,6 +8933,7 @@ class DictationController(QtCore.QObject):
         history_entry: TranscriptHistoryEntry | None,
         *,
         shown: str | None = None,
+        full_clipboard_text: str = "",
     ) -> None:
         """Show a foreground result now and paste it with the paste queue.
 
@@ -8926,6 +8955,7 @@ class DictationController(QtCore.QObject):
         insertion text.
         """
         job.history_entry = history_entry
+        job.full_clipboard_text = full_clipboard_text
         job.insertion_deferred = True
         # A foreground result waits for nothing but the restore window: a
         # transcription started meanwhile must not hold it back.
@@ -9286,15 +9316,16 @@ class DictationController(QtCore.QObject):
         handle = self._target_window_handle
         if self._deferred_background_results and self._earlier_result_waits_for(handle):
             self._flush_deferred_background_results()
-        if self._stream_waits_for_paste_pace and self._paste_pace_wait_s() <= 0.0:
-            self._stream_waits_for_paste_pace = False
-        held = self._earlier_result_waits_for(handle) or (
-            (
-                not self._stream_text_state.committed_text
-                or self._stream_waits_for_paste_pace
-            )
-            and self._paste_pace_wait_s() > 0.0
+        waits_for_paste = (
+            self._stream_waits_for_paste_pace or self._stream_insert_ambiguous
         )
+        pace_is_open = (
+            not self._stream_text_state.committed_text or waits_for_paste
+        ) and self._paste_pace_wait_s() > 0.0
+        if waits_for_paste and not pace_is_open:
+            self._stream_waits_for_paste_pace = False
+            self._stream_insert_ambiguous = False
+        held = self._earlier_result_waits_for(handle) or pace_is_open
         if held != self._stream_insert_held:
             self._stream_insert_held = held
             self._logger.info(
@@ -9372,6 +9403,16 @@ class DictationController(QtCore.QObject):
             ),
         )
         if inserted:
+            if (
+                job_count == 1
+                and job.full_clipboard_text
+                and self._settings.keep_transcript_in_clipboard
+            ):
+                paste = getattr(self._text_inserter, "last_kept_paste", None)
+                if paste is not None:
+                    self._text_inserter.keep_full_transcript(
+                        job.full_clipboard_text, paste
+                    )
             # The last text that reached a window, which the re-paste pastes
             # while the overlay keeps showing the foreground transcript. A
             # coalesced paste delivered its joined text and has no single
@@ -10435,19 +10476,24 @@ class DictationController(QtCore.QObject):
             append = self._stream_text_state.apply_partial_append_only(text)
             display_text = append.display_text
             if append.insertion:
-                if self._insert_text_at_target(
+                inserted = self._insert_text_at_target(
                     append.insertion,
                     restore_focus=False,
                     copy_on_error=False,
                     show_overlay_error=False,
-                ):
+                )
+                if inserted or self._last_insert_may_have_pasted:
+                    self._stream_kept_paste = getattr(
+                        self._text_inserter, "last_kept_paste", None
+                    )
+                if inserted:
                     self._stream_insert_failures = 0
                 elif self._last_insert_may_have_pasted:
-                    # The keystroke already went out and only the cleanup
-                    # failed, so the words are probably in the document. Keep
-                    # the commit: offering them again would paste them twice,
-                    # which is worse than a missing clipboard restore.
+                    # The send or its cleanup failed after the target may
+                    # have received the paste. Keep the commit and give that
+                    # target time to read before a later append replaces it.
                     self._stream_insert_failures = 0
+                    self._stream_insert_ambiguous = True
                     self._logger.warning(
                         "Live insert reported a post-paste failure; keeping the "
                         "commit so the text is not inserted twice."

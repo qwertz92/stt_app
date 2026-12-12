@@ -272,6 +272,24 @@ class ClipboardMarker:
 
     sequence: int | None
     offer: int | None = None
+    # Eager retained text may be replaced later only with the counter
+    # verified before CloseClipboard, while the write still owns the open.
+    kept_sequence: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class KeptPaste:
+    text: str
+    sequence: int
+    target_hwnd: int | None
+    replace_at: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _AsyncPaste:
+    sent_at: float
+    released_offer: int | None
+    ambiguous: bool
 
 
 @dataclass(slots=True)
@@ -788,6 +806,7 @@ class Win32ClipboardBackend:
         *,
         expected_sequence: int | None = None,
         before_write: Callable[[], None] | None = None,
+        remember_kept_sequence: bool = False,
     ) -> ClipboardMarker:
         """Write `text` as the clipboard's only content and return its marker.
 
@@ -806,6 +825,7 @@ class Win32ClipboardBackend:
             readers=None,
             expected_sequence=expected_sequence,
             before_write=before_write,
+            remember_kept_sequence=remember_kept_sequence,
         )
 
     def offer_clipboard_text(
@@ -849,6 +869,7 @@ class Win32ClipboardBackend:
         readers: frozenset[int] | None,
         expected_sequence: int | None,
         before_write: Callable[[], None] | None = None,
+        remember_kept_sequence: bool = False,
     ) -> ClipboardMarker:
         """The write behind both: plain data, or announced for `readers`."""
         owner = self._owner if readers is not None else None
@@ -859,6 +880,7 @@ class Win32ClipboardBackend:
         emptied = False
         mutation_sequence: int | None = None
         copy_sequence: int | None = None
+        verify_open_sequence = before_write is not None or remember_kept_sequence
         # Registering needs no open clipboard, so it stays out of the open.
         exclusion_format_ids = (
             self._history_exclusion_format_ids() if exclude_from_history else []
@@ -916,7 +938,7 @@ class Win32ClipboardBackend:
                 exclusion_failures = self._set_history_exclusion_formats(
                     exclusion_format_ids
                 )
-            if before_write is not None:
+            if verify_open_sequence:
                 copy_sequence = self._sequence_of_open_copy()
 
         def _spent() -> TextInsertionError:
@@ -943,10 +965,14 @@ class Win32ClipboardBackend:
         if lost_close and owner is None:
             sequence = (
                 copy_sequence
-                if before_write is not None
+                if verify_open_sequence
                 else self.get_clipboard_sequence_number()
             )
-            return self._confirm_write_landed(text, sequence)
+            confirmed = self._confirm_write_landed(text, sequence)
+            return ClipboardMarker(
+                confirmed.sequence,
+                kept_sequence=copy_sequence if remember_kept_sequence else None,
+            )
         if lost_close:
             # Reading the text back would fetch it from our own window and
             # use the receipt up; the window still owning the clipboard says
@@ -968,7 +994,9 @@ class Win32ClipboardBackend:
         # documented and nothing here may depend on the answer: "the value
         # right after our close" is true either way.
         return ClipboardMarker(
-            sequence=self.get_clipboard_sequence_number(), offer=offer
+            sequence=self.get_clipboard_sequence_number(),
+            offer=offer,
+            kept_sequence=copy_sequence if remember_kept_sequence else None,
         )
 
     def _announce_unicode_text(self) -> None:
@@ -1892,10 +1920,10 @@ class TextInserter:
         # transcript is on the clipboard and only one "previous clipboard" is
         # the user's.
         self._pending_restore: _PendingRestore | None = None
-        # Timestamp and, for an ambiguous send, the released offer's ID.
-        # A successful WM_PASTE needs no pace. Assign the pair together so
+        # A successful WM_PASTE needs no pace. Assign the record together so
         # `paste_pace_remaining_s` can read it without blocking on a restore.
-        self._last_async_paste: tuple[float, int | None] | None = None
+        self._last_async_paste: _AsyncPaste | None = None
+        self.last_kept_paste: KeptPaste | None = None
 
     def set_restore_failure_handler(self, handler) -> None:
         """Who hears of a clipboard restore that failed for good."""
@@ -1955,6 +1983,9 @@ class TextInserter:
         A failure before replacing the clipboard leaves a pending restore
         alone. A destructive failure recovers the contents the copy replaced.
         """
+        self._copy_text(text)
+
+    def _copy_text(self, text: str, *, expected_sequence: int | None = None) -> None:
         with self._insert_lock:
             record = self._pending_restore
             backend = self._backend
@@ -1987,7 +2018,11 @@ class TextInserter:
                         previous_state = backend._capture_open_clipboard()
 
                 try:
-                    backend.set_clipboard_text(text, before_write=capture_before_copy)
+                    backend.set_clipboard_text(
+                        text,
+                        expected_sequence=expected_sequence,
+                        before_write=capture_before_copy,
+                    )
                 except (ClipboardEmptiedError, _ClipboardWriteUnconfirmedError) as exc:
                     self._settle_restore_after_copy(record)
                     marker = (
@@ -2010,6 +2045,35 @@ class TextInserter:
             else:
                 backend.set_clipboard_text(text, exclude_from_history=False)
             self._settle_restore_after_copy(record)
+
+    def keep_full_transcript(self, text: str, paste: KeptPaste) -> None:
+        """Replace a stream append once its target has had time to read it."""
+        if text == paste.text:
+            return
+        if paste.replace_at is None:
+            self._replace_kept_paste(text, paste)
+            return
+        delay = max(0.0, paste.replace_at - self._clock())
+
+        def replace_when_ready() -> None:
+            if self._wait_for_paste_target_ready(paste.target_hwnd):
+                self._replace_kept_paste(text, paste)
+
+        try:
+            self._schedule_fn(delay, replace_when_ready)
+        except Exception:
+            _LOGGER.exception("Could not schedule keeping the full transcript")
+
+    def _replace_kept_paste(self, text: str, paste: KeptPaste) -> None:
+        with self._insert_lock:
+            if self._closed or self.last_kept_paste is not paste:
+                return
+            try:
+                self._copy_text(text, expected_sequence=paste.sequence)
+            except ClipboardContentionError:
+                _LOGGER.debug("Kept the newer clipboard content")
+            except Exception:
+                _LOGGER.exception("Could not keep the full transcript on the clipboard")
 
     def _settle_restore_after_copy(self, record: _PendingRestore | None) -> None:
         if record is None:
@@ -2050,12 +2114,19 @@ class TextInserter:
         last_paste = self._last_async_paste
         if last_paste is None:
             return 0.0
-        pasted_at, released_offer = last_paste
-        remaining = self._restore_delay_s - (self._clock() - pasted_at)
+        delay = self._restore_delay_s
+        if last_paste.ambiguous and last_paste.released_offer is None:
+            # No read receipt can shorten the window for a partial send or
+            # timeout whose transcript was written as ordinary data.
+            delay = max(delay, self._receipt_wait_s)
+        remaining = delay - (self._clock() - last_paste.sent_at)
         record = self._pending_restore
         if record is not None:
             remaining = max(remaining, self._receipt_wait_remaining_s(record))
-        return max(remaining, self._unread_offer_wait_s(released_offer, pasted_at))
+        return max(
+            remaining,
+            self._unread_offer_wait_s(last_paste.released_offer, last_paste.sent_at),
+        )
 
     def _paste_text_with_options(
         self,
@@ -2185,6 +2256,7 @@ class TextInserter:
         actual_mode = "send_input"
         paste_error: Exception | None = None
         restore_error: Exception | None = None
+        kept_sequence: int | None = None
         # Everything raised after this becomes True may already be in
         # the target document. One flag rather than one exception class
         # per raise site: the previous approach missed the most likely
@@ -2257,6 +2329,8 @@ class TextInserter:
             self._offer = (
                 written.offer if isinstance(written, ClipboardMarker) else None
             )
+            if not restore_clipboard and isinstance(written, ClipboardMarker):
+                kept_sequence = written.kept_sequence
             self._sleep_fn(self._clipboard_settle_s)
 
             self._raise_if_the_clipboard_changed(clipboard_marker, text)
@@ -2285,6 +2359,7 @@ class TextInserter:
             paste_sent = True
             record.actual_mode = actual_mode
             self._note_paste_keystroke(actual_mode)
+            self._remember_kept_paste(text, kept_sequence, target_hwnd)
 
             if actual_mode == "send_input":
                 # Nothing here waits for the target and nothing sleeps:
@@ -2319,7 +2394,10 @@ class TextInserter:
             if not paste_sent and isinstance(exc, TextMayHaveBeenPastedError):
                 # A short SendInput or a WM_PASTE timeout can still leave the
                 # target waiting to read. Keep the offer ID for pacing only.
-                self._note_paste_keystroke("send_input", released_offer=self._offer)
+                self._note_paste_keystroke(
+                    "send_input", ambiguous=True, released_offer=self._offer
+                )
+                self._remember_kept_paste(text, kept_sequence, target_hwnd)
             if isinstance(exc, (ClipboardContentionError, TextMayHaveBeenPastedError)):
                 # Contention: leave the user's clipboard alone. A paste that
                 # may already be in flight: restoring now would make its late
@@ -2525,7 +2603,11 @@ class TextInserter:
         return "send_input"
 
     def _note_paste_keystroke(
-        self, actual_mode: str, *, released_offer: int | None = None
+        self,
+        actual_mode: str,
+        *,
+        ambiguous: bool = False,
+        released_offer: int | None = None,
     ) -> None:
         """Remember when a target may still read the clipboard late.
 
@@ -2535,9 +2617,25 @@ class TextInserter:
         late reader of the paste before it would have found.
         """
         if actual_mode == "send_input":
-            self._last_async_paste = (self._clock(), released_offer)
+            self._last_async_paste = _AsyncPaste(
+                self._clock(), released_offer, ambiguous
+            )
         else:
             self._last_async_paste = None
+
+    def _remember_kept_paste(
+        self, text: str, sequence: int | None, target_hwnd: int | None
+    ) -> None:
+        if sequence is None:
+            self.last_kept_paste = None
+            return
+        last_async = self._last_async_paste
+        replace_at = (
+            None
+            if last_async is None
+            else last_async.sent_at + max(self._restore_delay_s, self._receipt_wait_s)
+        )
+        self.last_kept_paste = KeptPaste(text, sequence, target_hwnd, replace_at)
 
     def _write_transcript(
         self,
@@ -2557,6 +2655,8 @@ class TextInserter:
         write_options = {}
         if isinstance(self._backend, Win32ClipboardBackend):
             write_options["expected_sequence"] = expected_sequence
+            if not restore_clipboard:
+                write_options["remember_kept_sequence"] = True
         offer = getattr(self._backend, "offer_clipboard_text", None)
         if restore_clipboard and callable(offer) and self._may_announce():
             return offer(text, reader_hwnd, **write_options)

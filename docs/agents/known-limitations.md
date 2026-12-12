@@ -387,10 +387,10 @@ History layout and native runtime cleanup in its
   `copy_on_error` fallback (`QGuiApplication.clipboard().setText`) leaves a
   failed paste's transcript on the clipboard as an ordinary copy, so it is
   in Win+V: the user is meant to paste it by hand.
-- **A streaming tail behind live text is not paced** (2026-10-09; the order
+- **A streaming tail behind an unrelated paste can overtake it** (2026-10-09; the order
   part of the old entry is resolved, `docs/agents/text-insertion.md`). A
-  finalize whose dictation already inserted live text pastes its tail at
-  once, even inside the restore window of a paste the finalize's own flush
+  finalize whose dictation already inserted live text can paste its tail at
+  once, inside the restore window of a paste the finalize's own flush
   just made for another window's queued result, or of a re-paste the user
   sent into another window during the stream (2026-10-09; the stream's live
   inserts wait for that one, the tail does not); a late reader of that paste
@@ -447,7 +447,11 @@ History layout and native runtime cleanup in its
 - **The readiness probe cannot see a browser renderer's delay**: for
   `Chrome_RenderWidgetHostHWND` the `WM_NULL` round trip answers for the UI
   thread, not the renderer. `CLIPBOARD_RESTORE_DELAY_S` (1.5 s) bounds it;
-  `keep_transcript_in_clipboard` closes it. Measured 2026-11-25 on Edge
+  `keep_transcript_in_clipboard` closes it for a retained single paste.
+  Keeping a full streamed transcript after live appends has a bounded
+  three-second wait before replacing the last append. A healthy window
+  with a renderer still blocked after that can still fetch the full text.
+  Measured 2026-11-25 on Edge
   and Chrome with a page whose main thread was busy for 2.2 s when the
   keystroke arrived: the textarea received the *previous* clipboard text
   after the 1.5 s restore -- the transcript was reported as inserted and

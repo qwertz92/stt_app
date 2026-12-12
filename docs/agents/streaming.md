@@ -258,9 +258,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   nothing inserted (`committed_text` empty) is an ordinary paste and goes
   through the paste queue when an earlier result for its window waits or
   the pace is open (`_deliver_foreground_through_paste_queue(shown=)`); a
-  finalize with live text keeps the exempt direct tail -- then no earlier
-  result for its window can be waiting, since one would have held the
-  first live insert. Detail and the cases that already held:
+  finalize with live text waits when this stream's own ambiguous paste may
+  still read its live append. Other tails go directly to the document; an
+  earlier result for its window would have held the first live insert.
+  Detail and the cases that already held:
   `docs/agents/text-insertion.md`.
 - **Inline locale markers are stripped by the app's own codes**
   (`transcriber/base.py:strip_language_tags`; Nemotron emits "<de-DE>",
@@ -271,9 +272,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
 - **A failed live insert gives its words back, unless it may have landed**:
   `apply_partial_append_only` commits on hand-off; on failure call
   `StreamingTextState.rollback_commit(previous)` and retry next partial.
-  Post-keystroke failures (WM_PASTE contention check, failed restore) raise
-  `TextMayHaveBeenPastedError`: never rolled back, no Insert. SendInput's
-  deferred restore only logs (`docs/agents/text-insertion.md`). One
+  Post-keystroke failures (short SendInput, WM_PASTE timeout or contention,
+  failed restore) raise `TextMayHaveBeenPastedError`: keep the commit and
+  leave the clipboard alone through the paste pace before the next append.
+  SendInput's deferred restore only logs (`docs/agents/text-insertion.md`). One
   `paste_sent` flag classifies, not per-site classes.
   `STREAMING_LIVE_INSERT_RETRY_LIMIT` = 3 (each try blocks Qt up to 1.5 s).
 - **A remote stream handshake never runs on the Qt thread** (Deepgram

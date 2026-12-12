@@ -375,6 +375,12 @@ overwriting the store or its backup with an earlier snapshot.
 - An ambiguous send kept the transcript but dropped the pending receipt pace.
   Its released clipboard offer now keeps the full unread window for the next
   queued paste without scheduling a restore.
+- Streaming now holds the next partial or final tail behind its own ambiguous
+  live paste. With Keep transcript enabled, finalization also waits before
+  replacing an outstanding Ctrl+V append with the full text. A newer clipboard
+  write, including a copy of identical text, wins over that scheduled write.
+  Native-call fakes reproduced the early overwrite and exercise finalization
+  both with a tail and after the full dictation already went out live.
 - Explicit history deletion must retire the old backup before publishing the
   new history. This includes deletions confirmed when reducing the history
   limit. An empty settings object must not override unlimited retention.

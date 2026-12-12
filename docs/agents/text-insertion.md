@@ -328,12 +328,25 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     timeout, the released offer still informs the next queued paste's pace
     until a program reads it, a copy replaces it, or the receipt window
     ends. This does not schedule a restore or report a paste receipt.
+    A short send or timeout without a receipt uses the full receipt window.
+    A streaming dictation waits for its own ambiguous live send's pace before
+    sending either another partial or its final tail. A waiting tail goes
+    through the existing queue with its leading separator intact.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no
     `WM_DESTROYCLIPBOARD`. A read would be served by our own window and use
     the receipt up. Once that fails, what is there is someone else's and is
     read like any content.
+  - **Keeping a complete streamed transcript takes a guarded second write**
+    when the last live append or final tail differs from the full text. A
+    completed WM_PASTE allows immediate replacement. Ctrl+V gives the target
+    the full receipt window first, then checks responsiveness off the Qt
+    thread. The replacement requires the original append's clipboard
+    sequence, captured while its write held the clipboard and checked under
+    the replacement's own open. A new paste, explicit Copy, or external
+    copy wins, including a same-text copy. A still-busy target keeps the last
+    append and the complete text remains available through Copy and History.
   - *Clipboard sync programs are refused* (`CLIPBOARD_SYNC_PROGRAMS`:
     `msrdc.exe`). WSLg's `msrdc.exe` asked for the text 1-3 ms after every
     write on the owner's PC, before any keystroke; served, every receipt
