@@ -1023,7 +1023,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   Inside the previous paste's restore window a re-paste or the overlay's
   Insert is held as one `_PendingRepaste` (a later request replaces it) and
   `_on_paste_pace_timeout` runs it after the held results, re-checking the
-  refusals and dropping rows dismissed meanwhile (`repaste_paced`). The
+  refusals and dropping rows dismissed meanwhile (`repaste_paced`). An
+  Insert for an offer without a row remembers which offer the user pressed.
+  An edit to the same offer supplies its current text when the wait ends.
+  Clearing, replacing or marking that offer possibly inserted drops the
+  request, including when a replacement has identical text. The
   shown transcript while its own job is still in the paste queue
   (`_shown_transcript_token`, by identity) is not pasted by the fallback --
   it was pasted twice, once by F10 and once by the timer -- and the tray

@@ -658,6 +658,7 @@ class _PendingRepaste:
     display_entry: object
     undelivered: tuple[_UndeliveredInsert, ...]
     offer_rows: tuple[_UndeliveredInsert, ...] = ()
+    rowless_offer_revision: int | None = None
     # Held until the streaming dictation into the paste's window has ended
     # (`_repaste`), not by the pace; `_reset_streaming_state` lets it go.
     after_stream: bool = False
@@ -1128,6 +1129,8 @@ class DictationController(QtCore.QObject):
         # two paths that paint an Error carrying `OVERLAY_ERROR_ACTION_INSERT`,
         # cleared by a successful re-paste and by the next recording start.
         self._insert_action_text: str = ""
+        # A new or retired offer changes its identity. An edit keeps it.
+        self._insert_offer_revision = 0
         # Whether that text's insert failed *after* the paste keystroke, so
         # the offer withholds Insert. Recorded beside the offer by the paths
         # that create it: `_last_insert_may_have_pasted` below is per insert
@@ -9105,6 +9108,19 @@ class DictationController(QtCore.QObject):
             # carrying the offer. Pasting the old text left the offer (now
             # the edit) pending, and its next Insert pasted the edit as well.
             text = _join_transcripts([row.text for row in pending.offer_rows])
+        if pending.rowless_offer_revision is not None:
+            if (
+                pending.rowless_offer_revision != self._insert_offer_revision
+                or not self._insert_action_text
+                or self._insert_offer_may_have_pasted
+            ):
+                self.show_overlay_error(
+                    "The original Insert offer is no longer available. "
+                    "Nothing was inserted.",
+                    about_insert=True,
+                )
+                return
+            text = self._insert_action_text
         # Rows dismissed meanwhile drop out: the Insert still pastes their
         # text, but retires only the rows still listed.
         offer_rows = self._still_insertable(pending.offer_rows)
@@ -9113,6 +9129,7 @@ class DictationController(QtCore.QObject):
             display_entry=display_entry,
             undelivered=undelivered,
             offer_rows=offer_rows,
+            rowless_offer_revision=pending.rowless_offer_revision,
             announce_hold=not pending.after_stream,
         )
 
@@ -9636,6 +9653,7 @@ class DictationController(QtCore.QObject):
         """
         if takes_shown_pair:
             self._set_last_transcript(transcript, history_entry)
+        self._insert_offer_revision += 1
         self._insert_action_text = transcript
         self._insert_action_rows = (row,) if row is not None else ()
         self._insert_action_entry = history_entry
@@ -11062,6 +11080,7 @@ class DictationController(QtCore.QObject):
 
     def _retire_insert_offer(self) -> None:
         """Drop the pending Insert offer, its flag and its painted record."""
+        self._insert_offer_revision += 1
         self._insert_action_text = ""
         self._insert_action_rows = ()
         self._insert_action_entry = None
@@ -11314,6 +11333,7 @@ class DictationController(QtCore.QObject):
                 # re-transcribes) has nothing to work with; offer inserting the
                 # transcript again instead. Its rows, if any, are attached by
                 # the caller, which knows them (`_last_insert_offered`).
+                self._insert_offer_revision += 1
                 self._insert_action_text = insertion_text
                 self._insert_action_rows = ()
                 self._insert_action_entry = text_entry
@@ -11457,6 +11477,9 @@ class DictationController(QtCore.QObject):
             self._repaste(
                 self._insert_action_text,
                 offer_rows=self._still_insertable(self._insert_action_rows),
+                rowless_offer_revision=(
+                    None if self._insert_action_rows else self._insert_offer_revision
+                ),
             )
             return
         self._repaste_last_unless_possibly_inserted()
@@ -11470,6 +11493,7 @@ class DictationController(QtCore.QObject):
         display_entry=_KEEP_DISPLAY,
         undelivered: Sequence[_UndeliveredInsert] = (),
         offer_rows: Sequence[_UndeliveredInsert] = (),
+        rowless_offer_revision: int | None = None,
         announce_hold: bool = True,
     ) -> None:
         """Paste ``text`` into the focused window on the user's request.
@@ -11483,7 +11507,9 @@ class DictationController(QtCore.QObject):
         like them, without making this a queued paste (its failure still
         copies the text, as the Insert always did). A failure that paints the
         offer again hands it all of these rows, so its next Insert retires
-        them too. ``announce_hold`` False: a held request run again, whose
+        them too. ``rowless_offer_revision`` lets a held Insert refresh an
+        edited offer that has no row, or drop it if the offer was replaced.
+        ``announce_hold`` False: a held request run again, whose
         hold the user was told about already.
         """
         if not text.strip():
@@ -11523,6 +11549,7 @@ class DictationController(QtCore.QObject):
                 display_entry=display_entry,
                 undelivered=tuple(undelivered),
                 offer_rows=tuple(offer_rows),
+                rowless_offer_revision=rowless_offer_revision,
                 after_stream=True,
             )
             self._logger.info("repaste_held reason=streaming rows=%d", len(undelivered))
@@ -11549,6 +11576,7 @@ class DictationController(QtCore.QObject):
                 display_entry=display_entry,
                 undelivered=tuple(undelivered),
                 offer_rows=tuple(offer_rows),
+                rowless_offer_revision=rowless_offer_revision,
             )
             self._logger.info(
                 "repaste_paced wait_ms=%d rows=%d", _pace_ms(wait_s), len(undelivered)

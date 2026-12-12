@@ -153,17 +153,6 @@ History layout and native runtime cleanup in its
   re-paste inserts it; and the failed whole-dictation re-paste is the paste
   the user asked for, so its Insert retries exactly that. Keeping the tail's
   Insert instead is ~1 h if the owner prefers it.
-- **A paced Insert of a row-less offer keeps the text it was pressed for**
-  (2026-10-09, P4, from code): an Insert pressed inside the previous
-  paste's restore window is held as `_PendingRepaste`, and
-  `_run_pending_repaste` rebuilds the text from rows when it runs -- F10's
-  waiting rows and an Insert built from rows -- but not for an offer
-  without rows (a streaming tail, a failed re-paste of a text that has no
-  row). An edit saved within those up to 1.5 s moves such an offer, but
-  the held Insert still pastes the old text. Kept: the held Insert runs at
-  most 1.5 s after the press, so an edit would have to be saved within
-  that time; a fix (remember that the request was the offer's and read the
-  offer again when it runs) is ~30 min with its tests.
 - **Live insertion can distinguish native controls by HWND.** A field switch
   inside Chromium or Electron can keep the same foreground, focus and caret
   HWNDs. The live insert guard then has no native change to detect. This also

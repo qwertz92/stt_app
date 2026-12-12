@@ -43,6 +43,15 @@ The guarded replacement follows the latest edit while an explicit copy
 wins. Tests exercise both editors before and after dispatch, F10, refusal,
 removed or changed prefixes, and a later batch in the same field.
 
+## 2026-12-12. Keep a waiting Insert tied to its own offer
+
+Insert on a refused streaming tail could wait behind another paste. During
+that wait, editing or clearing the row-less offer changed the overlay but
+left the old suffix in the scheduled request. The request now follows edits
+to its original offer and drops it if that offer is gone. A new offer with
+the same text requires its own Insert. The controller tests cover edits that
+replace or remove the suffix, Clear, and replacement by a same-text offer.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it
