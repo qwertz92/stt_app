@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
@@ -83,6 +83,13 @@ class RecoveryAudioLinkedError(StoreUnavailableError):
         super().__init__("A transcript in History is linked to this recording.")
 
 
+class RecoveryAlreadyTranscribedError(StoreUnavailableError):
+    """An Import already saved a transcript for this recovery row."""
+
+    def __init__(self) -> None:
+        super().__init__("A transcript for this recording is already in History.")
+
+
 class RecoveryAudioLinks:
     """Look up recovery audio while avoiding unrelated History filesystem paths."""
 
@@ -121,7 +128,7 @@ class RecoveryAudioLinks:
 
 @dataclass(slots=True)
 class _AudioReservation:
-    recovery: bool
+    exclusive: bool
     count: int = 1
 
 
@@ -180,6 +187,11 @@ class TranscriptHistoryEntry:
         )
 
 
+def imported_recording_id(entry: TranscriptHistoryEntry) -> str:
+    """Only an Import proves that the recording has been processed for recovery."""
+    return entry.source_recording_id if entry.mode == "import" else ""
+
+
 def edited_entry(entry: TranscriptHistoryEntry, text: str) -> TranscriptHistoryEntry:
     """``entry`` with the edited ``text``, exactly as `update_entry_text`
     stores it, so a caller can tell the controller what the entry is now."""
@@ -217,7 +229,7 @@ class TranscriptHistoryStore:
         self._path = path or transcript_history_path()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = lock_for_path(self._path)
-        self._audio_reservations: dict[str, _AudioReservation] = {}
+        self._audio_reservations: dict[tuple[str, str], _AudioReservation] = {}
         self._audio_reservation_lock = threading.Lock()
         # Read-modify-write callers hold the path lock across both steps.
         self._last_read_source = "missing"
@@ -264,13 +276,29 @@ class TranscriptHistoryStore:
         self, path: Path | str, *, recovery: bool = False
     ) -> Iterator[None]:
         """Keep Import and recovery from acting on the same WAV at once."""
-        key = _resolved_recording_audio_key(path)
+        resolved = _resolved_recording_audio_key(path)
+        with self._reserve_audio(("path", resolved), exclusive=recovery):
+            # A move can win between resolution and reservation. Once we hold
+            # it, another app action cannot remove the file before we use it.
+            Path(resolved).stat()
+            yield
+
+    def reserve_recovery_recording(
+        self, recording_id: str
+    ) -> AbstractContextManager[None]:
+        """Serialize recovery and managed Import even when they use different WAVs."""
+        return self._reserve_audio(("recording", recording_id), exclusive=True)
+
+    @contextmanager
+    def _reserve_audio(
+        self, key: tuple[str, str], *, exclusive: bool
+    ) -> Iterator[None]:
         with self._audio_reservation_lock:
             reservation = self._audio_reservations.get(key)
             if reservation is None:
-                reservation = _AudioReservation(recovery)
+                reservation = _AudioReservation(exclusive)
                 self._audio_reservations[key] = reservation
-            elif recovery or reservation.recovery:
+            elif exclusive or reservation.exclusive:
                 raise StoreUnavailableError(
                     "This recording is in use by another transcription or recovery action."
                 )
@@ -285,23 +313,38 @@ class TranscriptHistoryStore:
                     del self._audio_reservations[key]
 
     @contextmanager
-    def change_recovery_audio(self, path: Path) -> Iterator[None]:
+    def change_recovery_audio(
+        self, path: Path, *, recording_id: str = ""
+    ) -> Iterator[None]:
         """Reserve a recovery WAV and prevent new links during a move or delete."""
         with (
             self.reserve_recording_audio(path, recovery=True),
-            self.guard_recovery_audio(path),
+            self.guard_recovery_audio(path, recording_id=recording_id),
         ):
             yield
 
     @contextmanager
-    def guard_recovery_audio(self, path: Path) -> Iterator[None]:
+    def guard_recovery_audio(
+        self, path: Path, *, recording_id: str = ""
+    ) -> Iterator[None]:
         """Prevent a recovery action from removing or moving linked audio."""
         with self._lock:
             entries = self.load_for_edit()
             links = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
             if links.contains(path):
                 raise RecoveryAudioLinkedError()
+            if recording_id and any(
+                imported_recording_id(entry) == recording_id for entry in entries
+            ):
+                raise RecoveryAlreadyTranscribedError()
             # A different app worker cannot link the path until the action ends.
+            yield
+
+    @contextmanager
+    def guard_recording_audio_link(self, path: Path) -> Iterator[None]:
+        """Check an original still exists under the same lock as its removal."""
+        with self._lock:
+            path.stat()
             yield
 
     def _refuse_after_read(self) -> None:

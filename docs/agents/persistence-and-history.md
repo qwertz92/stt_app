@@ -371,8 +371,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   prevents automatic removal by recording ID. Import and recovery also reserve
   the resolved WAV through the History commit, so an in-progress Import cannot
   link a file that recovery just moved or deleted. A busy refusal is retryable.
-  Import of the managed last recording also reserves its unfinished copy
-  when it may need that copy for a gap in the transcript.
+  Managed Import and recovery also reserve the recording ID before provider
+  work, including when startup has completed the managed slot but retained its
+  WAV. Managed Import reserves any existing unfinished WAV too. A stale row
+  with an Import entry for the same ID stops before provider work, even when
+  History associates the transcript with the managed slot instead of linking
+  the unfinished path. Dictation completion, rollback and quit check both
+  reservations and existing History links before moving or deleting a shared
+  WAV. If a move is refused, a gap transcript can link the original. History
+  checks that an unfinished path exists through its commit. Managed Import
+  can reconstruct a missing recovery copy from the original slot snapshot.
   Startup resolves the archive destination without opening or creating it. Keep
   files reports an unavailable archive if chosen, while the notice can still
   show or transcribe the original recordings.

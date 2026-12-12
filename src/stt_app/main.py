@@ -60,6 +60,7 @@ from .transcript_history import (
     RecoveryAudioLinkedError,
     RecoveryAudioLinks,
     TranscriptHistoryStore,
+    imported_recording_id,
 )
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
@@ -1290,12 +1291,8 @@ def _without_transcribed_recordings(
     texts_by_id: dict[str, list[str]] = {}
     linked_audio = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
     for entry in entries:
-        recording_id = str(getattr(entry, "source_recording_id", "") or "").strip()
-        if (
-            can_discard
-            and recording_id
-            and str(getattr(entry, "mode", "") or "") == "import"
-        ):
+        recording_id = imported_recording_id(entry)
+        if can_discard and recording_id:
             texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
     offered = []
     for recording in recordings:

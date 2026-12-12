@@ -14141,3 +14141,19 @@ resolved without starting another transcription.
 Regression cases drive stale and busy rows through the notice buttons,
 exercise both directions of the transcription race with synthetic WAV bytes,
 and check a resolved directory alias and an unavailable identity at startup.
+
+### An older dictation can finish while Import owns its WAV
+
+When a newer dictation replaced the managed slot, it adopted the Import's
+unfinished WAV. The original job could then delete the WAV on completion or
+move it when its own transcript contained a gap. An Import that used its
+immutable slot snapshot still returned text but linked the vanished path.
+The cleanup and move paths now honor the shared reservation and recheck
+History. If the original remains, both jobs can use it. Managed Import can
+restore a missing path from its snapshot before linking it. The recovery
+notice also checks the recording ID for existing Import entries, since a
+retained managed slot and the notice's WAV can be separate files.
+
+Regression tests replay that slot replacement with both original job
+results, check that an existing History link survives cleanup and a move,
+and exercise stale recovery rows and the busy refusal in both directions.

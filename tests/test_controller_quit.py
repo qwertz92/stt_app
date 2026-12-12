@@ -1252,6 +1252,7 @@ def test_recovery_retires_a_stale_row_without_calling_the_provider(
         ("transcribe", "original"),
         ("move", "alias"),
         ("delete", "managed"),
+        ("transcribe", "completed managed"),
     ],
 )
 def test_recovery_leaves_the_audio_of_an_active_import(
@@ -1260,8 +1261,10 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
     controller._executor = _DoneExecutor()
     last = controller._last_recording_store
-    if source == "managed":
-        state = last.save_recording(b"RIFF-kept", keep_after_success=False)
+    if source in {"managed", "completed managed"}:
+        state = last.save_recording(
+            b"RIFF-kept", keep_after_success=source == "completed managed"
+        )
         recording = _kept_recording(unfinished, recording_id=state.recording_id)
         import_path = last.audio_path
         blocked_archive = tmp_path / "blocked"
@@ -1286,7 +1289,7 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     provider_calls = []
     imported = []
     transcript = "Imported transcript"
-    if source == "managed":
+    if source in {"managed", "completed managed"}:
         transcript += " [no text returned for 0:00-0:10]"
 
     def _transcribe(path, *_args):
@@ -1349,10 +1352,21 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     _ = app
 
 
-def test_import_leaves_the_audio_of_an_active_recovery(monkeypatch, tmp_path):
+@pytest.mark.parametrize("managed_slot", [False, True])
+def test_import_leaves_the_audio_of_an_active_recovery(
+    monkeypatch, tmp_path, managed_slot
+):
     controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
     controller._executor = _DoneExecutor()
-    recording = _kept_recording(unfinished)
+    last = controller._last_recording_store
+    if managed_slot:
+        state = last.save_recording(b"RIFF-kept", keep_after_success=True)
+        last.mark_completed(expected_recording_id=state.recording_id)
+        recording = _kept_recording(unfinished, recording_id=state.recording_id)
+        import_path = last.audio_path
+    else:
+        recording = _kept_recording(unfinished)
+        import_path = recording.path
     recovery_read = threading.Event()
     release_recovery = threading.Event()
     provider_calls = []
@@ -1376,7 +1390,7 @@ def test_import_leaves_the_audio_of_an_active_recovery(monkeypatch, tmp_path):
     worker.start()
     try:
         assert recovery_read.wait(5)
-        ok, message = controller.transcribe_audio_file(str(recording.path))
+        ok, message = controller.transcribe_audio_file(str(import_path))
         assert not ok and "in use" in message
     finally:
         release_recovery.set()
@@ -1587,3 +1601,49 @@ def test_the_wait_lasts_until_the_last_paste_has_settled(monkeypatch, tmp_path):
     assert controller.quit_pending_work().can_wait is False
     controller.shutdown()
     _ = app
+
+
+def test_managed_import_retires_an_open_recovery_row_by_recording_id(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, save_last_wav=True, save_all_recordings=False
+    )
+    last = controller._last_recording_store
+    state = last.save_recording(b"RIFF-kept", keep_after_success=True)
+    controller._executor = _DoneExecutor()
+    sources = []
+
+    def transcribe(audio_source, *_args):
+        sources.append(audio_source)
+        return "Imported transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    dialog = _offer_unfinished_recordings(
+        last_recording_store=last,
+        history_store=history,
+        unfinished_store=unfinished,
+        transcribe=controller.transcribe_unfinished_recording,
+        keep_dir=tmp_path / "recordings",
+    )
+    assert dialog is not None
+    try:
+        assert last.load().status == "completed"
+        assert controller.transcribe_audio_file(
+            str(last.audio_path), expected_recording_id=state.recording_id
+        ) == (True, "Imported transcript")
+        dialog.transcribe_all_button.click()
+        deadline = time.monotonic() + 5
+        while dialog._running and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not dialog._running
+        assert sources == [b"RIFF-kept"]
+        [entry] = history.load()
+        assert entry.source_recording_id == state.recording_id
+        assert not dialog.transcribe_all_button.isEnabled()
+        assert "History" in dialog.table.item(0, 3).text()
+        assert last.audio_path.read_bytes() == b"RIFF-kept"
+    finally:
+        dialog.close()
+        controller.shutdown()

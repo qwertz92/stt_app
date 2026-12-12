@@ -123,7 +123,11 @@ from .hotkey import (
     message_time_not_after,
     parse_hotkey,
 )
-from .last_recording_store import SELECTED_RECORDING_UNAVAILABLE, LastRecordingStore
+from .last_recording_store import (
+    SELECTED_RECORDING_UNAVAILABLE,
+    LastRecordingStore,
+    ManagedRecordingSnapshot,
+)
 from .local_model_download import (
     DownloadBytesSample,
     ModelDownloadError,
@@ -181,6 +185,7 @@ from .transcriber.base import (
     transcription_shutdown_requested,
 )
 from .transcript_history import (
+    RecoveryAudioLinkedError,
     TranscriptHistoryEntry,
     TranscriptHistoryStore,
     edited_entry,
@@ -1875,15 +1880,17 @@ class DictationController(QtCore.QObject):
         ):
             del self._secured_recordings[recording_id]
             return
-        del self._secured_recordings[recording_id]
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            # Offered once more by the next start; nothing is lost.
-            self._logger.exception(
-                "Failed to delete a recording copy that is no longer needed. path=%s",
-                path,
-            )
+            with self._history_store.change_recovery_audio(path):
+                path.unlink(missing_ok=True)
+        except (FileNotFoundError, RecoveryAudioLinkedError):
+            pass
+        except OSError as exc:
+            # A simultaneous Import may still link this copy. The next start
+            # can retire an unlinked original once its transcript is known.
+            self._logger.info("recording_copy_kept path=%s reason=%s", path, exc)
+            return
+        del self._secured_recordings[recording_id]
 
     def _recording_still_pending(self, recording_id: str, *, excluding: int) -> bool:
         """Whether this recording still waits for a transcript elsewhere than
@@ -1990,12 +1997,17 @@ class DictationController(QtCore.QObject):
         if not os.path.isfile(path):
             return False, "The recording is no longer available."
         try:
-            with self._history_store.reserve_recording_audio(
-                recording.path, recovery=True
+            with (
+                self._history_store.reserve_recovery_recording(recording.recording_id),
+                self._history_store.reserve_recording_audio(
+                    recording.path, recovery=True
+                ),
             ):
                 # The notice is modeless. A stale row may already have linked
                 # audio in History, so refuse before submitting provider work.
-                with self._history_store.guard_recovery_audio(recording.path):
+                with self._history_store.guard_recovery_audio(
+                    recording.path, recording_id=recording.recording_id
+                ):
                     pass
                 return self._transcribe_reserved_recovery(recording, progress_callback)
         except OSError as exc:
@@ -2047,7 +2059,9 @@ class DictationController(QtCore.QObject):
             try:
                 # This row can outlive the startup snapshot and the provider
                 # call. A concurrent import may have linked the original.
-                with self._history_store.guard_recovery_audio(recording.path):
+                with self._history_store.guard_recovery_audio(
+                    recording.path, recording_id=recording.recording_id
+                ):
                     entry = self._append_transcript_history(
                         text,
                         settings,
@@ -2069,7 +2083,8 @@ class DictationController(QtCore.QObject):
             if entry is None:
                 if kept_path and kept_path != original:
                     try:
-                        Path(kept_path).unlink(missing_ok=True)
+                        with self._history_store.change_recovery_audio(Path(kept_path)):
+                            Path(kept_path).unlink(missing_ok=True)
                     except OSError:
                         self._logger.exception(
                             "Failed to remove an unlinked recording copy"
@@ -5368,7 +5383,17 @@ class DictationController(QtCore.QObject):
                 source_recording_id=source_id,
                 source_audio_path=source_audio_path,
             )
-            saved = self._history_store.add_entry(entry, self._committed_history_limit)
+            audio_link = (
+                self._history_store.guard_recording_audio_link(Path(source_audio_path))
+                if source_audio_path
+                and Path(source_audio_path).absolute().parent
+                == self._unfinished_recording_store.directory.absolute()
+                else contextlib.nullcontext()
+            )
+            with audio_link:
+                saved = self._history_store.add_entry(
+                    entry, self._committed_history_limit
+                )
             if saved is False:
                 self._logger.warning(
                     "History retention did not keep the new transcript"
@@ -5604,7 +5629,8 @@ class DictationController(QtCore.QObject):
         recording_id = job.source_recording_id
         if not recording_id or not wav_bytes:
             return
-        if recording_id in self._secured_recordings or (
+        secured = self._secured_recordings.get(recording_id)
+        if (secured is not None and secured.is_file()) or (
             job.audio_copied and job.source_audio_path
         ):
             return
@@ -5659,9 +5685,12 @@ class DictationController(QtCore.QObject):
         is no kept copy (lead's decision 2026-11-25)."""
         if not slot_keeps_audio:
             try:
-                copy_path = os.path.abspath(
-                    self._unfinished_recording_store.take_back(Path(copy_path))
-                )
+                with self._history_store.change_recovery_audio(Path(copy_path)):
+                    copy_path = os.path.abspath(
+                        self._unfinished_recording_store.take_back(Path(copy_path))
+                    )
+            except FileNotFoundError:
+                return ""
             except OSError:
                 self._logger.exception(
                     "Failed to return a recording copy to the unfinished "
@@ -5675,7 +5704,10 @@ class DictationController(QtCore.QObject):
             )
             return copy_path
         try:
-            Path(copy_path).unlink(missing_ok=True)
+            with self._history_store.change_recovery_audio(Path(copy_path)):
+                Path(copy_path).unlink(missing_ok=True)
+        except FileNotFoundError:
+            return ""
         except OSError:
             self._logger.exception(
                 "Failed to delete the audio copy of a transcript that could "
@@ -5760,10 +5792,9 @@ class DictationController(QtCore.QObject):
         file's language tag is `language_mode`, else the language the
         recording was made in. A move that fails leaves the file in the
         unfinished recordings folder and answers that path (logged): History
-        links it there. Either way the file leaves `_secured_recordings`, so
-        the release after the History write never deletes it (review
-        2026-11-25: a failed move under a secured copy unlinked the only
-        audio of a gap).
+        links it there. The same applies when Import reserved the file or
+        History already links it. Only a successful move retires the original
+        from `_secured_recordings`; any later release checks History too.
 
         Never raises, whatever the store or the folder does: it runs inside the
         delivery of a finished transcript, before its History entry is written,
@@ -5791,8 +5822,6 @@ class DictationController(QtCore.QObject):
                 recording_id,
             )
             return ""
-        if recording is not None:
-            self._secured_recordings.pop(recording_id, None)
         if recording is None:
             self._logger.warning(
                 "The saved audio of a transcript could not be found again, so "
@@ -5804,12 +5833,24 @@ class DictationController(QtCore.QObject):
         if not archive:
             return os.path.abspath(recording.path)
         try:
-            return os.path.abspath(
-                store.move_to(
+            with self._history_store.change_recovery_audio(recording.path):
+                kept = store.move_to(
                     recording,
                     Path(self._resolve_recordings_dir()),
                     as_kept_copy=True,
                 )
+        except FileNotFoundError:
+            if not recording.path.is_file():
+                replacement = self._write_unfinished_recording(
+                    wav_bytes, recording_id, recorded_at, recording.language_mode
+                )
+                return os.path.abspath(replacement) if replacement else ""
+            self._logger.exception(
+                "Failed to move kept audio. recording_id=%s", recording_id
+            )
+        except OSError as exc:
+            self._logger.info(
+                "recording_copy_kept path=%s reason=%s", recording.path, exc
             )
         except Exception:
             self._logger.exception(
@@ -5817,7 +5858,10 @@ class DictationController(QtCore.QObject):
                 "folder. recording_id=%s",
                 recording_id,
             )
-            return os.path.abspath(recording.path)
+        else:
+            self._secured_recordings.pop(recording_id, None)
+            return os.path.abspath(kept)
+        return os.path.abspath(recording.path)
 
     def _mark_last_recording_transcribing(
         self, job: _TranscriptionJob, settings: AppSettings
@@ -12786,39 +12830,31 @@ class DictationController(QtCore.QObject):
         recovery_path: Path | None = None
         recovery_reservation = contextlib.ExitStack()
         try:
-            if (
-                managed_snapshot is not None
-                and recording_id
-                and getattr(managed_snapshot, "status", "captured") != "completed"
-                and isinstance(audio_source, bytes)
-                and not self._holds_no_signal(audio_source)
-            ):
-                store = self._unfinished_recording_store
+            if managed_snapshot is not None and recording_id:
                 try:
-                    created_recovery_copy = store.save(
-                        audio_source,
-                        recording_id=recording_id,
-                        recorded_at=self._recorded_at_by_recording_id.get(recording_id)
-                        or datetime.now(),  # noqa: DTZ005 (local wall clock, as file names)
-                        language_mode=getattr(managed_snapshot, "language_mode", ""),
+                    recovery_reservation.enter_context(
+                        self._history_store.reserve_recovery_recording(recording_id)
                     )
-                    recovery_path = created_recovery_copy
+                except OSError as exc:
+                    return False, str(exc)
+                store = self._unfinished_recording_store
+                existing = store.find(recording_id)
+                if existing is not None:
+                    recovery_path = existing.path
+                elif (
+                    managed_snapshot.status != "completed"
+                    and isinstance(audio_source, bytes)
+                    and not self._holds_no_signal(audio_source)
+                ):
+                    created_recovery_copy, recovery_path = (
+                        self._save_managed_import_audio(managed_snapshot)
+                    )
                     if recovery_path is None:
-                        existing = store.find(recording_id)
-                        recovery_path = existing.path if existing is not None else None
-                except (OSError, ValueError):
-                    self._logger.exception(
-                        "Failed to secure an imported last recording"
-                    )
-                if recovery_path is None:
-                    self.busy_overlay_error.emit(
-                        "A recovery copy of the imported last recording could not be saved "
-                        "(see the log). A newer dictation can replace its audio."
-                    )
-                else:
-                    # The modeless notice can already list this copy if
-                    # startup adopted the slot but could not mark it completed.
-                    # Import may link or discard the copy after its provider call.
+                        self.busy_overlay_error.emit(
+                            "A recovery copy of the imported last recording could not be saved "
+                            "(see the log). A newer dictation can replace its audio."
+                        )
+                if recovery_path is not None:
                     try:
                         recovery_reservation.enter_context(
                             self._history_store.reserve_recording_audio(
@@ -12855,23 +12891,31 @@ class DictationController(QtCore.QObject):
             kept_path = "" if managed_last_recording else os.path.abspath(path)
             gap = transcript_has_gap(text)
             if managed_last_recording and gap:
-                if recovery_path is None:
+                if managed_snapshot is None:
                     kept_path = self._keep_audio_of_an_imported_last_recording(
                         audio_source, recording_id
                     )
                 else:
-                    kept_path = os.path.abspath(recovery_path)
-                    try:
-                        original = self._unfinished_recording_store.find(recording_id)
-                        if original is not None:
-                            kept_path = os.path.abspath(
-                                self._unfinished_recording_store.copy_to(
-                                    original, Path(self._resolve_recordings_dir())
+                    if recovery_path is None or not recovery_path.is_file():
+                        created_recovery_copy, replacement = (
+                            self._save_managed_import_audio(managed_snapshot)
+                        )
+                        if replacement is not None and replacement != recovery_path:
+                            try:
+                                recovery_reservation.enter_context(
+                                    self._history_store.reserve_recording_audio(
+                                        replacement, recovery=True
+                                    )
                                 )
-                            )
-                    except OSError:
-                        self._logger.exception(
-                            "Failed to copy the audio of an import with a gap"
+                            except OSError:
+                                self._logger.exception(
+                                    "Failed to reserve an imported recording's recovery copy"
+                                )
+                                replacement = None
+                        recovery_path = replacement
+                    if recovery_path is not None:
+                        kept_path = self._copy_managed_import_audio(
+                            recording_id, recovery_path
                         )
             entry = self._append_transcript_history(
                 text,
@@ -12909,22 +12953,24 @@ class DictationController(QtCore.QObject):
                         )
                     elif kept_path and kept_path != os.path.abspath(recovery_path):
                         try:
-                            Path(kept_path).unlink(missing_ok=True)
+                            with self._history_store.change_recovery_audio(
+                                Path(kept_path)
+                            ):
+                                Path(kept_path).unlink(missing_ok=True)
                         except OSError:
                             self._logger.exception(
                                 "Failed to remove an unlinked recording copy"
                             )
                 return False, failure
-            if (
-                created_recovery_copy is not None
-                and kept_path != os.path.abspath(created_recovery_copy)
-                and recording_id not in self._secured_recordings
+            if created_recovery_copy is not None and kept_path != os.path.abspath(
+                created_recovery_copy
             ):
                 try:
                     with self._history_store.guard_recovery_audio(
                         created_recovery_copy
                     ):
-                        created_recovery_copy.unlink(missing_ok=True)
+                        if recording_id not in self._secured_recordings:
+                            created_recovery_copy.unlink(missing_ok=True)
                 except OSError:
                     self._logger.exception(
                         "Failed to remove a completed import's recovery copy"
@@ -12955,6 +13001,41 @@ class DictationController(QtCore.QObject):
             return False, str(exc)
         finally:
             recovery_reservation.close()
+
+    def _save_managed_import_audio(
+        self, snapshot: ManagedRecordingSnapshot
+    ) -> tuple[Path | None, Path | None]:
+        """Return the new recovery copy and the path now holding these bytes."""
+        store = self._unfinished_recording_store
+        try:
+            created = store.save(
+                snapshot.audio_bytes,
+                recording_id=snapshot.recording_id,
+                recorded_at=self._recorded_at_by_recording_id.get(snapshot.recording_id)
+                or datetime.now(),  # noqa: DTZ005 (local wall clock, as file names)
+                language_mode=snapshot.language_mode,
+            )
+            if created is not None:
+                return created, created
+            existing = store.find(snapshot.recording_id)
+            return None, existing.path if existing is not None else None
+        except Exception:
+            self._logger.exception("Failed to secure an imported last recording")
+            return None, None
+
+    def _copy_managed_import_audio(self, recording_id: str, recovery_path: Path) -> str:
+        """Link the archive copy if possible, otherwise the reserved original."""
+        try:
+            original = self._unfinished_recording_store.find(recording_id)
+            if original is not None and original.path == recovery_path:
+                return os.path.abspath(
+                    self._unfinished_recording_store.copy_to(
+                        original, Path(self._resolve_recordings_dir())
+                    )
+                )
+        except OSError:
+            self._logger.exception("Failed to copy the audio of an import with a gap")
+        return os.path.abspath(recovery_path)
 
     def _keep_audio_of_an_imported_last_recording(
         self, audio_source: str | bytes, recording_id: str
