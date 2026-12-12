@@ -33,6 +33,16 @@ primary may have newer routes, so the diagnostic stops before it reads keys
 or uploads audio. It also stops if neither saved snapshot is usable. A
 leftover legacy profile cannot supply routes for a current profile.
 
+## 2026-12-12: Match shutdown tests to the observed transport phase
+
+The Windows suite exposed a stale Fun-ASR expectation. A shutdown on
+`task-started` now cancels before any audio goes out. A second case checks
+interruption after upload and preserves the partial result. The live Node
+EOF test on Windows waited the ten-minute inference timeout because
+`closeSync(1)` did not deliver EOF. Simulate the reader event on a live
+runner, check process retirement and keep the actual descriptor close as a
+second POSIX case. The test now bounds each request to eight seconds.
+
 ## 2026-12-12: Validate model names in scan results
 
 Blank and unknown names passed the worker output check and could overwrite

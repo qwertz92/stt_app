@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import wave
@@ -344,29 +345,43 @@ def test_abnormal_exit_falls_back_only_within_the_device_policy(
         transcriber.close()
 
 
+@pytest.mark.parametrize("native_eof", [False] if os.name == "nt" else [True, False])
 def test_stdout_eof_from_a_live_runner_is_not_a_device_crash(
-    stub_runner, tmp_path, monkeypatch
+    stub_runner, tmp_path, monkeypatch, native_eof
 ):
     node, runner = stub_runner
     stub = tmp_path / "node_modules/@huggingface/transformers/stub.js"
+    # Node's Windows pipe can stay open after closeSync(1). Also run the
+    # reader-notification case on POSIX, alongside the real descriptor close.
+    close_output = "closeSync(1);" if native_eof else ""
     stub.write_text(
         'import { closeSync } from "node:fs";\n'
         + stub.read_text(encoding="utf-8").replace(
             "async transcribe(audio) {",
             "async transcribe(audio) {\n"
-            'if (device === "webgpu") { closeSync(1); await new Promise(() => {}); }',
+            'if (device === "webgpu") { '
+            + close_output
+            + " await new Promise(() => {}); }",
         ),
         encoding="utf-8",
     )
     transcriber = LocalOnnxWebGpuTranscriber(
-        "cohere-transcribe-2.0-nano", node_path=node, runner_path=runner
+        "cohere-transcribe-2.0-nano",
+        node_path=node,
+        runner_path=runner,
+        request_timeout_s=8,
     )
     monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
     try:
         transcriber.preload_model()
+        state = transcriber._process_state
+        assert state is not None and state.process.poll() is None
+        if not native_eof:
+            state.stdout_done.set()
         with pytest.raises(TranscriptionError, match="closed its output unexpectedly"):
             transcriber.transcribe_batch(_wav(1))
         assert transcriber._process_state is None
+        assert state.process.poll() is not None
     finally:
         transcriber.close()
 

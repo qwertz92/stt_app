@@ -12,6 +12,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
 - **Exercise endpoint routing with real settings.** Azure and custom
   factory tests need the saved destination policy on `AppSettings`. Simulate
   the key store at its API boundary and keep the legacy-key check active.
+- **Exercise both the shutdown phase and the transport event.** Fun-ASR
+  cancels before the first audio frame. When receiving after upload, it
+  reports an interrupted response with any text already available. For the
+  Node parent test, signal the reader's EOF with a live process on all
+  platforms. Also close the actual descriptor on POSIX. On Windows a Node
+  `closeSync(1)` left the pipe open for the full request timeout.
 - **Keep transport doubles at the I/O boundary.** Use the real
   `_NodeProcessState` around a simulated Node pipe so its fallback and
   reader state exist. For a simulated HTTP host, set both `NO_PROXY` and
