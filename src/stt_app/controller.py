@@ -13041,24 +13041,22 @@ class DictationController(QtCore.QObject):
         path: Path,
         recording_id: str,
         snapshot: ManagedRecordingSnapshot | None,
-    ) -> UnfinishedRecording | None:
-        """Associate an app archive with unfinished audio of the same capture."""
+    ) -> tuple[UnfinishedRecording | None, bool]:
+        """Return the matching WAV and whether shared identity is unsafe."""
         recording = self._unfinished_recording_store.find(recording_id)
         if recording is None:
-            return None
+            return None, False
+        if snapshot is not None:
+            if self._recovery_matches_snapshot(recording.path, snapshot):
+                return recording, False
+            return None, True
         try:
-            if snapshot is not None:
-                return (
-                    recording
-                    if self._recording_matches_snapshot(recording.path, snapshot)
-                    else None
-                )
             with recording.path.open("rb") as original:
-                return (
-                    recording if self._archive_matches_audio(path, original) else None
-                )
+                if self._archive_matches_audio(path, original):
+                    return recording, False
         except OSError:
-            return None
+            pass
+        return None, False
 
     def _matching_archive_managed_snapshot(
         self, path: Path, recording_id: str
@@ -13084,6 +13082,15 @@ class DictationController(QtCore.QObject):
     ) -> bool:
         with BytesIO(snapshot.audio_bytes) as original:
             return self._archive_matches_audio(path, original)
+
+    def _recovery_matches_snapshot(
+        self, path: Path, snapshot: ManagedRecordingSnapshot
+    ) -> bool:
+        try:
+            return self._recording_matches_snapshot(path, snapshot)
+        except OSError:
+            # A temporarily unreadable WAV cannot authorize cleanup by ID.
+            return False
 
     @staticmethod
     def _archive_matches_audio(path: Path, original: BinaryIO) -> bool:
@@ -13147,6 +13154,7 @@ class DictationController(QtCore.QObject):
         recovery_path: Path | None = None
         archive_wav: Path | None = None
         archive_snapshot: ManagedRecordingSnapshot | None = None
+        recovery_conflict = False
         recovery_reservation = contextlib.ExitStack()
         try:
             if managed_snapshot is not None and recording_id:
@@ -13159,13 +13167,20 @@ class DictationController(QtCore.QObject):
                 store = self._unfinished_recording_store
                 existing = store.find(recording_id)
                 if existing is not None:
+                    if not self._recovery_matches_snapshot(
+                        existing.path, managed_snapshot
+                    ):
+                        return False, (
+                            "The unfinished copy of the last recording could not be verified. "
+                            "Resolve the unfinished recording before importing this file."
+                        )
                     recovery_path = existing.path
                 elif (
                     managed_snapshot.status != "completed"
                     and isinstance(audio_source, bytes)
                     and not self._holds_no_signal(audio_source)
                 ):
-                    created_recovery_copy, recovery_path = (
+                    created_recovery_copy, recovery_path, _ = (
                         self._save_managed_import_audio(managed_snapshot)
                     )
                     if recovery_path is None:
@@ -13192,8 +13207,10 @@ class DictationController(QtCore.QObject):
                     archive_snapshot = self._matching_archive_managed_snapshot(
                         archive_wav, archive_id
                     )
-                    archived_recovery = self._matching_archive_recovery(
-                        archive_wav, archive_id, archive_snapshot
+                    archived_recovery, recovery_conflict = (
+                        self._matching_archive_recovery(
+                            archive_wav, archive_id, archive_snapshot
+                        )
                     )
                     if archive_snapshot is not None or archived_recovery is not None:
                         recovery_reservation.enter_context(
@@ -13256,8 +13273,10 @@ class DictationController(QtCore.QObject):
                     )
                 else:
                     if recovery_path is None or not recovery_path.is_file():
-                        created_recovery_copy, replacement = (
-                            self._save_managed_import_audio(managed_snapshot)
+                        created_recovery_copy, replacement, recovery_conflict = (
+                            self._save_managed_import_audio(
+                                managed_snapshot, verify_existing=True
+                            )
                         )
                         if replacement is not None and replacement != recovery_path:
                             try:
@@ -13282,9 +13301,10 @@ class DictationController(QtCore.QObject):
                 kept_path = os.path.abspath(recovery_path)
             elif gap and archive_wav is not None:
                 if archive_snapshot is not None:
-                    _, recovery_path = self._save_managed_import_audio(
+                    _, recovery_path, conflict = self._save_managed_import_audio(
                         archive_snapshot, verify_existing=True
                     )
+                    recovery_conflict |= conflict
                 else:
                     # The archive name alone cannot verify a recovery identity.
                     recovery_path = self._keep_archive_gap_audio(archive_wav)
@@ -13309,7 +13329,8 @@ class DictationController(QtCore.QObject):
                 text,
                 settings,
                 "import",
-                source_recording_id=recording_id,
+                # A shared ID would retire or delete the other WAV at recovery.
+                source_recording_id="" if recovery_conflict else recording_id,
                 source_audio_path=kept_path,
             )
             if entry is None:
@@ -13403,8 +13424,8 @@ class DictationController(QtCore.QObject):
 
     def _save_managed_import_audio(
         self, snapshot: ManagedRecordingSnapshot, *, verify_existing: bool = False
-    ) -> tuple[Path | None, Path | None]:
-        """Return the new recovery copy and the path now holding these bytes."""
+    ) -> tuple[Path | None, Path | None, bool]:
+        """Return the new copy, the kept path, and any detected ID conflict."""
         store = self._unfinished_recording_store
         try:
             recorded_at = (
@@ -13418,12 +13439,12 @@ class DictationController(QtCore.QObject):
                 language_mode=snapshot.language_mode,
             )
             if created is not None:
-                return created, created
+                return created, created, False
             existing = store.find(snapshot.recording_id)
             if (
                 verify_existing
                 and existing is not None
-                and not self._recording_matches_snapshot(existing.path, snapshot)
+                and not self._recovery_matches_snapshot(existing.path, snapshot)
             ):
                 kept = self._write_unfinished_recording(
                     snapshot.audio_bytes,
@@ -13431,11 +13452,11 @@ class DictationController(QtCore.QObject):
                     recorded_at,
                     snapshot.language_mode,
                 )
-                return kept, kept
-            return None, existing.path if existing is not None else None
+                return kept, kept, True
+            return None, existing.path if existing is not None else None, False
         except Exception:
             self._logger.exception("Failed to secure an imported last recording")
-            return None, None
+            return None, None, False
 
     def _copy_managed_import_audio(self, recording_id: str, recovery_path: Path) -> str:
         """Link the archive copy if possible, otherwise the reserved original."""

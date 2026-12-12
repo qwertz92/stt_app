@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep unrelated recovery audio with a conflicting recording ID
+
+An archive import could verify its managed snapshot and find different WAV
+bytes under the same ID in the unfinished store. The recovery notice trusted
+the import's History ID: it hid that WAV after a gap and deleted it after a
+complete result. A mismatch or unreadable WAV now leaves the shared ID out
+of History while linking the imported archive audio. Direct Import of the
+managed slot asks the user to resolve the unverified recovery copy first.
+The Settings regressions check that the other WAV survives a restart and
+can be transcribed from the recovery notice.
+
 ## 2026-12-12. Preserve an ElevenLabs send failure until the socket starts closing
 
 An in-flight ElevenLabs write could fail independently after a canceled

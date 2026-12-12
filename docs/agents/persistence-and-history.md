@@ -373,7 +373,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   link a file that recovery just moved or deleted. A busy refusal is retryable.
   Managed Import and recovery also reserve the recording ID before provider
   work, including when startup has completed the managed slot but retained its
-  WAV. Managed Import reserves any existing unfinished WAV too. A stale row
+  WAV. Managed Import verifies and reserves any existing unfinished WAV too.
+  It asks the user to resolve the unfinished recording before provider work
+  when its contents differ or cannot be read. A stale row
   with an Import entry for the same ID stops before provider work, even when
   History associates the transcript with the managed slot instead of linking
   the unfinished path. Recovery reservations and History lookups use the
@@ -400,9 +402,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   put the original in the unfinished store. A gap in an archive import links
   audio outside the archive count. If Import matched the managed snapshot,
   its verified bytes can be kept under their original ID. If that ID already
-  names different audio, the import saves a new copy of the snapshot and leaves
-  the other WAV intact. Without a match, it saves a new copy with a fresh
-  identity before writing History.
+  names audio that differs or cannot be read, a gap gets a new copy of the
+  snapshot. For either result, History links the imported audio without the
+  shared ID, so the other WAV remains available for recovery after a restart.
+  Without a match, a gap gets a new copy with a fresh identity before writing
+  History.
   This also preserves gaps from older archive names. A refusal to keep the
   copy carries the gap text back to the dialog. Complete archive imports and
   unrelated files link their selected audio. An explicit Import can still

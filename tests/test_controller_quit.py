@@ -1732,6 +1732,49 @@ def _archive_capture(monkeypatch, controller, audio, ending):
     assert controller._last_failed_wav_bytes == audio
 
 
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_managed_import_refuses_unverified_recovery_before_provider(
+    monkeypatch, tmp_path, unreadable
+):
+    controller, _app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
+    controller._executor = _DoneExecutor()
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    changed_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    state = last.save_recording(audio, keep_after_success=True)
+    recording = _kept_recording(unfinished, changed_audio, state.recording_id)
+    sources = []
+
+    def transcribe(source, *_args):
+        sources.append(source)
+        return "Imported transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    if unreadable:
+
+        def read_locked_recovery(*_args):
+            raise PermissionError("The recording is temporarily locked")
+
+        monkeypatch.setattr(
+            controller, "_recording_matches_snapshot", read_locked_recovery
+        )
+
+    try:
+        ok, error = controller.transcribe_audio_file(
+            str(last.audio_path), expected_recording_id=state.recording_id
+        )
+
+        assert not ok
+        assert "Resolve the unfinished recording" in error
+        assert sources == []
+        assert history.load() == []
+        assert last.load().status == "captured"
+        assert last.audio_path.read_bytes() == audio
+        assert recording.path.read_bytes() == changed_audio
+    finally:
+        controller.shutdown()
+
+
 @pytest.fixture
 def archived_capture_recovery(monkeypatch, tmp_path, request):
     archive = tmp_path / "recordings"
@@ -1907,7 +1950,18 @@ def test_archive_import_retires_recovery_after_streaming_failure(
 
 @pytest.mark.parametrize(
     "import_case",
-    ["matching", "gap", "gap_with_changed_recovery", "replaced", "external", "legacy"],
+    [
+        "matching",
+        "gap",
+        "complete_with_changed_recovery",
+        "gap_with_changed_recovery",
+        "complete_with_unreadable_recovery",
+        "gap_with_unreadable_recovery",
+        "gap_with_late_recovery_conflict",
+        "replaced",
+        "external",
+        "legacy",
+    ],
 )
 def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
     monkeypatch, tmp_path, import_case
@@ -1922,18 +1976,30 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         monkeypatch, tmp_path, **settings
     )
     controller._executor = _DoneExecutor()
-    audio = b"RIFF-archived-speech"
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    changed_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
     sources = []
-    gap = import_case in {"gap", "gap_with_changed_recovery"}
+    gap = import_case.startswith("gap")
+    late_conflict = import_case == "gap_with_late_recovery_conflict"
+    unreadable_recovery = import_case.endswith("with_unreadable_recovery")
+    changed_recovery = (
+        import_case.endswith("with_changed_recovery")
+        or late_conflict
+        or unreadable_recovery
+    )
+    changed = None
 
     def transcribe(audio_source, *_args):
+        nonlocal changed
         sources.append(
             audio_source
             if isinstance(audio_source, bytes)
             else Path(audio_source).read_bytes()
         )
-        if gap:
+        if len(sources) == 1 and gap:
             assert audio_source == audio
+            if late_conflict:
+                changed = _kept_recording(unfinished, changed_audio, state.recording_id)
             archived.write_bytes(b"RIFF-replaced-after-verification")
             return "Imported transcript [no text returned for 0:00-0:01]"
         return "Imported transcript"
@@ -1946,8 +2012,19 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         assert unfinished.list_recordings() == []
         [archived] = archive.glob("*.wav")
         assert state.recording_id in archived.name
-        if import_case == "gap_with_changed_recovery":
-            changed = _kept_recording(unfinished, b"RIFF-changed", state.recording_id)
+        if changed_recovery and not late_conflict:
+            changed = _kept_recording(unfinished, changed_audio, state.recording_id)
+            if unreadable_recovery:
+                match_recording = controller._recording_matches_snapshot
+
+                def match_or_locked(path, snapshot):
+                    if path == changed.path:
+                        raise PermissionError("The recording is temporarily locked")
+                    return match_recording(path, snapshot)
+
+                monkeypatch.setattr(
+                    controller, "_recording_matches_snapshot", match_or_locked
+                )
         elif import_case == "replaced":
             archived.write_bytes(b"RIFF-replaced")
         elif import_case == "external":
@@ -1975,17 +2052,30 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         keep_dir=archive,
     )
     try:
-        if import_case == "matching" or gap:
-            assert dialog is None
+        if import_case == "matching" or gap or changed_recovery:
             assert sources == [selected_audio]
             [entry] = history.load()
-            assert entry.source_recording_id == state.recording_id
+            assert entry.source_recording_id == (
+                "" if changed_recovery else state.recording_id
+            )
             if gap:
                 assert Path(entry.source_audio_path).parent == unfinished.directory
                 assert Path(entry.source_audio_path).read_bytes() == selected_audio
-                if import_case == "gap_with_changed_recovery":
-                    assert changed.path.read_bytes() == b"RIFF-changed"
             else:
+                assert Path(entry.source_audio_path) == archived
+            if changed_recovery:
+                assert changed is not None
+                assert changed.path.is_file()
+                assert changed.path.read_bytes() == changed_audio
+                assert dialog is not None
+                dialog.transcribe_all_button.click()
+                _wait_for_archive_recovery_notice(app, dialog)
+                assert sources == [selected_audio, changed_audio]
+                assert len(history.load()) == 2
+            elif gap:
+                assert dialog is None
+            else:
+                assert dialog is None
                 # A deliberate re-import stays available.
                 _start_archive_import_in_settings(
                     restarted, app, history, archived, "picker"
