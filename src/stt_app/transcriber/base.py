@@ -64,12 +64,11 @@ class StreamAudioCancellation:
     def requested(self) -> bool:
         return self._canceled.is_set() or transcription_shutdown_requested()
 
-    def record_provider_failure(self) -> bool:
-        """Record a failure and return whether any failure preceded cancellation."""
+    def record_provider_failure(self) -> None:
+        """Latch an observed failure before cancellation can retire the stream."""
         with self._lock:
             if not self.requested():
                 self._provider_failure = True
-            return self._provider_failure
 
     def provider_failed_before_cancel(self) -> bool:
         with self._lock:

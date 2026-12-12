@@ -313,8 +313,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   timeout. This works when a sender is still blocked in a socket write.
   The finalizer preserves usable text and its recording as an incomplete
   transcript. If it has no text, the interrupted drain completes as a
-  cancellation and leaves Retry alone. A genuine failure already recorded
-  still takes its failure path. The same cancellation rule applies to a
+  cancellation and leaves Retry alone. An actual socket write failure still
+  follows the failure path, even when the write began before Cancel and
+  reported its error afterwards. The same cancellation rule applies to a
   preconnect push or join that runs out of time after retirement. A
   recorded handshake failure is still reported by its own finalizer.
   A provider error reported before cancellation is recorded under the same
@@ -325,13 +326,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   control frame failed or the expected acknowledgement never arrived.
   A failure known to the finalizer is also recorded before runtime cleanup
   or Qt delivery, including for local providers without a sender. The same
-  lock excludes errors that follow a cancellation. If the provider stop
-  returns an error first observed after cancellation, the finalizer keeps
-  any partial text with the recording and leaves Retry alone. Recorded
-  handshake failures belong to their own handoff and still reach the user.
-  If Cancel already knows of a failure, its recording remains recoverable
-  when another dictation replaces the managed WAV and Quit overtakes the
-  worker. If the sender already failed, a bounded push
+  lock excludes errors that follow a cancellation. If Cancel already knows
+  of a failure, its recording
+  remains recoverable when another dictation replaces the managed WAV and
+  Quit overtakes the worker. If the sender already failed, a bounded push
   that finds its queue full reports that error instead of saturation.
   If the finalizer produces no text but the controller has a stashed partial,
   it links the WAV in the unfinished store before releasing the request.

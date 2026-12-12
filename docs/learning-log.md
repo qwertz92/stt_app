@@ -14,16 +14,15 @@ The Settings regression covers the next launch, explicit re-import, a
 gap with a replaced archive, changed bytes, an external copy, and a
 legacy archive name.
 
-## 2026-12-12. Keep Retry when a streaming write fails after Cancel
+## 2026-12-12. Distinguish a canceled drain from a real send error
 
-Cancel can interrupt a graceful Stop while the socket sender is still inside
-a write. If that write then fails, the provider's stop can return a socket
-error even though the recording was already canceled. The finalizer uses the
-session's failure latch to decide the outcome. Any available partial text
-still reaches History with its recording. An earlier failure still follows
-its usual error path, including a local worker's callback before its stop
-returns. The regressions force the write to fail after Cancel for Deepgram,
-Soniox and ElevenLabs, with and without known text.
+A socket write already in flight can still fail after Cancel. Treating every
+such exception as a cancellation suppressed the existing ElevenLabs failure
+report and Retry. A provider can identify a canceled drain explicitly.
+A real failed send still reports its cause and preserves the recording or
+an incomplete result. Tests now cover both outcomes across the three socket
+senders. The cancellation token separately determines what must survive
+when Quit overtakes a finalizer before it can report a known failure.
 
 ## 2026-12-12. Remember an uncertain whole-transcript re-paste
 

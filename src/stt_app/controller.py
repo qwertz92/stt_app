@@ -179,7 +179,6 @@ from .transcriber.base import (
     IncompleteStreamError,
     ModelNotCachedError,
     StreamAudioCancellation,
-    StreamDrainCanceled,
     TranscriptionCanceled,
     TranscriptionError,
     request_transcription_shutdown,
@@ -8476,30 +8475,6 @@ class DictationController(QtCore.QObject):
             "stop, so the transcript is incomplete."
         )
 
-    def _stop_stream_for_job(self, transcriber, job: _TranscriptionJob | None) -> str:
-        """Resolve an interrupted provider stop using the first observed failure."""
-        try:
-            stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
-            if job is not None and callable(stop_cancellable):
-                return stop_cancellable(lambda: job.aborting)
-            return transcriber.stop_stream()
-        except TranscriptionError as exc:
-            if isinstance(exc, IncompleteStreamError) and isinstance(
-                exc.__cause__, StreamDrainCanceled
-            ):
-                raise
-            cancellation = job.stream_audio_cancellation if job is not None else None
-            if (
-                cancellation is None
-                or cancellation.record_provider_failure()
-                or self._stream_connect_failure_for(job) is not None
-            ):
-                raise
-            # A write already in progress can fail after Cancel. Keep any text
-            # the provider returned with that error without replacing Retry.
-            partial = exc.partial_text if isinstance(exc, IncompleteStreamError) else ""
-            StreamDrainCanceled().raise_with_partial(partial)
-
     def _finalize_stream_worker(
         self,
         request_token: int,
@@ -8541,8 +8516,12 @@ class DictationController(QtCore.QObject):
                 raise TranscriptionError(
                     self._stream_handshake_outlived_the_stop_text()
                 )
+            stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
             abort = False
-            text = self._stop_stream_for_job(transcriber, job)
+            if job is not None and callable(stop_cancellable):
+                text = stop_cancellable(lambda: job.aborting)
+            else:
+                text = transcriber.stop_stream()
             if job is not None and job.stream_incomplete_reason and not text.strip():
                 raise TranscriptionError(job.stream_incomplete_reason)
             terminal_kind = "ready"

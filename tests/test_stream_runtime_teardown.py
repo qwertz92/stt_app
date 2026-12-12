@@ -589,12 +589,22 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             [entry] = history.load()
             assert entry.text == "known text"
             assert Path(entry.source_audio_path).read_bytes() == wav
-            assert job.stream_incomplete_reason == (
-                "Streaming stopped before queued audio could be sent."
-            )
+            if late_sender_error:
+                assert (
+                    "the socket write timed out after Cancel"
+                    in job.stream_incomplete_reason
+                )
+            else:
+                assert job.stream_incomplete_reason == (
+                    "Streaming stopped before queued audio could be sent."
+                )
         else:
             assert history.load() == []
-        if outcome == "provider-error" and ending == "cancel":
+        if outcome == "late-sender-error":
+            [failure] = failures
+            assert "the socket write timed out after Cancel" in failure
+            assert controller._last_failed_wav_bytes == wav
+        elif outcome == "provider-error" and ending == "cancel":
             assert failures and all(
                 "connection broke during Stop" in f for f in failures
             )
