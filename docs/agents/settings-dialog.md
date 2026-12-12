@@ -702,8 +702,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   key write preserves pending edits and never trims history. An unverified
   secure write invalidates the cached runtime even if the opt-in fails.
   A notification after a partial key change preserves the running controller
-  and overlay settings when the current settings cannot be read. Settings are
-  persisted before history is trimmed.
+  and overlay settings when the current settings cannot be read. Either Save
+  path publishes the committed fallback mode to the shared credential store.
+  New remote leases use that mode even when the settings notification cannot
+  reload the file, including when the opt-in commits before a staged key
+  fails to publish. Settings are persisted before history is trimmed.
 - **Error text must be selectable.** One app-wide event filter,
   `dialog_style.install_selectable_message_text`, is the only way to reach
   the `QMessageBox.critical`-style statics; keep it unless every static is

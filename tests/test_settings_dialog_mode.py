@@ -11,9 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_controller
+from conftest import FakeHotkeyManager, make_controller
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
+import stt_app.controller as controller_module
 import stt_app.settings_dialog as settings_dialog_module
 import stt_app.settings_dialog_import as settings_dialog_import_module
 from stt_app import clipboard_copy, local_model_download
@@ -39,7 +40,9 @@ from stt_app.persistence import backup_path
 from stt_app.secret_store import KeyringSecretStore, PartialCredentialChangeError
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import local_model_short_label
-from stt_app.settings_store import CURRENT_SCHEMA_VERSION, AppSettings
+from stt_app.settings_store import CURRENT_SCHEMA_VERSION, AppSettings, SettingsStore
+from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.factory import create_transcriber
 from stt_app.transcript_history import (
     TranscriptHistoryEntry,
     TranscriptHistoryStore,
@@ -3532,6 +3535,163 @@ def _refusing_keyring():
         raise PermissionError(f"The vault refused to save {value}")
 
     return SimpleNamespace(get_password=lambda *_: None, set_password=refuse)
+
+
+def _storage_mode_session(tmp_path, monkeypatch, settings, keyring):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(settings)
+    secrets = KeyringSecretStore(keyring_backend=keyring, legacy_service_names=())
+    secrets._write_insecure_store({"groq": "fallback-key"})
+    secrets.set_insecure_fallback_enabled(settings.allow_insecure_key_storage)
+    hotkeys = FakeHotkeyManager()
+    controller, _app = make_controller(
+        settings_store=store, secret_store=secrets, hotkey_manager=hotkeys
+    )
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+
+    def refuse_read():
+        raise PermissionError("primary settings are locked during the notification")
+
+    def reload_while_locked():
+        with monkeypatch.context() as locked:
+            locked.setattr(store, "load_for_edit", refuse_read)
+            controller.on_settings_changed()
+
+    def build_groq(settings, *, secret_store):
+        assert settings.engine == "groq"
+        # Groq's factory reads the key without creating the SDK client.
+        return create_transcriber(settings, secret_store=secret_store)
+
+    monkeypatch.setattr(controller_module, "create_transcriber", build_groq)
+    dialog.provider_keys_changed.connect(controller.invalidate_transcriber_credentials)
+    dialog.settings_changed.connect(reload_while_locked)
+    return store, secrets, hotkeys, controller, dialog
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("case", ["committed", "leased", "failed"])
+def test_storage_opt_out_controls_new_jobs_with_stale_settings(
+    tmp_path, monkeypatch, save_method, case
+):
+    running = AppSettings(
+        engine="groq", allow_insecure_key_storage=True, has_groq_key=True
+    )
+    store, secrets, hotkeys, controller, dialog = _storage_mode_session(
+        tmp_path, monkeypatch, running, _refusing_keyring()
+    )
+    held = controller._acquire_transcriber_runtime(controller.settings)
+    close_calls = []
+    monkeypatch.setattr(held.transcriber, "close", lambda: close_calls.append(True))
+
+    def refuse_save(_settings):
+        raise PermissionError("settings are read-only")
+
+    try:
+        assert held.transcriber._api_key == "fallback-key"
+        if case != "leased":
+            held.release()
+        if case == "failed":
+            monkeypatch.setattr(store, "save", refuse_save)
+        dialog.insecure_key_storage_checkbox.setChecked(False)
+        getattr(dialog, save_method)()
+
+        assert controller.settings == running
+        assert hotkeys.calls == []
+        assert store.load().allow_insecure_key_storage == (case == "failed")
+        assert secrets.insecure_fallback_enabled == (case == "failed")
+        if case == "failed":
+            again = controller._acquire_transcriber_runtime(controller.settings)
+            try:
+                assert again.transcriber is held.transcriber
+                assert not close_calls
+            finally:
+                again.release()
+            return
+        if case == "leased":
+            with pytest.raises(TranscriptionError, match="Groq API key is missing"):
+                controller._acquire_transcriber_runtime(controller.settings)
+            assert not close_calls
+            held.release()
+        with pytest.raises(TranscriptionError, match="Groq API key is missing"):
+            controller._acquire_transcriber_runtime(controller.settings)
+        assert close_calls == [True]
+    finally:
+        held.release()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_committing_storage_mode_keeps_a_loaded_local_runtime(
+    tmp_path, monkeypatch, save_method
+):
+    _store, secrets, _hotkeys, controller, dialog = _storage_mode_session(
+        tmp_path,
+        monkeypatch,
+        AppSettings(allow_insecure_key_storage=True),
+        _refusing_keyring(),
+    )
+    close_calls = []
+    monkeypatch.setattr(
+        controller_module,
+        "create_transcriber",
+        lambda *args, **kwargs: SimpleNamespace(close=lambda: close_calls.append(True)),
+    )
+    held = controller._acquire_transcriber_runtime(controller.settings)
+    held.release()
+    try:
+        dialog.insecure_key_storage_checkbox.setChecked(False)
+        getattr(dialog, save_method)()
+        assert not secrets.insecure_fallback_enabled
+        again = controller._acquire_transcriber_runtime(controller.settings)
+        try:
+            assert again.transcriber is held.transcriber
+            assert not close_calls
+        finally:
+            again.release()
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+def test_committed_opt_in_rebuilds_remote_runtime_after_plaintext_publish_fails(
+    tmp_path, monkeypatch, save_method
+):
+    keyring = _refusing_keyring()
+    vault = {"groq": "vault-key"}
+    keyring.get_password = lambda _service, provider: vault.get(provider)
+    store, secrets, _hotkeys, controller, dialog = _storage_mode_session(
+        tmp_path, monkeypatch, AppSettings(engine="groq", has_groq_key=True), keyring
+    )
+
+    def refuse_publish(_payload):
+        raise PermissionError("plaintext credential file is locked")
+
+    try:
+        held = controller._acquire_transcriber_runtime(controller.settings)
+        try:
+            assert held.transcriber._api_key == "vault-key"
+        finally:
+            held.release()
+        vault.clear()
+        monkeypatch.setattr(secrets, "_write_insecure_store", refuse_publish)
+        dialog.insecure_key_storage_checkbox.setChecked(True)
+        dialog.openai_key_edit.setText("staged-key")
+        getattr(dialog, save_method)()
+
+        assert store.load().allow_insecure_key_storage
+        assert not controller.settings.allow_insecure_key_storage
+        assert dialog.openai_key_edit.text() == "staged-key"
+        assert secrets.get_api_key("openai") is None
+        again = controller._acquire_transcriber_runtime(controller.settings)
+        try:
+            assert again.transcriber._api_key == "fallback-key"
+        finally:
+            again.release()
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])

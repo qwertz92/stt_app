@@ -8450,6 +8450,21 @@ class DictationController(QtCore.QObject):
 
     def _get_or_create_transcriber(self, settings: AppSettings):
         cache_key = self._transcriber_identity(settings)
+        if cache_key.engine in _ENGINE_KEY_FLAGS:
+            # The dialog publishes the committed mode to the shared secret
+            # store even if a locked settings file prevents our reload. A
+            # queued job's snapshot can also predate the save. Match the mode
+            # the factory reads so a new lease never reuses a client built
+            # under a superseded policy.
+            cache_key = cache_key._replace(
+                allow_insecure_key_storage=bool(
+                    getattr(
+                        self._secret_store,
+                        "insecure_fallback_enabled",
+                        cache_key.allow_insecure_key_storage,
+                    )
+                )
+            )
         if (
             settings.engine == DEFAULT_ENGINE
             and settings.model_size in LOCAL_WEBGPU_MODEL_SIZES

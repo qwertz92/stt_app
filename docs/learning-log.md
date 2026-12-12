@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Use the committed credential storage mode for new jobs
+
+After either Save button committed plaintext fallback opt-out, a locked
+settings file could prevent the controller from reloading it. The credential
+store already refused the fallback key, but a new job could still get the
+client cached under the earlier mode. The remote lease checks the shared
+store's mode when matching the cache. Similarly, a committed opt-in can
+affect that cache even when publishing a staged key later fails. Synthetic
+tests exercise both buttons, the failed settings write, the local cache,
+and overlap with a job that already holds a lease.
+
 ## 2026-12-12: Retain the right dictation across device and session changes
 
 - A live whole-session hypothesis can retract a repeated phrase. Inferring
