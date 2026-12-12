@@ -9,6 +9,9 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Exercise endpoint routing with real settings.** Azure and custom
+  factory tests need the saved destination policy on `AppSettings`. Simulate
+  the key store at its API boundary and keep the legacy-key check active.
 - **Keep transport doubles at the I/O boundary.** Use the real
   `_NodeProcessState` around a simulated Node pipe so its fallback and
   reader state exist. For a simulated HTTP host, set both `NO_PROXY` and

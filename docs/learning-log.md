@@ -43,6 +43,13 @@ microphone on demand, and a settings reload can retry the warm open.
 The regression test forces both thread-start errors and checks hotkey
 registration, cold capture, and the later warm open.
 
+## 2026-12-12: Exercise Azure routing with the saved credential policy
+
+Two factory tests passed a settings stub without the legacy credential
+check. Both now exercise the real settings policy, including the case of a
+missing model. A separate test fails if the factory asks a raw key store for
+a credential after the endpoint changes.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields
