@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Validate model names in scan results
+
+Blank and unknown names passed the worker output check and could overwrite
+the verified inventory with an empty list. The scanner and frozen build
+check now reject such a result. A real empty list remains valid and retired
+names still reach the Models tab for cleanup.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields

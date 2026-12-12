@@ -92,6 +92,7 @@ def test_plan_models_keeps_preferred_models_when_alternatives_are_cached():
         ({"cached_models": []}, [], True),
         ({"cached_models": ["large-v3"]}, ["large-v3"], True),
         ({"cached_models": [42, None]}, [], False),
+        ({"cached_models": ["", "unknown"]}, [], False),
         ({}, [], False),
         ({"cached_models": "large-v3"}, [], False),
         (["large-v3"], [], False),

@@ -86,6 +86,9 @@ def test_a_scan_payload_that_is_not_utf8_reads_as_no_payload(tmp_path):
     [
         ({"cached_models": []}, []),
         ({"cached_models": [42, None]}, None),
+        ({"cached_models": ["", " ", "not-a-model"]}, None),
+        ({"cached_models": ["tiny"]}, ["tiny"]),
+        ({"cached_models": ["", "unknown", "large-v3", "tiny"]}, ["large-v3", "tiny"]),
         ({}, None),
         ({"cached_models": "large-v3"}, None),
         (["large-v3"], None),

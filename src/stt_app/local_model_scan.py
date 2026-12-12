@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .config import RETIRED_LOCAL_MODEL_REPOS, VALID_MODEL_SIZES
 from .process_tree import no_window_flags
 
 LOCAL_MODEL_SCAN_WORKER_ARG = "--local-model-scan-worker"
@@ -91,7 +92,12 @@ def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
     values = payload.get("cached_models")
     if not isinstance(values, list):
         return None
-    models = [value for value in values if isinstance(value, str)]
+    models = [
+        value
+        for value in values
+        if isinstance(value, str)
+        and (value in VALID_MODEL_SIZES or value in RETIRED_LOCAL_MODEL_REPOS)
+    ]
     # A malformed nonempty list cannot verify that the cache is empty.
     return models if models or not values else None
 
