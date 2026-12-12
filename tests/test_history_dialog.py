@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from PySide6 import QtCore, QtTest, QtWidgets
@@ -289,6 +290,49 @@ def test_typing_larger_limit_does_not_confirm_intermediate_digits(
 
     assert settings_store.load().history_max_items == 300
     assert history_store.count() == 224
+    _ = app
+
+
+def test_import_does_not_inspect_audio_from_the_imported_entry(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    import_path = tmp_path / "import.json"
+    referenced_file = tmp_path / "unrelated.wav"
+    import_path.write_text(
+        json.dumps(
+            [
+                {
+                    "text": "Imported transcript",
+                    "source_audio_path": str(referenced_file),
+                    "source_recording_id": "synthetic-recording-id",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args, **_kwargs: (str(import_path), "JSON files (*.json)"),
+    )
+    _record_message_boxes(monkeypatch, kind="information")
+    inspected = []
+    original_is_file = Path.is_file
+
+    def is_file(path, *args, **kwargs):
+        if path == referenced_file:
+            inspected.append(path)
+            return True
+        return original_is_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    dialog = HistoryDialog(history_store, settings_store)
+    dialog._import_history()
+
+    assert dialog._selected_entries()[0].text == "Imported transcript"
+    assert inspected == []
+    assert not dialog._show_audio_button.isEnabled()
     _ = app
 
 

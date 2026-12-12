@@ -155,8 +155,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   restore the old backup. A failed backup refresh after a successful deletion
   leaves no stale copy to restore. History accepts only nonblank string
   transcripts, so a list containing nulls or other non-text values cannot
-  supersede a usable backup. An imported timestamp outside the display
-  timezone's supported range is shown as stored.
+  replace a usable backup. A snapshot containing both valid and invalid
+  rows shows its valid rows and refuses writes. It leaves both snapshots
+  intact because the valid primary rows can be newer and backup-only rows
+  can represent edits or deletions. Settings recovery treats the count as
+  unknown. An imported timestamp outside the display timezone's supported
+  range is shown as stored.
 - **`quarantine_corrupt_file(include_backup=True)` only for a backup known
   unusable** (the `payload is None` arm); a parsed payload of the wrong shape
   quarantines only its `source` file (`ProviderConnectionTestStore` lost both).
@@ -231,6 +235,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   unlimited"). The Settings tab persists a switch to unlimited at once (via
   `_settings_store` and `dataclasses.replace` on `_loaded_settings`), so Save
   sees no phantom change.
+- **History JSON imports are text records.** Import strips the recording
+  ID and audio path before saving and showing entries. Automatic selection
+  in History must never inspect a path supplied by an imported document.
+  Native profile reads, history edits and exports keep their recording
+  links.
 - **History audio linkage is shared; the retranscribe paths differ on
   purpose.** `history_audio.py` resolves audio (`source_audio_path`, else the
   managed last recording only while it describes that entry) and

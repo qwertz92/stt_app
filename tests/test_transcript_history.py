@@ -498,14 +498,17 @@ def test_update_entry_text_replaces_selected_item(tmp_path):
 
 def test_export_and_import_roundtrip(tmp_path):
     source = TranscriptHistoryStore(path=tmp_path / "source.json")
+    linked_entry = TranscriptHistoryEntry.new(
+        text="one",
+        engine="local",
+        model="small",
+        mode="batch",
+        source_recording_id="synthetic-recording-id",
+        source_audio_path=str(tmp_path / "recording.wav"),
+    )
     source.save(
         [
-            TranscriptHistoryEntry.new(
-                text="one",
-                engine="local",
-                model="small",
-                mode="batch",
-            ),
+            linked_entry,
             TranscriptHistoryEntry.new(
                 text="two",
                 engine="local",
@@ -521,6 +524,10 @@ def test_export_and_import_roundtrip(tmp_path):
 
     assert count == 2
     assert [item.text for item in imported] == ["one", "two"]
+    assert imported[0] == replace(
+        linked_entry, source_recording_id="", source_audio_path=""
+    )
+    assert source.load()[0] == linked_entry
 
 
 @pytest.mark.parametrize("destination", ["primary", "backup"])
@@ -705,6 +712,59 @@ def test_a_list_primary_that_holds_no_entry_falls_through_to_the_backup(tmp_path
         assert [item.name for item in folder.iterdir() if ".corrupt." in item.name], (
             f"{damaged}: the damaged primary was overwritten instead of kept"
         )
+
+
+@pytest.mark.parametrize("operation", ["append", "import", "edit", "clear", "save"])
+def test_partial_primary_preserves_both_snapshots(tmp_path, operation):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    newer = _dated("2026-08-31T09:00:00+00:00", "primary-only transcript")
+    older = _dated("2026-08-30T09:00:00+00:00", "backup-only transcript")
+    incoming = _dated("2026-09-01T09:00:00+00:00", "incoming transcript")
+    store.save([newer])
+    primary = json.loads(path.read_text(encoding="utf-8"))
+    store.save([older])
+    path.write_text(json.dumps([*primary, {"text": None}]), encoding="utf-8")
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+
+    assert store.load() == [newer]
+    with pytest.raises(StoreUnavailableError, match="partially damaged"):
+        if operation == "append":
+            store.add_entry(incoming, max_items=0)
+        elif operation == "import":
+            store.append_import_entries([incoming], max_items=0, confirmed_count=1)
+        elif operation == "edit":
+            store.update_entry_text(newer, "updated text")
+        elif operation == "clear":
+            store.clear()
+        else:
+            store.save([incoming])
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    assert TranscriptHistoryStore.snapshot_count(path) is None
+
+
+def test_partial_backup_remains_in_place_when_it_is_the_only_readable_copy(tmp_path):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    entry = _dated("2026-08-30T09:00:00+00:00", "backup transcript")
+    store.save([entry])
+    decoded = json.loads(backup.read_text(encoding="utf-8"))
+    backup.write_text(json.dumps([*decoded, {"text": None}]), encoding="utf-8")
+    path.write_text("damaged", encoding="utf-8")
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+
+    assert store.load() == [entry]
+    with pytest.raises(StoreUnavailableError, match="partially damaged"):
+        store.clear()
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
 
 
 def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):

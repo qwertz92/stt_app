@@ -20,6 +20,20 @@ custom endpoint before testing whether a key is available for that route.
 The distribution instructions now account for the manual release workflow's
 fresh install on Windows ARM64.
 
+## 2026-12-12. Protect recording links and partially damaged History
+
+An imported History file could make the standalone dialog inspect its audio
+path as soon as it selected a row. Imports now retain the transcript metadata
+and discard the recording ID and path. Selecting and editing a native entry
+still use its recording links.
+
+A History snapshot with one readable transcript also won when other rows
+were damaged. The next write could replace both the damaged primary and its
+intact backup with a filtered subset. The store now displays the readable
+rows from such a snapshot and preserves both files until repair. An intact
+backup may be older than the surviving primary rows, so the store avoids
+guessing which backup-only rows belong to the current history.
+
 ## 2026-12-12: Keep Ctrl+V in its selected native field
 
 The foreground HWND stayed the same when focus moved between native fields
