@@ -878,7 +878,12 @@ class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
             send_queue.put(payload, timeout=max(0.0, float(block_timeout_s)))
         except queue.Full as exc:
             with self._stream_lock:
+                prior_error = self._stream_error
                 self._record_audio_queue_full_locked()
+            if prior_error is not None:
+                raise TranscriptionError(
+                    self._format_stream_error(prior_error)
+                ) from None
             raise _audio_queue_full_error() from exc
 
     def _record_audio_queue_full_locked(self) -> None:

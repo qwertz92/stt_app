@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep the audio of stashed streaming text
+
+Cancel can leave the controller with usable live text even when the provider
+returns none. The cancellation now links its WAV from History before
+releasing the request, including a queued finalizer or a Quit while the
+worker is still blocked. This keeps an older Retry target intact. If the
+provider reports a socket failure while buffered audio is still being
+handed over, that failure survives the canceled queue wait and retains
+the recording for Retry. Regression tests control the handoff and shutdown
+order with synthetic audio.
+
 ## 2026-12-12. Keep provider checks on the profile they read
 
 Replacing a reachable profile directory during the route lookup could leave

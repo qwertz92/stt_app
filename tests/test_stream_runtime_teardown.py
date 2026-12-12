@@ -12,12 +12,14 @@ from conftest import FakeCapture, FakeSettingsStore, make_controller
 
 from stt_app.audio_capture import AudioCaptureError
 from stt_app.config import FALLBACK_HOTKEY
+from stt_app.last_recording_store import LastRecordingStore
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import deepgram_provider, elevenlabs_realtime, soniox_stream
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.elevenlabs_provider import ElevenLabsTranscriber
 from stt_app.transcriber.soniox_provider import SonioxTranscriber
 from stt_app.transcript_history import TranscriptHistoryStore
+from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
 
 def _make_streaming_controller():
@@ -427,7 +429,16 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         controller.shutdown()
 
 
-@pytest.mark.parametrize("outcome", ["queue push times out", "connect join times out"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "queue push times out",
+        "connect join times out",
+        "provider failure",
+        "provider failure at join timeout",
+        "queued failure",
+    ],
+)
 def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
     monkeypatch, outcome
 ):
@@ -437,10 +448,12 @@ def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
     release_push = Event()
     entered_join = Event()
     allow_join = Event()
+    release_executor = Event()
     aborted = Event()
 
     class Provider:
         def start_stream(self, *, on_partial, on_error):
+            self.on_error = on_error
             entered_connect.set()
             assert allow_connect.wait(3)
 
@@ -463,9 +476,7 @@ def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
     monkeypatch.setattr("stt_app.controller.STREAMING_CONNECT_JOIN_TIMEOUT_S", 0.1)
     controller, app = _make_streaming_controller()
     failures = []
-    controller.transcription_failed.connect(
-        lambda _token, error: failures.append(error)
-    )
+    controller.background_transcription_failed.connect(failures.append)
     previous_retry = b"RIFF separate failed recording"
     controller._hold_failed_audio_for_retry(previous_retry, "")
     original_await = controller._await_stream_connect
@@ -477,32 +488,146 @@ def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
 
     monkeypatch.setattr(controller, "_await_stream_connect", pause_connect_join)
     connect_thread = None
+    queued = outcome == "queued failure"
+    provider_failed = outcome in (
+        "provider failure",
+        "provider failure at join timeout",
+        "queued failure",
+    )
+    join_times_out = outcome in (
+        "connect join times out",
+        "provider failure at join timeout",
+    )
+    executor_task = None
     try:
+        if queued:
+            executor_task = controller._stream_finalize_executor_for(
+                controller.settings
+            ).submit(release_executor.wait, 8)
         controller.start_recording()
         connect_thread = controller._stream_connect_thread
         assert entered_connect.wait(3)
-        controller._audio_capture._wav_bytes = b"RIFF captured synthetic audio"
+        captured = b"RIFF captured synthetic audio"
+        controller._audio_capture._wav_bytes = captured
         controller._audio_capture.chunk_callback(b"buffered frame")
         allow_connect.set()
         assert entered_push.wait(3)
         controller.stop_recording()
         job = controller._jobs[controller._active_request_token]
-        assert entered_join.wait(3)
+        if not queued:
+            assert entered_join.wait(3)
+        if provider_failed:
+            provider.on_error("The connection broke during the buffered audio flush.")
+            app.processEvents()
+            assert failures == []  # the finalizer owns the result now
         controller.cancel_current_action()
-        if outcome == "queue push times out":
+        if not join_times_out:
             release_push.set()
             connect_thread.join(timeout=3)
             assert not connect_thread.is_alive()
         allow_join.set()
-        job.future.result(timeout=3)
+        if queued:
+            assert job.future.cancelled()
+        else:
+            job.future.result(timeout=3)
         app.processEvents()
-        assert failures == []
-        assert controller._last_failed_wav_bytes == previous_retry
+        if provider_failed:
+            [failure] = failures
+            assert "The connection broke during the buffered audio flush." in failure
+            assert controller._last_failed_wav_bytes == captured
+        else:
+            assert failures == []
+            assert controller._last_failed_wav_bytes == previous_retry
     finally:
         allow_connect.set()
         allow_join.set()
+        release_executor.set()
         release_push.set()
+        if executor_task is not None:
+            executor_task.result(timeout=3)
         if connect_thread is not None:
             connect_thread.join(timeout=3)
         controller.shutdown()
     assert aborted.is_set()
+
+
+@pytest.mark.parametrize(
+    "ending", ["cancel running", "cancel queued", "quit after cancel"]
+)
+def test_canceled_finalize_keeps_the_wav_linked_to_its_stashed_partial(
+    monkeypatch, tmp_path, ending
+):
+    entered_finalize = Event()
+    release_finalize = Event()
+
+    class Provider:
+        def start_stream(self, *, on_partial, on_error):
+            on_partial("known incomplete text")
+
+        def stop_stream(self):
+            entered_finalize.set()
+            assert release_finalize.wait(5)
+            raise TranscriptionCanceled()
+
+        def abort_stream(self):
+            pass
+
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: Provider()
+    )
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+    last_recording = LastRecordingStore(
+        audio_path=tmp_path / "last.wav", state_path=tmp_path / "last.json"
+    )
+    settings = AppSettings(engine="deepgram", mode="streaming", has_deepgram_key=True)
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(settings),
+        history_store=history,
+        unfinished_recording_store=unfinished,
+        last_recording_store=last_recording,
+    )
+    captured = b"RIFF captured synthetic audio"
+    previous_retry = b"RIFF separate failed recording"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    paused_worker = None
+    try:
+        if ending == "cancel queued":
+            paused_worker = controller._stream_finalize_executor.submit(
+                release_finalize.wait, 5
+            )
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=3)
+        controller._audio_capture._wav_bytes = captured
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        # Represent the slot moving on without an archive. The recording is
+        # now held by the request and its previously secured recovery copy.
+        controller._secure_recordings_without_transcript()
+        assert unfinished.find(job.source_recording_id) is not None
+        if ending != "cancel queued":
+            assert entered_finalize.wait(3)
+        controller.cancel_current_action()
+        if ending == "quit after cancel":
+            # Match the app's aboutToQuit order while the worker is still blocked.
+            controller.begin_transcription_shutdown()
+            controller.preserve_transcription_on_shutdown()
+            assert not job.future.done()
+        elif ending == "cancel running":
+            release_finalize.set()
+            job.future.result(timeout=3)
+            app.processEvents()
+        else:
+            assert job.future.cancelled()
+
+        [entry] = history.load()
+        assert entry.text == "known incomplete text"
+        assert entry.source_audio_path
+        assert Path(entry.source_audio_path).read_bytes() == captured
+        assert controller._last_failed_wav_bytes == previous_retry
+    finally:
+        release_finalize.set()
+        if paused_worker is not None:
+            paused_worker.result(timeout=3)
+        controller.shutdown()

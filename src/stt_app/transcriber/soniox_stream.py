@@ -472,7 +472,10 @@ class SonioxStreamSession:
                 self._queue.put(piece, timeout=max(0.0, float(block_timeout_s)))
             except queue.Full as exc:
                 with self._lock:
+                    prior_error = self._error
                     self._queue_full_locked()
+                if prior_error is not None:
+                    raise TranscriptionError(self._format_error(prior_error)) from None
                 raise self._queue_full_error() from exc
 
     def _queue_full_locked(self) -> None:

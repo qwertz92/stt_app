@@ -368,6 +368,11 @@ def _join_transcripts(texts: list[str]) -> str:
     return joined
 
 
+class _StreamConnectFailure(NamedTuple):
+    text: str
+    from_runtime_callback: bool = False
+
+
 @dataclass(slots=True)
 class _TranscriptionJob:
     """A submitted transcription tracked for the queue and per-job insertion.
@@ -1232,7 +1237,7 @@ class DictationController(QtCore.QObject):
         # cleared with the session: a cancel resets the session while the
         # worker is still parked in its join, and the next dictation's own
         # handshake may fail before the worker has read its record.
-        self._stream_connect_failures: dict[int, str] = {}
+        self._stream_connect_failures: dict[int, _StreamConnectFailure] = {}
         self._active_stream_transcriber = None
         self._active_stream_runtime_lease: _TranscriberRuntimeLease | None = None
         self._active_stream_audio_cancellation: StreamAudioCancellation | None = None
@@ -1691,6 +1696,10 @@ class DictationController(QtCore.QObject):
 
     @staticmethod
     def _job_recording_needs_recovery(job: _TranscriptionJob) -> bool:
+        if job.stashed_partial.strip():
+            # A rescued partial keeps its WAV in the unfinished store, so
+            # even a refused History write leaves it available for recovery.
+            return not job.audio_copied
         if not job.aborting:
             return not job.insertion_deferred or job.history_refused
         # Cancel ordinarily discards the recording. A worker that already
@@ -2851,6 +2860,7 @@ class DictationController(QtCore.QObject):
         # matched, and its provider's late `on_error` tore down whatever the
         # user had started since.
         self._stream_session_token = connect_token
+        cancellation: StreamAudioCancellation | None = None
         set_audio_cancellation = getattr(
             transcriber, "set_stream_audio_cancellation", None
         )
@@ -2876,6 +2886,19 @@ class DictationController(QtCore.QObject):
             # provider whose session was cancelled still owns this closure and
             # must be answered with the identity of the session it was
             # registered for, never with whatever is live by then.
+            with self._stream_preconnect_lock:
+                if (
+                    self._stream_preconnect_chunks is not None
+                    and not self._stream_audio_retired(generation)
+                    and (cancellation is None or not cancellation.requested())
+                ):
+                    # Stop owns errors during its buffered handoff. Store the
+                    # provider's cause before the queued Qt signal can be
+                    # ignored by Stop or by Cancel's retired session token.
+                    self._stream_connect_failures.setdefault(
+                        generation,
+                        _StreamConnectFailure(error_text, from_runtime_callback=True),
+                    )
             self._emit_stream_runtime_failure(connect_token, error_text)
 
         def _on_partial(text: str) -> None:
@@ -2906,9 +2929,13 @@ class DictationController(QtCore.QObject):
             # Flush here, on this thread, while still ordered ahead of any
             # further callback: `_on_stream_audio_chunk` keeps appending to the
             # buffer until it is cleared under the same lock.
-            failure = self._flush_preconnect_buffer(generation, transcriber)
+            failure = self._flush_preconnect_buffer(
+                generation, transcriber, cancellation
+            )
             if failure is not None:
-                self._record_stream_connect_failure(generation, failure)
+                failure = self._record_stream_connect_failure(
+                    generation, failure, keep_earlier_report=True
+                )
             self.stream_connect_finished.emit(
                 generation, failure is None, failure or ""
             )
@@ -2944,7 +2971,9 @@ class DictationController(QtCore.QObject):
             return str(exc) or "Streaming failed to start."
         return f"Failed to start streaming: {exc}"
 
-    def _flush_preconnect_buffer(self, generation: int, transcriber) -> str | None:
+    def _flush_preconnect_buffer(
+        self, generation: int, transcriber, cancellation: StreamAudioCancellation | None
+    ) -> str | None:
         """Hand buffered audio to the now-ready stream. Returns an error text.
 
         Runs on the connect worker thread, never on the PortAudio callback, so
@@ -2997,8 +3026,9 @@ class DictationController(QtCore.QObject):
                     # Cancel or Quit can stop the sender while this push is
                     # waiting for a queue slot. Its timeout then belongs to
                     # the interrupted handoff, not to a new provider failure.
-                    if isinstance(exc.__cause__, Full) and self._stream_audio_retired(
-                        generation
+                    if isinstance(exc.__cause__, Full) and (
+                        self._stream_audio_retired(generation)
+                        or (cancellation is not None and cancellation.requested())
                     ):
                         return None
                     self._logger.exception("Failed to flush buffered stream audio")
@@ -3035,7 +3065,9 @@ class DictationController(QtCore.QObject):
             self._stream_chunk_error_reported = True
             self._stream_preconnect_chunks = None
 
-    def _record_stream_connect_failure(self, generation: int, error_text: str) -> None:
+    def _record_stream_connect_failure(
+        self, generation: int, error_text: str, *, keep_earlier_report: bool = False
+    ) -> str:
         """Keep a failed handshake's cause for the finalize that joins it.
 
         Under the handshake's own generation, and not gated on the live one:
@@ -3047,13 +3079,22 @@ class DictationController(QtCore.QObject):
         published and reported "Streaming session is not active" for a
         handshake that had failed on an invalid key (the wave-12
         concurrency lens). The record is the joining finalize's to consume.
+        An already reported runtime cause is more specific than a flush failure.
         """
         with self._stream_preconnect_lock:
-            self._stream_connect_failures[generation] = error_text
+            earlier = self._stream_connect_failures.get(generation)
+            if keep_earlier_report and earlier is not None:
+                error_text = earlier.text
+            self._stream_connect_failures[generation] = _StreamConnectFailure(
+                error_text
+            )
+        return error_text
 
-    def _stream_connect_failure_for(self, job: _TranscriptionJob | None) -> str | None:
+    def _stream_connect_failure_for(
+        self, job: _TranscriptionJob | None
+    ) -> _StreamConnectFailure | None:
         """Take the recorded failure of the handshake `job` finalizes, if any."""
-        if job is None:
+        if job is None or job.mode != "streaming":
             return None
         with self._stream_preconnect_lock:
             return self._stream_connect_failures.pop(job.connect_generation, None)
@@ -6057,6 +6098,11 @@ class DictationController(QtCore.QObject):
         partial = (job.stashed_partial or "").strip()
         if not partial:
             return
+        if not job.audio_copied:
+            # The managed recording is replaceable, and a canceled finalize
+            # does not populate Retry. Use the recovery store so neither
+            # Cancel nor Quit needs to open the archive to preserve the WAV.
+            self._keep_audio_of_a_delivery(job, archive=False)
         self._logger.info(
             "streaming_partial_rescued token=%s chars=%d",
             job.token,
@@ -6492,8 +6538,15 @@ class DictationController(QtCore.QObject):
                 canceled_before_start = False
         if canceled_before_start:
             self._release_stream_job_runtime(job, abort=True)
-            self._drop_request_audio(request_token)
-            self._finish_transcription_job(request_token)
+            connect_failure = self._stream_connect_failure_for(job)
+            if connect_failure is not None:
+                self._on_transcription_failed(
+                    connect_failure.text,
+                    request_token=request_token,
+                    flush_deferred=False,
+                )
+            else:
+                self._finish_canceled_transcription(request_token)
         else:
             # Hide the aborting row while the worker winds down.
             self._update_queue_overlay()
@@ -8212,15 +8265,10 @@ class DictationController(QtCore.QObject):
         if job is not None:
             job.runtime_transcriber = transcriber
         try:
-            if transcription_shutdown_requested():
-                raise TranscriptionCanceled()
-            if job is not None and job.aborting:
-                self._logger.info(
-                    "stream_finalize_skipped_before_start token=%s engine=%s model=%s",
-                    request_token,
-                    job.engine,
-                    job.model,
-                )
+            if transcription_shutdown_requested() or (job is not None and job.aborting):
+                connect_failure = self._stream_connect_failure_for(job)
+                if connect_failure is not None:
+                    raise TranscriptionError(connect_failure.text)
                 raise TranscriptionCanceled()
             if transcriber is None:
                 raise TranscriptionError("Streaming session was not initialized.")
@@ -8228,11 +8276,18 @@ class DictationController(QtCore.QObject):
             # handshake or buffered audio push returns, including on Cancel.
             interrupt_connect = not self._await_stream_connect(job)
             connect_failure = self._stream_connect_failure_for(job)
-            if connect_failure is not None:
-                raise TranscriptionError(connect_failure)
+            canceled = transcription_shutdown_requested() or (
+                job is not None and job.aborting
+            )
+            if connect_failure is not None and (
+                not connect_failure.from_runtime_callback
+                or interrupt_connect
+                or canceled
+            ):
+                raise TranscriptionError(connect_failure.text)
             # A successful handshake can return after Cancel or Quit.
             # Do not start draining the provider in that case.
-            if transcription_shutdown_requested() or (job is not None and job.aborting):
+            if canceled:
                 raise TranscriptionCanceled()
             if interrupt_connect:
                 raise TranscriptionError(
@@ -10309,22 +10364,28 @@ class DictationController(QtCore.QObject):
         """A worker confirmed it stopped before producing a transcript."""
         if self._shutdown_started:
             return
-        self._drop_request_audio(request_token)
+        if self._active_request_token == request_token:
+            self._active_request_token = None
+            self._last_transcribe_settings = None
+        self._finish_canceled_transcription(request_token)
+        self._flush_deferred_background_results()
+
+    def _finish_canceled_transcription(self, request_token: int) -> None:
         job = self._jobs.get(request_token)
-        if job is not None:
-            # Cancelled: the user discarded it, unless a failure of the same
-            # recording still waits for Retry (a cancelled retry).
+        if job is not None and job.mode == "streaming":
+            job.seal_stream_partial()
+        # Link the stashed text's recording before releasing its request WAV.
+        self._finish_transcription_job(request_token)
+        self._drop_request_audio(request_token)
+        if job is not None and not job.stashed_partial.strip():
+            # Cancel without a transcript discards the audio unless a failure
+            # of the same recording still waits for Retry (a canceled retry).
             self._release_secured_recording(
                 job.source_recording_id,
                 still_needed_for_retry=self._recording_still_pending(
                     job.source_recording_id, excluding=request_token
                 ),
             )
-        if self._active_request_token == request_token:
-            self._active_request_token = None
-            self._last_transcribe_settings = None
-        self._finish_transcription_job(request_token)
-        self._flush_deferred_background_results()
 
     @QtCore.Slot(int, str)
     def _on_transcription_failed_result(
@@ -10392,6 +10453,7 @@ class DictationController(QtCore.QObject):
         *,
         request_token: int | None = None,
         stopped_audio: tuple[bytes, str] | None = None,
+        flush_deferred: bool = True,
     ) -> None:
         # Whether this failure's own audio is in the retry slot, which is
         # what the Error's Retry button and its guidance are about. It
@@ -10442,7 +10504,8 @@ class DictationController(QtCore.QObject):
                 if self._active_request_token == request_token:
                     self._active_request_token = None
                 self._finish_transcription_job(request_token)
-                self._flush_deferred_background_results()
+                if flush_deferred:
+                    self._flush_deferred_background_results()
                 return
             self._active_request_token = None
             # A failure whose audio was retained replaces the slot; one with

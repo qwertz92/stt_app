@@ -491,9 +491,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     over removes it from the registry, moved or not: the review of
     2026-11-25 reproduced a move that failed (recordings folder not
     writable), History linking the file in the unfinished folder, and the
-    release then unlinking it. A cancel deletes it unless the recording still waits elsewhere
-    (Retry, another live job: `_recording_still_pending`), and so does the
-    quit for an aborting job and a finished one waiting for its paste. A failure pushed out of the in-memory Retry list
+    release then unlinking it. A Cancel keeps the file if Retry or another
+    job still needs it (`_recording_still_pending`) or if the streaming
+    finalizer left a usable partial. The partial's History entry links the
+    file in the unfinished store even if Cancel retired a queued worker or
+    Quit arrived before the worker returned. Quit can release an aborting
+    job's secured file once its audio is no longer needed. A failure pushed
+    out of the in-memory Retry list
     (`RETRY_OLDER_FAILURES_MAX`) is written there instead of dropped
     (`_keep_dropped_failure`, logged `retry_failure_dropped ... kept=<path>`)
     and leaves the registry, so nothing in the session deletes it; when that

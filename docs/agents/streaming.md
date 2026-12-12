@@ -317,6 +317,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   still takes its failure path. The same cancellation rule applies to a
   preconnect push or join that runs out of time after retirement. A
   recorded handshake failure is still reported by its own finalizer.
+  A provider error reported during the buffered handoff is recorded under
+  the same handshake generation. If the sender already failed, a bounded
+  push that finds its queue full reports that error instead of saturation.
+  If the finalizer produces no text but the controller has a stashed partial,
+  it links the WAV in the unfinished store before releasing the request.
+  This also covers a canceled queued finalizer and a Quit before the worker
+  returns. Those cancellations leave Retry alone.
   A frame already entering the socket can finish.
   AssemblyAI's public streaming SDK
   owns its writer queue. The app stops offering it audio and starts
@@ -342,21 +349,20 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   - `_stream_finalize_pending` (set by the submit, cleared by the reset)
     mutes the connect signal's `ok=True` arm while `_streaming_recording` is
     still True, so "Finalizing..." is not overwritten; clear it per session.
-  - A post-stop handshake or flush failure is recorded by the connect thread
-    in `_stream_connect_failures` (dict by generation, under
-    `_stream_preconnect_lock`) before emitting; the joining worker consumes
-    it via `job.connect_generation`, tears down
-    (`_abort_stream_after_failed_connect`) and raises it; the `not ok` arm
-    returns while the flag is set. The record is the handshake's: written
-    unconditionally, pruned at the next handshake's begin to what a
-    registered job can read; a cancel's reset must not clear it.
+  - The connect thread records its failure in `_stream_connect_failures`
+    (dict by generation, under `_stream_preconnect_lock`) before emitting.
+    A runtime failure reported while its buffer is still draining also goes
+    there, before the Qt signal. The joining worker consumes the record via
+    `job.connect_generation`, aborts the runtime and raises the cause. The
+    `not ok` arm returns while finalization is pending. The next handshake
+    prunes records no registered job can read. Cancel's reset keeps them.
   - Cancel and capture failure still retire the handshake
     (`_abort_streaming_session`, `_teardown_pending_stream_connect`; a test
     pins it).
-  - A runtime failure after the stop belongs to the finalize:
-    `_on_stream_runtime_failed` returns while `_stream_finalize_pending`
-    (`stream_runtime_failed_after_stop`, INFO); `stop_stream()` returns the
-    text or recorded failure, so it is reported once.
+  - Once buffered audio has reached the provider, the finalize owns a runtime
+    failure after Stop. `_on_stream_runtime_failed` returns while
+    `_stream_finalize_pending` (`stream_runtime_failed_after_stop`, INFO).
+    `stop_stream()` returns the text or recorded failure, so it is reported once.
 - **Remote stream finalizes have their own worker**
   (`_stream_finalize_executor_for`): `_executor` stays `max_workers=1` for
   local models; a socket drain must not wait behind a local batch. Local
