@@ -215,6 +215,34 @@ def test_command_approval_uses_the_normalized_url_and_stays_at_that_url():
         dialog.deleteLater()
 
 
+def test_whitespace_does_not_approve_a_key_command_at_a_new_url():
+    dialog, _store = _dialog()
+    try:
+        command = dialog.custom_key_command_edit
+        dialog.custom_endpoint_edit.setText("https://another.example/v1")
+        command.end(False)
+        QtTest.QTest.keyClicks(command, " ")
+        assert "Re-enter or clear Key Command" in (
+            dialog._import_engine_credential_issue("custom") or ""
+        )
+
+        command.clear()
+        QtTest.QTest.keyClicks(command, _STORED.custom_key_command)
+        assert dialog._import_engine_credential_issue("custom") is None
+
+        dialog.custom_endpoint_edit.setText("https://third.example/v1")
+        command.end(False)
+        QtTest.QTest.keyClicks(command, " ")
+        assert "Re-enter or clear Key Command" in (
+            dialog._import_engine_credential_issue("custom") or ""
+        )
+
+        command.setText("different-helper --test")
+        assert dialog._import_engine_credential_issue("custom") is None
+    finally:
+        dialog.deleteLater()
+
+
 def test_fetch_models_fills_the_combo_from_the_typed_fields(monkeypatch):
     seen: list[dict] = []
 

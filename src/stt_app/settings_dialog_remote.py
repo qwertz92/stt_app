@@ -640,7 +640,7 @@ class _RemoteProvidersMixin:
             f"token for {CUSTOM_KEY_COMMAND_TTL_S / 60:.0f} minutes and "
             "overrides the stored key. Run without a shell, e.g. "
             "wsl.exe -e /path/to/token-helper. Re-enter or clear it after "
-            "changing the Base URL."
+            "changing the Base URL. Clear it first if pasting the same command."
         )
         # A command alone makes the endpoint testable and runnable.
         self.custom_key_command_edit.textChanged.connect(
@@ -709,7 +709,17 @@ class _RemoteProvidersMixin:
         )
 
     def _on_custom_key_command_changed(self, _text: str) -> None:
-        self._approved_custom_key_command = self._shown_custom_key_command_pair()
+        pair = self._shown_custom_key_command_pair()
+        previous = self._approved_custom_key_command
+        previous_command = (
+            previous[1]
+            if previous is not None
+            else self._populated_settings.custom_key_command.strip()
+        )
+        # Clearing the field makes re-entry meaningful. Surrounding spaces
+        # leave the normalized command unchanged and retain its previous route.
+        if pair[1] != previous_command:
+            self._approved_custom_key_command = pair
         self._on_provider_configuration_changed("custom")
 
     def _custom_key_command_route_issue(self) -> str | None:

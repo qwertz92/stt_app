@@ -136,6 +136,12 @@ requires entering the helper again at the new URL, or clearing it to switch
 authentication. Both Save paths validate the merged pair against a complete
 configuration. Existing profiles keep their command on the same destination.
 Tests use synthetic helpers and cover the Settings actions and saved runtime.
+Leading or trailing whitespace alone previously approved a command for the
+new URL. Approval now follows changes to the trimmed command, so clearing
+and re-entering the same helper still works.
+The model-list regression now checks the rejected move before entering the
+command at the new URL. After the approved save it checks that the old list
+was removed.
 
 ## 2026-12-12: Drop queued cloud audio after cancel or quit
 
