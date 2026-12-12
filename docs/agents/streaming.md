@@ -48,6 +48,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   retire a later revision in the Qt queue. When the callback handoff is
   sealed, the job takes ownership of that partial and clears the older Qt
   fallback. Quit and a late finalizer failure keep the sealed text.
+- **Capture and preconnect handoffs stop on Cancel or Quit.**
+  The capture callback and the preconnect flush check the shared shutdown
+  signal or their session's retirement before each provider handoff.
+  Clipboard and recording-store cleanup can run before the provider is
+  closed. A push already in progress retains the runtime lease until it
+  returns. After a successful handshake, a finalizer checks for Cancel or
+  Quit before it starts the provider stop. A provider stop already under
+  way can still return text, and a recorded handshake failure stays with
+  the finalizer that waited for it.
 - **AssemblyAI realtime (v3)**: never reintroduce v2 realtime or
   earlier Universal-Streaming. `assemblyai.streaming.v3.StreamingClient`,
   model `ASSEMBLYAI_STREAMING_MODEL` (`assemblyai-stt-3-7-realtime` since

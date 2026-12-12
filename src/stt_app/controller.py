@@ -173,6 +173,7 @@ from .transcriber.base import (
     TranscriptionError,
     request_transcription_shutdown,
     transcript_has_gap,
+    transcription_shutdown_requested,
 )
 from .transcript_history import (
     TranscriptHistoryEntry,
@@ -2866,7 +2867,7 @@ class DictationController(QtCore.QObject):
         """
         while True:
             with self._stream_preconnect_lock:
-                if generation != self._stream_connect_generation:
+                if self._stream_audio_retired(generation):
                     # A newer session owns the buffer now. Refusing to push is
                     # not enough -- clearing it here destroyed the *live*
                     # session's buffer, after which its audio bypassed
@@ -2885,11 +2886,10 @@ class DictationController(QtCore.QObject):
                 self._stream_preconnect_chunks = []
             for chunk in pending:
                 with self._stream_preconnect_lock:
-                    if (
-                        generation != self._stream_connect_generation
-                        or self._stream_preconnect_chunks is None
-                    ):
+                    if self._stream_preconnect_chunks is None:
                         return None
+                if self._stream_audio_retired(generation):
+                    return None
                 try:
                     transcriber.push_audio_chunk(
                         chunk,
@@ -6331,12 +6331,15 @@ class DictationController(QtCore.QObject):
             job.insertion_deferred = False
             self._finish_transcription_job(request_token)
             return
-        self._mark_job_recording_canceled(job, foreground=foreground)
-        if (
+        ends_current_stream = (
             request_token == self._active_request_token
             and job.mode == "streaming"
             and self._streaming_recording
-        ):
+        )
+        if ends_current_stream:
+            self._stream_abort_requested = True
+        self._mark_job_recording_canceled(job, foreground=foreground)
+        if ends_current_stream:
             # This job is the pending streaming finalize; stopping it ends the
             # streaming session. Clear the session state so the next recording
             # is not blocked waiting on a finalize that now resolves
@@ -8077,36 +8080,40 @@ class DictationController(QtCore.QObject):
         if job is not None:
             job.runtime_transcriber = transcriber
         try:
+            if transcription_shutdown_requested():
+                raise TranscriptionCanceled()
             if job is not None and job.aborting:
-                terminal_kind = "canceled"
-                terminal_payload = ""
                 self._logger.info(
                     "stream_finalize_skipped_before_start token=%s engine=%s model=%s",
                     request_token,
                     job.engine,
                     job.model,
                 )
+                raise TranscriptionCanceled()
+            if transcriber is None:
+                raise TranscriptionError("Streaming session was not initialized.")
+            if not self._await_stream_connect(job):
+                # The stop is bounded, but the provider must remain leased
+                # until the older handshake or buffered audio push returns.
+                interrupt_connect = True
+                raise TranscriptionError(
+                    self._stream_handshake_outlived_the_stop_text()
+                )
+            connect_failure = self._stream_connect_failure_for(job)
+            if connect_failure is not None:
+                raise TranscriptionError(connect_failure)
+            stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
+            # A successful handshake can return after Cancel or Quit.
+            # Do not start draining the provider in that case.
+            if transcription_shutdown_requested() or (job is not None and job.aborting):
+                raise TranscriptionCanceled()
+            abort = False
+            if job is not None and callable(stop_cancellable):
+                text = stop_cancellable(lambda: job.aborting)
             else:
-                if transcriber is None:
-                    raise TranscriptionError("Streaming session was not initialized.")
-                if not self._await_stream_connect(job):
-                    # The stop is bounded, but the provider must remain leased
-                    # until the older handshake or buffered audio push returns.
-                    interrupt_connect = True
-                    raise TranscriptionError(
-                        self._stream_handshake_outlived_the_stop_text()
-                    )
-                connect_failure = self._stream_connect_failure_for(job)
-                if connect_failure is not None:
-                    raise TranscriptionError(connect_failure)
-                abort = False
-                stop_cancellable = getattr(transcriber, "stop_stream_cancellable", None)
-                if job is not None and callable(stop_cancellable):
-                    text = stop_cancellable(lambda: job.aborting)
-                else:
-                    text = transcriber.stop_stream()
-                terminal_kind = "ready"
-                terminal_payload = text
+                text = transcriber.stop_stream()
+            terminal_kind = "ready"
+            terminal_payload = text
         except TranscriptionCanceled:
             terminal_kind = "canceled"
             terminal_payload = ""
@@ -8222,6 +8229,7 @@ class DictationController(QtCore.QObject):
 
     def _teardown_active_stream_runtime(self) -> tuple[bytes, str, str]:
         """Return the stopped stream's audio, retained path and queued partial."""
+        self._stream_abort_requested = True
         capture_was_open = self._audio_capture is not None
         try:
             wav_bytes, source_audio_path = self._stop_active_capture()
@@ -8251,6 +8259,13 @@ class DictationController(QtCore.QObject):
             self._teardown_pending_stream_connect(transcriber)
         return partial
 
+    def _stream_audio_retired(self, generation: int) -> bool:
+        return (
+            transcription_shutdown_requested()
+            or self._stream_abort_requested
+            or generation != self._stream_connect_generation
+        )
+
     def _on_stream_audio_chunk(self, chunk: bytes) -> None:
         """Called from the PortAudio callback thread — must be lightweight.
 
@@ -8258,9 +8273,10 @@ class DictationController(QtCore.QObject):
         main thread; we intentionally avoid Win32 API calls here because
         the PortAudio real-time thread must not block on system calls.
         """
+        generation = self._stream_connect_generation
         if self._audio_capture is None and self._stopping_capture is None:
             return
-        if self._stream_abort_requested or self._stream_chunk_error_reported:
+        if self._stream_chunk_error_reported:
             return
 
         transcriber = self._active_stream_transcriber
@@ -8271,6 +8287,8 @@ class DictationController(QtCore.QObject):
         # opened before the handshake finishes so the user can start talking
         # immediately.
         with self._stream_preconnect_lock:
+            if self._stream_audio_retired(generation):
+                return
             pending = self._stream_preconnect_chunks
             if pending is not None:
                 buffered = sum(len(item) for item in pending)
@@ -8281,6 +8299,8 @@ class DictationController(QtCore.QObject):
                     # connection this slow is going to fail anyway.
                     self._stream_preconnect_dropped = True
                 return
+        if self._stream_audio_retired(generation):
+            return
         try:
             transcriber.push_audio_chunk(chunk)
         except Exception as exc:
@@ -10507,6 +10527,7 @@ class DictationController(QtCore.QObject):
         finalize_stream: bool,
         preserve_audio: bool = False,
     ) -> None:
+        self._stream_abort_requested = True
         if beep:
             self._play_abort_beep()
 

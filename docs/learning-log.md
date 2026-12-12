@@ -21,6 +21,19 @@ Clicking the tray's Retry while the app was recording and had no failed
 audio replaced Listening with Error while capture continued. The refusal
 uses `show_overlay_error`, which routes it to the tray during the session.
 
+## 2026-12-12: Retire streaming audio before cleanup
+
+Quitting during clipboard cleanup let a later microphone frame reach the
+provider. Quitting or canceling during recording cleanup also let a released
+preconnect worker forward the rest of its buffer. The capture and flush check
+retirement at the audio handoff. A finalizer waiting for a successful
+handshake checks again before its provider stop so it cannot start draining
+after Cancel or Quit. Tests hold the live or stopped session at these
+boundaries using synthetic audio and a fake provider.
+The entry point publishes transcription shutdown before removing the tray
+icon or waiting for Settings workers. Opening the quit question still lets
+transcription run while the user decides or waits.
+
 ## 2026-12-12: Use the committed credential storage mode for new jobs
 
 After either Save button committed plaintext fallback opt-out, a locked

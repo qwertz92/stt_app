@@ -812,7 +812,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   `faulthandler.dump_traceback_later(QUIT_WATCHDOG_TIMEOUT_S, exit=True)`
   into the session's `crash.log` (below; until 2026-10-23 a second handle
   on `dictation.log`, which made a log rotation during the quit fail and the
-  handler drop every later line) as the first `aboutToQuit` handler, and logs
+  handler drop every later line) before teardown in `aboutToQuit`, and logs
   `app_exec_returned` with every non-daemon thread still alive. Why: a quit
   once removed the tray icon and kept the process alive until Ctrl+C, with
   nothing in the log; Ctrl+C cannot reach a thread blocked in native code,
@@ -821,6 +821,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   The hang's own cause is still unknown; the next one names it in the log.
   The tray's Quit reaches `app.quit` only after the quit window below is
   done, so a deliberate wait is never cut short by this watchdog.
+- **The first `aboutToQuit` handler stops new transcription uploads.**
+  The tray and Settings shut down before the controller, and Settings can
+  wait for a worker. Publish the shared transcription shutdown flag before
+  either begins. The controller also publishes it on direct shutdown.
 - **Every crash leaves a trace, and the next start says how the last session
   ended** (owner's report 2026-10-23: after a crash and a restart the log
   seemed to hold only post-restart lines). `logger.start_crash_reporting`,
@@ -829,7 +833,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     lifetime (`logs\crash.log`, held open; `CRASH_LOG_MAX_BYTES` 1 MB, then
     `crash.log.1` at the next start, one kept). Python logging never sees an
     access violation in Qt or a C extension. Each session writes a start
-    line, the first `aboutToQuit` handler (`_arm_quit_watchdog`) a "quit
+    line, the quit watchdog (`_arm_quit_watchdog`) a "quit
     started" line, and `main` an end line after `app_exec_returned`. When
     faulthandler cannot be enabled after the start line, an "unavailable"
     line follows it and the next start says nothing about that session:

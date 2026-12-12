@@ -113,6 +113,26 @@ def test_shutdown_aborts_active_stream_transcriber_without_waiting_for_finalize(
     _ = app
 
 
+def test_quit_does_not_forward_a_new_microphone_frame_during_cleanup(monkeypatch):
+    controller, app = _make_controller()
+    transcriber = FakeStreamingTranscriber()
+    controller._audio_capture = FakeCapture()
+    controller._active_stream_transcriber = transcriber
+    controller._on_stream_audio_chunk(b"before quit")
+
+    def settle_clipboard():
+        controller._on_stream_audio_chunk(b"after quit")
+
+    monkeypatch.setattr(
+        controller, "_flush_pending_clipboard_restore", settle_clipboard
+    )
+    controller.shutdown()
+
+    assert transcriber.chunks == [b"before quit"]
+    assert transcriber.aborted
+    _ = app
+
+
 def test_shutdown_cancels_preload_future():
     controller, app = _make_controller()
     mock_future = MagicMock()
@@ -6556,6 +6576,86 @@ def test_cancel_a_queued_finalize_keeps_its_provider_until_the_flush_returns(
         connect_thread.join(timeout=3)
         worker.result(timeout=3)
         controller.shutdown()
+
+
+@pytest.mark.parametrize("ending", ["quit", "cancel-live", "cancel-finalize"])
+def test_a_preconnect_flush_stops_before_slow_retirement_cleanup(monkeypatch, ending):
+    release_push = threading.Event()
+    controller, app, _, _, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(
+            monkeypatch, hold_first_push=release_push
+        )
+    )
+    connect_thread = controller._stream_connect_thread
+
+    def slow_cleanup(*_args, **_kwargs):
+        # Let the handshake worker resume between the stop decision and the
+        # end of the synchronous clipboard or recording-store cleanup.
+        release_push.set()
+        connect_thread.join(timeout=5)
+        assert not connect_thread.is_alive()
+
+    try:
+        release_connect.set()
+        assert _pump_until(app, lambda: len(transcriber.pushed) == 1)
+        if ending == "quit":
+            monkeypatch.setattr(
+                controller, "_flush_pending_clipboard_restore", slow_cleanup
+            )
+            controller.shutdown()
+        else:
+            if ending == "cancel-finalize":
+                controller.stop_recording()
+                monkeypatch.setattr(
+                    controller, "_mark_job_recording_canceled", slow_cleanup
+                )
+            else:
+                monkeypatch.setattr(
+                    controller._audio_capture,
+                    "stop",
+                    lambda **kwargs: slow_cleanup(**kwargs) or b"",
+                )
+            controller.cancel_current_action()
+        assert transcriber.pushed == [b"\x01" * 8]
+    finally:
+        release_push.set()
+        connect_thread.join(timeout=5)
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("ending", ["quit", "cancel"])
+def test_a_retired_finalizer_cannot_start_a_provider_stop_after_join(
+    monkeypatch, ending
+):
+    controller, app, _, _, transcriber, release_connect = (
+        _streaming_controller_with_a_blocked_handshake(monkeypatch)
+    )
+    waiting = threading.Event()
+    await_connect = controller._await_stream_connect
+
+    def observed_await(job):
+        waiting.set()
+        return await_connect(job)
+
+    monkeypatch.setattr(controller, "_await_stream_connect", observed_await)
+    try:
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert waiting.wait(timeout=5)
+        if ending == "quit":
+            controller.shutdown()
+        else:
+            controller.cancel_current_action()
+        release_connect.set()
+        job.future.result(timeout=5)
+
+        assert not transcriber.stopped
+        assert transcriber.aborted
+        assert not transcriber.pushed
+    finally:
+        release_connect.set()
+        controller.shutdown()
+    _ = app
 
 
 def test_a_failed_post_stop_flush_saves_its_partial_and_full_audio(

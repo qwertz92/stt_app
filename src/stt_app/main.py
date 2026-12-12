@@ -50,7 +50,7 @@ from .settings_dialog_helpers import model_move_notice_title, model_move_notices
 from .settings_store import SettingsStore, is_mode_move
 from .ssl_utils import inject_system_trust_store, sync_ca_bundle_env_vars
 from .text_inserter import TextInserter, Win32ClipboardBackend
-from .transcriber.base import transcript_has_gap
+from .transcriber.base import request_transcription_shutdown, transcript_has_gap
 from .transcriber.local_webgpu_asr import (
     NODE_PACKAGES_NOTICE_TITLE,
     set_node_packages_notice_handler,
@@ -403,7 +403,10 @@ def run() -> int:
 
     QtCore.QTimer.singleShot(0, _show_unfinished_recordings)
 
-    # Before any shutdown work, so that a step that hangs is still bounded.
+    # Stop new audio handoffs before the tray or Settings teardown can wait
+    # on a worker. The tray's confirmation and optional wait have ended.
+    app.aboutToQuit.connect(request_transcription_shutdown)
+    # Arm the watchdog before teardown so a step that hangs is still bounded.
     app.aboutToQuit.connect(lambda: _arm_quit_watchdog(crash_log, logger))
     # First: a hand-registered icon must be removed explicitly, or a dead icon
     # stays in the tray until the user hovers over it. Doing it before the
