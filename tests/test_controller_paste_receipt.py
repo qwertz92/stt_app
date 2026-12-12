@@ -397,14 +397,19 @@ def test_the_same_words_dictated_twice_keep_the_first_ones_receipt(
     """Two dictations of "okay." are two pastes. The second is no re-paste of
     the first, whose miss must still be reported."""
     check = FakePasteTargetCheck()
-    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+    controller, app, overlay, inserter, _beeps, tray = _make_with_receipts(
         monkeypatch, tmp_path, check
     )
     _dictate(controller, "okay.")
     check.answer(VERDICT_TEXT_FIELD)
     _dictate(controller, "okay.")
 
+    latest = controller._last_history_entry
     inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert (overlay.state, overlay.detail) == ("Done", "okay.")
+    assert controller._last_history_entry == latest
+    assert not controller._insert_action_text
+    assert tray
 
     rows = _rows(overlay)
     assert len(rows) == 1 and rows[0].startswith("Not inserted")
@@ -922,4 +927,131 @@ def test_dismissing_a_late_suffix_row_also_stops_the_f10_already_waiting(
     monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
     controller._on_paste_pace_timeout()
     assert [call[0] for call in inserter.calls] == [" second"]
+    controller.shutdown()
+
+
+def test_insert_of_a_join_having_the_same_words_as_a_third_entry_cannot_edit_it(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=("one", "two")
+    )
+    for text in ("one", "two", "one two"):
+        _dictate(controller, text)
+    inserter.settle(app, 101, RECEIPT_READ)
+    assert controller._last_history_entry.text == "one two"
+    entries = controller._history_store.load()
+    assert len(entries) == 3
+    inserter._fail_texts.add("one two")
+    controller.repaste_last_transcript()
+    assert len(controller._insert_action_rows) == 2
+    inserter._fail_texts.clear()
+    controller.insert_failed_text()
+    assert inserter.calls[-1][0] == "one two"
+    assert not controller._insertable_undelivered()
+    assert controller._last_history_entry is None
+    assert not controller.edit_last_transcript()
+    assert controller._history_store.load() == entries
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("clear_all", [True, False])
+def test_dismissing_a_doubtful_suffix_stops_its_held_insert(
+    monkeypatch, tmp_path, clear_all
+):
+    check = FakePasteTargetCheck()
+    controller, _app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, check
+    )
+    controller._on_paste_pace_timeout()
+    check.answer(VERDICT_NOT_TEXT_FIELD)
+    (row,) = controller._insertable_undelivered()
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0)
+    controller.insert_failed_text()
+    if clear_all:
+        controller.clear_transcription_queue()
+    else:
+        controller.cancel_queued_transcription(row.row_id)
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" second"]
+    assert not controller._insert_action_text
+    controller.shutdown()
+
+
+def test_dismissing_one_part_of_a_held_insert_selects_only_the_remaining_entry(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=("one", "two", "one two")
+    )
+    for text in ("one", "two"):
+        _dictate(controller, text)
+    controller.repaste_last_transcript()
+    first, second = controller._insert_action_rows
+    inserter._fail_texts.clear()
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0, raising=False)
+    controller.insert_failed_text()
+    controller.cancel_queued_transcription(first.row_id)
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+    controller._on_paste_pace_timeout()
+    assert inserter.calls[-1][0] == "two"
+    assert controller._last_history_entry == second.history_entry
+    assert not controller._insert_action_text
+    controller.shutdown()
+
+
+def test_late_unread_does_not_revive_an_explicitly_dismissed_suffix(
+    monkeypatch, tmp_path
+):
+    check = FakePasteTargetCheck()
+    controller, app, _overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, check
+    )
+    controller._on_paste_pace_timeout()
+    check.answer(VERDICT_NOT_TEXT_FIELD)
+    (row,) = controller._insertable_undelivered()
+    controller.cancel_queued_transcription(row.row_id)
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    assert not controller._insertable_undelivered()
+    controller.shutdown()
+
+
+def test_retry_of_an_identical_but_unrelated_row_keeps_the_other_receipt(
+    monkeypatch, tmp_path
+):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=("okay.",)
+    )
+    _dictate(controller, "okay.")
+    first = controller._last_history_entry
+    inserter._fail_texts.clear()
+    _dictate(controller, "okay.")
+    second = controller._last_history_entry
+    assert first != second
+    controller.repaste_last_transcript()
+    assert controller._last_history_entry == first
+    inserter.settle(app, 101, RECEIPT_UNREAD)
+    (missing,) = controller._insertable_undelivered()
+    assert missing.history_entry == second
+    controller.shutdown()
+
+
+def test_clear_cancels_the_held_insert_but_keeps_the_separate_queue_row(
+    monkeypatch, tmp_path
+):
+    check = FakePasteTargetCheck()
+    controller, _app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path, check
+    )
+    controller._on_paste_pace_timeout()
+    check.answer(VERDICT_NOT_TEXT_FIELD)
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 2.0)
+    controller.insert_failed_text()
+    overlay.set_state("Idle", "")
+    controller.on_overlay_detail_cleared(" second")
+    monkeypatch.setattr(inserter, "paste_pace_remaining_s", lambda: 0.0)
+    controller._on_paste_pace_timeout()
+    assert [call[0] for call in inserter.calls] == [" second"]
+    assert len(controller._insertable_undelivered()) == 1
     controller.shutdown()

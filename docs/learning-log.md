@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Apply dismissal before sending a held Insert
+
+Both manual entry points now select the rows still eligible when the
+clipboard becomes available. Previously Insert built its text first and
+could send a dismissed row. Clear withdraws the matching held Insert.
+Dismissing a doubtful row also retires its unread receipt. An earlier
+receipt no longer displaces a later Done screen with identical words,
+and a joined Insert no longer inherits that screen's Edit target.
+
 ## 2026-12-12. Preserve the outcome when a stream is canceled after Stop
 
 The AssemblyAI SDK's immediate disconnect wakes an in-flight graceful Stop

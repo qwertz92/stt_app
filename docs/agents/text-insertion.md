@@ -1052,8 +1052,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   Inside the previous paste's restore window a re-paste or the overlay's
   Insert is held as one `_PendingRepaste` (a later request replaces it) and
   `_on_paste_pace_timeout` runs it after the held results, re-checking the
-  refusals and dropping rows dismissed meanwhile (`repaste_paced`). An
-  Insert for an offer without a row remembers which offer the user pressed.
+  refusals and dropping rows dismissed meanwhile (`repaste_paced`).
+  Both Insert and F10 rebuild the text from the rows still selected.
+  Dismiss also stops any outstanding unread report for that specific row.
+  Clearing the offer itself withdraws its pending Insert but leaves the
+  queue available for a separate F10. An old receipt can still report its
+  own failure in the tray without taking a newer, identical Done screen.
+  Joined results have no single Edit target, even if an unrelated History
+  entry has exactly the same text. An Insert for an offer without a row remembers which offer the user pressed.
   An edit to the same offer supplies its current text when the wait ends.
   Clearing, replacing or marking that offer possibly inserted drops the
   request, including when a replacement has identical text. The

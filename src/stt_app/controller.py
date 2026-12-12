@@ -630,6 +630,8 @@ class _PasteCheck:
     # finished result. A doubtful report paints only over exactly this;
     # anything newer, or None, keeps the screen and the tray carries it.
     overlay_shown: tuple[str, str] | None
+    # Two independent deliveries can both show Done with the same words.
+    overlay_owner: object
     # Whether a report painted on the overlay moves the shown transcript and
     # its Edit target to this paste, as a failed queued paste does. False
     # where the overlay already shows this text with the right pair.
@@ -5400,6 +5402,7 @@ class DictationController(QtCore.QObject):
         # partial, an edit, a takeover -- goes through here.
         self._transcript_delivery_revision += 1
         self._shown_transcript = text
+        self._shown_owner = object()
         self._shown_append_delivery: object | None = None
         self._delivered_append_delivery: object | None = None
         self._delivered_after_shown = None
@@ -6454,17 +6457,40 @@ class DictationController(QtCore.QObject):
 
     def _dismiss_undelivered(self, row_id: int | None = None) -> bool:
         """Dismiss one listed row, or every row when ``row_id`` is None."""
-        before = len(self._undelivered_inserts)
-        self._undelivered_inserts = [
-            entry
-            for entry in self._undelivered_inserts
-            if row_id is not None and entry.row_id != row_id
+        removed = [
+            row
+            for row in self._undelivered_inserts
+            if row_id is None or row.row_id == row_id
         ]
-        dismissed = before - len(self._undelivered_inserts)
-        if dismissed:
-            self._logger.info("undelivered_insert_dismissed rows=%d", dismissed)
-            self._update_queue_overlay()
-        return bool(dismissed)
+        if not removed:
+            return False
+        self._retire_undelivered(removed)
+        # Explicit dismissal also retires any pending read verdict for
+        # that row. Automatic supersession still permits an unread report.
+        for key, check in list(self._paste_checks.items()):
+            if any(check.doubtful_row is row for row in removed):
+                del self._paste_checks[key]
+        remaining = tuple(
+            row
+            for row in self._insert_action_rows
+            if not any(row is gone for gone in removed)
+        )
+        if len(remaining) != len(self._insert_action_rows):
+            visible = self._offer_painted_is_on_screen()
+            if remaining:
+                self._insert_action_rows = remaining
+                self._insert_action_text = _join_transcripts(
+                    [row.text for row in remaining]
+                )
+                self._insert_action_entry = (
+                    remaining[0].history_entry if len(remaining) == 1 else None
+                )
+            else:
+                self._retire_insert_offer()
+            if visible:
+                self._paint_status_keeping_offer("Idle", "")
+        self._logger.info("undelivered_insert_dismissed rows=%d", len(removed))
+        return True
 
     def _registered_repaste_hotkey(self) -> str:
         """The re-paste hotkey's label while it is registered, else "".
@@ -9222,35 +9248,27 @@ class DictationController(QtCore.QObject):
         text = pending.text
         display_entry = pending.display_entry
         undelivered = pending.undelivered
-        if undelivered:
-            # Rows dismissed or delivered meanwhile are not pasted.
-            still_waiting = [
-                entry
-                for entry in self._insertable_undelivered()
-                if any(entry is requested for requested in undelivered)
-            ]
+        offer_rows = pending.offer_rows
+        requested = undelivered or offer_rows
+        if requested:
+            # Apply the same dismissal and edit decisions to F10 and Insert.
+            still_waiting = self._still_insertable(requested)
             if not still_waiting:
                 self._logger.info("repaste_dropped reason=rows_gone")
-                # Never end a user's F10 silently.
                 self.show_overlay_error(
                     "The waiting transcripts were dismissed or inserted in the "
                     "meantime, so nothing was inserted.",
                     about_insert=True,
                 )
                 return
-            # Rebuilt from the rows as they are now: some may have gone, and
-            # an edit may have changed a row's text meanwhile.
-            text = _join_transcripts([entry.text for entry in still_waiting])
-            display_entry = (
-                still_waiting[0].history_entry if len(still_waiting) == 1 else None
-            )
-            undelivered = tuple(still_waiting)
-        if pending.offer_rows:
-            # The Insert's text rebuilt from its rows as they are now: an edit
-            # saved meanwhile is what it pastes, and then still counts as
-            # carrying the offer. Pasting the old text left the offer (now
-            # the edit) pending, and its next Insert pasted the edit as well.
-            text = _join_transcripts([row.text for row in pending.offer_rows])
+            text = _join_transcripts([row.text for row in still_waiting])
+            if undelivered:
+                display_entry = (
+                    still_waiting[0].history_entry if len(still_waiting) == 1 else None
+                )
+                undelivered = still_waiting
+            else:
+                offer_rows = still_waiting
         if pending.rowless_offer_revision is not None:
             if (
                 pending.rowless_offer_revision != self._insert_offer_revision
@@ -9264,9 +9282,6 @@ class DictationController(QtCore.QObject):
                 )
                 return
             text = self._insert_action_text
-        # Rows dismissed meanwhile drop out: the Insert still pastes their
-        # text, but retires only the rows still listed.
-        offer_rows = self._still_insertable(pending.offer_rows)
         self._repaste(
             text,
             display_entry=display_entry,
@@ -9919,6 +9934,7 @@ class DictationController(QtCore.QObject):
             identity=identity,
             background=background,
             overlay_shown=shown if own else None,
+            overlay_owner=self._shown_owner,
             takes_shown_pair=takes_shown_pair,
             foreground=self._last_insert_foreground,
             paste_serial=self._paste_serial,
@@ -10038,6 +10054,10 @@ class DictationController(QtCore.QObject):
                 and current is not None
                 and previous.delivery is current.delivery
             )
+        if waiting.history_entry != pending.history_entry:
+            return False
+        if waiting.parts and pending.parts and waiting.parts != pending.parts:
+            return False
         return waiting.text.strip() == pending.text.strip()
 
     def _drop_receipts_of_repeated_text(self, pending: _PasteCheck) -> None:
@@ -10193,6 +10213,7 @@ class DictationController(QtCore.QObject):
             not self._overlay_session_active()
             and not self._foreground_delivery_pending
             # A None snapshot (not this paste's screen) never matches.
+            and self._shown_owner is pending.overlay_owner
             and (self._overlay.state, self._overlay.detail) == pending.overlay_shown
         )
         if pending.background or not overlay_free:
@@ -10252,6 +10273,7 @@ class DictationController(QtCore.QObject):
             and not self._overlay_session_active()
             and not self._foreground_delivery_pending
             # A None snapshot (not this paste's screen) never matches.
+            and self._shown_owner is pending.overlay_owner
             and (self._overlay.state, self._overlay.detail) == pending.overlay_shown
         )
         if pending.background or not overlay_free:
@@ -11288,6 +11310,15 @@ class DictationController(QtCore.QObject):
         the user may have seen before it or never.
         """
         if copy_text and copy_text == self._insert_action_text:
+            held = self._pending_repaste
+            if held is not None and any(
+                row is offered
+                for row in held.offer_rows
+                for offered in self._insert_action_rows
+            ):
+                # Clear withdraws this button press, leaving the queue
+                # itself available for a later explicit F10.
+                self._pending_repaste = None
             self._retire_insert_offer()
 
     def _capture_target_signature(
@@ -11827,7 +11858,7 @@ class DictationController(QtCore.QObject):
         # Decided before the paste: a successful one retires its rows.
         carried = self._repaste_carries_offer(
             text,
-            undelivered=undelivered,
+            undelivered=rows,
             shown_fallback=(
                 display_entry is self._KEEP_DISPLAY
                 and not rows
@@ -11843,13 +11874,11 @@ class DictationController(QtCore.QObject):
             text_entry = display_entry
         elif whole_entry is not None:
             text_entry = whole_entry
-        elif rowless_offer_revision is not None:
-            text_entry = self._insert_action_entry
-        elif len(rows) == 1:
-            text_entry = rows[0].history_entry
-        elif text == self._last_transcript:
-            text_entry = self._last_history_entry
-        elif carried:
+        elif rows:
+            # A join has no single owner, even if its words happen to
+            # match the entire transcript still shown on screen.
+            text_entry = rows[0].history_entry if len(rows) == 1 else None
+        elif rowless_offer_revision is not None or carried:
             text_entry = self._insert_action_entry
         else:
             text_entry = None
@@ -11917,8 +11946,7 @@ class DictationController(QtCore.QObject):
         # Each pasted row's results with their entries, for a doubtful row
         # (`_UndeliveredInsert.parts`): without them a joined F10 that the
         # check reports listed `(None, joined text)`, which no edit reached.
-        # Only when they make up the pasted text -- an Insert's rows
-        # dismissed meanwhile are pasted but no longer listed.
+        # Carry parts only when they make up this actual paste.
         row_parts = tuple(part for row in rows for part in row.parts)
         # A joined paste has no single transcript to rewrite. For one
         # ordinary transcript, bind later edits to this retry's clipboard

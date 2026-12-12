@@ -886,13 +886,19 @@ def test_a_repaste_report_never_paints_over_an_offer_it_kept(monkeypatch, tmp_pa
     messages: list[str] = []
     controller.background_insertion_failed.connect(messages.append)
     inserter.should_fail = True
-    _dictate(controller, "tail words")
+    # An actual foreground stream refusal has an offer without a row.
+    controller._active_session_mode = "streaming"
+    controller._streaming_recording = True
+    controller._target_window_handle, controller._target_focus_signature = (
+        controller._current_insert_target()
+    )
+    controller._on_transcription_ready("tail words")
     inserter.should_fail = False
     offer_screen = overlay.states[-1]
     assert offer_screen[0] == "Error"
     # `_last_transcript` moved on without the offer, as a failed queued
     # streaming job's rescued partial does; no row is waiting.
-    controller._dismiss_undelivered()
+    assert not controller._insertable_undelivered()
     controller._set_last_transcript("other words", None)
 
     controller.repaste_last_transcript()
