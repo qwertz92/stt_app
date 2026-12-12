@@ -3,6 +3,54 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Retain the right dictation across device and session changes
+
+- A live whole-session hypothesis can retract a repeated phrase. Inferring
+  a rolling window from an overlap inserted withdrawn words. Only the stable
+  prefix of consecutive hypotheses advances live typing.
+- A canceled finalizer preserves text without replacing a newer Copy, Edit
+  or re-paste target. A completed result or the last partial can still be
+  waiting in the Qt queue on Quit, so the worker publishes it before signalling.
+- Clipboard verification can fail after a successful write. The restore must
+  retry without repeating a paste. A failed Copy needs the snapshot from the
+  same clipboard opening, and SendInput needs the selected top-level window
+  as well as the caret child used by WM_PASTE.
+- Match each hotkey message against the active chord. Until Explorer accepts
+  version four, handle the tray icon's legacy mouse releases.
+- A warm default microphone can be active and stale at the same time. Invalidate
+  it on notification, before Qt's refresh debounce. Cancel during the start
+  event drain belongs to that start. Nonfinite samples count as silence.
+
+## 2026-12-12: Preserve work across storage and runtime failures
+
+- Explicit history deletion must retire the old backup before publishing the
+  new history. An empty settings object must not override unlimited retention.
+- Stage new plaintext credentials until consent is persisted. A failed key
+  publication leaves unrelated edits pending. Invalidate clients after an
+  uncertain keyring mutation and keep running settings on a failed reload.
+- Check cancellation at the last upload boundary, including after a token
+  refresh and between Fun-ASR frames. Report filtered partial replies as errors.
+- A failed native load may leave a graph with no disposable handle. Advance
+  to the next device only after that child exits. The stdout reader can still
+  hold its last reply afterwards. Only accelerated inference resets the GPU
+  retry budget. The vendored Cohere decoder cache patch remains in place.
+- The GUI benchmark stays offline after inventory. The frozen check reports
+  missing device cases separately and requires a completed worker protocol.
+
+## 2026-12-12: Bind a release to the metadata checked before publication
+
+- A second writer could change a version file during the local gates and get
+  the extra edit into the release. A concurrent amend could also change the
+  candidate tree without changing its parent. The release now prepares the
+  bump and lock in isolation, compares the candidate's tree with its original
+  base and the prepared metadata, and verifies the signature of the tag object
+  for that exact commit before pushing it.
+- Gate failure only restores files the release installed while their bytes
+  still match on the original branch and commit. Concurrent edits stay
+  available for inspection. The GitHub workflow's tag comparison is a
+  point-in-time check, so the server must prevent tag moves and deletions to
+  protect the interval before publication.
+
 ## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
 
 - Both pinned q4 exports use the existing Node.js runner. The 2B inventory

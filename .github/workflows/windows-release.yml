@@ -185,6 +185,15 @@ jobs:
           # The tag may have been deleted or replaced upstream during the build.
           $expectedTag = git rev-parse "refs/tags/$tag"
           Assert-LastExitCode 'Read checked-out release tag'
+          $tagCommit = git rev-parse "refs/tags/$tag^{commit}"
+          Assert-LastExitCode 'Resolve release commit'
+          $builtCommit = git rev-parse HEAD
+          Assert-LastExitCode 'Resolve built commit'
+          if ($tagCommit -ne $builtCommit) {
+              throw "Release tag $tag does not identify the built commit."
+          }
+          git merge-base --is-ancestor $builtCommit refs/remotes/origin/main
+          Assert-LastExitCode 'Require the release commit to be on main'
           $remoteTag = git ls-remote --exit-code --refs origin "refs/tags/$tag"
           Assert-LastExitCode 'Read upstream release tag'
           if (($remoteTag -split "\t")[0] -ne $expectedTag) {

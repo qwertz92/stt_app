@@ -23,6 +23,24 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   `uv sync --locked`, `npm ci`, Ruff, tests, audit; any worktree change is
   rejected; version bumping prepares all edits and rolls back on a failed
   write.
+- **Keep concurrent edits out of releases.** Run the version bump and `uv
+  lock` in a temporary directory populated from the original commit's
+  metadata. This project has static dependencies and needs no additional
+  workspace files to resolve. Install the prepared bytes only while the
+  branch and original files still match. Recheck the branch, staging area
+  and contents after the local gates. On failure, only restore files this run
+  installed whose bytes still match on the original `main`. Before pushing,
+  compare the release commit against the original base and the recorded
+  metadata, including Git blob IDs and file modes. Push and sign the verified
+  commit by ID, then verify the tag's signature and push the tag object by ID.
+- **Keep release tags immutable on the server.** The publishing workflow
+  checks that the tag identifies the built commit, that the commit is on the
+  fetched `main`, and that the remote tag still names the same object. GitHub's
+  release operations use the tag name after those checks. Prevent tag updates
+  and deletions through the server-side rules for release tags to close that
+  interval. A tag push runs the workflow from the tag's commit, so a commit
+  predating the guards cannot apply them. Compare the tag and intended commit
+  before a manual push.
 - **`create_release.py` runs the workflow's `npm audit` before it changes
   anything** (2026-10-17). On 2026-10-10 `--version 0.12.1` pushed `main` and
   the tag, then "Windows Release" failed at `npm audit --omit=dev

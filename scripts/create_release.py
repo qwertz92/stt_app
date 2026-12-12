@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from release_version import (
     REPO_ROOT,
@@ -17,7 +19,7 @@ from release_version import (
     verify_release,
 )
 
-from stt_app.persistence import atomic_write_text
+from stt_app.persistence import atomic_write_bytes
 
 RELEASE_METADATA_PATHS = [
     "pyproject.toml",
@@ -116,65 +118,76 @@ def create_release(
     skip_tests: bool,
     root: Path = REPO_ROOT,
 ) -> None:
-    _ensure_release_branch(root=root, remote=remote)
+    base = _ensure_release_branch(root=root, remote=remote)
     _ensure_no_tracked_changes(root=root)
     # Before the bump, so a failure has nothing to restore, and whatever
     # `skip_tests` says: it takes seconds, and no earlier pytest run can stand
     # in for it, because its verdict is today's advisory list, not the code's.
     _ensure_javascript_audit_passes(root=root)
+    _require_release_base(base, root=root, remote=remote)
+    _ensure_no_tracked_changes(root=root)
 
-    # Captured before the bump so a gate below can put them back.
-    # `_ensure_no_tracked_changes` has just proven the tree clean, so this is
-    # the committed state.
-    metadata_before = {
-        name: (root / name).read_text(encoding="utf-8")
-        for name in RELEASE_METADATA_PATHS
-        if (root / name).exists()
-    }
-    bump_version(version.text, root=root)
+    metadata_before = _metadata_snapshot(root=root)
+    base_entries = _metadata_tree_entries(base, root=root)
+    if (
+        _expected_metadata_entries(base_entries, metadata_before, root=root)
+        != base_entries
+    ):
+        raise CreateReleaseError("Release metadata changed before the version bump.")
+    expected = _prepare_release_metadata(version, metadata_before, existing_tags)
+    _require_release_base(base, root=root, remote=remote)
+    _require_metadata_snapshot(metadata_before, root=root)
+    _ensure_no_tracked_changes(root=root)
+    candidate_entries = _expected_metadata_entries(base_entries, expected, root=root)
+    installed: dict[str, bytes] = {}
     try:
-        _run(["uv", "lock"], root=root)
-        verify_release(version.tag, root=root, released_tags=existing_tags)
-
+        _install_release_metadata(base, metadata_before, expected, installed, root=root)
         if not skip_tests:
-            _run(
-                [
-                    sys.executable,
-                    "-m",
-                    "ruff",
-                    "check",
-                    "AGENTS.md",
-                    "docs",
-                    "src",
-                    "scripts",
-                    "tests",
-                ],
-                root=root,
-            )
+            _run([sys.executable, "-m", "ruff", "check", "."], root=root)
+            _run([sys.executable, "-m", "ruff", "format", "--check", "."], root=root)
             # No -q: pyproject already sets addopts = "-q", and a second one is
             # -qq, which suppresses the final "N passed" line -- so a run that
             # collected three tests looked exactly like the whole suite.
             # No cache plugin: a release run needs no cache, and a checkout that
             # cannot create `.pytest_cache` printed a PytestCacheWarning into it.
             _run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider"], root=root)
+        _require_release_base(base, root=root, remote=remote)
+        _ensure_no_tracked_changes(root=root, allow_metadata=True)
+        _require_metadata_snapshot(expected, root=root)
+        if _has_staged_changes(root=root):
+            raise CreateReleaseError("Staged changes appeared during release checks.")
     except BaseException:
-        _restore_release_metadata(metadata_before, root=root)
+        _restore_release_metadata(base, metadata_before, installed, root=root)
         raise
 
-    _run(["git", "add", *RELEASE_METADATA_PATHS], root=root)
-    if _has_staged_changes(root=root):
+    if candidate_entries != base_entries:
         _commit_release(version=version, root=root)
+        candidate = _main_head(root=root)
+        parents = _git_stdout(
+            ["git", "rev-list", "--parents", "-n", "1", candidate], root=root
+        )
+        if parents.split() != [candidate, base]:
+            raise CreateReleaseError(
+                "Local main moved while committing release metadata."
+            )
     else:
+        candidate = base
         print(
             f"==> Release metadata already matches {version.text}; tagging current main.",
             flush=True,
         )
+    _require_candidate_tree(base, candidate, candidate_entries, root=root)
+    # Push and tag the same object even if HEAD moves during the network call.
     _run(
-        ["git", "push", "--no-follow-tags", remote, "refs/heads/main:refs/heads/main"],
+        ["git", "push", "--no-follow-tags", remote, f"{candidate}:refs/heads/main"],
         root=root,
     )
-    _run(["git", "tag", "-s", version.tag, "-m", f"Release {version.tag}"], root=root)
-    _push_release_tag(version, f"refs/tags/{version.tag}", remote=remote, root=root)
+    _run(
+        ["git", "tag", "-s", version.tag, candidate, "-m", f"Release {version.tag}"],
+        root=root,
+    )
+    tag_object = _release_tag_object(version.tag, candidate, root=root)
+    _push_release_tag(version, tag_object, remote=remote, root=root)
 
 
 def resume_release_tag(
@@ -186,7 +199,7 @@ def resume_release_tag(
     head = _main_head(root=root)
     _ensure_no_tracked_changes(root=root)
     tag_ref = f"refs/tags/{version.tag}"
-    tag_object = _signed_release_tag(version.tag, tag_ref, head, root=root)
+    tag_object = _release_tag_object(version.tag, head, root=root)
     remote_refs = _remote_release_refs(remote, root=root)
     if remote_refs.get("refs/heads/main") != head:
         raise CreateReleaseError(
@@ -217,19 +230,19 @@ def resume_release_tag(
     print(f"Release tag {version.tag} was pushed. GitHub Actions will publish assets.")
 
 
-def _signed_release_tag(tag: str, tag_ref: str, head: str, *, root: Path) -> str:
+def _release_tag_object(tag: str, head: str, *, root: Path) -> str:
     try:
         tag_object = _git_stdout(
-            ["git", "rev-parse", "--verify", f"{tag_ref}^{{tag}}"], root=root
+            ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{tag}}"], root=root
         )
     except subprocess.CalledProcessError as exc:
         raise CreateReleaseError(
-            f"Retry requires the local signed annotated tag {tag}."
+            f"Release requires the local signed annotated tag {tag}."
         ) from exc
     payload = _git_stdout(["git", "cat-file", "tag", tag_object], root=root)
     if not payload.startswith(f"object {head}\ntype commit\ntag {tag}\n"):
         raise CreateReleaseError(
-            f"The existing tag must be named {tag} and point directly at local HEAD."
+            f"The existing tag must be named {tag} and point directly at {head}."
         )
     _run(["git", "verify-tag", tag_object], root=root)
     return tag_object
@@ -302,20 +315,30 @@ def _main_head(*, root: Path) -> str:
     return _git_stdout(["git", "rev-parse", "HEAD"], root=root)
 
 
-def _ensure_release_branch(*, root: Path, remote: str) -> None:
+def _ensure_release_branch(*, root: Path, remote: str) -> str:
     local_head = _main_head(root=root)
     remote_head = _git_stdout(["git", "rev-parse", f"{remote}/main"], root=root)
     if local_head != remote_head:
         raise CreateReleaseError(
             f"Local main must match {remote}/main before creating a release."
         )
+    return local_head
 
 
-def _ensure_no_tracked_changes(*, root: Path) -> None:
-    status = _git_stdout(
-        ["git", "status", "--porcelain", "--untracked-files=normal"],
-        root=root,
-    )
+def _require_release_base(base: str, *, root: Path, remote: str) -> None:
+    if _ensure_release_branch(root=root, remote=remote) != base:
+        raise CreateReleaseError(
+            "Local main moved during release checks. Inspect the checkout."
+        )
+
+
+def _ensure_no_tracked_changes(*, root: Path, allow_metadata: bool = False) -> None:
+    command = ["git", "status", "--porcelain", "--untracked-files=normal"]
+    if allow_metadata:
+        command.extend(
+            ["--", ".", *(f":(exclude){path}" for path in RELEASE_METADATA_PATHS)]
+        )
+    status = _git_stdout(command, root=root)
     if status:
         raise CreateReleaseError(
             "Working tree changes are present. Commit, stash, remove, or ignore "
@@ -368,7 +391,11 @@ def _commit_release(*, version: ReleaseVersion, root: Path) -> None:
         f"chore(release): bump version to {version.text}\n\n"
         f"- Align package, lock, and installer metadata for {version.tag}.\n"
     )
-    _run(["git", "commit", "-F", "-"], root=root, input_text=message)
+    _run(
+        ["git", "commit", "--only", "-F", "-", "--", *RELEASE_METADATA_PATHS],
+        root=root,
+        input_text=message,
+    )
 
 
 def _git_stdout(command: Sequence[str], *, root: Path) -> str:
@@ -382,29 +409,167 @@ def _git_stdout(command: Sequence[str], *, root: Path) -> str:
     return result.stdout.strip()
 
 
-def _restore_release_metadata(before: dict[str, str], root: Path) -> None:
-    """Put the four metadata files back after a gate below the bump failed.
+def _metadata_snapshot(*, root: Path) -> dict[str, bytes]:
+    try:
+        return {name: (root / name).read_bytes() for name in RELEASE_METADATA_PATHS}
+    except OSError as exc:
+        raise CreateReleaseError(f"Unable to read release metadata: {exc}") from exc
 
-    The bump writes pyproject.toml, uv.lock, the package __init__ and the Inno
-    script, and only then do ruff and pytest run. A failure there used to leave
-    `main` dirty at the new version, so the next attempt died at
-    `_ensure_no_tracked_changes` with "Working tree changes are present" --
-    correct, but the user then has to work out which four files to restore.
-    Written from the text captured before the bump rather than with
-    `git checkout --`, so nothing outside these four files can be touched.
-    """
-    failures: list[str] = []
-    for name, original in before.items():
+
+def _prepare_release_metadata(
+    version: ReleaseVersion, before: dict[str, bytes], existing_tags: Sequence[str]
+) -> dict[str, bytes]:
+    # This project has no uv workspace or local dependency. Its static
+    # dependency metadata and the previous lock suffice for `uv lock`.
+    with TemporaryDirectory(prefix="stt-release-") as directory:
+        root = Path(directory)
+        for name, contents in before.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+        bump_version(version.text, root=root)
+        # Environment overrides for project discovery must not redirect
+        # this operation back into the checkout. Reuse our 3.12 interpreter.
+        _run(
+            [
+                "uv",
+                "lock",
+                "--directory",
+                str(root),
+                "--project",
+                str(root),
+                "--python",
+                sys.executable,
+            ],
+            root=root,
+        )
+        verify_release(version.tag, root=root, released_tags=existing_tags)
+        return _metadata_snapshot(root=root)
+
+
+def _require_metadata_snapshot(expected: dict[str, bytes], *, root: Path) -> None:
+    current = _metadata_snapshot(root=root)
+    changed = [name for name in expected if current[name] != expected[name]]
+    if changed:
+        raise CreateReleaseError(
+            f"Release metadata changed during checks: {', '.join(changed)}."
+        )
+
+
+def _metadata_tree_entries(commit: str, *, root: Path) -> dict[str, tuple[str, str]]:
+    output = _git_stdout(
+        ["git", "ls-tree", commit, "--", *RELEASE_METADATA_PATHS], root=root
+    )
+    entries = {}
+    for line in output.splitlines():
+        entry, name = line.split("\t", 1)
+        mode, _, object_id = entry.split()
+        entries[name] = (mode, object_id)
+    return entries
+
+
+def _expected_metadata_entries(
+    base_entries: dict[str, tuple[str, str]], contents: dict[str, bytes], *, root: Path
+) -> dict[str, tuple[str, str]]:
+    entries = {}
+    for name, data in contents.items():
+        entry = base_entries.get(name)
+        if entry is None or entry[0] not in {"100644", "100755"}:
+            raise CreateReleaseError(
+                f"Expected a tracked, regular release file: {name}."
+            )
+        result = subprocess.run(
+            ["git", "hash-object", f"--path={name}", "--stdin"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            input=data,
+        )
+        entries[name] = (entry[0], result.stdout.decode("ascii").strip())
+    return entries
+
+
+def _require_candidate_tree(
+    base: str, candidate: str, expected: dict[str, tuple[str, str]], *, root: Path
+) -> None:
+    other_changes = _git_stdout(
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            base,
+            candidate,
+            "--",
+            ".",
+            *(f":(exclude){name}" for name in RELEASE_METADATA_PATHS),
+        ],
+        root=root,
+    )
+    if other_changes or _metadata_tree_entries(candidate, root=root) != expected:
+        raise CreateReleaseError(
+            "Release commit differs from the checked changes. Inspect the checkout."
+        )
+
+
+def _install_release_metadata(
+    base: str,
+    before: dict[str, bytes],
+    expected: dict[str, bytes],
+    installed: dict[str, bytes],
+    *,
+    root: Path,
+) -> None:
+    def install_if_unchanged(staged: Path, destination: Path) -> None:
+        name = destination.relative_to(root).as_posix()
+        if not _same_release_file(base, destination, before[name], root=root):
+            raise CreateReleaseError(
+                f"Release metadata changed before installing {name}."
+            )
+        os.replace(staged, destination)
+        installed[name] = expected[name]
+
+    for name, contents in expected.items():
+        if before[name] == contents:
+            continue
         try:
-            atomic_write_text(root / name, original)
+            atomic_write_bytes(root / name, contents, publish=install_if_unchanged)
         except OSError as exc:
-            failures.append(f"{name}: {exc}")
-    if failures:
+            raise CreateReleaseError(
+                f"Unable to install release metadata {name}: {exc}"
+            ) from exc
+
+
+def _same_release_file(base: str, path: Path, contents: bytes, *, root: Path) -> bool:
+    return (
+        _main_head(root=root) == base
+        and not path.is_symlink()
+        and path.read_bytes() == contents
+    )
+
+
+def _restore_release_metadata(
+    base: str, before: dict[str, bytes], installed: dict[str, bytes], *, root: Path
+) -> None:
+    """Restore only release edits that still match the bytes written by this run."""
+    preserved: list[str] = []
+
+    def restore_if_unchanged(staged: Path, destination: Path) -> None:
+        name = destination.relative_to(root).as_posix()
+        if _same_release_file(base, destination, installed[name], root=root):
+            os.replace(staged, destination)
+        else:
+            preserved.append(name)
+
+    for name in installed:
+        try:
+            atomic_write_bytes(root / name, before[name], publish=restore_if_unchanged)
+        except (OSError, CreateReleaseError, subprocess.CalledProcessError):
+            preserved.append(name)
+    if preserved:
         print(
-            "Warning: the version bump could not be undone for "
-            + "; ".join(failures)
-            + ". Restore these files before retrying: "
-            + " ".join(RELEASE_METADATA_PATHS),
+            "Warning: unable to safely restore these release files. "
+            "Inspect them before retrying: " + ", ".join(preserved),
             file=sys.stderr,
             flush=True,
         )
