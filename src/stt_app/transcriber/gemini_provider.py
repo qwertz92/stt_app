@@ -56,6 +56,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -344,15 +345,17 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
             request.add_header("Content-Type", "application/json")
             request.add_header("Accept", "application/json")
             self._emit_progress(progress_text)
+            self._raise_if_canceled()
             with open_request(
                 request,
                 timeout=_REQUEST_BASE_TIMEOUT_S + wav_seconds(audio),
                 provider_name=_PROVIDER_NAME,
+                check_upload=self._raise_if_canceled,
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
             raise self._http_failure(exc) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

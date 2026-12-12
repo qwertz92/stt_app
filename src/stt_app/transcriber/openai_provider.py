@@ -197,7 +197,10 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(progress_text)
             self._raise_if_canceled()
             with open_request(
-                req, timeout=self._request_timeout_s, provider_name="OpenAI"
+                req,
+                timeout=self._request_timeout_s,
+                provider_name="OpenAI",
+                check_upload=self._raise_if_canceled,
             ) as resp:
                 payload = resp.read()
 

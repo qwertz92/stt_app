@@ -28,6 +28,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   body above 64 KiB is omitted because clipping it can leave an incomplete
   credential beside the HTTP status. A Custom 401 omits the reason when
   the HTTP reader matched a credential before applying its text limit.
+- **Check a batch upload after preparation and before the first body byte.**
+  A progress callback, DNS lookup or TLS handshake can outlast the job.
+  Pass the cancel check to `open_request` on each audio POST. Its iterable
+  body polls once after headers, retaining the original Content-Length.
+  Request headers can already have been sent. Once the audio upload starts,
+  let it complete and preserve its result. Polls, cleanup and follow-up
+  requests for an already uploaded recording do not carry the audio check.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads

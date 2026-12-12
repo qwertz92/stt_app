@@ -66,6 +66,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -209,6 +210,9 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
             request,
             timeout=timeout_s or self._request_timeout_s,
             provider_name=_PROVIDER,
+            check_upload=self._raise_if_canceled
+            if method == "POST" and path == "/files"
+            else None,
         )
 
     def _job_request(self, path: str, job_id: str):
@@ -332,13 +336,14 @@ class SonioxTranscriber(ProgressReporter, ITranscriber):
         try:
             if progress_text:
                 self._emit_progress(progress_text)
+                self._raise_if_canceled()
             with self._request(
                 "POST", path, data=data, content_type=content_type
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
             raise TranscriptionError(self._http_failure(exc, doing)) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

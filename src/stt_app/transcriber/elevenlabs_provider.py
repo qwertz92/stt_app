@@ -40,6 +40,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -265,8 +266,12 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to ElevenLabs and waiting for transcription..."
             )
+            self._raise_if_canceled()
             with open_request(
-                req, timeout=self._request_timeout_s, provider_name="ElevenLabs"
+                req,
+                timeout=self._request_timeout_s,
+                provider_name="ElevenLabs",
+                check_upload=self._raise_if_canceled,
             ) as resp:
                 payload = resp.read()
 
@@ -297,7 +302,7 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
                 f"ElevenLabs transcription failed (HTTP {exc.code})"
                 f"{http_error_suffix(exc, self._scrub)}"
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

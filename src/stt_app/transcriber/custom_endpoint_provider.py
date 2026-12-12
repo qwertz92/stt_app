@@ -555,6 +555,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             provider_name=self._name,
             redirect_hint=self._redirect_hint,
             max_response_bytes=max_bytes + 1,
+            check_upload=self._raise_if_canceled if request.data is not None else None,
         ) as resp:
             payload = resp.read(max_bytes + 1)
         if len(payload) > max_bytes:

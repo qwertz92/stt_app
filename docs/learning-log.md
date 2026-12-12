@@ -49,6 +49,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   disposal releases only the sessions. Each attempted device now has its
   own process. A Node stub keeps a simulated output alive after releasing
   the model and exercises fallback for Nano and 2B.
+- Even a check immediately before a REST call left the connection setup
+  window open. All eleven REST engines now check again before handing the
+  audio body to the socket. A transport double cancels during the handshake
+  and checks that only headers can have left the process.
 - The GUI benchmark stays offline after inventory. The frozen check reports
   missing device cases separately and requires a completed worker protocol.
 - The import tests caught an incomplete Node state double after the fallback

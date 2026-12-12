@@ -54,6 +54,7 @@ from .base import (
     ProgressReporter,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -403,7 +404,13 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to Deepgram and waiting for transcription..."
             )
-            with open_request(req, timeout=120, provider_name="Deepgram") as resp:
+            self._raise_if_canceled()
+            with open_request(
+                req,
+                timeout=120,
+                provider_name="Deepgram",
+                check_upload=self._raise_if_canceled,
+            ) as resp:
                 payload = resp.read()
 
             prefix = "Deepgram transcription failed"
@@ -420,7 +427,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             text = self._extract_transcript(body)
             return text.strip()
 
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except urllib.error.HTTPError as exc:
             if exc.code == 401:

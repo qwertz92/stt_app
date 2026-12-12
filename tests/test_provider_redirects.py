@@ -1,5 +1,5 @@
-"""No REST engine follows a redirect with its API key, and none prints a key
-that cannot be an HTTP header value.
+"""A REST upload checks cancellation before sending audio, refuses redirects
+and never prints an API key that is unsafe as an HTTP header.
 
 Real HTTP on the loopback interface: the engine's request is pointed at a
 first server that answers every request with a redirect to a second server;
@@ -10,6 +10,7 @@ the request to the first server before the real helper runs.
 
 from __future__ import annotations
 
+import http.client
 import importlib
 import io
 import re
@@ -22,7 +23,7 @@ import pytest
 
 from stt_app.config import ENGINE_LABELS
 from stt_app.transcriber import _http_utils
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 
 KEY = "secret-key-0123456789"
 UNSAFE_KEYS = (
@@ -290,3 +291,88 @@ def test_a_redirect_inside_one_origin_is_followed_only_for_a_get():
     assert keeps("https://api.example.com/a", "https://api.example.com/b")
     assert not keeps("https://api.example.com/a", "http://api.example.com/b")
     assert not keeps("https://api.example.com/a", "https://other.example.com/a")
+
+
+@pytest.mark.parametrize("engine", BATCH_ENGINES)
+def test_cancel_after_preparation_never_opens_an_upload(monkeypatch, engine):
+    module_name, transcriber = _build(engine, KEY)
+    module = importlib.import_module(f"stt_app.transcriber.{module_name}")
+    progress = []
+    transcriber.set_progress_callback(progress.append)
+    transcriber.set_cancel_check(lambda: bool(progress))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Canceled before the upload could start")
+
+    monkeypatch.setattr(module, "open_request", unexpected)
+    with pytest.raises(TranscriptionCanceled):
+        transcriber.transcribe_batch(WAV)
+    assert progress
+
+
+@pytest.mark.parametrize("engine", BATCH_ENGINES)
+def test_cancel_during_connection_setup_sends_no_audio(monkeypatch, engine):
+    _, transcriber = _build(engine, KEY)
+    sent = []
+    connected = False
+    closed = False
+
+    class Connection:
+        def sendall(self, data):
+            if sent:
+                pytest.fail("Sent the audio body after cancellation")
+            sent.append(data)
+
+        def close(self):
+            nonlocal closed
+            closed = True
+
+    def connect(connection):
+        nonlocal connected
+        connected = True
+        connection.sock = Connection()
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
+    transcriber.set_cancel_check(lambda: connected)
+    with pytest.raises(TranscriptionCanceled):
+        transcriber.transcribe_batch(WAV)
+    assert connected and closed
+    assert not sent or sent[0].endswith(b"\r\n\r\n")
+
+
+def test_original_audio_bytes_and_framing_survive_the_last_cancel_check(monkeypatch):
+    # The header and body are separate writes. Once the first body byte
+    # has gone out, a later cancel must not discard the finished transcript.
+    _, transcriber = _build("openai", KEY)
+    sent = []
+
+    class Connection:
+        def sendall(self, data):
+            sent.append(data)
+
+        def makefile(self, *_args, **_kwargs):
+            body = b'{"text":"finished"}'
+            return io.BytesIO(
+                b"HTTP/1.1 200 OK\r\nContent-Length: "
+                + str(len(body)).encode()
+                + b"\r\n\r\n"
+                + body
+            )
+
+        def close(self):
+            pass
+
+    def connect(connection):
+        connection.sock = Connection()
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
+    transcriber.set_cancel_check(lambda: len(sent) >= 2)
+    assert transcriber.transcribe_batch(WAV) == "finished"
+    header, body = sent
+    assert b"transfer-encoding" not in header.lower()
+    assert f"content-length: {len(body)}\r\n".encode() in header.lower()
+    assert body.count(WAV) == 1

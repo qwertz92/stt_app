@@ -281,7 +281,10 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             timeout = self._request_timeout_s + wav_seconds(audio_source)
             self._raise_if_canceled()
             with open_request(
-                req, timeout=timeout, provider_name="Azure LLM Speech"
+                req,
+                timeout=timeout,
+                provider_name="Azure LLM Speech",
+                check_upload=self._raise_if_canceled,
             ) as resp:
                 return self._parse_transcript(resp.read())
         except FileNotFoundError as exc:
