@@ -2050,6 +2050,7 @@ class TextInserter:
         paste_mode: str,
         restore_clipboard: bool = True,
         expected_foreground_hwnd: int | None = None,
+        live_focus_guard: Callable[[], bool] | None = None,
     ) -> bool:
         with self._insert_lock:
             record = _TransactionRecord(
@@ -2069,6 +2070,7 @@ class TextInserter:
                     record,
                     restore_clipboard=restore_clipboard,
                     expected_foreground_hwnd=expected_foreground_hwnd,
+                    live_focus_guard=live_focus_guard,
                 )
                 record.outcome = "pasted"
                 return True
@@ -2100,6 +2102,7 @@ class TextInserter:
         *,
         restore_clipboard: bool,
         expected_foreground_hwnd: int | None,
+        live_focus_guard: Callable[[], bool] | None,
     ) -> None:
         """The transaction itself. The caller holds `_insert_lock` and logs.
 
@@ -2120,14 +2123,13 @@ class TextInserter:
                     allow_unknown=expected_foreground_hwnd is None,
                 )
 
+        # Explicit WM_PASTE addresses its child directly. Live streaming also
+        # requires that control to stay in focus, whichever mode sends it.
+        if expected_foreground_hwnd is not None and (
+            requested_mode != "wm_paste" or live_focus_guard is not None
+        ):
+            self._require_same_foreground(expected_foreground_hwnd, foreground_at_start)
         if requested_mode != "wm_paste":
-            # The selected top-level window and the exact WM_PASTE child are
-            # different handles. Do not let the initial sample silently adopt
-            # a window that replaced the controller's selected target.
-            if expected_foreground_hwnd is not None:
-                self._require_same_foreground(
-                    expected_foreground_hwnd, foreground_at_start
-                )
             # A held hotkey modifier would turn the injected Ctrl+V into
             # e.g. Ctrl+Alt+V for the target; wait for release first.
             self._wait_for_modifier_release()
@@ -2263,6 +2265,7 @@ class TextInserter:
                 text,
                 recheck_foreground,
                 expected_foreground_hwnd=expected_foreground_hwnd,
+                live_focus_guard=live_focus_guard,
             )
             paste_sent = True
             record.actual_mode = actual_mode
@@ -2468,7 +2471,20 @@ class TextInserter:
         recheck_foreground: Callable[[], None],
         *,
         expected_foreground_hwnd: int | None,
+        live_focus_guard: Callable[[], bool] | None,
     ) -> str:
+        def check_live_focus() -> None:
+            if live_focus_guard is None:
+                return
+            if not live_focus_guard():
+                raise TextInsertionError(
+                    "Live paste canceled because the recording field lost focus.",
+                    allow_clipboard_fallback=False,
+                )
+            # The controller's focus resolver skips this app's own popups.
+            # Follow that read with the raw foreground check for dispatch.
+            recheck_foreground()
+
         def retry_guard() -> None:
             self._raise_if_the_clipboard_changed(marker, text)
             recheck_foreground()
@@ -2477,7 +2493,9 @@ class TextInserter:
                     "Paste canceled because a Ctrl, Alt, Shift, or Windows key "
                     "was pressed. Release the keys and retry."
                 )
+            check_live_focus()
 
+        check_live_focus()
         if isinstance(self._backend, Win32ClipboardBackend):
             return self._backend.send_paste_with_mode(
                 mode,
@@ -3205,6 +3223,7 @@ class TextInserter:
         restore_clipboard: bool = True,
         *,
         expected_foreground_hwnd: int | None = None,
+        live_focus_guard: Callable[[], bool] | None = None,
     ) -> bool:
         if not text or not text.strip():
             return False
@@ -3214,6 +3233,7 @@ class TextInserter:
             paste_mode=paste_mode,
             restore_clipboard=restore_clipboard,
             expected_foreground_hwnd=expected_foreground_hwnd,
+            live_focus_guard=live_focus_guard,
         )
 
 

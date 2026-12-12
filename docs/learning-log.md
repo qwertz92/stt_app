@@ -40,6 +40,12 @@ already holds a lease.
 - A focus change between foreground and caret reads can pair the selected
   window with a child of another window on the same GUI thread. WM_PASTE and
   Auto's fallback now verify the child's root just before sending.
+- A live partial could paste into a different edit field under the same
+  top-level window if focus changed during the clipboard wait. The final
+  dispatch and zero-event retries now check the recording's focus and caret.
+- Refusing a paste into a non-text control in the app's own window also
+  refuses the copy-on-error fallback. The transcript stays in History and
+  the failed insertion offer without replacing the user's clipboard.
 - A failed explicit Copy can be followed by a rich-text copy with the same
   plain text. Its restore uses the sequence verified inside the original write,
   both on the timer and when a later paste takes over.

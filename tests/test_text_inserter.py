@@ -3459,7 +3459,7 @@ def test_a_failed_clipboard_mutation_without_a_sequence_is_not_replayed(
     assert len(reports) == 1
 
 
-@pytest.mark.parametrize("changed", ["foreground", "clipboard", "modifier"])
+@pytest.mark.parametrize("changed", ["foreground", "control", "clipboard", "modifier"])
 @pytest.mark.parametrize("zeroes", [1, text_inserter.SENDINPUT_RETRY_ATTEMPTS])
 def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, zeroes):
     clipboard = _NotOpenClipboard(
@@ -3467,16 +3467,19 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
     )
     backend = _backend_on(clipboard, monkeypatch)
     foreground = 100
+    same_control = True
     modifiers_released = True
     wm_paste_calls = []
     attempts = 0
 
     def deliver(count):
-        nonlocal attempts, foreground, modifiers_released
+        nonlocal attempts, foreground, same_control, modifiers_released
         attempts += 1
         if attempts == zeroes:
             if changed == "foreground":
                 foreground = 101
+            elif changed == "control":
+                same_control = False
             elif changed == "clipboard":
                 clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
             else:
@@ -3500,7 +3503,10 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
 
     with pytest.raises(TextInsertionError):
         inserter.insert_text_with_options(
-            "transcript", target_hwnd=100, paste_mode="auto"
+            "transcript",
+            target_hwnd=100,
+            paste_mode="auto",
+            live_focus_guard=lambda: same_control,
         )
 
     assert send_input.batches == [4] * zeroes

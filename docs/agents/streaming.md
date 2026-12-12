@@ -221,9 +221,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   check itself before it pastes (`_on_transcription_partial` calls
   `_on_stream_focus_poll`): with the 25 ms timer alone a partial landing
   between a switch and the next tick pasted into the new window (measured in
-  a test with no tick, 2026-10-03). What remains is the few milliseconds
-  between that check and the keystroke, where the inserter's own foreground
-  re-read (`docs/agents/text-insertion.md`) stands guard.
+  a test with no tick, 2026-10-03). After the clipboard write and modifier
+  waits, the inserter rechecks the foreground and the recorded focus and
+  caret just before dispatch. It also checks before a zero-event SendInput
+  retry or Auto's WM_PASTE fallback. If the live paste is refused, the
+  uncommitted words stay available for the next partial or the finalize.
 - **Live insertion waits for an earlier result for its own window**
   (2026-10-09, owner's rule: results for one window in recording order).
   `_stream_live_insert_held`, checked before each live insert like the

@@ -10624,7 +10624,7 @@ class DictationController(QtCore.QObject):
             return False
         current_signature = self._current_focus_signature()
         if current_signature is None:
-            return True
+            return False
 
         current_foreground, current_focus, current_caret = current_signature
         if target_window and current_foreground not in {None, target_window}:
@@ -10936,7 +10936,10 @@ class DictationController(QtCore.QObject):
             ):
                 # Before the clipboard is touched: nothing would be inserted,
                 # and a focused hotkey field would record Ctrl+V.
-                raise TextInsertionError(_OWN_WINDOW_WITHOUT_TEXT_FIELD_MESSAGE)
+                raise TextInsertionError(
+                    _OWN_WINDOW_WITHOUT_TEXT_FIELD_MESSAGE,
+                    allow_clipboard_fallback=False,
+                )
             self._text_inserter.insert_text_with_options(
                 insertion_text,
                 target_hwnd=insert_hwnd,
@@ -10948,6 +10951,11 @@ class DictationController(QtCore.QObject):
                 # clipboard content.
                 restore_clipboard=not bool(
                     getattr(self._settings, "keep_transcript_in_clipboard", False)
+                ),
+                **(
+                    {}
+                    if restore_focus
+                    else {"live_focus_guard": self._is_stream_target_active}
                 ),
             )
         except TextInsertionError as exc:

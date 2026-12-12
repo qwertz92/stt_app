@@ -319,6 +319,7 @@ class FakeTextInserter:
         restore_clipboard=True,
         *,
         expected_foreground_hwnd=None,
+        live_focus_guard=None,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         self.restore_flags.append(restore_clipboard)

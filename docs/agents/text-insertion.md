@@ -197,6 +197,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     selected top-level window. `GetGUIThreadInfo` runs after the foreground
     sample and may have reported a control in another top-level window on
     the same GUI thread. A missing or different root refuses the paste.
+    A live streaming partial additionally requires the recorded focus and
+    caret at dispatch in every paste mode. Changing edit fields inside the
+    same window during the clipboard or modifier wait otherwise redirects
+    Ctrl+V while the top-level handle still matches.
   - `wait_for_modifier_release` (bounded poll) runs before the clipboard is
     touched, or a hotkey's held Ctrl/Alt turns Ctrl+V into a no-op. WM_PASTE
     skips it.
@@ -600,9 +604,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   `QTextEdit`, `QPlainTextEdit` or spin box and an editable combo box take
   text; everything else does not, and a `QKeySequenceEdit` never does (it
   would record Ctrl+V as the new hotkey). "Does not" raises
-  `TextInsertionError` -- the ordinary "Not inserted" report with Insert, a
-  row and history, no clipboard write and no keystroke. A foreign window
-  answers None and nothing changes.
+  `TextInsertionError` with the copy-on-error fallback disabled. The ordinary
+  "Not inserted" report still offers Insert and keeps the row and History
+  entry. A foreign window answers None and nothing changes.
 - **Cancel, Retry and Insert share one fixed-size overlay slot.** A
   successful transcription whose insert failed uses
   `error_action=OVERLAY_ERROR_ACTION_INSERT` (`insert_again_requested` ->

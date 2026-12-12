@@ -50,7 +50,7 @@ from stt_app.settings_store import (
     SettingsStore,
     apply_engine_model_selection,
 )
-from stt_app.text_inserter import TextInsertionError
+from stt_app.text_inserter import TextInserter, TextInsertionError
 from stt_app.transcript_history import TranscriptHistoryStore
 
 
@@ -990,6 +990,73 @@ def test_controller_streaming_aborts_when_focus_control_changes(monkeypatch):
 
     controller.shutdown()
     _ = app
+
+
+def test_live_streaming_does_not_insert_into_a_new_child_during_clipboard_settle():
+    focus = FakeWindowFocusHelper()
+
+    class Clipboard:
+        def __init__(self):
+            self.text = "original clipboard"
+            self.insertions = []
+
+        def get_foreground_window(self):
+            return focus.current
+
+        def capture_clipboard_state(self):
+            return self.text
+
+        def get_clipboard_text(self):
+            return self.text
+
+        def set_clipboard_text(self, text, exclude_from_history=False):
+            self.text = text
+
+        def restore_clipboard_state(self, text):
+            self.text = text
+
+        def send_ctrl_v(self):
+            self.insertions.append((focus.current_focus, self.text))
+
+    change_focus = True
+
+    def settle_clipboard(_delay):
+        if change_focus:
+            focus.current_focus = focus.current_caret = 999
+
+    clipboard = Clipboard()
+    inserter = TextInserter(
+        backend=clipboard, sleep_fn=settle_clipboard, schedule_fn=lambda *_args: None
+    )
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(
+            AppSettings(paste_mode="send_input", keep_transcript_in_clipboard=False)
+        ),
+        text_inserter=inserter,
+        window_focus_helper=focus,
+    )
+    controller._streaming_recording = True
+    controller._audio_capture = FakeCapture()
+    controller._target_window_handle = focus.captured
+    controller._target_focus_signature = focus.capture_target_signature()
+
+    try:
+        controller._on_transcription_partial("hello world this is")
+        controller._on_transcription_partial("hello world this is working now")
+
+        assert clipboard.insertions == []
+        assert clipboard.text == "original clipboard"
+        assert controller._stream_committed_text == ""
+
+        change_focus = False
+        focus.current_focus = focus.captured_focus
+        focus.current_caret = focus.captured_caret
+        controller._on_transcription_partial("hello world this is working now today")
+
+        assert clipboard.insertions == [(focus.captured_focus, "hello world this is")]
+        assert controller._stream_committed_text == "hello world this is"
+    finally:
+        controller.shutdown()
 
 
 def test_streaming_partial_insertions_continue_after_revisions():
