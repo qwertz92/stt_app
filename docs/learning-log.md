@@ -35,6 +35,15 @@ All three lanes now reject the old work while the next job runs normally.
 Pending-finalize cancellation tests now wait for the worker to enter its
 join, since canceling before it starts intentionally skips that join.
 
+## 2026-12-12: Stop the isolated benchmark's runtime on Ctrl+C
+
+The CLI ended its Python case worker but could leave an active Cohere or
+Granite Node process running, holding its model and device until the inference
+finished. The worker now waits for its Windows Job or POSIX session before
+loading the model. The parent ends that tree before reaping the worker. A
+synthetic POSIX subprocess reproduced the surviving child before the fix.
+Windows Job assignment and refusal are covered with test doubles.
+
 ## 2026-12-12: Check failed microphone startup across the handshake
 
 A runtime test intermittently saw the lease still in use after a capture

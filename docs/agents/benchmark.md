@@ -690,8 +690,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   join. The parent reads the `--isolated-case` child's queue while it runs
   (`_collect_worker_payload`): a `multiprocessing.Queue` child blocks at exit
   until drained, so waiting first deadlocks once `asdict(case)` outgrows the
-  pipe (16 KB hung). The app stays on `subprocess` plus a reader thread in
-  `benchmark_process.py`; `src/` uses no `multiprocessing`.
+  pipe (16 KB hung). The isolated CLI worker waits for permission to start
+  model work. Its Windows parent first assigns the worker to an owned Job
+  using the process handle, or the POSIX worker confirms its new session.
+  Ctrl+C ends the Windows Job or POSIX worker's process group, including its
+  Node runtime, before reaping the worker. Poll the sentinel for exit so the
+  POSIX process group is still owned when it is signaled.
+  If Windows refuses Job assignment, the isolated case fails with the option
+  to run in the current process. The app stays on `subprocess` plus a reader
+  thread in `benchmark_process.py`; `src/` uses no `multiprocessing`.
 - **The report's agreement column cannot rank the leading cluster, and must
   never be quoted as if it could.** It is a `difflib` word-token ratio
   against `large-v3`; with each working transcript as reference Parakeet

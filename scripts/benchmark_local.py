@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import multiprocessing as mp
 import os
 import queue
+import signal
 import sys
 import threading
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
+from multiprocessing.connection import wait as wait_for_connections
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +66,7 @@ from stt_app.model_download_coordinator import (
     run_coordinated_download,
 )
 from stt_app.persistence import atomic_write_bytes
+from stt_app.process_tree import _WindowsJob
 from stt_app.transcriber.local_faster_whisper import (
     download_model_snapshot,
     find_cached_models,
@@ -402,6 +406,8 @@ _CASE_POLL_INTERVAL_S = 0.15
 # How long to wait for a child that has been told to stop, or that has already
 # delivered its result. Terminating is immediate; this only reaps the exit.
 _TERMINATED_CHILD_JOIN_TIMEOUT_S = 2.0
+# Allow the spawned interpreter to import this script and establish ownership.
+_CASE_START_TIMEOUT_S = 15.0
 
 
 def _cancel_check() -> bool:
@@ -538,8 +544,17 @@ def _run_case(
     return case
 
 
-def _run_case_worker(params: dict[str, Any], output_queue) -> None:
+def _run_case_worker(params: dict[str, Any], output_queue, start=None) -> None:
     try:
+        if start is not None:
+            with start:
+                if os.name != "nt":
+                    os.setsid()
+                start.send(True)
+                if not start.poll(_CASE_START_TIMEOUT_S) or not start.recv():
+                    raise RuntimeError(
+                        "The isolated benchmark worker was not admitted."
+                    )
         case = _run_case(**params)
         output_queue.put({"ok": True, "case": asdict(case)})
     except (KeyboardInterrupt, BenchmarkCancelled):
@@ -548,6 +563,12 @@ def _run_case_worker(params: dict[str, Any], output_queue) -> None:
         output_queue.put({"ok": False, "error": "Interrupted by user."})
     except Exception as exc:
         output_queue.put({"ok": False, "error": str(exc)})
+
+
+def _worker_exited(process: Any, timeout: float = 0) -> bool:
+    # Unlike is_alive(), this observes exit without reaping the process. On
+    # POSIX we still own its PID while ending its process group.
+    return bool(wait_for_connections([process.sentinel], timeout=timeout))
 
 
 def _collect_worker_payload(process: Any, output_queue: Any) -> dict[str, Any] | None:
@@ -562,45 +583,80 @@ def _collect_worker_payload(process: Any, output_queue: Any) -> dict[str, Any] |
     classes: an 8 KB payload completed, 16 KB hung forever, and the loop that
     waited had no budget to hang up on.
 
-    On `KeyboardInterrupt` the child is terminated and reaped, and the
-    interrupt is re-raised.
     """
-    try:
-        while True:
-            try:
-                return output_queue.get(timeout=_CASE_POLL_INTERVAL_S)
-            except queue.Empty:
-                if not process.is_alive():
-                    # The child can put and exit between that timeout and this
-                    # check; one more bounded look closes the race.
-                    try:
-                        return output_queue.get(timeout=_CASE_POLL_INTERVAL_S)
-                    except queue.Empty:
-                        return None
-    except KeyboardInterrupt:
-        process.terminate()
-        _join_case_worker(process, _TERMINATED_CHILD_JOIN_TIMEOUT_S)
-        raise
+    while True:
+        try:
+            return output_queue.get(timeout=_CASE_POLL_INTERVAL_S)
+        except queue.Empty:
+            if _worker_exited(process):
+                # The child can put and exit between that timeout and this
+                # check; one more bounded look closes the race.
+                try:
+                    return output_queue.get(timeout=_CASE_POLL_INTERVAL_S)
+                except queue.Empty:
+                    return None
 
 
 def _run_case_isolated(params: dict[str, Any]) -> BenchmarkCase:
     context = mp.get_context("spawn")
     output_queue = context.Queue()
+    admission, start = context.Pipe()
     process = context.Process(
         target=_run_case_worker,
-        args=(params, output_queue),
+        args=(params, output_queue, start),
         daemon=True,
     )
-    process.start()
+    job = None
+    owns_tree = False
+    try:
+        if os.name == "nt":
+            job = _WindowsJob()
+        process.start()
+        start.close()
+        # The child waits before running a case. On Windows it must be in
+        # our job first. On POSIX its ready signal confirms its own session.
+        if job is not None and not job.adopt_handle(process.sentinel):
+            raise RuntimeError(
+                "Windows refused to isolate the benchmark process. "
+                "Use --no-isolated-case to benchmark in the current process."
+            )
+        deadline = time.monotonic() + _CASE_START_TIMEOUT_S
+        while not admission.poll(_CASE_POLL_INTERVAL_S):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The isolated benchmark worker failed to start.")
+        if admission.recv() is not True:
+            raise RuntimeError("The isolated benchmark worker failed to start.")
+        owns_tree = True
+        admission.send(True)
+        payload = _collect_worker_payload(process, output_queue)
 
-    payload = _collect_worker_payload(process, output_queue)
-
-    # It has delivered its result and should be on its way out; reap it so a
-    # long run does not accumulate children, and stop it if it is not.
-    _join_case_worker(process, _TERMINATED_CHILD_JOIN_TIMEOUT_S)
-    if process.is_alive():
-        process.terminate()
-        _join_case_worker(process, _TERMINATED_CHILD_JOIN_TIMEOUT_S)
+        # Give a worker that sent its result a chance to exit normally, but
+        # keep ownership until the whole tree has been checked for cleanup.
+        deadline = time.monotonic() + _TERMINATED_CHILD_JOIN_TIMEOUT_S
+        while not _worker_exited(process, _CASE_POLL_INTERVAL_S):
+            if time.monotonic() >= deadline:
+                break
+    except (OSError, EOFError, RuntimeError) as exc:
+        payload = {"ok": False, "error": str(exc) or type(exc).__name__}
+    finally:
+        admission.close()
+        start.close()
+        try:
+            if process.pid is not None:
+                try:
+                    if owns_tree and job is not None:
+                        job.terminate()
+                    elif owns_tree:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    elif not _worker_exited(process):
+                        process.terminate()
+                finally:
+                    _join_case_worker(process, _TERMINATED_CHILD_JOIN_TIMEOUT_S)
+        finally:
+            if job is not None:
+                job.close()
+            output_queue.close()
 
     if payload and payload.get("ok"):
         raw_case = payload.get("case", {})

@@ -1266,7 +1266,7 @@ class _PipeBoundChild:
         return payload
 
 
-def test_a_large_case_payload_is_read_before_the_child_is_waited_for():
+def test_a_large_case_payload_is_read_before_the_child_is_waited_for(monkeypatch):
     """Reading the queue only after the child exits deadlocks forever.
 
     The payload carries every run's full transcript, so a few minutes of audio
@@ -1278,6 +1278,7 @@ def test_a_large_case_payload_is_read_before_the_child_is_waited_for():
     module = _load_benchmark_module()
     expected = {"ok": True, "case": {"transcript": "x" * 64_000}}
     child = _PipeBoundChild(expected)
+    monkeypatch.setattr(module, "_worker_exited", lambda _process: not child.is_alive())
 
     result: dict[str, object] = {}
 
@@ -1295,7 +1296,7 @@ def test_a_large_case_payload_is_read_before_the_child_is_waited_for():
     assert result["payload"] == expected
 
 
-def test_a_child_that_exits_without_a_payload_reports_no_result():
+def test_a_child_that_exits_without_a_payload_reports_no_result(monkeypatch):
     """A crashed worker must fall through to the exit-code error, not hang."""
     module = _load_benchmark_module()
     dead = SimpleNamespace(
@@ -1304,6 +1305,7 @@ def test_a_child_that_exits_without_a_payload_reports_no_result():
         join=lambda timeout=None: None,
     )
     empty_queue = SimpleNamespace(get=_raise_empty)
+    monkeypatch.setattr(module, "_worker_exited", lambda _process: True)
 
     assert module._collect_worker_payload(dead, empty_queue) is None
 
@@ -1312,8 +1314,8 @@ def _raise_empty(timeout=None):
     raise queue.Empty
 
 
-def test_an_interrupt_while_collecting_terminates_and_reaps_the_child(monkeypatch):
-    """Ctrl+C must stop the child, not leave it holding a model."""
+@pytest.mark.parametrize("job_admits", [True, False])
+def test_windows_isolated_case_admits_work_only_in_its_job(monkeypatch, job_admits):
     module = _load_benchmark_module()
     # The fake child never dies, so the reap spins to its whole budget (2.0 s
     # in the script). 0.3 s still exceeds the 0.2 s per-join bound asserted
@@ -1321,24 +1323,112 @@ def test_an_interrupt_while_collecting_terminates_and_reaps_the_child(monkeypatc
     monkeypatch.setattr(module, "_TERMINATED_CHILD_JOIN_TIMEOUT_S", 0.3)
     calls: list[str] = []
 
-    def _interrupting_get(timeout=None):
+    def _interrupting_collect(_process, _queue):
+        calls.append("collect")
         raise KeyboardInterrupt
 
     child = SimpleNamespace(
+        pid=99,
+        sentinel=777,
+        exitcode=1,
+        start=lambda: calls.append("process start"),
         is_alive=lambda: True,
         terminate=lambda: calls.append("terminate"),
         join=lambda timeout=None: calls.append(f"join:{timeout}"),
     )
+    admission = SimpleNamespace(
+        poll=lambda _timeout: True,
+        recv=lambda: True,
+        send=lambda _value: calls.append("admit"),
+        close=lambda: None,
+    )
+    context = SimpleNamespace(
+        Queue=lambda: SimpleNamespace(close=lambda: None),
+        Pipe=lambda: (admission, SimpleNamespace(close=lambda: None)),
+        Process=lambda **_kwargs: child,
+    )
+    job = SimpleNamespace(
+        adopt_handle=lambda handle: calls.append(f"job adopts {handle}") or job_admits,
+        terminate=lambda: calls.append("end job"),
+        close=lambda: calls.append("close job"),
+    )
+    monkeypatch.setattr(module, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(module.mp, "get_context", lambda _method: context)
+    monkeypatch.setattr(module, "_WindowsJob", lambda: job)
+    monkeypatch.setattr(module, "_collect_worker_payload", _interrupting_collect)
+    monkeypatch.setattr(module, "_worker_exited", lambda _process: False)
 
+    if job_admits:
+        with pytest.raises(KeyboardInterrupt):
+            module._run_case_isolated({})
+        assert calls[:5] == [
+            "process start",
+            "job adopts 777",
+            "admit",
+            "collect",
+            "end job",
+        ]
+    else:
+        case = module._run_case_isolated({})
+        assert "Windows refused to isolate" in case.error
+        assert calls[:3] == ["process start", "job adopts 777", "terminate"]
+
+    assert calls[-1] == "close job"
+    joins = [call for call in calls if call.startswith("join:")]
+    assert joins, f"the child was never reaped: {calls}"
+    assert all(float(call.split(":")[1]) <= 0.2 for call in joins), (
+        f"the wind-down was a single long join, which defers a second Ctrl+C: {calls}"
+    )
+
+
+def _synthetic_isolated_worker(params, output_queue, admission):
+    module = _load_benchmark_module()
+
+    def run_synthetic_case(**_kwargs):
+        # A harmless stand-in for the isolated worker's Node process. It
+        # never reads stdin, like a busy native call at the point of cancel.
+        runtime = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                """
+from pathlib import Path
+import sys, time
+directory = Path(sys.argv[1])
+(directory / "ready").touch()
+deadline = time.monotonic() + 8
+while time.monotonic() < deadline:
+    if (directory / "released").exists():
+        (directory / "survived").touch()
+        break
+    time.sleep(0.02)
+""",
+                str(params["directory"]),
+            ]
+        )
+        runtime.wait(timeout=12)
+
+    module._run_case = run_synthetic_case
+    module._run_case_worker(params, output_queue, admission)
+
+
+def test_interrupting_an_isolated_case_stops_its_runtime(monkeypatch, tmp_path):
+    module = _load_benchmark_module()
+
+    def interrupt_when_ready(_process, _queue):
+        deadline = time.monotonic() + 6
+        while not (tmp_path / "ready").exists():
+            assert time.monotonic() < deadline, "the runtime did not start"
+            time.sleep(0.02)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, "_run_case_worker", _synthetic_isolated_worker)
+    monkeypatch.setattr(module, "_collect_worker_payload", interrupt_when_ready)
     with pytest.raises(KeyboardInterrupt):
-        module._collect_worker_payload(child, SimpleNamespace(get=_interrupting_get))
-
-    assert calls[0] == "terminate", f"the child was not stopped first: {calls}"
-    assert len(calls) >= 2, f"the child was never reaped: {calls}"
-    assert all(
-        call.startswith("join:") and float(call.split(":")[1]) <= 0.2
-        for call in calls[1:]
-    ), f"the wind-down was a single long join, which defers a second Ctrl+C: {calls}"
+        module._run_case_isolated({"directory": tmp_path})
+    (tmp_path / "released").touch()
+    time.sleep(0.5)
+    assert not (tmp_path / "survived").exists()
 
 
 def test_a_size_in_MB_means_the_same_thing_in_both_branches_of_the_column():
