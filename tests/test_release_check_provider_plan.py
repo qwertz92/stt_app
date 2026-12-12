@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import sys
@@ -212,7 +213,7 @@ def test_an_unresolvable_primary_cannot_authorize_a_stale_backup(tmp_path, monke
 
     def unresolved_target(self, *, follow_symlinks=True):
         if self == path and follow_symlinks:
-            raise FileNotFoundError("settings link target is unavailable")
+            raise FileNotFoundError(errno.ENOENT, "settings link target is unavailable")
         return stat(self, follow_symlinks=follow_symlinks)
 
     monkeypatch.setattr(Path, "stat", unresolved_target)
