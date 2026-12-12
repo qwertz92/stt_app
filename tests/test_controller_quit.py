@@ -13,6 +13,7 @@ import time
 import wave
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -33,7 +34,7 @@ from stt_app.main import _without_transcribed_recordings
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber.base import request_transcription_shutdown
 from stt_app.transcriber.openai_provider import OpenAITranscriber
-from stt_app.transcript_history import TranscriptHistoryStore
+from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
 COHERE_MODEL_SIZE = "cohere-transcribe-03-2026"
@@ -915,6 +916,42 @@ def test_a_fallback_language_keeps_the_recording_like_a_gap_does(monkeypatch, tm
     _ = app
 
 
+def test_recovery_fallback_keeps_its_audio_out_of_the_pruned_archive(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "recordings"
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        language_mode="de",
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    controller._settings = replace(controller._settings, model_size=COHERE_MODEL_SIZE)
+    controller._executor = _DoneExecutor()
+    monkeypatch.setattr(controller, "_transcribe_import_worker", lambda *_a: "hallo")
+    unfinished.save(
+        b"RIFF-spoken",
+        recording_id="fell1",
+        recorded_at=datetime.fromisoformat("2026-01-01T00:00:00"),
+        language_mode="auto",
+    )
+    recording = unfinished.find("fell1")
+
+    assert controller.transcribe_unfinished_recording(recording)[0] is True
+
+    assert not recording.path.exists()
+    kept = Path(history.load()[0].source_audio_path)
+    assert kept.read_bytes() == b"RIFF-spoken"
+    assert kept == archive / recording.path.name.replace("unfinished_", "kept_", 1)
+    (archive / "recording_20260102_000000_000000.wav").write_bytes(b"RIFF-newer")
+    controller._prune_recordings(str(archive), 1)
+    assert kept.read_bytes() == b"RIFF-spoken"
+    controller.shutdown()
+    _ = app
+
+
 def test_a_transcript_with_a_gap_keeps_its_recording(monkeypatch, tmp_path):
     controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
     controller._executor = _DoneExecutor()
@@ -1127,6 +1164,43 @@ def test_recovery_keeps_original_and_archive_until_history_commits(
 
     assert recording.path.read_bytes() == b"RIFF-kept"
     assert existing.read_bytes() == b"RIFF-existing"
+    controller.shutdown()
+    _ = app
+
+
+def test_recovery_keeps_audio_linked_while_a_transcription_was_running(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "recordings"
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, save_all_recordings=True, recordings_dir=str(archive)
+    )
+    controller._executor = _DoneExecutor()
+    recording = _kept_recording(unfinished)
+
+    def transcribe(*_args):
+        history.add_entry(
+            TranscriptHistoryEntry.new(
+                text="The earlier transcript with its audio",
+                engine="local",
+                model="small",
+                mode="batch",
+                source_audio_path=str(recording.path),
+            ),
+            max_items=20,
+        )
+        return "Result of the recovery transcription"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+
+    ok, message = controller.transcribe_unfinished_recording(recording)
+
+    assert not ok and "Result of the recovery transcription" in message
+    assert recording.path.read_bytes() == b"RIFF-kept"
+    assert [entry.text for entry in history.load()] == [
+        "The earlier transcript with its audio"
+    ]
+    assert not archive.exists() or not any(archive.iterdir())
     controller.shutdown()
     _ = app
 

@@ -4777,6 +4777,48 @@ def test_open_recordings_dir_refreshes_global_hotkeys(monkeypatch, tmp_path):
     _ = app
 
 
+def test_settings_can_edit_a_blocked_default_recordings_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    store = SettingsStore()
+    archive = store.path.parent / "recordings"
+    archive.write_bytes(b"not a directory")
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    warnings = []
+    monkeypatch.setattr(
+        settings_dialog_import_module,
+        "styled_message_box",
+        lambda **kwargs: SimpleNamespace(exec=lambda: warnings.append(kwargs["text"])),
+    )
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getExistingDirectory",
+        lambda *_args: str(replacement),
+    )
+
+    dialog = SettingsDialog(
+        settings_store=store,
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    try:
+        assert str(archive) in dialog.recordings_dir_edit.placeholderText()
+        assert dialog._recordings_dir_compare_value("") == str(archive)
+        dialog.recordings_open_button.click()
+        assert len(warnings) == 1 and str(archive) in warnings[0]
+        assert dialog._recordings_file_dialog_dir() == str(archive.parent)
+
+        dialog.recordings_dir_browse.click()
+        assert dialog.recordings_dir_edit.text() == str(replacement)
+        dialog._save()
+        assert store.load().recordings_dir == str(replacement)
+        assert archive.read_bytes() == b"not a directory"
+    finally:
+        dialog.shutdown()
+        dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
 def test_import_audio_picker_reuses_selected_file_directory(tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     selected_dir = tmp_path / "selected"

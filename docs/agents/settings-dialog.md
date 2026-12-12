@@ -9,6 +9,12 @@ tabs, sizing, save/merge and unsaved-changes logic. Entry order is kept, so
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md` (original AGENTS.md: `df2642a`).
 
+- **An unavailable recordings folder must remain editable.** The default path
+  preview, settings comparison and Browse initial location resolve the path
+  without creating the archive. Open Folder reports creation errors. The
+  Import Audio and Benchmark file pickers fall back to the profile directory
+  if neither their chosen archive nor the default archive can be created.
+
 - **Round 41: wording and enabled states** (2026-12-08; labels, hints and
   enabled states only: no key, default or behaviour changed).
   - **A greyed-out control says why in text beside it, not in a tooltip.**

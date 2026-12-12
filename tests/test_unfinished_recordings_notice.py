@@ -92,6 +92,38 @@ def test_the_notice_lists_the_quits_recordings_and_the_last_recording(
     dialog.close()
 
 
+def test_a_blocked_default_archive_does_not_prevent_startup_recovery(
+    app, stores, tmp_path
+):
+    last, history, unfinished = stores
+    archive = tmp_path / "recordings"
+    archive.write_bytes(b"not a directory")
+    state = last.save_recording(b"RIFF-last", keep_after_success=False)
+
+    dialog = main_module._offer_unfinished_recordings(
+        last_recording_store=last,
+        history_store=history,
+        unfinished_store=unfinished,
+        transcribe=lambda *_args: (True, "text"),
+        keep_dir="",
+    )
+
+    assert dialog is not None
+    try:
+        assert dialog._keep_dir == archive
+        recording = unfinished.find(state.recording_id)
+        assert recording.path.read_bytes() == b"RIFF-last"
+        assert not last.audio_path.exists()
+        assert dialog.reveal_button.isEnabled()
+
+        dialog.keep_button.click()
+        assert archive.read_bytes() == b"not a directory"
+        assert recording.path.read_bytes() == b"RIFF-last"
+        assert "Not moved" in dialog.status_label.text()
+    finally:
+        dialog.close()
+
+
 def test_the_last_recordings_language_goes_with_it_into_the_list(app, stores, tmp_path):
     """Owner decision 2026-10-17: a retry uses the language the recording was
     made in. The managed slot is the only place that language is stored
@@ -214,6 +246,63 @@ def test_locked_history_backup_protects_linked_audio_without_cleaning_up_by_id(
         assert linked.path.exists()
         assert matched.path.exists()
         assert history.path.read_bytes() == original_history
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("operation", ["delete", "move"])
+def test_notice_rechecks_history_before_changing_a_recording(
+    app, stores, tmp_path, monkeypatch, files_no_read_gets_past, operation
+):
+    _last, history, unfinished = stores
+    linked = _keep(unfinished, "newer")
+    entry = _history_entry("The newer transcript retained its audio", "newer")
+    entry.source_audio_path = str(linked.path)
+    history.save([entry])
+    history.path.with_name(f"{history.path.name}.bak").write_text(
+        "[]", encoding="utf-8"
+    )
+    with files_no_read_gets_past(history.path):
+        dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        assert dialog._recordings == [linked]
+        dialog.table.selectRow(0)
+        monkeypatch.setattr(dialog, "_confirm_delete", lambda *_args: True)
+        button = dialog.delete_button if operation == "delete" else dialog.keep_button
+        button.click()
+
+        assert linked.path.read_bytes() == b"RIFF"
+        assert "linked" in dialog.status_label.text().lower()
+        assert dialog.reveal_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_notice_leaves_audio_in_place_with_partial_history_then_allows_retry(
+    app, stores, tmp_path
+):
+    _last, history, unfinished = stores
+    recording = _keep(unfinished, "pending")
+    history.save([_history_entry("A different recording", "elsewhere")])
+    intact = history.path.read_text(encoding="utf-8")
+    history.path.write_text(
+        json.dumps([*json.loads(intact), {"text": None}]), encoding="utf-8"
+    )
+    dialog = _offer(stores, tmp_path)
+
+    assert dialog is not None
+    try:
+        dialog.keep_button.click()
+        assert recording.path.read_bytes() == b"RIFF"
+        assert "history" in dialog.status_label.text().lower()
+        assert dialog.reveal_button.isEnabled()
+
+        history.path.write_text(intact, encoding="utf-8")
+        dialog.keep_button.click()
+        assert not recording.path.exists()
+        assert (tmp_path / "recordings" / recording.path.name).read_bytes() == b"RIFF"
     finally:
         dialog.close()
 

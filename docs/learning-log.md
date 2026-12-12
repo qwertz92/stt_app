@@ -3,6 +3,19 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Recheck History before changing unfinished audio
+
+The recovery notice can list a linked WAV when a partial History or a stale
+backup hides its row. Delete, Keep files and Transcribe now check complete
+History at the point they could change the original. A refused change leaves
+the original available through Show in folder. A recovery in a fallback
+language also retains its WAV outside archive pruning. Tests cover
+releasing a primary lock, repairing a partial History, a link created during
+transcription, and fallback recovery with archiving enabled. Startup leaves
+the archive unopened, so a blocked default archive cannot hide recoverable
+recordings or prevent adopting the latest WAV. Settings also resolves the
+default without creating it, so the Audio tab can point to a different folder.
+
 ## 2026-12-12: Protect retained audio when only the history backup is readable
 
 A locked history primary left the startup notice ignoring readable backup

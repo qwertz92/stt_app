@@ -1996,22 +1996,37 @@ class DictationController(QtCore.QObject):
         if not text:
             return False, _EMPTY_MODEL_TRANSCRIPT_MESSAGE
         original = os.path.abspath(path)
-        # Keep the original in the startup notice until History commits. A
-        # recovered transcript with a gap always links the original.
+        # A gap always keeps the original. A language fallback also needs
+        # recoverable audio, with the user's archive location when enabled.
         retention = (
             contextlib.nullcontext(original)
             if transcript_has_gap(text)
-            else self._retain_unfinished_audio(recording)
+            else self._retain_unfinished_audio(recording, preserve_audio=fell_back)
         )
-        with retention as retained:
-            kept_path = retained or (original if fell_back else "")
-            entry = self._append_transcript_history(
-                text,
-                settings,
-                "import",
-                source_recording_id=recording.recording_id,
-                source_audio_path=kept_path,
-            )
+        with retention as kept_path:
+            refusal = _TRANSCRIPT_NOT_SAVED_REASON
+            try:
+                # This row can outlive the startup snapshot and the provider
+                # call. A concurrent import may have linked the original.
+                with self._history_store.guard_recovery_audio(recording.path):
+                    entry = self._append_transcript_history(
+                        text,
+                        settings,
+                        "import",
+                        source_recording_id=recording.recording_id,
+                        source_audio_path=kept_path,
+                    )
+                    if entry is not None and kept_path != original:
+                        try:
+                            self._unfinished_recording_store.discard(recording)
+                        except OSError:
+                            # The next startup can retry removal of the extra original.
+                            self._logger.exception(
+                                "Failed to delete a transcribed recording"
+                            )
+            except OSError as exc:
+                entry = None
+                refusal = str(exc)
             if entry is None:
                 if kept_path and kept_path != original:
                     try:
@@ -2021,24 +2036,16 @@ class DictationController(QtCore.QObject):
                             "Failed to remove an unlinked recording copy"
                         )
                 return False, unsaved_transcript_failure(
-                    f"{_TRANSCRIPT_NOT_SAVED_REASON} The recording was kept.", text
+                    f"{refusal} The recording was kept.", text
                 )
-            if kept_path != original:
+            if kept_path and ARCHIVED_RECORDING_NAME_RE.fullmatch(Path(kept_path).name):
                 try:
-                    self._unfinished_recording_store.discard(recording)
-                except OSError:
-                    # At startup the durable entry releases the extra original.
-                    self._logger.exception("Failed to delete a transcribed recording")
-                if kept_path and ARCHIVED_RECORDING_NAME_RE.fullmatch(
-                    Path(kept_path).name
-                ):
-                    try:
-                        self._prune_recordings(
-                            os.path.dirname(kept_path),
-                            self._settings.recordings_max_count,
-                        )
-                    except Exception:
-                        self._logger.exception("Failed to prune the recordings archive")
+                    self._prune_recordings(
+                        os.path.dirname(kept_path),
+                        self._settings.recordings_max_count,
+                    )
+                except Exception:
+                    self._logger.exception("Failed to prune the recordings archive")
         self._logger.info(
             "unfinished_recording_transcribed recording_id=%s chars=%d kept=%s",
             recording.recording_id,
@@ -2102,14 +2109,17 @@ class DictationController(QtCore.QObject):
         )
 
     @contextlib.contextmanager
-    def _retain_unfinished_audio(self, recording: UnfinishedRecording):
+    def _retain_unfinished_audio(
+        self, recording: UnfinishedRecording, *, preserve_audio: bool = False
+    ):
         """Stage a copy for a History entry, leaving the original recoverable.
 
         An archived copy is protected from concurrent pruning until History
-        accepts it. A failed copy leaves the entry pointing at the original.
+        accepts it. A language fallback is kept outside pruning. A failed
+        copy leaves the entry pointing at the original.
         """
         original = os.path.abspath(recording.path)
-        if self._settings.save_all_recordings:
+        if self._settings.save_all_recordings and not preserve_audio:
             try:
                 target_dir = Path(self._resolve_recordings_dir()).absolute()
                 recorded_at = recording.recorded_at or datetime.fromtimestamp(  # noqa: DTZ006 (local wall clock, as archive names)
@@ -2136,7 +2146,7 @@ class DictationController(QtCore.QObject):
                 else:
                     yield str(target)
             return
-        if self._settings.save_last_wav:
+        if self._settings.save_last_wav or self._settings.save_all_recordings:
             try:
                 kept = self._unfinished_recording_store.copy_to(
                     recording, Path(self._resolve_recordings_dir())
@@ -2147,7 +2157,7 @@ class DictationController(QtCore.QObject):
             else:
                 yield os.path.abspath(kept)
             return
-        yield ""
+        yield original if preserve_audio else ""
 
     def _flush_pending_clipboard_restore(self) -> None:
         """Put the user's clipboard back before the process goes away.

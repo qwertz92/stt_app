@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
@@ -57,6 +59,10 @@ def split_unsaved_transcript(message: str) -> tuple[str, str]:
 def failure_reason(message: str) -> str:
     """A transcription failure message without a transcript it carries."""
     return split_unsaved_transcript(message)[0]
+
+
+def recording_audio_path_key(path: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +196,23 @@ class TranscriptHistoryStore:
                 return entries, False
             self._refuse_after_read()
             return entries, True
+
+    @contextmanager
+    def guard_recovery_audio(self, path: Path) -> Iterator[None]:
+        """Prevent a recovery action from removing or moving linked audio."""
+        with self._lock:
+            entries = self.load_for_edit()
+            key = recording_audio_path_key(path)
+            if any(
+                entry.source_audio_path
+                and recording_audio_path_key(entry.source_audio_path) == key
+                for entry in entries
+            ):
+                raise StoreUnavailableError(
+                    "A transcript in History is linked to this recording."
+                )
+            # A different app worker cannot link the path until the action ends.
+            yield
 
     def _refuse_after_read(self) -> None:
         self._require_writable_source(self._last_read_source)

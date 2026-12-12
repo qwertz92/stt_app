@@ -356,6 +356,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   history with no readable copy offers everything and deletes nothing. With
   only a partial history or a backup of a locked primary, explicit links
   still hide their audio from the notice and matches by ID alone never delete it.
+  A listed row might still be linked by a transcript absent from that snapshot.
+  Delete, Keep files and the recovery worker's History commit each recheck the
+  current complete History before changing the original. If the check fails,
+  the file stays in place and Show in folder remains available. The History
+  lock covers this check and the change, so another History write cannot link
+  the original between them. Startup resolves the archive destination without
+  opening or creating it. Keep files reports an unavailable archive if chosen,
+  while the notice can still show or transcribe the original recordings.
   `transcribe_unfinished_recording` keeps the file as the recording settings
   keep a dictation's audio (owner's request 2026-10-09): with "Archive every
   recording" it copies to the archive as
@@ -363,17 +371,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   retains the original until the append succeeds. The retention count
   (`_prune_recordings`, run after a successful append) counts it as the
   newest file and does not delete it under its new entry; with only "Keep
-  last recording after successful transcription" it is moved to the
-  recordings folder as a kept copy, `kept_<stamp>_<id>[.<language>].wav`
+  last recording after successful transcription", or when a recovery used a
+  fallback language and either retention option is on, it is kept under
+  `kept_<stamp>_<id>[.<language>].wav` in the recordings folder
   since 2026-11-24 (never deleted by "Keep Recordings"; the managed slot holds the newest
   dictation and is never overwritten by an older recording); otherwise it
   is deleted, only after the entry exists. The entry points at the kept
-  file. A gap transcript's file stays in the unfinished folder, never in
-  the pruned archive. A failed move leaves the file in place with the entry
-  pointing at it; nothing after a successful move (the mtime update, the
-  prune, which skips an archive file that vanished since its listing) can
-  stop the history write, since the notice no longer offers a moved file; a
-  history write that fails moves it back, so the next start offers it again. A transcript it saved is also listed as
+  file. A gap transcript, or a language fallback with retention off, leaves
+  its file in the unfinished folder. A failed copy leaves the
+  file in place with the entry pointing at it. When a History write fails,
+  any staged audio copy is removed and the original remains available for
+  recovery. A transcript it saved is also listed as
   waiting to be inserted (owner's idea 2026-10-09): nothing is pasted on its own, but the
   controller's Qt thread (`unfinished_transcript_saved`, queued from the
   notice's worker) records an `_UndeliveredInsert` row with the entry and
@@ -405,8 +413,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   language the recording was *made* in, also when a retry of it ran under the
   selected language, and the startup transcription uses it only where the
   engine and model selected then offer it (`_pin_recorded_language`; the notice
-  row says when it did not, and the file is kept then -- in place where the
-  settings would delete it -- with its history entry pointing at it, so
+  row says when it did not, and the file is kept outside the pruned archive
+  with its history entry pointing at it, so
   Retranscribe can redo it in another language). Tests:
   `tests/test_last_recording_store.py`, `tests/test_unfinished_recordings.py`,
   `tests/test_unfinished_recordings_notice.py`.

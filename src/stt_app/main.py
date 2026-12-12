@@ -56,7 +56,7 @@ from .transcriber.local_webgpu_asr import (
     NODE_PACKAGES_NOTICE_TITLE,
     set_node_packages_notice_handler,
 )
-from .transcript_history import TranscriptHistoryStore
+from .transcript_history import TranscriptHistoryStore, recording_audio_path_key
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from .update_checker import (
@@ -438,7 +438,7 @@ def run() -> int:
             unfinished_store=unfinished_recording_store,
             transcribe=controller.transcribe_unfinished_recording,
             language_note=controller.unfinished_recording_language_note,
-            keep_dir=resolve_recordings_dir(controller.settings.recordings_dir),
+            keep_dir=controller.settings.recordings_dir,
         )
 
     QtCore.QTimer.singleShot(0, _show_unfinished_recordings)
@@ -1131,7 +1131,7 @@ def _offer_unfinished_recordings(
     history_store: TranscriptHistoryStore | None,
     unfinished_store: UnfinishedRecordingStore,
     transcribe,
-    keep_dir: Path,
+    keep_dir: Path | str,
     language_note=None,
 ) -> UnfinishedRecordingsDialog | None:
     """Show the recordings an earlier session did not transcribe, if any.
@@ -1173,8 +1173,13 @@ def _offer_unfinished_recordings(
         recordings=recordings,
         store=unfinished_store,
         transcribe=transcribe,
-        keep_dir=keep_dir,
+        keep_dir=resolve_recordings_dir(
+            str(keep_dir), existing_profile=last_recording_store.state_path.parent
+        ),
         language_note=language_note,
+        guard_recovery_audio=(
+            history_store.guard_recovery_audio if history_store is not None else None
+        ),
     )
     if problems:
         dialog.show_problem(" ".join(problems))
@@ -1250,10 +1255,6 @@ def _local_time(created_at: str) -> datetime | None:
     return moment.astimezone().replace(tzinfo=None)
 
 
-def _path_key(path) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
-
-
 def _without_transcribed_recordings(
     recordings: list[UnfinishedRecording],
     history_store: TranscriptHistoryStore | None,
@@ -1287,7 +1288,7 @@ def _without_transcribed_recordings(
     for entry in entries:
         audio = str(getattr(entry, "source_audio_path", "") or "").strip()
         if audio:
-            linked_audio.add(_path_key(audio))
+            linked_audio.add(recording_audio_path_key(audio))
         recording_id = str(getattr(entry, "source_recording_id", "") or "").strip()
         if (
             can_discard
@@ -1297,7 +1298,7 @@ def _without_transcribed_recordings(
             texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
     offered = []
     for recording in recordings:
-        if _path_key(recording.path) in linked_audio:
+        if recording_audio_path_key(recording.path) in linked_audio:
             # An entry links to this very file (a gap transcript, or one whose
             # move to the recordings folder failed): the only audio.
             continue

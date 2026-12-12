@@ -135,9 +135,15 @@ def temp_audio_dir() -> Path:
 
 
 def recordings_dir() -> Path:
-    path = appdata_root() / "recordings"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return resolve_recordings_dir()
+
+
+def default_recordings_dir(*, profile: Path | None = None) -> Path:
+    """Return the default archive path without creating or migrating anything."""
+    if profile is None:
+        base = _appdata_base_root()
+        profile = existing_appdata_root(base=base) or (base / APP_NAME)
+    return profile / "recordings"
 
 
 def unfinished_recordings_dir() -> Path:
@@ -145,12 +151,18 @@ def unfinished_recordings_dir() -> Path:
     return appdata_root() / "unfinished_recordings"
 
 
-def resolve_recordings_dir(configured: str = "") -> Path:
-    """Where recordings are archived: the configured directory, else default."""
+def resolve_recordings_dir(
+    configured: str = "", *, existing_profile: Path | None = None
+) -> Path:
+    """Resolve the archive without creating it when a profile is supplied."""
     value = str(configured or "").strip()
     if value:
         return Path(value)
-    return recordings_dir()
+    profile = existing_profile if existing_profile is not None else appdata_root()
+    path = default_recordings_dir(profile=profile)
+    if existing_profile is None:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 # The name of a file "Archive every recording" wrote, `recording_<date>_<time>_

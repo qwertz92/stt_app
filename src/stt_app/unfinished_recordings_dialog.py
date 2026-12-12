@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 from PySide6 import QtCore, QtWidgets
@@ -103,7 +104,7 @@ def _confirm_delete(parent: QtWidgets.QWidget, count: int) -> bool:
     box = styled_message_box(
         icon=QtWidgets.QMessageBox.Warning,
         title="Delete recordings",
-        text=f"Delete {noun}? They are not in History and cannot be restored.",
+        text=f"Delete {noun}? Deleted audio cannot be restored.",
         buttons=QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         default_button=QtWidgets.QMessageBox.No,
         parent=parent,
@@ -140,6 +141,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         transcribe: TranscribeRecording,
         keep_dir: Path,
         language_note: LanguageNote | None = None,
+        guard_recovery_audio: Callable[[Path], AbstractContextManager[None]]
+        | None = None,
         reveal: Callable[[Sequence[Path]], bool] = reveal_paths_in_file_manager,
         confirm_delete: Callable[[QtWidgets.QWidget, int], bool] = _confirm_delete,
         parent: QtWidgets.QWidget | None = None,
@@ -149,6 +152,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._store = store
         self._transcribe = transcribe
         self._language_note = language_note or (lambda _recording: None)
+        self._guard_recovery_audio = guard_recovery_audio or (
+            lambda _path: nullcontext()
+        )
         self._keep_dir = Path(keep_dir)
         self._reveal = reveal
         self._confirm_delete = confirm_delete
@@ -163,7 +169,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         count = len(self._recordings)
         intro = QtWidgets.QLabel(
             f"{count} recording{'s' if count != 1 else ''} from an earlier session "
-            f"{'was' if count == 1 else 'were'} not transcribed."
+            "may still need transcription."
         )
         intro_font = intro.font()
         intro_font.setBold(True)
@@ -495,7 +501,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         errors = []
         for item in chosen:
             try:
-                self._store.discard(item)
+                with self._guard_recovery_audio(item.path):
+                    self._store.discard(item)
             except OSError as exc:
                 errors.append(f"{item.path.name}: {exc}")
                 continue
@@ -511,7 +518,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         errors = []
         for item in self._actionable(self._recordings):
             try:
-                self._store.move_to(item, self._keep_dir)
+                with self._guard_recovery_audio(item.path):
+                    self._store.move_to(item, self._keep_dir)
             except OSError as exc:
                 errors.append(f"{item.path.name}: {exc}")
                 continue
