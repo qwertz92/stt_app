@@ -974,7 +974,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   leaves it held, and the stream's end starts the pace timer
   (`_release_stream_held_repaste`, from `_reset_streaming_state` and from
   `_finish_transcription_job`): a runtime failure that leaves the finalize
-  in flight (`keep_session_text=True`, `_stream_kept_finalize_token`) is not
+  in flight (`keep_finalize_token=...`, `_stream_kept_finalize_token`) is not
   the end -- that finalize still pastes the tail, so the hold lasts until
   its job ends (`_stream_still_delivering`). It then runs after the stream's end, rebuilt from its rows like any held
   re-paste, at whatever has the focus then. A failed or doubtful insert still shows briefly in the tray and

@@ -49,6 +49,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   retire a later revision in the Qt queue. When the callback handoff is
   sealed, the job takes ownership of that partial and clears the older Qt
   fallback. Quit and a late finalizer failure keep the sealed text.
+- **Only the current session's pending finalize can take its partial.**
+  Match the active request and connection generation while that finalize is
+  pending. A finished stream can still be in the paste queue when another
+  stream starts. The new stream's failure keeps its own partial under its
+  recording ID, even while the previous stream's paste waits.
 - **Capture and preconnect handoffs stop on Cancel or Quit.**
   The capture callback and the preconnect flush check the shared shutdown
   signal or their session's retirement before each provider handoff.

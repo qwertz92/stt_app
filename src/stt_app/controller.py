@@ -1196,7 +1196,7 @@ class DictationController(QtCore.QObject):
         # live insert waits for that paste's restore window.
         self._stream_waits_for_paste_pace = False
         # The finalize a stream's runtime failure left in flight
-        # (`_reset_streaming_state(keep_session_text=True)`): it still pastes
+        # (`_reset_streaming_state(keep_finalize_token=...)`): it still pastes
         # the tail, so a re-paste held for the stream waits for it too.
         self._stream_kept_finalize_token: int | None = None
         # Consecutive failed live inserts in the current streaming session.
@@ -1503,12 +1503,9 @@ class DictationController(QtCore.QObject):
 
     def _save_transcripts_on_quit(self, queued: str) -> None:
         """Save completed results and known stream text without waiting or pasting."""
-        active_token = self._active_request_token
-        active_job = self._jobs.get(active_token)
+        pending_finalize = self._pending_streaming_job()
         live_partial = queued or self._current_streaming_partial_text()
-        if self._streaming_recording and (
-            active_job is None or active_job.mode != "streaming"
-        ):
+        if self._streaming_recording and pending_finalize is None:
             # The open stream has no managed recording ID until Stop. Its
             # audio is kept separately by `_keep_unfinished_recordings`.
             self._append_transcript_history(
@@ -1524,7 +1521,7 @@ class DictationController(QtCore.QObject):
             text = job.final_text
             if not text:
                 if job.mode == "streaming":
-                    if job is active_job:
+                    if job is pending_finalize:
                         job.seal_stream_partial(queued, live_partial)
                     else:
                         job.seal_stream_partial()
@@ -4657,8 +4654,8 @@ class DictationController(QtCore.QObject):
                         "recording_prune_failed path=%s error=%s", path, exc
                     )
 
-    def _reset_streaming_state(self, *, keep_session_text: bool = False) -> None:
-        """Clear the streaming session. `keep_session_text` spares two fields.
+    def _reset_streaming_state(self, *, keep_finalize_token: int | None = None) -> None:
+        """Clear the streaming session, leaving its text for a named finalize.
 
         Everything else here is about a runtime that is going away -- retiring
         the handshake, stopping the focus poll, dropping preconnect audio --
@@ -4691,7 +4688,7 @@ class DictationController(QtCore.QObject):
         self._stream_insertion_suspended = False
         self._stream_insert_held = False
         self._stream_insert_failures = 0
-        if not keep_session_text:
+        if keep_finalize_token is None:
             self._stream_text_state.reset()
             self._active_session_mode = "batch"
         self._active_batch_settings = None
@@ -4700,11 +4697,8 @@ class DictationController(QtCore.QObject):
         self._target_focus_signature = None
         self._recording_started_after_paste = None
         self._stream_waits_for_paste_pace = False
-        if keep_session_text:
-            finalize = self._pending_streaming_job()
-            self._stream_kept_finalize_token = (
-                finalize.token if finalize is not None else None
-            )
+        if keep_finalize_token is not None:
+            self._stream_kept_finalize_token = keep_finalize_token
         self._release_stream_held_repaste()
 
     def _stream_still_delivering(self) -> bool:
@@ -8185,20 +8179,19 @@ class DictationController(QtCore.QObject):
         self.stream_runtime_failed.emit(token, message or "Streaming failed.")
 
     def _pending_streaming_job(self) -> _TranscriptionJob | None:
-        """The streaming finalize still in flight, if there is one.
-
-        An aborting job does not count: it is being canceled and will not
-        deliver, so treating it as pending would drop the partial transcript
-        this guard exists to avoid duplicating.
-        """
-        for job in self._jobs.values():
-            if job.mode == "streaming" and not job.aborting:
-                return job
+        """The in-flight finalize that owns the current streaming session."""
+        if not self._stream_finalize_pending:
+            return None
+        job = self._jobs.get(self._active_request_token)
+        if (
+            job is not None
+            and job.mode == "streaming"
+            and job.connect_generation == self._stream_connect_generation
+            and not job.aborting
+            and not job.insertion_deferred
+        ):
+            return job
         return None
-
-    def _has_pending_streaming_job(self) -> bool:
-        """Whether a streaming finalize is still in flight and will deliver text."""
-        return self._pending_streaming_job() is not None
 
     def _current_streaming_partial_text(self) -> str:
         """Best-known transcript of the live streaming session.
@@ -8645,7 +8638,6 @@ class DictationController(QtCore.QObject):
             target_handle, target_signature
         )
 
-        session_mode = self._active_session_mode
         self._focus_poll_timer.stop()
         self._streaming_recording = False
         stream_settings = self._active_stream_settings
@@ -8654,13 +8646,6 @@ class DictationController(QtCore.QObject):
         self._stream_abort_requested = False
         self._stream_insert_failures = 0
         if not text.strip() and session_mode == "streaming":
-            # Naming the mode is locally explicit rather than load-bearing: the
-            # early return at the top of this method already sends every
-            # non-streaming empty result to `_on_transcription_failed`, and the
-            # one way the two mode reads can disagree (a streaming job while
-            # `_active_session_mode` says batch) has an empty streaming text
-            # state anyway, because every writer of that value resets it.
-            #
             # The third road to a wiped streaming transcript. An explicit
             # abort and a dying stream runtime both rescue the live text
             # before the reset below wipes it; a finalize that returned
@@ -8697,7 +8682,9 @@ class DictationController(QtCore.QObject):
             return
 
         used_settings = (
-            self._last_transcribe_settings or stream_settings or self._settings
+            job.settings
+            if job is not None
+            else self._last_transcribe_settings or stream_settings or self._settings
         )
         history_entry = self._append_transcript_history(
             text,
@@ -10261,7 +10248,9 @@ class DictationController(QtCore.QObject):
         # live -- and the streaming branch would have done the same, because
         # `finalize_append_only` computes its insertion against a
         # `committed_text` the reset had emptied.
-        self._reset_streaming_state(keep_session_text=pending_finalize is not None)
+        self._reset_streaming_state(
+            keep_finalize_token=pending_finalize.token if pending_finalize else None
+        )
         kept_detail = ""
         if partial_transcript.strip():
             entry = self._append_transcript_history(
@@ -10316,8 +10305,8 @@ class DictationController(QtCore.QObject):
         if self._shutdown_started or token is not self._stream_session_token:
             return
         if self._audio_capture is None and self._stream_finalize_pending:
-            job = self._jobs.get(self._active_request_token)
-            if job is not None and job.mode == "streaming" and not job.aborting:
+            job = self._pending_streaming_job()
+            if job is not None:
                 partial = normalize_stream_text(text)
                 if partial:
                     job.post_stop_partial = partial

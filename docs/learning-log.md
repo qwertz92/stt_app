@@ -14,6 +14,16 @@ switch fields at the clipboard settle and after a zero-event SendInput.
 They also verify that a field selected before the transaction still takes
 the paste.
 
+## 2026-12-12: Keep History attached to the recording that produced it
+
+A finished stream waiting to paste could take the partial of a new stream
+that failed. The earlier request wrote both texts under its own recording
+ID. Select the pending finalize by active request and connection generation,
+and carry that token through teardown. A pending batch result also keeps
+its own engine and model if a newer stream fails before it returns. The
+regression tests check a socket failure, a push failure during Stop, and
+an OpenAI batch result after a Soniox stream fails.
+
 ## 2026-12-12: Check failed microphone startup across the handshake
 
 A runtime test intermittently saw the lease still in use after a capture

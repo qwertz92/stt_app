@@ -52,7 +52,7 @@ from stt_app.config import (
     QUEUE_ROW_KIND_UNDELIVERED,
     SILENCE_GATE_THRESHOLD_MIN,
 )
-from stt_app.controller import _join_transcripts, _TranscriptionJob
+from stt_app.controller import _join_transcripts
 from stt_app.history_audio import resolve_history_audio_path
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
@@ -2635,9 +2635,7 @@ def test_stream_runtime_failure_keeps_the_partial_transcript(monkeypatch, tmp_pa
 
 
 def test_stream_runtime_failure_always_tears_down_the_capture(monkeypatch, tmp_path):
-    """The history write is conditional on a pending finalize; the teardown is
-    not. Gating both abandoned a live capture, its transcriber and its runtime
-    lease, so the microphone kept recording after the overlay said Error."""
+    """Release the microphone and transcriber even when no text is available."""
     controller, app, overlay, _inserter, _focus, _history = _make_queue_controller(
         monkeypatch, tmp_path, mode="insert"
     )
@@ -2646,17 +2644,6 @@ def test_stream_runtime_failure_always_tears_down_the_capture(monkeypatch, tmp_p
     controller.start_recording()
     capture = controller._audio_capture
     assert capture is not None
-    # Pretend a finalize is already in flight for this session.
-    controller._jobs[999] = _TranscriptionJob(
-        token=999,
-        engine="local",
-        model=controller._settings.model_size,
-        mode="streaming",
-        settings=controller._settings,
-        target_handle=None,
-        target_signature=None,
-    )
-
     controller._on_stream_runtime_failed(
         controller._stream_session_token, "stream died"
     )
@@ -3340,20 +3327,10 @@ def test_a_cancel_does_not_paint_over_a_transcript_that_could_not_be_pasted(
 
 
 def _streaming_session_with_a_pending_finalize(controller):
-    """Start a streaming dictation and register a finalize as in flight."""
+    """Submit a streaming finalize on the deferred executor."""
     controller._settings = replace(controller._settings, mode="streaming")
-    controller.start_recording()
-    job = _TranscriptionJob(
-        token=999,
-        engine="local",
-        model=controller._settings.model_size,
-        mode="streaming",
-        settings=controller._settings,
-        target_handle=None,
-        target_signature=None,
-    )
-    controller._jobs[999] = job
-    return job
+    token = _record_and_stop(controller)
+    return controller._jobs[token]
 
 
 def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothing(
@@ -3375,9 +3352,9 @@ def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothin
     job = _streaming_session_with_a_pending_finalize(controller)
     controller._stream_text_state.live_text = "ein ganzer satz den ich diktiert habe"
 
-    controller._on_stream_runtime_failed(
-        controller._stream_session_token, "stream died"
-    )
+    # Exercise the defensive failure path directly. The provider's error
+    # signal normally lets the finalize report on its own after Stop.
+    controller._on_transcription_failed("stream died")
 
     assert job.stashed_partial == "ein ganzer satz den ich diktiert habe", (
         "the partial was dropped instead of handed to the pending finalize"
@@ -3386,7 +3363,8 @@ def test_a_dying_runtime_stashes_the_partial_for_a_finalize_that_delivers_nothin
 
     # The finalize now delivers nothing, which is exactly when the stash is
     # the only remaining copy.
-    controller._finish_transcription_job(999)
+    controller._release_stream_job_runtime(job, abort=True)
+    controller._finish_transcription_job(job.token)
 
     assert [e.text for e in history.load()] == ["ein ganzer satz den ich diktiert habe"]
     controller.shutdown()
@@ -3407,13 +3385,11 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
     controller, app, _overlay, _inserter, _focus, _history = _make_queue_controller(
         monkeypatch, tmp_path, mode="insert"
     )
-    _streaming_session_with_a_pending_finalize(controller)
+    job = _streaming_session_with_a_pending_finalize(controller)
     controller._stream_text_state.live_text = "das ist ein laengerer"
     controller._stream_text_state.committed_text = "das ist ein laengerer"
 
-    controller._on_stream_runtime_failed(
-        controller._stream_session_token, "stream died"
-    )
+    controller._on_transcription_failed("stream died")
 
     assert controller._active_session_mode == "streaming", (
         "the pending finalize will now be delivered as a batch result"
@@ -3427,6 +3403,7 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
     assert insertion == " diktierter satz", (
         f"the whole dictation would be pasted a second time: {insertion!r}"
     )
+    controller._release_stream_job_runtime(job, abort=True)
     controller.shutdown()
     _ = app
 
@@ -3434,7 +3411,7 @@ def test_a_dying_runtime_leaves_a_pending_finalize_its_committed_text(
 def test_a_dying_runtime_with_no_finalize_still_resets_the_session(
     monkeypatch, tmp_path
 ):
-    """`keep_session_text` is for a pending finalize only.
+    """Only a pending finalize can retain the session text.
 
     With nothing in flight the partial goes straight to history and the
     session must be fully cleared, or the next dictation starts on the last
@@ -3457,6 +3434,126 @@ def test_a_dying_runtime_with_no_finalize_still_resets_the_session(
     assert controller._stream_committed_text == ""
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize(
+    "during_stop",
+    [pytest.param(False, id="socket-error"), pytest.param(True, id="stop")],
+)
+def test_a_stream_failure_preserves_its_own_text_beside_a_deferred_insert(
+    monkeypatch, tmp_path, during_stop
+):
+    controller, app, overlay, inserter, focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", inserter=PacedTextInserter()
+    )
+    try:
+        first = _record_and_stop(controller)
+        controller._on_transcription_ready_result(first, "Previous batch.")
+
+        controller._settings = replace(
+            controller._settings, engine="soniox", mode="streaming"
+        )
+        controller._stream_finalize_executor = DeferredExecutor()
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        controller.stop_recording()
+        earlier = controller._jobs[controller._active_request_token]
+        finalize, args, kwargs = controller._stream_finalize_executor.calls[0]
+        finalize(*args, **kwargs)
+        assert earlier.insertion_deferred
+        assert earlier.source_recording_id
+
+        focus.captured = focus.current = 111
+        focus.captured_focus = focus.current_focus = 222
+        focus.captured_caret = focus.current_caret = 333
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        capture = controller._audio_capture
+        runtime = controller._active_stream_transcriber
+        assert capture is not None and runtime is not None
+        assert earlier.insertion_deferred
+
+        # The earlier result stays queued in another window even after the
+        # restore window elapses. The new session fails with known partial text.
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+        assert earlier.insertion_deferred
+        partial = "New session preview."
+        if during_stop:
+            original_stop = capture.stop
+
+            def reject_chunk(_chunk):
+                raise RuntimeError("queue full")
+
+            def stop(*, drain):
+                def deliver_late_audio():
+                    runtime.on_partial(partial)
+                    capture.chunk_callback(b"late audio")
+
+                worker = threading.Thread(target=deliver_late_audio)
+                worker.start()
+                worker.join(3)
+                assert not worker.is_alive()
+                return original_stop(drain=drain)
+
+            monkeypatch.setattr(runtime, "push_audio_chunk", reject_chunk)
+            monkeypatch.setattr(capture, "stop", stop)
+            controller.stop_recording()
+        else:
+            runtime.on_partial(partial)
+            runtime.on_error("socket died")
+        app.processEvents()
+
+        failed_id = controller._last_failed_recording_id
+        assert failed_id and failed_id != earlier.source_recording_id
+        entries = history.load()
+        assert [entry.text for entry in entries] == [
+            "Previous batch.",
+            "stream final",
+            partial,
+        ]
+        assert entries[1].source_recording_id == earlier.source_recording_id
+        assert entries[2].source_recording_id == failed_id
+        assert controller._last_transcript == partial
+        assert overlay.states[-1][0] == "Error"
+        assert [call[0] for call in inserter.calls] == [
+            "Previous batch.",
+            "stream final",
+        ]
+    finally:
+        controller.shutdown()
+
+
+def test_an_older_batch_keeps_its_own_history_settings_after_a_stream_fails(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert", engine="openai", language_mode="en"
+    )
+    try:
+        batch = _record_and_stop(controller)
+        first = controller._jobs[batch]
+        controller._settings = replace(
+            controller._settings, engine="soniox", mode="streaming", language_mode="de"
+        )
+        controller.start_recording()
+        controller._stream_connect_thread.join(3)
+        runtime = controller._active_stream_transcriber
+        assert runtime is not None and runtime.on_error is not None
+        runtime.on_error("socket died")
+
+        controller._on_transcription_ready_result(batch, "Older batch.")
+
+        (entry,) = history.load()
+        assert entry.source_recording_id == first.source_recording_id
+        assert (entry.engine, entry.model, entry.mode) == (
+            "openai",
+            first.model,
+            "batch",
+        )
+        assert [call[0] for call in inserter.calls] == ["Older batch."]
+    finally:
+        controller.shutdown()
 
 
 def test_a_background_failure_gives_the_active_token_back(monkeypatch, tmp_path):
