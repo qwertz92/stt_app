@@ -21,6 +21,13 @@ settings. A usable default is still created on request, and a changed
 directory is used on the next click. Tests cover both paths and a file
 manager that declines the request or raises an error.
 
+## 2026-12-12. Check settings links at the point of fallback
+
+The diagnostic profile check rejected an unavailable settings link but the
+JSON reader could treat the same failure moments later as a missing file.
+Use the same strict path check during backup selection for the provider
+diagnostic. Other JSON stores keep their existing read behavior.
+
 ## 2026-12-12. Keep the audio of stashed streaming text
 
 Cancel can leave the controller with usable live text even when the provider

@@ -213,14 +213,24 @@ def test_a_genuinely_missing_appdata_base_uses_defaults_without_creating_it(tmp_
     assert not appdata.parent.exists()
 
 
-def test_an_unresolvable_primary_cannot_authorize_a_stale_backup(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure_at", [1, 2], ids=["selection", "read"])
+def test_an_unresolvable_primary_cannot_authorize_a_stale_backup(
+    tmp_path, monkeypatch, failure_at
+):
     path = _write_settings(tmp_path, "stt_app", {"soniox_region": "eu"})
     path.with_suffix(".json.bak").write_text('{"soniox_region":"us"}', encoding="utf-8")
     stat = Path.stat
 
+    probes = 0
+
     def unresolved_target(self, *, follow_symlinks=True):
+        nonlocal probes
         if self == path and follow_symlinks:
-            raise FileNotFoundError(errno.ENOENT, "settings link target is unavailable")
+            probes += 1
+            if probes == failure_at:
+                raise FileNotFoundError(
+                    errno.ENOENT, "settings link target is unavailable"
+                )
         return stat(self, follow_symlinks=follow_symlinks)
 
     monkeypatch.setattr(Path, "stat", unresolved_target)

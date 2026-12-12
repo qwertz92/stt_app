@@ -63,11 +63,12 @@ def _settings_profile(appdata: Path) -> _SettingsProfile | None:
     return _SettingsProfile(selected, directory, info.st_dev, info.st_ino)
 
 
+def _saved_file_exists(path: Path) -> bool:
+    return verified_path_mode(path) is not None
+
+
 def _has_saved_settings(path: Path) -> bool:
-    return any(
-        verified_path_mode(candidate) is not None
-        for candidate in (path, backup_path(path))
-    )
+    return _saved_file_exists(path) or _saved_file_exists(backup_path(path))
 
 
 def real_settings_fields(appdata: Path) -> dict[str, str]:
@@ -82,7 +83,12 @@ def real_settings_fields(appdata: Path) -> dict[str, str]:
     path = profile.directory / "settings.json" if profile is not None else None
     data = {}
     if path is not None and _has_saved_settings(path):
-        data, source = load_json_with_backup(path, expected_type=dict, is_usable=bool)
+        data, source = load_json_with_backup(
+            path,
+            expected_type=dict,
+            is_usable=bool,
+            candidate_exists=_saved_file_exists,
+        )
         if data is None or source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
             raise ValueError(_UNVERIFIED_ROUTES)
 

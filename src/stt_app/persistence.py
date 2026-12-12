@@ -251,8 +251,12 @@ def load_json_with_backup(
     *,
     expected_type: type[Any],
     is_usable: Callable[[Any], bool] | None = None,
+    candidate_exists: Callable[[Path], bool] | None = None,
 ) -> tuple[Any | None, str]:
     """The primary if it is readable and usable, else the backup.
+
+    A caller that must distinguish an unavailable link from a missing file
+    can supply ``candidate_exists``. Its errors propagate before fallback.
 
     ``is_usable`` exists because ``expected_type`` alone is too weak a test for
     "the primary survived". A store's payload can parse, be the right container,
@@ -297,7 +301,12 @@ def load_json_with_backup(
         (path, "primary"),
         (backup_path(path), "backup"),
     ):
-        if not candidate.exists():
+        exists = (
+            candidate.exists()
+            if candidate_exists is None
+            else candidate_exists(candidate)
+        )
+        if not exists:
             continue
         try:
             text = candidate.read_text(encoding="utf-8")

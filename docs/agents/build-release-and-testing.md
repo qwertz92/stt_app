@@ -152,7 +152,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     quota and reads the user's regions and endpoints from the active profile.
     A missing or damaged primary can use the settings backup. If the primary
     cannot be opened, it may have newer routes, so the check stops before
-    reading keys or making requests. The check also stops if neither saved
+    reading keys or making requests. Require confirmed absence both in the
+    initial check and when selecting a JSON candidate. A newly unavailable
+    settings link cannot authorize an old backup. Stop if neither saved
     snapshot is usable, if a profile path cannot be resolved, or if the active
     profile changes during lookup. Read through the resolved directory and
     check its filesystem identity again before using the routes. A junction
