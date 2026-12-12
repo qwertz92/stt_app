@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import io
+import json
 import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,6 +51,7 @@ from stt_app.config import (
     AUDIO_CAPTURE_FIRST_CALLBACK_HARD_TIMEOUT_MS,
     AUDIO_CAPTURE_FIRST_CALLBACK_TIMEOUT_MS,
     DEFAULT_ENGINE,
+    DEFAULT_HISTORY_MAX_ITEMS,
     DEFAULT_MODEL_SIZE,
     FALLBACK_HOTKEY,
     OVERLAY_ERROR_ACTION_INSERT,
@@ -57,6 +60,7 @@ from stt_app.config import (
     STREAMING_PRECONNECT_FLUSH_PUT_TIMEOUT_S,
 )
 from stt_app.last_recording_store import LastRecordingStore
+from stt_app.persistence import backup_path
 from stt_app.settings_store import AppSettings, SettingsStore
 from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
 from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
@@ -4279,6 +4283,43 @@ def test_a_background_history_write_reads_retention_after_waiting_for_the_lock(
             "Audio import",
             "JSON import",
         }
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("unreadable_backup", [False, True])
+def test_a_dictation_keeps_history_when_a_malformed_limit_has_a_backup(
+    tmp_path, files_no_read_gets_past, unreadable_backup
+):
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings = AppSettings(history_max_items=0)
+    settings_store.save(settings)
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    entries = [
+        TranscriptHistoryEntry.new(
+            text=f"Dictation {index}", engine="local", model="small", mode="batch"
+        )
+        for index in range(DEFAULT_HISTORY_MAX_ITEMS + 1)
+    ]
+    history.save(entries)
+    controller, _app = _make_controller(
+        settings_store=settings_store, history_store=history
+    )
+    primary = settings.to_dict()
+    primary["history_max_items"] = None
+    settings_store.path.write_text(json.dumps(primary), encoding="utf-8")
+    backup = backup_path(settings_store.path)
+    read_fault = files_no_read_gets_past(backup) if unreadable_backup else nullcontext()
+
+    try:
+        with read_fault:
+            controller._on_transcription_ready("New dictation")
+
+        assert [entry.text for entry in history.load()] == [
+            *(entry.text for entry in entries),
+            "New dictation",
+        ]
+        assert settings_store.load_for_edit().history_max_items == 0
     finally:
         controller.shutdown()
 

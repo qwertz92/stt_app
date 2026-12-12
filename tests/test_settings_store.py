@@ -65,6 +65,94 @@ def test_an_empty_settings_object_does_not_reset_unlimited_history(tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    ("backed_up_limit", "backup_schema", "expected"),
+    [
+        (0, CURRENT_SCHEMA_VERSION, 0),
+        (800, CURRENT_SCHEMA_VERSION, 800),
+        (20, CURRENT_SCHEMA_VERSION, 20),
+        (20, 15, DEFAULT_HISTORY_MAX_ITEMS),
+    ],
+)
+def test_a_malformed_history_limit_recovers_only_that_field(
+    tmp_path, backed_up_limit, backup_schema, expected
+):
+    path = tmp_path / "settings.json"
+    primary = AppSettings(language_mode="de", overlay_opacity_percent=40).to_dict()
+    primary["history_max_items"] = None
+    path.write_text(json.dumps(primary), encoding="utf-8")
+    backup = backup_path(path)
+    backup.write_text(
+        json.dumps(
+            {"schema_version": backup_schema, "history_max_items": backed_up_limit}
+        ),
+        encoding="utf-8",
+    )
+
+    restored = SettingsStore(path).load_for_edit()
+
+    assert restored.history_max_items == expected
+    for candidate in (path, backup):
+        saved = json.loads(candidate.read_text(encoding="utf-8"))
+        assert saved["history_max_items"] == expected
+        assert saved["language_mode"] == "de"
+        assert saved["overlay_opacity_percent"] == 40
+
+
+@pytest.mark.parametrize(
+    ("primary_retention", "expected"),
+    [({}, DEFAULT_HISTORY_MAX_ITEMS), ({"history_max_items": 20}, 20)],
+)
+def test_valid_or_missing_history_limit_uses_the_primary(
+    tmp_path, primary_retention, expected
+):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    primary = {"schema_version": CURRENT_SCHEMA_VERSION, **primary_retention}
+    path.write_text(json.dumps(primary), encoding="utf-8")
+
+    assert store.load_for_edit().history_max_items == expected
+
+
+@pytest.mark.parametrize("damaged", ["primary", "backup"])
+def test_settings_recover_after_excessive_json_nesting(tmp_path, damaged):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    nested = "[" * 10000 + "0" + "]" * 10000
+    if damaged == "primary":
+        path.write_text(nested, encoding="utf-8")
+        expected = 0
+    else:
+        path.write_text('{"history_max_items": null}', encoding="utf-8")
+        backup_path(path).write_text(nested, encoding="utf-8")
+        expected = DEFAULT_HISTORY_MAX_ITEMS
+
+    assert store.load_for_edit().history_max_items == expected
+
+
+def test_startup_keeps_a_temporarily_unreadable_history_limit_backup(
+    tmp_path, files_no_read_gets_past
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=0))
+    primary_bytes = b'{"history_max_items": null, "language_mode": "de"}'
+    path.write_bytes(primary_bytes)
+    backup_bytes = backup.read_bytes()
+
+    with files_no_read_gets_past(backup):
+        assert store.load().language_mode == "de"
+        with pytest.raises(StoreUnavailableError):
+            store.load_for_edit()
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    assert store.load_for_edit().history_max_items == 0
+
+
 def test_load_defaults_creates_file(tmp_path):
     settings_path = tmp_path / "settings.json"
     store = SettingsStore(settings_path)

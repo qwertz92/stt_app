@@ -31,7 +31,15 @@ Agents and developers: use this as a knowledge base for past issues and solution
 ## 2026-12-12: Preserve work across storage and runtime failures
 
 - Explicit history deletion must retire the old backup before publishing the
-  new history. An empty settings object must not override unlimited retention.
+  new history. This includes deletions confirmed when reducing the history
+  limit. An empty settings object must not override unlimited retention.
+- A readable settings file can have a damaged limit, too. With 501 entries,
+  a null limit over an unlimited backup lost two entries on the next
+  dictation. Recover the limit from the backup under its schema and retain
+  the other settings from the primary. A temporary backup read error used
+  to trigger the same loss. Leave both settings files intact and bypass
+  trimming until the limit can be recovered. Treat decoder nesting errors
+  as damaged JSON so the normal recovery path can continue.
 - Stage new plaintext credentials until consent is persisted. A failed key
   publication leaves unrelated edits pending. Invalidate clients after an
   uncertain keyring mutation and keep running settings on a failed reload.

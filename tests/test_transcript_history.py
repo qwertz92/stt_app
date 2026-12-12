@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from stt_app import persistence
 from stt_app.persistence import StoreUnavailableError, backup_path
 from stt_app.transcript_history import (
     TranscriptHistoryEntry,
@@ -701,7 +702,7 @@ def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):
     assert not [item for item in tmp_path.iterdir() if ".corrupt." in item.name]
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete"])
+@pytest.mark.parametrize("operation", ["clear", "delete", "trim"])
 @pytest.mark.parametrize("blocked", ["read backup", "remove backup", "replace primary"])
 def test_explicit_history_deletion_leaves_both_copies_on_failure(
     tmp_path, monkeypatch, operation, blocked
@@ -741,8 +742,10 @@ def test_explicit_history_deletion_leaves_both_copies_on_failure(
         with pytest.raises(PermissionError, match="blocked"):
             if operation == "clear":
                 store.clear()
-            else:
+            elif operation == "delete":
                 store.delete_entry(old)
+            else:
+                store.apply_max_items(1)
 
     assert path.read_bytes() == primary_bytes
     assert backup.read_bytes() == backup_bytes
@@ -770,23 +773,34 @@ def test_clear_does_not_delete_only_copy_when_primary_recovery_cannot_write(
     assert backup.read_bytes() == backup_bytes
 
 
-def test_clear_cannot_resurrect_transcripts_after_backup_refresh_failure(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("operation", ["clear", "delete", "trim"])
+def test_explicit_deletion_cannot_resurrect_transcripts_after_backup_refresh_failure(
+    tmp_path, monkeypatch, operation
 ):
     path = tmp_path / "history.json"
     backup = backup_path(path)
     store = TranscriptHistoryStore(path)
-    store.save([_dated("2026-08-30T09:00:00+00:00", "deleted transcript")])
+    old = _dated("2026-08-30T09:00:00+00:00", "deleted transcript")
+    new = _dated("2026-08-31T09:00:00+00:00", "later transcript")
+    store.save([old, new])
 
-    def refuse(*args, **kwargs):
-        raise PermissionError("backup cannot be recreated")
+    write = persistence.atomic_write_text
+
+    def refuse_backup(file, *args, **kwargs):
+        if file == backup:
+            raise PermissionError("backup cannot be recreated")
+        return write(file, *args, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr("stt_app.persistence.atomic_write_text", refuse)
-        assert store.clear() == 1
+        fault.setattr(persistence, "atomic_write_text", refuse_backup)
+        if operation == "clear":
+            assert store.clear() == 2
+        elif operation == "delete":
+            assert store.delete_entry(old) == 1
+        else:
+            assert store.apply_max_items(1) == 1
 
-    assert store.load() == []
-    assert not backup.exists()
+    assert store.load() == ([] if operation == "clear" else [new])
     path.unlink()
     assert store.load() == []
 

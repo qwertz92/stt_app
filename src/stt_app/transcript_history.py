@@ -303,13 +303,14 @@ class TranscriptHistoryStore:
         return len(incoming)
 
     def apply_max_items(self, max_items: int) -> int:
+        """Delete entries after the user explicitly changes the history limit."""
         with self._lock:
             entries = self.load()
             self._refuse_when_unreadable()
             trimmed = self._trim_entries(entries, max_items=max_items)
             removed = len(entries) - len(trimmed)
             if removed > 0:
-                self.save(trimmed)
+                self._write_after_deletion(trimmed)
             return removed
 
     def clear(self) -> int:

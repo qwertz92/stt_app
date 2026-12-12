@@ -35,7 +35,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **An empty settings object cannot supersede a usable backup.** The app
   always writes fields. Normalizing `{}` to defaults would replace both
   copies, resetting unlimited history to the default limit. Partial legacy
-  settings and fields from other builds remain valid.
+  settings and fields from other builds remain valid. If a readable primary
+  explicitly contains an invalid history limit, recover that field from a
+  usable backup under the backup's own schema. Keep the primary's other
+  choices. A missing field continues to use the legacy defaults. If the
+  backup cannot be opened, startup uses the readable settings in memory
+  and leaves both files intact. Edit reads raise an error so completed
+  transcripts can be saved without trimming while the limit is unknown.
 - **Settings writes require the current readable settings.** Startup may
   show defaults or a readable backup when current settings are unavailable.
   Settings, both history surfaces and benchmark device updates require a
@@ -71,7 +77,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     write nothing, log `store_unreadable path=` once per load, answer the
     default in memory (`SettingsStore.load` does not save it).
     `SOURCE_BACKUP_PRIMARY_UNREADABLE`: answer the backup, but no republish
-    and no history quarantine (the primary may be newer). Non-UTF-8 is damage.
+    and no history quarantine (the primary may be newer). Non-UTF-8 and
+    JSON nesting beyond the decoder's limit count as damage.
   - **Every read-modify-write refuses while the last read failed**:
     `_last_read_unreadable` (set by `load()`), checked by
     `_refuse_when_unreadable()` under the path lock, raises
@@ -96,9 +103,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   republishes it: `LastRecordingStore.clear()` brought back a state pointing
   at a deleted WAV (`_orphaned_audio_state()` unreachable). An undeletable
   backup refuses the clear.
-- **Clear History and selected transcript deletion retire the old backup
-  before publishing the new primary.** The old primary must be readable
-  and usable. Stage the update, remove the readable backup, and replace the
+- **Clear History, selected transcript deletion and an explicit reduction of
+  the history limit retire the old backup before publishing the new primary.**
+  Appending a newly finished transcript still keeps the old backup if the
+  backup refresh fails. An explicit deletion requires a readable and usable
+  primary. Stage the update, remove the readable backup, and replace the
   primary. A refused backup removal leaves the original primary in place.
   A refused primary replacement keeps the live history and attempts to
   restore the old backup. A failed backup refresh after a successful deletion

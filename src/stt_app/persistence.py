@@ -303,7 +303,7 @@ def load_json_with_backup(
             continue
         try:
             payload = json.loads(text)
-        except ValueError:
+        except (RecursionError, ValueError):
             continue
         if not isinstance(payload, expected_type):
             continue

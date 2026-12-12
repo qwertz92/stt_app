@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 from dataclasses import asdict, dataclass, field, replace
@@ -431,6 +432,18 @@ def _exact_int_or_none(value: Any) -> int | None:
     return _int_or_none(value)
 
 
+def _parse_history_limit(value: Any, schema_version: int) -> int | None:
+    limit = _exact_int_or_none(value)
+    if limit is None:
+        return None
+    if (
+        schema_version < _HISTORY_RETENTION_SCHEMA_VERSION
+        and limit == _LEGACY_DEFAULT_HISTORY_MAX_ITEMS
+    ):
+        return DEFAULT_HISTORY_MAX_ITEMS
+    return max(0, min(HISTORY_MAX_ITEMS_MAX, limit))
+
+
 @dataclass(slots=True)
 class AppSettings:
     schema_version: int = CURRENT_SCHEMA_VERSION
@@ -748,24 +761,10 @@ class AppSettings:
         if recordings_max_count < RECORDINGS_MAX_COUNT_UNLIMITED:
             recordings_max_count = DEFAULT_RECORDINGS_MAX_COUNT
         recordings_max_count = min(RECORDINGS_MAX_COUNT_CEILING, recordings_max_count)
-        raw_history_max_items = merged.get(
-            "history_max_items",
-            DEFAULT_HISTORY_MAX_ITEMS,
+        history_max_items = _parse_history_limit(
+            merged.get("history_max_items"), raw_schema_version
         )
-        # `_exact_int_or_none` like `recordings_max_count`: `True` parsed to a
-        # limit of 1 here, and one dictation at that limit deleted every
-        # transcript but the newest (measured: 5 lost from a hand-edited
-        # file).
-        parsed_history_max_items = _exact_int_or_none(raw_history_max_items)
-        if parsed_history_max_items is None:
-            history_max_items = DEFAULT_HISTORY_MAX_ITEMS
-        else:
-            history_max_items = parsed_history_max_items
-        history_max_items = max(0, min(HISTORY_MAX_ITEMS_MAX, history_max_items))
-        if (
-            raw_schema_version < _HISTORY_RETENTION_SCHEMA_VERSION
-            and parsed_history_max_items == _LEGACY_DEFAULT_HISTORY_MAX_ITEMS
-        ):
+        if history_max_items is None:
             history_max_items = DEFAULT_HISTORY_MAX_ITEMS
         silence_gate_enabled = parse_json_bool(
             merged.get("silence_gate_enabled", DEFAULT_SILENCE_GATE_ENABLED),
@@ -1099,6 +1098,17 @@ class SettingsStore:
         # turn unlimited history into the default finite retention limit.
         return load_json_with_backup(self._path, expected_type=dict, is_usable=bool)
 
+    def _backup_history_limit(self) -> int | None:
+        try:
+            with backup_path(self._path).open(encoding="utf-8") as backup:
+                payload = json.load(backup)
+        except (FileNotFoundError, RecursionError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        schema_version = _int_or_none(payload.get("schema_version")) or 0
+        return _parse_history_limit(payload.get("history_max_items"), schema_version)
+
     def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
             # Both, and this is the worst of the five stores that had
@@ -1139,6 +1149,24 @@ class SettingsStore:
             raw = dict(payload)
 
             settings = AppSettings.from_dict(raw)
+            can_normalize = not primary_unreadable
+            if (
+                source == "primary"
+                and "history_max_items" in raw
+                and _exact_int_or_none(raw["history_max_items"]) is None
+            ):
+                # The rest of this snapshot can still be newer than the backup.
+                try:
+                    limit = self._backup_history_limit()
+                except OSError as exc:
+                    note_unreadable_store(self._path)
+                    if require_readable:
+                        raise store_unavailable_error(backup_path(self._path)) from exc
+                    # Keep both snapshots until we can recover the actual limit.
+                    can_normalize = False
+                    limit = None
+                if limit is not None:
+                    settings = replace(settings, history_max_items=limit)
             payload = settings.to_dict()
             # Keys this build does not know are a newer build's, and dropping
             # them is how a shared settings file loses a setting just because
@@ -1160,7 +1188,7 @@ class SettingsStore:
             # existed: every single `load()` rewrote `settings.json` *and*
             # refreshed its `.bak` -- on the Qt thread, and destroying the one
             # older copy a backup exists to be.
-            if not primary_unreadable and (
+            if can_normalize and (
                 source == "backup" or raw != self._payload_for_save(settings, unknown)
             ):
                 # Guarded: the settings are already parsed and correct.
