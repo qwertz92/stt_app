@@ -29,6 +29,7 @@ from conftest import (
 from stt_app.audio_capture import AudioCapture, WarmMicrophoneStream
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
+from stt_app.main import _without_transcribed_recordings
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber.base import request_transcription_shutdown
 from stt_app.transcriber.openai_provider import OpenAITranscriber
@@ -259,7 +260,7 @@ def test_a_quit_keeps_every_queued_recording_and_the_open_one(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("keep_warm", [False, True])
-def test_quit_keeps_known_text_and_audio_before_native_close(
+def test_quit_keeps_known_text_and_audio_before_clipboard_restore_and_native_close(
     monkeypatch, tmp_path, keep_warm
 ):
     controller, app, _overlay, unfinished, history = _controller(
@@ -319,31 +320,35 @@ def test_quit_keeps_known_text_and_audio_before_native_close(
     feeder.join(5)
     assert not feeder.is_alive()
     assert len(transcriber.chunks) == 1
-    # The driver can still deliver blocks as clipboard restoration waits.
-    # A committed quit has already ended this recording.
+
+    def observe_recovery():
+        recordings = unfinished.list_recordings()
+        open_frames = []
+        for item in recordings:
+            audio = item.path.read_bytes()
+            if audio[8:12] == b"WAVE":
+                with wave.open(io.BytesIO(audio), "rb") as wav:
+                    open_frames.append(wav.getnframes())
+        return (
+            sorted(entry.text for entry in history.load()),
+            any(item.recording_id == pending_id for item in recordings),
+            open_frames,
+        )
+
+    def restore_clipboard():
+        observations.append(("clipboard restore", observe_recovery()))
+        # The driver can still deliver blocks as clipboard restoration waits.
+        # A committed quit has already ended this recording.
+        stream.callback(block, len(block), None, None)
+
     monkeypatch.setattr(
-        controller,
-        "_flush_pending_clipboard_restore",
-        lambda: stream.callback(block, len(block), None, None),
+        controller, "_flush_pending_clipboard_restore", restore_clipboard
     )
 
     def inspect_during_close():
         try:
             if close_started.wait(5):
-                recordings = unfinished.list_recordings()
-                open_frames = []
-                for item in recordings:
-                    audio = item.path.read_bytes()
-                    if audio[8:12] == b"WAVE":
-                        with wave.open(io.BytesIO(audio), "rb") as wav:
-                            open_frames.append(wav.getnframes())
-                observations.append(
-                    (
-                        sorted(entry.text for entry in history.load()),
-                        any(item.recording_id == pending_id for item in recordings),
-                        open_frames,
-                    )
-                )
+                observations.append(("native close", observe_recovery()))
         finally:
             release_close.set()
 
@@ -355,10 +360,71 @@ def test_quit_keeps_known_text_and_audio_before_native_close(
         release_close.set()
         inspector.join(5)
 
-    assert observations == [(["finished batch", "stream"], True, [len(block)])]
+    recovered = (["finished batch", "stream"], True, [len(block)])
+    assert observations == [
+        ("clipboard restore", recovered),
+        ("native close", recovered),
+    ]
+    assert capture.callback_count == 1
     assert stream.closed
     assert transcriber.aborted
     assert controller._text_inserter.calls == []
+    _ = app
+
+
+@pytest.mark.parametrize("refuse_history", [False, True])
+def test_quit_keeps_audio_for_an_incomplete_result_without_opening_the_archive(
+    monkeypatch, tmp_path, refuse_history
+):
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        language_mode="de",
+        recordings_dir=str(tmp_path / "archived"),
+    )
+    first = _record(controller, b"RIFF-incomplete")
+    recording_id = controller._jobs[first].source_recording_id
+    controller._settings = replace(controller.settings, language_mode="en")
+    pending = _record(controller, b"RIFF-pending")
+    pending_id = controller._jobs[pending].source_recording_id
+    text = "first [no text returned for 3:00-6:00] rest"
+    controller._publish_final_transcript(controller._jobs[first], text)
+
+    archive_attempts = []
+
+    def refuse_move(recording, *_args, **_kwargs):
+        archive_attempts.append(recording.recording_id)
+        raise TimeoutError("recordings archive unavailable")
+
+    def refuse_entry(*_args, **_kwargs):
+        raise PermissionError("history write blocked")
+
+    monkeypatch.setattr(unfinished, "move_to", refuse_move)
+    if refuse_history:
+        monkeypatch.setattr(history, "add_entry", refuse_entry)
+
+    controller.shutdown()
+
+    assert archive_attempts == []
+    pending_recording = unfinished.find(pending_id)
+    assert pending_recording.path.read_bytes() == b"RIFF-pending"
+    kept = unfinished.find(recording_id)
+    assert kept.path.read_bytes() == b"RIFF-incomplete"
+    assert kept.language_mode == "de"
+    entries = history.load()
+    offered = _without_transcribed_recordings(
+        unfinished.list_recordings(), history, unfinished
+    )
+    if refuse_history:
+        assert entries == []
+        assert kept in offered
+    else:
+        [entry] = entries
+        assert entry.text == text
+        assert entry.source_audio_path == os.path.abspath(kept.path)
+        assert kept not in offered
+    assert pending_recording in offered
+    assert kept.path.is_file()
     _ = app
 
 

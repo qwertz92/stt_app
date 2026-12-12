@@ -10,11 +10,12 @@ git history.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` (original AGENTS.md: `df2642a`).
 
-- **On confirmed Quit, seal and save the captured audio before native close.**
-  `AudioCapture.seal_for_shutdown` stops accepting blocks before the clipboard
-  restore. The controller collects the buffered WAV without waiting for
-  backlog. `shutdown` then stops the capture and closes the warm microphone.
-  The WAV remains available if native close outlasts the quit watchdog.
+- **On confirmed Quit, save the captured audio before native teardown.**
+  `AudioCapture.seal_for_shutdown` stops accepting blocks. The controller
+  saves buffered WAVs without waiting for backlog, before restoring the
+  clipboard. `shutdown` then stops the capture and closes the warm microphone.
+  The recovery WAV remains available if clipboard restore or native close
+  outlasts the quit watchdog.
 - **Warm microphone stream (`keep_microphone_warm`, default off)**: one shared
   PortAudio stream (`WarmMicrophoneStream`) stays open and recordings attach
   as consumers, so capture start is instant on EDR/GPO-hooked stacks where an

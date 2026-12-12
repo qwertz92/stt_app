@@ -303,7 +303,7 @@ def test_a_kept_copy_is_named_kept(monkeypatch, tmp_path):
 
     controller, app, _unfinished = _controller(monkeypatch, tmp_path)
 
-    kept = controller._keep_audio_in_recordings_folder(
+    kept = controller._keep_audio_with_transcript(
         _SPEECH_LIKE,
         recording_id="rec-1",
         recorded_at=datetime(2026, 11, 24, 10, 0, 0),  # noqa: DTZ001 (local wall clock, as the file names are)

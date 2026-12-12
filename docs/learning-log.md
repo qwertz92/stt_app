@@ -31,16 +31,20 @@ returns no text leaves the full recording available for Retry. The regression
 test blocks the preconnect flush until the buffer drops a block and verifies
 that the following recording completes normally.
 
-## 2026-12-12: Keep recordings before closing microphone drivers at Quit
+## 2026-12-12: Keep recordings before restoring the clipboard or closing the microphone at Quit
 
 Quit used to close the cold or warm microphone before writing completed
 transcripts, streaming partials and unfinished recordings. A native close can
 outlast the quit watchdog. After Quit is confirmed, the controller seals the
-result handoff and stops accepting microphone blocks. It restores the
-clipboard, then saves text and buffered WAVs before Settings or the audio
-teardown can block. The later shutdown phase releases the native handles.
-Tests inject a late microphone block during clipboard restoration and read
-the history and recovery files while the native close is still waiting.
+result handoff and stops accepting microphone blocks. It saves text and
+buffered WAVs before restoring the clipboard, waiting for Settings or
+closing microphone handles. Clipboard restoration can wait for another
+program to render clipboard data. Tests check the history and recovery
+files when clipboard restoration begins and while the native close is
+waiting. They also send a late microphone block during clipboard restoration.
+For incomplete results, Quit links the WAV in the unfinished store without
+opening the configured archive. The restart test protects the WAV when
+History saves the link and offers the tagged WAV when History refuses it.
 
 ## 2026-12-12: Recheck release destination and provider routes
 

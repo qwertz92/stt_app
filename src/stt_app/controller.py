@@ -1445,12 +1445,6 @@ class DictationController(QtCore.QObject):
             except Exception:
                 self._logger.exception("Failed to seal the open capture at shutdown")
         self.begin_transcription_shutdown()
-        # Early, and before the slow teardown below: the clipboard restore
-        # after a paste waits on a daemon timer, which exit kills. Without
-        # this the user's clipboard keeps the last transcript for good -- and
-        # quitting right after a dictation is the ordinary way to end one.
-        self._flush_pending_clipboard_restore()
-
         try:
             self._save_transcripts_on_quit(normalize_stream_text(queued_partial))
         except BaseException:
@@ -1469,6 +1463,11 @@ class DictationController(QtCore.QObject):
             self._keep_unfinished_recordings(capture_wav, capture_language)
         except BaseException:
             self._logger.exception("Failed to keep the unfinished recordings")
+
+        # A clipboard restore can wait for another Windows program to render
+        # its data. Secure dictation first, then put the clipboard back before
+        # stopping drivers or workers and before exit kills the restore timer.
+        self._flush_pending_clipboard_restore()
 
     def shutdown(self) -> None:
         if self._shutdown_teardown_started:
@@ -1593,7 +1592,7 @@ class DictationController(QtCore.QObject):
             job.delivery_audio = payload[0] if payload is not None else b""
             needs_audio = job.needs_audio_for(text)
             if needs_audio and not job.audio_copied:
-                self._keep_audio_of_a_delivery(job)
+                self._keep_audio_of_a_delivery(job, archive=False)
             self._handle_background_transcription_ready(job, text)
             if job.history_entry is not None and (not needs_audio or job.audio_copied):
                 # History owns this result. The worker still owns its runtime
@@ -1827,7 +1826,7 @@ class DictationController(QtCore.QObject):
         same recording waits for Retry (`still_needed_for_retry`), and never
         deleted when it is the file History links (`linked_path`). A copy a
         gap or fallback transcript took over left this registry when it was
-        taken (`_keep_audio_in_recordings_folder`), moved or not."""
+        taken (`_keep_audio_with_transcript`), moved or not."""
         path = self._secured_recordings.get(recording_id) if recording_id else None
         if path is None or still_needed_for_retry:
             return
@@ -5392,7 +5391,9 @@ class DictationController(QtCore.QObject):
             LANGUAGE_MODE_LABELS.get(recorded, recorded),
         )
 
-    def _keep_audio_of_a_delivery(self, job: _TranscriptionJob) -> None:
+    def _keep_audio_of_a_delivery(
+        self, job: _TranscriptionJob, *, archive: bool = True
+    ) -> None:
         """Keep the audio of a transcript the user may need the recording for,
         and link it from the History entry the result is about to get.
 
@@ -5413,12 +5414,11 @@ class DictationController(QtCore.QObject):
         `_retain_unfinished_audio` keeps one. It is made even when "Archive
         every recording" already linked the archive's file (owner's decision
         2026-10-23); "Keep Recordings" never deletes a kept copy, because part
-        of its recording returned no text. `job.source_audio_path` carries the
-        copy into
-        every History write of the delivery, and History's Retranscribe takes
-        a language. A job with no recording id -- the store refused its bytes
-        -- gets one of its own, as the quit road's copies do, because the
-        unfinished store cannot save a file without one; the language tag is
+        of its recording returned no text. `job.source_audio_path` links the
+        copy from History, where Retranscribe can choose a language. Quit
+        links the durable WAV in the unfinished store to avoid opening the
+        configured archive during recovery. A job with no recording id gets
+        one of its own because the unfinished store needs one. The language tag is
         the recorded one, else the job's own selection, as the quit road tags
         it. Where the copy cannot be written nothing is linked
         (`job.audio_copied` stays False, also when the archive's file is
@@ -5428,7 +5428,7 @@ class DictationController(QtCore.QObject):
         kept = ""
         payload = self._request_audio_by_token.get(job.token)
         if payload is not None:
-            kept = self._keep_audio_in_recordings_folder(
+            kept = self._keep_audio_with_transcript(
                 payload[0],
                 recording_id=job.source_recording_id or uuid4().hex,
                 recorded_at=job.created_at,
@@ -5439,6 +5439,7 @@ class DictationController(QtCore.QObject):
                     )
                     or job.settings.language_mode
                 ),
+                archive=archive,
             )
             if kept:
                 job.source_audio_path = kept
@@ -5632,18 +5633,21 @@ class DictationController(QtCore.QObject):
                 f"current engine and model. {outcome}"
             )
 
-    def _keep_audio_in_recordings_folder(
+    def _keep_audio_with_transcript(
         self,
         wav_bytes: bytes,
         *,
         recording_id: str,
         recorded_at: datetime,
         language_mode: str = "",
+        archive: bool = True,
     ) -> str:
         """Where this recording's audio now lives, "" when it could not be kept.
 
-        Saved as an unfinished recording and moved to the recordings folder as
-        a kept copy (`kept_...`), which "Keep Recordings" never deletes. The
+        Saved as an unfinished recording and normally moved to the recordings
+        folder as a kept copy (`kept_...`), which "Keep Recordings" never
+        deletes. During Quit, link the file in the unfinished store directly
+        because a configured archive may stall on an unavailable filesystem. The
         file's language tag is `language_mode`, else the language the
         recording was made in. A move that fails leaves the file in the
         unfinished recordings folder and answers that path (logged): History
@@ -5688,6 +5692,8 @@ class DictationController(QtCore.QObject):
                 recording_id,
             )
             return ""
+        if not archive:
+            return os.path.abspath(recording.path)
         try:
             return os.path.abspath(
                 store.move_to(
@@ -12407,7 +12413,7 @@ class DictationController(QtCore.QObject):
                 recording_id,
             )
             return ""
-        return self._keep_audio_in_recordings_folder(
+        return self._keep_audio_with_transcript(
             wav_bytes,
             recording_id=recording_id,
             recorded_at=self._recorded_at_by_recording_id.get(recording_id)

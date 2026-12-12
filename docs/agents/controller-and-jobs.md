@@ -33,10 +33,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
 - **Save dictation work before teardown can block.** After confirmed Quit,
-  close the result handoff and stop capturing microphone blocks before
-  restoring the clipboard. Write known transcripts and recovery WAVs before
-  stopping microphone handles or waiting for Settings workers. The later
-  teardown still stops the capture and closes the warm handle.
+  close the result handoff and stop capturing microphone blocks. Write
+  known transcripts and recovery WAVs before restoring the clipboard,
+  stopping microphone handles or waiting for Settings workers. Link the
+  audio of an incomplete result from the unfinished store at Quit, since
+  a configured archive may be unavailable. The later teardown still stops
+  the capture and closes the warm handle.
 - **Personal corrections run before a completed batch result is delivered.**
   Use the job's settings snapshot for dictation, retry, and audio import.
   Store and insert the same resulting text. Preserve gap markers and
@@ -568,7 +570,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     saved to History (see the log)", then the same sentence about the last
     recording, or ", and the audio could not be kept." where the slot did not
     take the mark. The copy never
-    takes the transcript down: `_keep_audio_in_recordings_folder` catches
+    takes the transcript down: `_keep_audio_with_transcript` catches
     whatever the store or the folder raises (`Exception`, logged with its
     traceback), since it runs before the History write; a saved file that
     `find` cannot answer for is logged as a warning (it may sit unlinked in
@@ -634,7 +636,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     now also calls `_keep_audio_of_a_delivery` before either road writes its
     History entry (the one method the fallback retry uses too, so a transcript
     with both reasons gets one copy, not two): the same copy into the
-    recordings folder (`_keep_audio_in_recordings_folder`; the file's
+    recordings folder (`_keep_audio_with_transcript`; the file's
     language tag is the recording's own, from
     `_recorded_language_by_recording_id`, else the job's own selection, as the
     quit road tags it), linked by `job.source_audio_path`, so History's
@@ -666,7 +668,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     in History, and the overlay stays Done. The import of the managed last
     recording (`transcribe_audio_file`, Import tab) does the same
     (`_keep_audio_of_an_imported_last_recording`: the import's own bytes, or
-    the slot's file, through the same `_keep_audio_in_recordings_folder`), and
+    the slot's file, through the same `_keep_audio_with_transcript`), and
     marks the slot failed where that copy failed. On a refused History write
     every managed import is reported as a failure and marks the slot failed
     (`_TRANSCRIPT_NOT_SAVED_REASON`, from the History retranscription review),

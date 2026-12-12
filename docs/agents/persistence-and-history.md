@@ -507,9 +507,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     removed the entry's only audio). `take_back` renames a kept copy also
     in the store's own folder (the recordings folder set to it) and picks a
     free name (`<id>-<n>`) when the name is taken. A gap or fallback copy of the same recording takes
-    the secured file over (`_keep_audio_in_recordings_folder` asks `find`
-    first and moves what it finds, so it needs no write: a full disk that
-    refused the fresh copy left the retry's audio unkept before). Cost: one
+    the secured file over (`_keep_audio_with_transcript` asks `find`
+    first, so it needs no write: a full disk that refused the fresh copy
+    left the retry's audio unkept before). At Quit, the transcript links
+    the unfinished file directly to avoid opening a potentially unavailable
+    archive. Cost: one
     WAV write on the Qt thread per pending recording, once, only when a
     previous recording is still pending at the stop: 11 / 15 / 21 ms for
     10 s / 60 s / 5 min (median of 5 on HomeBase's SSD, my 2026-11-24
