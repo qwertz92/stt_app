@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep the overlay's Edit target with the paste it shows
+
+A held F10 could display its original transcript while Edit still selected
+the newer result that finished during the wait. Install the requested text
+and its History entry together when the paste takes the overlay. A queued
+paste with identical words can no longer acquire another result's Done
+screen for a late read failure. The regressions cover distinct and equal
+texts and the ordering of separate targets inside the paste pace.
+
 ## 2026-12-12. Update the visible Insert button when its row is dismissed
 
 Only the status refresh tracked a pending button. Dismissing a first

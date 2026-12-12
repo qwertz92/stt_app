@@ -638,7 +638,8 @@ class _PasteCheck:
     # finished result. A doubtful report paints only over exactly this;
     # anything newer, or None, keeps the screen and the tray carries it.
     overlay_shown: tuple[str, str] | None
-    # Two independent deliveries can both show Done with the same words.
+    # The screen owner changes for a new result or session even when the
+    # same state and detail appear again.
     overlay_owner: object
     # Whether a report painted on the overlay moves the shown transcript and
     # its Edit target to this paste, as a failed queued paste does. False
@@ -2681,6 +2682,7 @@ class DictationController(QtCore.QObject):
             # at the top of this method it went with every *refused* start
             # too (see `_refuse_recording_start`).
             self._retire_insert_offer()
+            self._shown_owner = object()
             # Do not invite the user to speak until the microphone delivers
             # (`_invite_speech`). Opening a cold device (or a remote streaming
             # session) can take seconds on a locked-down machine, and audio
@@ -9164,7 +9166,7 @@ class DictationController(QtCore.QObject):
                     ),
                     identity="The transcript was",
                     background=False,
-                    takes_shown_pair=False,
+                    owns_shown_result=True,
                 )
             )
 
@@ -9704,7 +9706,7 @@ class DictationController(QtCore.QObject):
                 created_at=job.created_at,
                 identity="The end of the streaming transcript was",
                 background=not owns_overlay,
-                takes_shown_pair=False,
+                owns_shown_result=owns_overlay,
                 stream_append=append,
             )
         )
@@ -9767,6 +9769,9 @@ class DictationController(QtCore.QObject):
                 text,
                 job.history_entry if job_count == 1 else None,
             )
+            owns_shown_result = (
+                job_count == 1 and self._shown_transcript_token == job.token
+            )
             self._check_paste_target(
                 self._paste_check(
                     text,
@@ -9774,7 +9779,8 @@ class DictationController(QtCore.QObject):
                     created_at=job.created_at,
                     identity=self._queued_paste_identity(job, job_count),
                     background=True,
-                    takes_shown_pair=True,
+                    owns_shown_result=owns_shown_result,
+                    can_claim_idle=not owns_shown_result,
                     parts=parts,
                 )
             )
@@ -9973,28 +9979,30 @@ class DictationController(QtCore.QObject):
         created_at: datetime,
         identity: str,
         background: bool,
-        takes_shown_pair: bool,
+        owns_shown_result: bool,
+        can_claim_idle: bool = False,
         parts: Sequence[tuple[TranscriptHistoryEntry | None, str]] = (),
         stream_append: _StreamAppend | None = None,
         whole_delivery: object | None = None,
     ) -> _PasteCheck:
         """The check of the paste that just reported success.
 
-        Built after the paste's own overlay paint, so a doubtful report
-        paints over exactly what the user saw for it and nothing newer --
-        and only when that is this paste's own "Done" or an idle overlay.
-        A queued paste paints nothing: the overlay then shows another job's
-        result -- a failed paste's or a streaming tail's Insert offer, whose
-        tail has no row -- and painting over it took that Insert away (the
-        2026-10-03 review). A re-paste that kept another text's offer on
-        screen (`_paint_status_keeping_offer`) is the same case.
+        The caller knows whether it owns the shown result. A background
+        delivery can also take an idle overlay, where it must supply its
+        own text and Edit target. Save the screen only for those two cases.
+        Equal Done text can belong to another dictation, and a pending
+        Insert offer keeps its screen.
         """
         shown = (self._overlay.state, self._overlay.detail)
-        own = shown[0] == "Idle" or shown == ("Done", text)
-        if stream_append is not None:
-            own = not background and (
-                shown == ("Done", stream_append.whole) or shown == ("Done", text)
-            )
+        owns_idle = (
+            can_claim_idle
+            and shown[0] == "Idle"
+            and not self._overlay_session_active()
+            and not self._foreground_delivery_pending
+        )
+        own = not self._insert_action_text and (
+            owns_idle or (owns_shown_result and shown[0] == "Done")
+        )
         return _PasteCheck(
             text=text,
             history_entry=history_entry,
@@ -10003,7 +10011,7 @@ class DictationController(QtCore.QObject):
             background=background,
             overlay_shown=shown if own else None,
             overlay_owner=self._shown_owner,
-            takes_shown_pair=takes_shown_pair,
+            takes_shown_pair=owns_idle,
             foreground=self._last_insert_foreground,
             paste_serial=self._paste_serial,
             capture=self._audio_capture,
@@ -11801,10 +11809,10 @@ class DictationController(QtCore.QObject):
     ) -> None:
         """Paste ``text`` into the focused window on the user's request.
 
-        ``display_entry`` is given when the text is not the shown transcript
-        (a background delivery, waiting transcripts): a paste with no session
-        on screen then shows it, and Copy and Edit move to it with that entry
-        (None for a joined text, so Edit refuses). ``undelivered`` are the
+        ``display_entry`` is given for a background delivery or waiting
+        transcripts. Showing any result moves Copy and Edit to its own
+        entry (None for a joined text, so Edit refuses). Another pending
+        offer or an active session keeps its screen. ``undelivered`` are the
         listed rows the text was built from; a successful paste retires them.
         ``offer_rows`` are the overlay Insert's own rows: retired on success
         like them, without making this a queued paste (its failure still
@@ -12044,54 +12052,33 @@ class DictationController(QtCore.QObject):
             # overwrite the clipboard that window may still read from
             # (`_stream_live_insert_held`).
             self._stream_waits_for_paste_pace = True
-        if session:
-            if display_entry is not self._KEEP_DISPLAY:
-                self._transcript_delivery_revision += 1
-                self._delivered_after_shown = (displayed, display_entry)
-                self._delivered_append_delivery = append.delivery if append else None
-            self._check_paste_target(
-                self._paste_check(
-                    text,
-                    text_entry,
-                    created_at=pasted_at,
-                    identity="The transcript was",
-                    background=True,
-                    takes_shown_pair=False,
-                    parts=row_parts,
-                    stream_append=append,
-                    whole_delivery=whole_delivery,
-                ),
-                tone_if_refused=False,
-            )
-            return
-        if display_entry is not self._KEEP_DISPLAY or carried:
-            # A successful Insert takes over the idle overlay. Edit must
-            # open this result, even when another entry had the same text.
+        owns_shown_result = not session and not self._insert_action_text
+        delivery = append.delivery if append else whole_delivery
+        if owns_shown_result:
+            # A held F10 may return here after a newer result took the
+            # overlay. Install its own Edit target with the text it shows.
             self._set_last_transcript(displayed, text_entry)
-            self._shown_append_delivery = append.delivery if append else None
-        if carried:
-            # A rowless Insert confirms precisely the suffix the button
-            # offered. Copy, History and F10 keep the complete transcript.
-            self._overlay.set_state(
-                "Done", text if rowless_offer_revision is not None else displayed
+            self._shown_append_delivery = delivery
+        elif display_entry is not self._KEEP_DISPLAY:
+            self._transcript_delivery_revision += 1
+            self._delivered_after_shown = (displayed, text_entry)
+            self._delivered_append_delivery = delivery
+        if not session:
+            # A rowless Insert confirms the offered suffix. Edit and F10
+            # still use the whole result. Any other offer stays on screen.
+            detail = (
+                text if carried and rowless_offer_revision is not None else displayed
             )
-        else:
-            # `_last_transcript` has moved on -- a queued streaming job
-            # that failed rescues its partial into it -- so the tray
-            # pasted text the offer is no part of. Retiring the offer
-            # here took the tail's Insert away while the tail had
-            # reached no window (measured: the overlay's Insert then
-            # pasted the unrelated text instead).
-            self._paint_status_keeping_offer("Done", displayed)
-        self._reveal_overlay_result(is_error=False)
+            self._paint_status_keeping_offer("Done", detail)
+            self._reveal_overlay_result(is_error=False)
         self._check_paste_target(
             self._paste_check(
                 text,
                 text_entry,
                 created_at=pasted_at,
                 identity="The transcript was",
-                background=False,
-                takes_shown_pair=False,
+                background=session,
+                owns_shown_result=owns_shown_result,
                 parts=row_parts,
                 stream_append=append,
                 whole_delivery=whole_delivery,
@@ -12747,6 +12734,7 @@ class DictationController(QtCore.QObject):
             self._request_job_stop(
                 job.token, delivery=CONCURRENT_TRANSCRIPTION_MODE_HISTORY
             )
+        self._shown_owner = object()
         self._overlay.set_state("Processing", detail)
         # The retry names the recording whose bytes it resubmits. Registered
         # from the store's slot, the job took the newest recording's id --

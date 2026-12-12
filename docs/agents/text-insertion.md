@@ -1060,8 +1060,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   refreshes only informational statuses. Whole results are ordered by
   capture time, including when an older receipt arrives after a refusal.
   Clearing the offer itself withdraws its pending Insert but leaves the
-  queue available for a separate F10. An old receipt can still report its
-  own failure in the tray without taking a newer, identical Done screen.
+  queue available for a separate F10. A held F10 that shows its result
+  installs that result's own History entry with it, even if the overlay
+  showed a newer dictation while the paste was waiting. An existing offer
+  or an active session keeps its screen. A delayed report can replace the
+  Done screen only when the paste owned the shown result. An independent
+  background paste can report while the same idle screen is visible and no
+  new recording or retry has taken over. Identical words never establish
+  ownership.
   Joined results have no single Edit target, even if an unrelated History
   entry has exactly the same text. An Insert for an offer without a row remembers which offer the user pressed.
   An edit to the same offer supplies its current text when the wait ends.
