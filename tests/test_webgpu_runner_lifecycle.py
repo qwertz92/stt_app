@@ -222,6 +222,82 @@ def test_a_partly_loaded_native_model_is_retired_before_cpu_fallback(
         transcriber.close()
 
 
+@pytest.mark.parametrize("phase", ["load", "transcribe"])
+@pytest.mark.parametrize("device", ["auto", "webgpu"])
+def test_abnormal_exit_falls_back_only_within_the_device_policy(
+    stub_runner, tmp_path, monkeypatch, phase, device
+):
+    node, runner = stub_runner
+    runner.write_text(
+        runner.read_text(encoding="utf-8").replace(
+            "platform = process.platform,", 'platform = "linux",'
+        ),
+        encoding="utf-8",
+    )
+    stub = tmp_path / "node_modules/@huggingface/transformers/stub.js"
+    injection = "active = device;" if phase == "load" else "async transcribe(audio) {"
+    stub.write_text(
+        stub.read_text(encoding="utf-8").replace(
+            injection, injection + '\nif (device === "webgpu") process.exit(17);'
+        ),
+        encoding="utf-8",
+    )
+    transcriber = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", device=device, node_path=node, runner_path=runner
+    )
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    original_spawn = transcriber._spawn_runner
+    attempts = []
+
+    def track(*args, **kwargs):
+        assert all(process.poll() == 17 for process in attempts)
+        process = original_spawn(*args, **kwargs)
+        attempts.append(process)
+        return process
+
+    monkeypatch.setattr(transcriber, "_spawn_runner", track)
+    try:
+        if device == "webgpu":
+            with pytest.raises(TranscriptionError, match="runtime exited unexpectedly"):
+                transcriber.transcribe_batch(_wav(1))
+            assert len(attempts) == 1
+        else:
+            assert transcriber.transcribe_batch(_wav(1)) == "x" * (256 * 1024)
+            assert transcriber.runtime_device == "cpu"
+            assert "webgpu: " in transcriber.runtime_details_text
+            assert "17" in transcriber.runtime_details_text
+            assert len(attempts) == 2
+    finally:
+        transcriber.close()
+
+
+def test_stdout_eof_from_a_live_runner_is_not_a_device_crash(
+    stub_runner, tmp_path, monkeypatch
+):
+    node, runner = stub_runner
+    stub = tmp_path / "node_modules/@huggingface/transformers/stub.js"
+    stub.write_text(
+        'import { closeSync } from "node:fs";\n'
+        + stub.read_text(encoding="utf-8").replace(
+            "async transcribe(audio) {",
+            "async transcribe(audio) {\n"
+            'if (device === "webgpu") { closeSync(1); await new Promise(() => {}); }',
+        ),
+        encoding="utf-8",
+    )
+    transcriber = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", node_path=node, runner_path=runner
+    )
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    try:
+        transcriber.preload_model()
+        with pytest.raises(TranscriptionError, match="closed its output unexpectedly"):
+            transcriber.transcribe_batch(_wav(1))
+        assert transcriber._process_state is None
+    finally:
+        transcriber.close()
+
+
 def test_a_partly_loaded_second_device_resumes_the_same_request_on_cpu(
     stub_runner, tmp_path, monkeypatch
 ):

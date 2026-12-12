@@ -51,6 +51,7 @@ function parseArgs(argv) {
     // auto order.
     prefer: "",
     startAt: 0,
+    reportAttempt: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
@@ -80,6 +81,10 @@ function parseArgs(argv) {
     }
     if (value === "--start-at") {
       args.startAt = Number(argv[++index]);
+      continue;
+    }
+    if (value === "--report-attempt") {
+      args.reportAttempt = true;
       continue;
     }
     if (value === "--prefer") {
@@ -592,6 +597,12 @@ async function runServer(options) {
     candidateDevices = resolveDevice(options.device, options.prefer);
     const device = candidateDevices[runtimeIndex];
     if (!device) throw new Error("No remaining inference device.");
+    if (options.reportAttempt) {
+      await writeJson({
+        type: "device-attempt", device,
+        retryLoad: runtimeIndex + 1 < candidateDevices.length,
+      });
+    }
     runtime = await loadRuntimeForDevice(options, device, webgpuAvailable);
   } catch (error) {
     // A failed load may leave an encoder session alive without returning

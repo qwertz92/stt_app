@@ -1442,8 +1442,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   deadline for the reply. After the devices are exhausted, Retry starts
   from the original policy. WAV decoding errors preserve the loaded model.
   A hung native call still requires the parent's timeout or cancellation.
-  A child may exit before its reader thread queues the last reply, so
-  only reader EOF plus an empty queue marks a missing reply.
+  The runner can announce its policy's current device before loading it.
+  If it exits with a nonzero status without the awaited reply, the parent
+  can advance on that announcement within the same deadline. Wait for
+  reader EOF and an empty queue before deciding the reply is missing.
+  A live process that closed its output is a protocol error. A pinned
+  device has no successor.
 - **The ONNX child's stdout queue is bounded and drops the oldest line**
   (`_push_bounded`): only `_read_json_message` drains it, so a chatty or
   discarded child parked the reader in `Queue.put`, leaking `Popen` and pipes

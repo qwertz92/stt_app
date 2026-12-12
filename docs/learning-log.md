@@ -91,6 +91,12 @@ already holds a lease.
 - A device retry reopened the package lock inside a running request. Keep
   the package presence while handing over to the next child and account
   for the startup time of rejected devices as well as the successful one.
+- A native crash bypassed the runner's failure reply and the parent never
+  reached the next device. An opt-in announcement gives the parent the
+  runner's actual device and whether it has a successor. The parent advances
+  only after a confirmed abnormal exit with no awaited reply. Synthetic Node
+  children cover crashes while loading and transcribing, a pinned device and
+  a live runner that closed its output.
 - Even a check immediately before a REST call left the connection setup
   window open. All eleven REST engines now check again before handing the
   audio body to the socket. A transport double cancels during the handshake

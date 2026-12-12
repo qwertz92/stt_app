@@ -64,7 +64,11 @@ class _RuntimeProtocolError(TranscriptionError):
     """The child protocol is no longer safe to reuse."""
 
 
-@dataclass(frozen=True)
+class _UnexpectedRunnerExit(_RuntimeProtocolError):
+    """The runner exited abnormally before sending its awaited reply."""
+
+
+@dataclass
 class _NodeProcessState:
     """Reader state that must never be shared across child generations."""
 
@@ -85,6 +89,7 @@ class _NodeProcessState:
     )
     launch_paths: tuple[str, Path, Path] | None = None
     prior_device_errors: tuple[str, ...] = ()
+    retryable_device: str = ""
     stdout_done: threading.Event = field(
         default_factory=threading.Event, compare=False, repr=False
     )
@@ -1191,9 +1196,29 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                 line = state.stdout_queue.get(timeout=min(0.25, remaining))
             except queue.Empty:
                 # The runner can exit before the reader has queued its last
-                # reply. Only EOF plus an empty queue proves it is gone.
+                # reply. EOF plus an empty queue means the reply is missing.
                 if state.stdout_done.is_set() and state.stdout_queue.empty():
+                    # A runner can close stdout before actually exiting. Give
+                    # the OS a moment to publish the exit status and require
+                    # a confirmed nonzero status before declaring a crash.
+                    try:
+                        return_code = state.process.wait(
+                            timeout=min(0.1, max(0.0, deadline - time.monotonic()))
+                        )
+                    except subprocess.TimeoutExpired:
+                        return_code = None
                     detail = self._stderr_tail(state)
+                    if return_code:
+                        raise _UnexpectedRunnerExit(
+                            "ONNX/WebGPU runtime exited unexpectedly "
+                            f"(exit code {return_code})."
+                            + (f"\n{detail}" if detail else "")
+                        ) from None
+                    if return_code is None:
+                        raise _RuntimeProtocolError(
+                            "ONNX/WebGPU runtime closed its output unexpectedly."
+                            + (f"\n{detail}" if detail else "")
+                        ) from None
                     raise _RuntimeProtocolError(
                         "ONNX/WebGPU runtime exited unexpectedly."
                         + (f"\n{detail}" if detail else "")
@@ -1248,6 +1273,18 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         self._start_process(prior, deadline, previous=state)
         return True
 
+    def _retry_crashed_device(
+        self, state: _NodeProcessState, error: _UnexpectedRunnerExit, deadline: float
+    ) -> bool:
+        return self._retry_next_device(
+            state,
+            {
+                "retryLoad": bool(state.retryable_device),
+                "fallbackErrors": [f"{state.retryable_device}: {error}"],
+            },
+            deadline,
+        )
+
     def _start_process(
         self,
         prior: tuple[str, ...] = (),
@@ -1294,6 +1331,16 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             if deadline is None:
                 deadline = time.monotonic() + self.startup_timeout_s
             ready = self._read_json_message(state, deadline)
+            if ready.get("type") == "device-attempt":
+                device = ready.get("device")
+                if ready.get("retryLoad") is True and isinstance(device, str):
+                    state.retryable_device = device
+                ready = self._read_json_message(state, deadline)
+        except _UnexpectedRunnerExit as exc:
+            self.runtime_start_ms_total += round((time.monotonic() - started_at) * 1000)
+            if self._retry_crashed_device(state, exc, deadline):
+                return
+            raise
         except Exception:
             self._discard_process_locked(state)
             raise
@@ -1329,6 +1376,7 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             node_path,
             str(runner),
             "--server",
+            "--report-attempt",
             "--model",
             self.model_size,
             "--model-path",
@@ -1341,10 +1389,6 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         if start_at:
             command += ["--start-at", str(start_at)]
         if self.preferred_device:
-            # Only when it says something: with nothing measured the command
-            # line stays byte-identical to the one every earlier build sent,
-            # and an older runner that never learnt `--prefer` is never handed
-            # an argument it would ignore silently.
             command += ["--prefer", self.preferred_device]
         try:
             process = subprocess.Popen(
@@ -1405,6 +1449,10 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                         "ONNX/WebGPU runtime returned an unexpected response id "
                         f"({response.get('id')!r}, expected {request['id']})."
                     )
+            except _UnexpectedRunnerExit as exc:
+                if self._retry_crashed_device(state, exc, deadline):
+                    continue
+                raise
             except (_RuntimeProtocolError, TranscriptionCanceled):
                 # The child is still working on this request and will write
                 # its response later, so the stream cannot be reused. Killing
