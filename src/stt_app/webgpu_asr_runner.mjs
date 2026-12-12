@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
@@ -23,7 +23,10 @@ const FAILED_RUNTIME_RELEASE_MS = 500;
 const GRANITE_MAX_CHUNK_SECONDS = 30;
 const GRANITE_BOUNDARY_CONTEXT_SECONDS = 5;
 const GRANITE_MIN_ENERGY_WINDOW_SAMPLES = 1600;
+// Match the Python import decoder's minimum source rate (telephony).
+const MIN_WAV_SAMPLE_RATE = 8000;
 const MAX_WAV_DATA_BYTES = 512 * 1024 * 1024;
+const MAX_WAV_CONTAINER_OVERHEAD_BYTES = 16 * 1024 * 1024;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
@@ -32,7 +35,7 @@ const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
 // 16-byte SubFormat GUID).
 const EXTENSIBLE_FMT_BYTES = 40;
 const EXTENSIBLE_EXTENSION_BYTES = 22;
-const MAX_WAV_FRAMES = 16000 * 60 * 60 * 8;
+const MAX_WAV_FRAMES = TARGET_SAMPLE_RATE * 60 * 60 * 8;
 const MAX_PROTOCOL_LINE_CHARS = 1024 * 1024;
 
 // The model that loads through the high-level Transformers.js
@@ -226,14 +229,10 @@ function readExtensibleFormatCode(buffer, fmt) {
   return subFormat;
 }
 
-function resampleLinear(audio, sourceRate, targetRate) {
+function resampleLinear(audio, sourceRate, targetRate, targetLength) {
   if (sourceRate === targetRate) {
     return audio;
   }
-  if (sourceRate <= 0 || targetRate <= 0) {
-    throw new Error(`Invalid WAV sample rate: ${sourceRate}`);
-  }
-  const targetLength = Math.max(1, Math.round(audio.length * targetRate / sourceRate));
   const output = new Float32Array(targetLength);
   const ratio = sourceRate / targetRate;
   for (let index = 0; index < targetLength; index += 1) {
@@ -246,8 +245,29 @@ function resampleLinear(audio, sourceRate, targetRate) {
   return output;
 }
 
+function readWavFile(audioPath) {
+  const file = openSync(audioPath, "r");
+  try {
+    const { size } = fstatSync(file);
+    if (size > MAX_WAV_DATA_BYTES + MAX_WAV_CONTAINER_OVERHEAD_BYTES) {
+      throw new Error("WAV file is too large for the local ONNX runtime.");
+    }
+    // Read only the measured bytes, even if another process appends during the read.
+    const buffer = Buffer.allocUnsafe(size);
+    let read = 0;
+    while (read < size) {
+      const count = readSync(file, buffer, read, size - read);
+      if (count === 0) break;
+      read += count;
+    }
+    return buffer.subarray(0, read);
+  } finally {
+    closeSync(file);
+  }
+}
+
 export function decodeWavFile(audioPath, targetSampleRate) {
-  const buffer = readFileSync(audioPath);
+  const buffer = readWavFile(audioPath);
   if (
     buffer.length < 44 ||
     readAscii(buffer, 0, 4) !== "RIFF" ||
@@ -316,6 +336,19 @@ export function decodeWavFile(audioPath, targetSampleRate) {
   if (frameCount > MAX_WAV_FRAMES) {
     throw new Error("WAV input contains too many audio frames.");
   }
+  if (sampleRate < MIN_WAV_SAMPLE_RATE) {
+    throw new Error(
+      `The WAV file declares a sample rate of ${sampleRate} Hz. ` +
+      `The local ONNX runtime requires at least ${MIN_WAV_SAMPLE_RATE} Hz.`,
+    );
+  }
+  if (!Number.isSafeInteger(targetSampleRate) || targetSampleRate <= 0) {
+    throw new Error(`Invalid target sample rate: ${targetSampleRate}.`);
+  }
+  const targetFrames = Math.max(1, Math.round(frameCount * targetSampleRate / sampleRate));
+  if (targetFrames > MAX_WAV_FRAMES) {
+    throw new Error(`WAV input contains too many frames at ${targetSampleRate} Hz.`);
+  }
   const mono = new Float32Array(frameCount);
 
   for (let frame = 0; frame < frameCount; frame += 1) {
@@ -331,7 +364,7 @@ export function decodeWavFile(audioPath, targetSampleRate) {
     mono[frame] = Math.max(-1, Math.min(1, sum / channelCount));
   }
 
-  return resampleLinear(mono, sampleRate, targetSampleRate);
+  return resampleLinear(mono, sampleRate, targetSampleRate, targetFrames);
 }
 
 function findQuietestSplitPoint(audio, start, end, windowSamples) {

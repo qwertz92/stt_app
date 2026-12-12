@@ -84,11 +84,11 @@ def stub_runner(tmp_path):
     return node, runner
 
 
-def _wav(sample):
+def _wav(sample, *, sample_rate=16_000, frames=160):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav_file:
-        wav_file.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
-        wav_file.writeframes(sample.to_bytes(2, "little", signed=True) * 160)
+        wav_file.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
+        wav_file.writeframes(sample.to_bytes(2, "little", signed=True) * frames)
     return buffer.getvalue()
 
 
@@ -138,6 +138,79 @@ def test_runner_keeps_runtime_after_bad_audio_and_flushes_before_exit(
     assert success["device"] == "cpu"
     assert success["fallbackErrors"] == []
     assert success["text"] == "x" * (256 * 1024)
+
+
+def test_parent_rejects_subtelephone_pcm_wav_and_keeps_warm_runner(
+    stub_runner, tmp_path, monkeypatch
+):
+    node, runner = stub_runner
+    transcriber = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", device="cpu", node_path=node, runner_path=runner
+    )
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    invalid = tmp_path / "below-minimum.wav"
+    invalid.write_bytes(_wav(1, sample_rate=7_999))
+    valid = tmp_path / "telephone.wav"
+    valid.write_bytes(_wav(1, sample_rate=8_000))
+
+    try:
+        transcriber.preload_model()
+        loaded = transcriber._process_state
+        assert loaded is not None
+        with pytest.raises(TranscriptionError, match="sample rate of 7999 Hz"):
+            transcriber.transcribe_batch(invalid)
+        assert transcriber.transcribe_batch(valid) == "x" * (256 * 1024)
+        assert transcriber._process_state is loaded
+    finally:
+        transcriber.close()
+
+
+@pytest.mark.parametrize(
+    ("audio", "message"),
+    [
+        # 129 input frames fit, but 258 output frames exceed the limit.
+        pytest.param(
+            _wav(1, sample_rate=8_000, frames=129),
+            "too many frames at 16000 Hz",
+            id="resampled-frames",
+        ),
+        pytest.param(
+            _wav(1) + b"\x00" * 220, "WAV file is too large", id="container-bytes"
+        ),
+    ],
+)
+def test_parent_rejects_oversized_wav_without_dropping_the_runner(
+    stub_runner, tmp_path, monkeypatch, audio, message
+):
+    node, runner = stub_runner
+    # Shrink only the copied runner's limits so each fixture stays under 1 KiB.
+    source = runner.read_text(encoding="utf-8")
+    for production, test_value in (
+        ("MAX_WAV_DATA_BYTES = 512 * 1024 * 1024", "MAX_WAV_DATA_BYTES = 512"),
+        (
+            "MAX_WAV_CONTAINER_OVERHEAD_BYTES = 16 * 1024 * 1024",
+            "MAX_WAV_CONTAINER_OVERHEAD_BYTES = 64",
+        ),
+        ("MAX_WAV_FRAMES = TARGET_SAMPLE_RATE * 60 * 60 * 8", "MAX_WAV_FRAMES = 256"),
+    ):
+        source = source.replace(production, test_value)
+    runner.write_text(source, encoding="utf-8")
+    transcriber = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", device="cpu", node_path=node, runner_path=runner
+    )
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    try:
+        transcriber.preload_model()
+        loaded = transcriber._process_state
+        assert loaded is not None
+        with pytest.raises(TranscriptionError, match=message):
+            transcriber.transcribe_batch(audio)
+        assert transcriber.transcribe_batch(_wav(1, sample_rate=8_000, frames=128)) == (
+            "x" * (256 * 1024)
+        )
+        assert transcriber._process_state is loaded
+    finally:
+        transcriber.close()
 
 
 def test_parent_retires_only_terminal_inference_failure_and_retries_webgpu(

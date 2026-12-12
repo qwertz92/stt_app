@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Bound native WAV decoding in the ONNX runner
+
+The native RIFF route bypasses the Python resampler's 8 kHz rate check. A
+low sample rate could therefore expand a small file into a large float
+buffer. The Node reader now checks the minimum rate and both frame counts
+before decoding. It measures the open file before allocating its read buffer
+and allows 16 MiB of container overhead on top of the 512 MiB data limit.
+Small synthetic WAVs with a stub runtime verify the errors and reuse the
+same child for a valid 8 kHz file.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback

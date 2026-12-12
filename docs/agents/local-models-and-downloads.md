@@ -1451,6 +1451,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   reader EOF and an empty queue before deciding the reply is missing.
   A live process that closed its output is a protocol error. A pinned
   device has no successor.
+- **Bound native RIFF/WAV imports before allocating audio buffers**
+  (2026-12-12). The Node reader accepts source rates from 8 kHz, matching
+  the Python import decoder. Check the source frame count and the frame
+  count at 16 kHz before allocating either float buffer. The existing
+  512 MiB PCM data limit also bounds the whole file, with 16 MiB of additional
+  space for RIFF headers and optional chunks. The reader reads at most the
+  size measured on its open descriptor. A refused WAV reports an audio
+  error and leaves the loaded Node runtime available for the next request.
 - **The ONNX child's stdout queue is bounded and drops the oldest line**
   (`_push_bounded`): only `_read_json_message` drains it, so a chatty or
   discarded child parked the reader in `Queue.put`, leaking `Popen` and pipes
