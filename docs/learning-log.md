@@ -23,6 +23,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   retry without repeating a paste. A failed Copy needs the snapshot from the
   same clipboard opening, and SendInput needs the selected top-level window
   as well as the caret child used by WM_PASTE.
+- A focus change between foreground and caret reads can pair the selected
+  window with a child of another window on the same GUI thread. WM_PASTE and
+  Auto's fallback now verify the child's root just before sending.
 - A failed explicit Copy can be followed by a rich-text copy with the same
   plain text. Its restore uses the sequence verified inside the original write,
   both on the timer and when a later paste takes over.

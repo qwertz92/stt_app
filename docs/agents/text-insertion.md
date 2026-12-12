@@ -192,7 +192,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     modifier wait or zero-event retry. A different or unavailable foreground
     raises retryable `TextInsertionError`. When the clipboard was already
     touched, the guarded restore puts it back. Explicit WM_PASTE addresses
-    the selected control directly and skips the foreground check.
+    the selected control directly and skips the foreground check. For that
+    send and Auto's fallback, `GetAncestor(GA_ROOT)` must identify the
+    selected top-level window. `GetGUIThreadInfo` runs after the foreground
+    sample and may have reported a control in another top-level window on
+    the same GUI thread. A missing or different root refuses the paste.
   - `wait_for_modifier_release` (bounded poll) runs before the clipboard is
     touched, or a hotkey's held Ctrl/Alt turns Ctrl+V into a no-op. WM_PASTE
     skips it.

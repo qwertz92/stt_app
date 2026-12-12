@@ -1621,11 +1621,14 @@ class Win32ClipboardBackend:
         target_hwnd: int | None = None,
         *,
         retry_guard: Callable[[], None] | None = None,
+        expected_foreground_hwnd: int | None = None,
     ) -> str:
         normalized = (mode or "auto").strip().lower()
         if normalized == "wm_paste":
             try:
-                if self._send_wm_paste(target_hwnd):
+                if self._send_wm_paste(
+                    target_hwnd, expected_top_level_hwnd=expected_foreground_hwnd
+                ):
                     return "wm_paste"
             except _WmPasteIgnoredError as ignored:
                 raise TextInsertionError(
@@ -1644,7 +1647,9 @@ class Win32ClipboardBackend:
             if retry_guard is not None:
                 retry_guard()
             try:
-                if self._send_wm_paste(target_hwnd):
+                if self._send_wm_paste(
+                    target_hwnd, expected_top_level_hwnd=expected_foreground_hwnd
+                ):
                     return "wm_paste"
             except _WmPasteIgnoredError as ignored:
                 raise TextInsertionError(
@@ -1718,13 +1723,29 @@ class Win32ClipboardBackend:
             self, tolerate_lost_close=tolerate_lost_close, owner_hwnd=owner_hwnd
         )
 
-    def _send_wm_paste(self, target_hwnd: int | None = None) -> bool:
+    def _send_wm_paste(
+        self,
+        target_hwnd: int | None = None,
+        *,
+        expected_top_level_hwnd: int | None = None,
+    ) -> bool:
         hwnd = int(target_hwnd or self._get_focused_hwnd() or 0)
         if hwnd == 0:
             return False
         window_class = self._window_class_name(hwnd)
         if window_class in CHROMIUM_WINDOW_CLASSES:
             raise _WmPasteIgnoredError(window_class)
+        if expected_top_level_hwnd is not None:
+            # GetGUIThreadInfo can see another top-level window on the same
+            # GUI thread after the controller samples the foreground.
+            get_ancestor = self._user32.GetAncestor
+            get_ancestor.argtypes = (ctypes.wintypes.HWND, ctypes.wintypes.UINT)
+            get_ancestor.restype = ctypes.wintypes.HWND
+            if get_ancestor(hwnd, GA_ROOT) != expected_top_level_hwnd:
+                raise TextInsertionError(
+                    "The paste control is no longer in the selected window. "
+                    "Focus the field you want and choose Insert."
+                )
         sent, last_error = self._send_message_timeout_result(
             hwnd, WM_PASTE, WM_PASTE_TIMEOUT_MS
         )
@@ -2236,7 +2257,12 @@ class TextInserter:
             if self._offer is not None:
                 self._backend.note_paste_keystroke(self._offer)
             actual_mode = self._send_paste(
-                requested_mode, target_hwnd, clipboard_marker, text, recheck_foreground
+                requested_mode,
+                target_hwnd,
+                clipboard_marker,
+                text,
+                recheck_foreground,
+                expected_foreground_hwnd=expected_foreground_hwnd,
             )
             paste_sent = True
             record.actual_mode = actual_mode
@@ -2440,6 +2466,8 @@ class TextInserter:
         marker: int | None,
         text: str,
         recheck_foreground: Callable[[], None],
+        *,
+        expected_foreground_hwnd: int | None,
     ) -> str:
         def retry_guard() -> None:
             self._raise_if_the_clipboard_changed(marker, text)
@@ -2452,7 +2480,10 @@ class TextInserter:
 
         if isinstance(self._backend, Win32ClipboardBackend):
             return self._backend.send_paste_with_mode(
-                mode, target_hwnd=target_hwnd, retry_guard=retry_guard
+                mode,
+                target_hwnd=target_hwnd,
+                retry_guard=retry_guard,
+                expected_foreground_hwnd=expected_foreground_hwnd,
             )
         if hasattr(self._backend, "send_paste_with_mode"):
             return self._backend.send_paste_with_mode(mode, target_hwnd=target_hwnd)
@@ -3202,6 +3233,7 @@ WIN_LONG = ctypes.c_int32
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 WM_NULL = 0x0000
 WM_PASTE = 0x0302
+GA_ROOT = 2
 # `SendMessageTimeoutW` sets this when it gave up waiting. It does NOT mean
 # the target ignored the message -- see `_send_wm_paste`.
 ERROR_TIMEOUT = 1460

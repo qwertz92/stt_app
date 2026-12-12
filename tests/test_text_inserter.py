@@ -1016,7 +1016,7 @@ def test_auto_mode_does_not_paste_again_after_a_partial_sendinput(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda target_hwnd=None: wm_paste_calls.append(target_hwnd) or True,
+        lambda target_hwnd=None, **_kwargs: wm_paste_calls.append(target_hwnd) or True,
     )
 
     with pytest.raises(TextMayHaveBeenPastedError):
@@ -1039,7 +1039,7 @@ def test_auto_mode_still_falls_back_when_nothing_was_delivered(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda target_hwnd=None: wm_paste_calls.append(target_hwnd) or True,
+        lambda target_hwnd=None, **_kwargs: wm_paste_calls.append(target_hwnd) or True,
     )
 
     assert backend.send_paste_with_mode("auto", target_hwnd=4321) == "wm_paste"
@@ -3492,7 +3492,7 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+        lambda hwnd, **_kwargs: wm_paste_calls.append(hwnd) or True,
     )
     inserter = TextInserter(
         backend=backend, sleep_fn=lambda _s: None, schedule_fn=RecordingScheduler()
@@ -3508,6 +3508,93 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
     assert clipboard.text == ("new copy" if changed == "clipboard" else "Guten Tag")
 
 
+@pytest.mark.parametrize("mode", ["wm_paste", "auto"])
+@pytest.mark.parametrize(
+    ("target", "root", "can_paste"),
+    [(100, 100, True), (101, 100, True), (201, 200, False), (301, 0, False)],
+)
+def test_native_wm_paste_keeps_the_control_in_the_selected_window(
+    monkeypatch, mode, target, root, can_paste
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    # Auto still has the selected window in front after its zero-event retry.
+    # Explicit WM_PASTE may address a valid control in a background window.
+    monkeypatch.setattr(
+        backend, "get_foreground_window", lambda: 100 if mode == "auto" else 200
+    )
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+
+    def get_ancestor(hwnd, flag):
+        assert hwnd == target and flag == 2  # GA_ROOT, which follows parents
+        return root
+
+    clipboard.user32.GetAncestor = _Win32Stub(get_ancestor)
+    sent = []
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+    send_input_attempts = []
+
+    def refuse_send_input(**_kwargs):
+        send_input_attempts.append(True)
+        raise text_inserter._SendInputNoEventsError("SendInput sent no events.")
+
+    monkeypatch.setattr(backend, "send_ctrl_v", refuse_send_input)
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+    options = {
+        "target_hwnd": target,
+        "paste_mode": mode,
+        "expected_foreground_hwnd": 100,
+    }
+
+    if can_paste:
+        assert inserter.insert_text_with_options("transcript", **options)
+        assert sent == [(target, text_inserter.WM_PASTE)]
+    else:
+        with pytest.raises(TextInsertionError, match="selected window") as raised:
+            inserter.insert_text_with_options("transcript", **options)
+        assert not isinstance(raised.value, TextMayHaveBeenPastedError)
+        assert sent == []
+
+    assert clipboard.text == "Guten Tag"
+    assert send_input_attempts == ([True] if mode == "auto" else [])
+
+
+@pytest.mark.parametrize("mode", ["send_input", "auto"])
+def test_native_sendinput_uses_foreground_without_sending_to_the_child(
+    monkeypatch, mode
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    monkeypatch.setattr(backend, "get_foreground_window", lambda: 100)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+    monkeypatch.setattr(backend, "wait_for_paste_target_ready", lambda *_a: True)
+    delivered = []
+    monkeypatch.setattr(
+        backend, "send_ctrl_v", lambda **_kwargs: delivered.append(clipboard.text)
+    )
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler
+    )
+
+    assert inserter.insert_text_with_options(
+        "transcript", target_hwnd=201, paste_mode=mode, expected_foreground_hwnd=100
+    )
+    assert delivered == ["transcript"]
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "Guten Tag"
+
+
 def test_auto_does_not_fall_back_after_only_ctrl_down_was_sent(monkeypatch):
     backend = Win32ClipboardBackend()
     send_input = _FakeSendInput(lambda count: 1 if count == 4 else count)
@@ -3516,7 +3603,7 @@ def test_auto_does_not_fall_back_after_only_ctrl_down_was_sent(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+        lambda hwnd, **_kwargs: wm_paste_calls.append(hwnd) or True,
     )
 
     with pytest.raises(TextInsertionError) as raised:
