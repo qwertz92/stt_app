@@ -38,6 +38,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -209,6 +210,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
             with open(file_path, "rb") as audio_file:
                 kwargs["file"] = (Path(file_path).name, audio_file)
                 self._emit_progress(progress_text)
+                self._raise_if_canceled()
                 transcription = client.audio.transcriptions.create(**kwargs)
 
             # response_format="text" returns a string directly.
@@ -235,7 +237,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 )
             return text.strip()
 
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except FileNotFoundError as exc:
             raise TranscriptionError(

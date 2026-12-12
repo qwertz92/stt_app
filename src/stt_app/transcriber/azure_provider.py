@@ -57,6 +57,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -278,6 +279,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             # of the base timeout (an hour-long part is what the 120 s alone
             # cut off). Audio whose duration cannot be read keeps the base.
             timeout = self._request_timeout_s + wav_seconds(audio_source)
+            self._raise_if_canceled()
             with open_request(
                 req, timeout=timeout, provider_name="Azure LLM Speech"
             ) as resp:
@@ -288,7 +290,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
                 "This can happen when the input file does not exist or when "
                 "TEMP/TMP points to a non-existent folder."
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except urllib.error.HTTPError as exc:
             raise self._http_error(exc) from exc

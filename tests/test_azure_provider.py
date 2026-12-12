@@ -778,3 +778,17 @@ class TestAzureFactoryRouting:
 
         assert isinstance(transcriber, AzureLlmSpeechTranscriber)
         assert transcriber._model == DEFAULT_AZURE_SPEECH_MODEL
+
+
+def test_cancel_during_request_preparation_stops_azure_upload():
+    transcriber = AzureLlmSpeechTranscriber(api_key="synthetic", endpoint=_ENDPOINT)
+    progress = []
+    transcriber.set_progress_callback(progress.append)
+    transcriber.set_cancel_check(lambda: bool(progress))
+    with (
+        patch("stt_app.transcriber.azure_provider.open_request") as send,
+        pytest.raises(TranscriptionCanceled),
+    ):
+        transcriber.transcribe_batch(b"RIFF fake")
+    assert progress
+    send.assert_not_called()

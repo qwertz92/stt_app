@@ -38,6 +38,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -194,6 +195,7 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
             req.add_header("Content-Type", content_type)
 
             self._emit_progress(progress_text)
+            self._raise_if_canceled()
             with open_request(
                 req, timeout=self._request_timeout_s, provider_name="OpenAI"
             ) as resp:
@@ -221,7 +223,7 @@ class OpenAITranscriber(ProgressReporter, ITranscriber):
             raise TranscriptionError(
                 f"OpenAI transcription failed (HTTP {exc.code}){http_error_suffix(exc, self._scrub)}"
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

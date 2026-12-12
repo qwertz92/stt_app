@@ -285,6 +285,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   bounded SDK transport from the same batch client. Tests pin the shape (installed SDK
   with a stub raising on a second poll; a fake poisoning `get_by_id`).
 - **Fun-ASR receive loop** (`funasr_provider.py`):
+  - **Cancel before upload**: the batch worker checks after opening the
+    WebSocket and after receiving `task-started`. A cancellation at either
+    boundary closes the connection before sending any recording audio.
+    Each subsequent frame and the finish message check again.
   - **An empty-text final ends the sentence with the pending partial**
     (`result-generated`, `sentence_end`, empty `text` used to drop it and
     succeed truncated); a final with text replaces the partials it refines.
@@ -1467,7 +1471,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     15 s of each window; parts share no audio.
   - **A failed part names itself and carries the earlier text** ("Transcribing
     part i of n failed: ..." + `recovered_text_suffix`). Join with one space;
-    progress names the part; the cancel hook is checked before every part.
+    progress names the part. The cancel hook runs before every part and
+    before the single request for audio sent whole. Each transport checks
+    again after preparing the upload and reporting progress. A request
+    already inside the SDK or HTTP transport may still complete.
   - **An empty part never fails the recording (2026-10-01, owner's call).** A
     part that holds sound -- loudest 100 ms window >= the silence gate's
     threshold *as the user set it* (passed by the factory to OpenAI, Groq,
@@ -1718,6 +1725,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     is the token, cached `CUSTOM_KEY_COMMAND_TTL_S` (300 s); a 401 re-runs it
     once and retries once. Errors name the exit code and the last stderr
     line, never the token, and nothing logs it.
+    Audio requests check cancellation before and after obtaining a token
+    for every attempt, so Cancel during a helper run prevents that upload.
     Model listing and transcription share request-token tracking. A retry or
     later audio part can echo a token the same call used earlier. All tokens
     sent by that call are scrubbed before any excerpts are capped.
@@ -1849,6 +1858,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     when text came with it** (2026-10-03): the text is the start of the transcript, and pasted as a
     whole it lost the end; the message names the model's output limit and
     suggests the transcription style or shorter dictations.
+    A `content_filter` finish reason likewise reports that the service
+    stopped transcription, even when the reply includes partial text.
   - **The identity reads endpoint, API style and key command**, and
     `has_api_key` is true for a stored key *or* a key command (a command
     alone makes the engine runnable); the connection test, the "all

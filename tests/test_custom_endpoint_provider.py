@@ -25,7 +25,7 @@ from stt_app.config import (
 )
 from stt_app.transcriber import custom_endpoint_provider as provider_module
 from stt_app.transcriber._http_utils import redirect_keeps_origin
-from stt_app.transcriber.base import TranscriptionError
+from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.custom_endpoint_provider import (
     CustomEndpointModel,
     CustomEndpointTranscriber,
@@ -405,6 +405,20 @@ def test_a_chat_reply_cut_off_at_the_output_limit_is_an_error(server, content, r
     assert "quick brown fox" not in message
 
 
+def test_a_chat_reply_with_filtered_transcript_is_an_error(server):
+    partial = "The quick brown fox jumps over the"
+    server(
+        {
+            "choices": [
+                {"message": {"content": partial}, "finish_reason": "content_filter"},
+            ]
+        }
+    )
+    with pytest.raises(TranscriptionError, match="content filter stopped") as raised:
+        _transcriber(api_mode="chat").transcribe_batch(WAV)
+    assert partial not in str(raised.value)
+
+
 def test_a_long_refusal_is_shortened_in_the_message(server):
     server({"choices": [{"message": {"content": None, "refusal": "x" * 500}}]})
     with pytest.raises(TranscriptionError) as raised:
@@ -558,6 +572,32 @@ def test_a_401_reruns_the_command_once_and_retries(runs, server):
         "Bearer old",
         "Bearer new",
     ]
+
+
+@pytest.mark.parametrize("api_mode", ["transcriptions", "chat"])
+@pytest.mark.parametrize("cancel_during_refresh", [False, True])
+def test_cancel_during_the_key_command_prevents_the_next_upload(
+    monkeypatch, server, api_mode, cancel_during_refresh
+):
+    helper_calls = 0
+    canceled = False
+
+    def run_helper(*_args, **_kwargs):
+        nonlocal helper_calls, canceled
+        helper_calls += 1
+        canceled = helper_calls == (2 if cancel_during_refresh else 1)
+        return _completed(f"synthetic-token-{helper_calls}\n")
+
+    monkeypatch.setattr(provider_module, "run_bounded", run_helper)
+    fake = server(_http_error(401)) if cancel_during_refresh else server()
+    transcriber = _transcriber(key_command="helper", api_mode=api_mode)
+    transcriber.set_cancel_check(lambda: canceled)
+
+    with pytest.raises(TranscriptionCanceled):
+        transcriber.transcribe_batch(WAV)
+
+    assert helper_calls == (2 if cancel_during_refresh else 1)
+    assert len(fake.requests) == (1 if cancel_during_refresh else 0)
 
 
 def test_a_second_401_fails_without_the_token_in_the_message(runs, server):

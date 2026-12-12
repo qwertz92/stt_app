@@ -694,6 +694,25 @@ def test_a_cancel_during_the_split_into_one_part_sends_nothing():
     assert requests.sources == []
 
 
+def test_a_cancel_before_upload_sends_no_request_for_an_unchanged_recording():
+    requests = _Requests(["unused transcript"])
+
+    def canceled() -> None:
+        raise TranscriptionCanceled()
+
+    with pytest.raises(TranscriptionCanceled):
+        transcribe_in_parts(
+            _wav_bytes(_noise(1.0)),
+            requests,
+            limit=_LIMIT,
+            progress_text=_UPLOAD,
+            raise_if_canceled=canceled,
+            silence_threshold=DEFAULT_SILENCE_GATE_THRESHOLD,
+        )
+
+    assert requests.sources == []
+
+
 def test_a_recording_exactly_at_the_byte_cap_is_the_very_object_it_was_given():
     source = _wav_bytes(_noise(5.0))
     at_cap = RemotePartLimit(seconds=30.0, max_bytes=len(source))
