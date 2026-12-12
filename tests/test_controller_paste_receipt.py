@@ -1108,3 +1108,41 @@ def test_late_receipt_does_not_reverse_recovery_order(monkeypatch, tmp_path):
     controller.repaste_last_transcript()
     assert inserter.calls[-1][0] == "first second"
     controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("earlier_texts", "waiting"),
+    [(("first",), False), (("first",), True), (("first", "second"), True)],
+    ids=["shown-transcript", "waiting-row", "joined-waiting-rows"],
+)
+def test_retry_receipt_preserves_capture_order(
+    monkeypatch, tmp_path, earlier_texts, waiting
+):
+    controller, app, _overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=earlier_texts if waiting else ()
+    )
+    try:
+        for text in earlier_texts:
+            _dictate(controller, text)
+        if inserter.pending is not None:
+            inserter.settle(app, inserter.pending, RECEIPT_READ)
+        inserter._fail_texts.clear()
+
+        # The normal F10 action may send through the clipboard while the
+        # later dictation is still transcribing. Its receipt can miss again.
+        controller.start_recording()
+        controller.stop_recording()
+        later_token = controller._active_request_token
+        controller.repaste_last_transcript()
+        assert inserter.calls[-1][0] == " ".join(earlier_texts)
+        assert inserter.pending is not None
+        inserter.settle(app, inserter.pending, RECEIPT_UNREAD)
+
+        inserter._fail_texts.add("later")
+        controller._on_transcription_ready("later", request_token=later_token)
+        assert inserter.calls[-1][0] == "later"
+        inserter._fail_texts.clear()
+        controller.repaste_last_transcript()
+        assert inserter.calls[-1][0] == " ".join((*earlier_texts, "later"))
+    finally:
+        controller.shutdown()

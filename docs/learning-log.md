@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Preserve capture order when retrying a paste
+
+A manual paste that went unread during a later transcription used the
+time of the retry for its new warning. If the later transcript also failed
+to reach its window, F10 reversed their original capture order. Manual
+retries now keep the capture time of the result they send. A joined retry
+keeps its parts together and uses the first capture's time. The regressions
+cover a shown result, a waiting row and joined waiting rows.
+
 ## 2026-12-12. Keep queued window activation out of manual paste targeting
 
 An immediate F10 or Insert now replaces an older held manual request. During

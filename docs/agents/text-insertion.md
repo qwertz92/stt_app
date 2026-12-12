@@ -1065,6 +1065,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   on the first warning or under a separate error. The preload poll still
   refreshes only informational statuses. Whole results are ordered by
   capture time, including when an older receipt arrives after a refusal.
+  Manual retries keep the original capture time through the next caret
+  check and receipt. A joined retry stays together and sorts by the oldest
+  capture in that paste.
   Clearing the offer itself withdraws its pending Insert but leaves the
   queue available for a separate F10. A held F10 that shows its result
   installs that result's own History entry with it, even if the overlay

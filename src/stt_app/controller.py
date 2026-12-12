@@ -693,6 +693,8 @@ class _PendingRepaste:
     # If an automatic paste redirects focus during a pace wait, remember
     # where it came from and which native field it selected.
     displaced_focus: tuple[FocusSignature | None, FocusSignature] | None = None
+    # A whole result or rowless offer keeps its recording's time while held.
+    created_at: datetime | None = None
 
 
 class _TranscriberRuntimeLease:
@@ -1181,6 +1183,7 @@ class DictationController(QtCore.QObject):
         # `_follow_transcript_edit`).
         self._insert_action_entry: TranscriptHistoryEntry | None = None
         self._insert_action_append: _StreamAppend | None = None
+        self._insert_action_created_at: datetime | None = None
         # The job whose result is the shown transcript, so a re-paste of it
         # can tell that this very result is still held in the paste queue.
         self._shown_transcript_token: int | None = None
@@ -5449,6 +5452,8 @@ class DictationController(QtCore.QObject):
         self._shown_owner = object()
         self._shown_append_delivery: object | None = None
         self._delivered_append_delivery: object | None = None
+        self._shown_transcript_created_at: datetime | None = None
+        self._delivered_created_at: datetime | None = None
         self._delivered_after_shown = None
         self._shown_transcript_token = None
         self._shown_transcript_row = None
@@ -5457,6 +5462,8 @@ class DictationController(QtCore.QObject):
         self,
         text: str,
         entry: TranscriptHistoryEntry | None,
+        *,
+        created_at: datetime | None = None,
     ) -> None:
         """Move the overlay's transcript and its Edit target together.
 
@@ -5468,6 +5475,7 @@ class DictationController(QtCore.QObject):
         """
         self._last_transcript = text
         self._last_history_entry = entry
+        self._shown_transcript_created_at = created_at or datetime.now().astimezone()
 
     def _mark_last_recording_completed(
         self,
@@ -6219,7 +6227,7 @@ class DictationController(QtCore.QObject):
             and job.transcript_revision_at_submission
             == self._transcript_delivery_revision
         ):
-            self._set_last_transcript(partial, entry)
+            self._set_last_transcript(partial, entry, created_at=job.created_at)
 
     @staticmethod
     def _queue_job_label(
@@ -9044,7 +9052,8 @@ class DictationController(QtCore.QObject):
             source_recording_id=(job.source_recording_id if job is not None else None),
             source_audio_path=(job.source_audio_path if job is not None else ""),
         )
-        self._set_last_transcript(text, history_entry)
+        created_at = job.created_at if job is not None else datetime.now().astimezone()
+        self._set_last_transcript(text, history_entry, created_at=created_at)
         self._shown_transcript_token = job.token if job is not None else None
         self._after_the_history_write(job, history_entry)
 
@@ -9108,14 +9117,13 @@ class DictationController(QtCore.QObject):
                 # The tail belongs to this dictation's entry.
                 text_entry=history_entry,
                 stream_append=_StreamAppend(committed, text) if committed else None,
+                created_at=created_at,
             ):
                 if self._last_insert_may_have_pasted:
                     self._shown_transcript_row = self._record_undelivered_insert(
                         text,
                         may_have_pasted=True,
-                        created_at=job.created_at
-                        if job
-                        else datetime.now().astimezone(),
+                        created_at=created_at,
                         history_entry=history_entry,
                     )
                 self._reveal_overlay_result(is_error=True)
@@ -9138,6 +9146,7 @@ class DictationController(QtCore.QObject):
                 target_handle=target_handle,
                 target_signature=target_signature,
                 text_entry=history_entry,
+                created_at=created_at,
                 recorded_after_paste=(
                     job.recorded_after_paste if job is not None else None
                 ),
@@ -9148,11 +9157,7 @@ class DictationController(QtCore.QObject):
                 entry = self._record_undelivered_insert(
                     text,
                     may_have_pasted=self._last_insert_may_have_pasted,
-                    created_at=(
-                        job.created_at
-                        if job is not None
-                        else datetime.now().astimezone()
-                    ),
+                    created_at=created_at,
                     history_entry=history_entry,
                 )
                 if offered and entry is not None:
@@ -9169,11 +9174,7 @@ class DictationController(QtCore.QObject):
                 self._paste_check(
                     text,
                     history_entry,
-                    created_at=(
-                        job.created_at
-                        if job is not None
-                        else datetime.now().astimezone()
-                    ),
+                    created_at=created_at,
                     identity="The transcript was",
                     background=False,
                     owns_shown_result=True,
@@ -9370,6 +9371,7 @@ class DictationController(QtCore.QObject):
             rowless_offer_revision=pending.rowless_offer_revision,
             announce_hold=not pending.after_stream,
             displaced_focus=pending.displaced_focus,
+            created_at=pending.created_at,
         )
 
     def _handle_background_transcription_ready(
@@ -9680,6 +9682,7 @@ class DictationController(QtCore.QObject):
             target_handle=handle,
             target_signature=signature,
             text_entry=job.history_entry,
+            created_at=job.created_at,
             recorded_after_paste=job.recorded_after_paste,
         )
         if not inserted:
@@ -9706,6 +9709,7 @@ class DictationController(QtCore.QObject):
             return owns_overlay
         self._transcript_delivery_revision += 1
         self._delivered_after_shown = (job.stream_tail_for, job.history_entry)
+        self._delivered_created_at = job.created_at
         self._delivered_append_delivery = append.delivery
         if self._shown_transcript_token == job.token:
             self._shown_append_delivery = append.delivery
@@ -9779,6 +9783,7 @@ class DictationController(QtCore.QObject):
                 text,
                 job.history_entry if job_count == 1 else None,
             )
+            self._delivered_created_at = job.created_at
             owns_shown_result = (
                 job_count == 1 and self._shown_transcript_token == job.token
             )
@@ -9904,13 +9909,15 @@ class DictationController(QtCore.QObject):
         Insert is offered unless the keystroke may have pasted it already;
         it pastes exactly ``transcript`` and retires ``row`` on success.
         """
+        created_at = row.created_at if row is not None else None
         if takes_shown_pair:
-            self._set_last_transcript(transcript, history_entry)
+            self._set_last_transcript(transcript, history_entry, created_at=created_at)
         self._insert_offer_revision += 1
         self._insert_action_text = transcript
         self._insert_action_rows = (row,) if row is not None else ()
         self._insert_action_entry = history_entry
         self._insert_action_append = row.stream_append if row else None
+        self._insert_action_created_at = created_at
         self._shown_transcript_row = row
         self._insert_offer_may_have_pasted = may_have_pasted
         detail = f"{message}\n\n{transcript}" if transcript else message
@@ -10821,7 +10828,15 @@ class DictationController(QtCore.QObject):
                 source_recording_id=session_recording_id,
                 source_audio_path=partial_source_audio_path,
             )
-            self._set_last_transcript(partial_transcript, entry)
+            self._set_last_transcript(
+                partial_transcript,
+                entry,
+                created_at=(
+                    job.created_at
+                    if job is not None
+                    else self._recorded_at_by_recording_id.get(session_recording_id)
+                ),
+            )
             kept_detail = (
                 " The text transcribed so far was saved to history."
                 if entry is not None
@@ -11165,7 +11180,11 @@ class DictationController(QtCore.QObject):
                 source_recording_id=session_recording_id,
                 source_audio_path=source_audio_path,
             )
-            self._set_last_transcript(partial_transcript, entry)
+            self._set_last_transcript(
+                partial_transcript,
+                entry,
+                created_at=self._recorded_at_by_recording_id.get(session_recording_id),
+            )
             history_note = (
                 "saved to history" if entry is not None else "use Copy to keep it"
             )
@@ -11381,6 +11400,7 @@ class DictationController(QtCore.QObject):
         self._insert_action_rows = ()
         self._insert_action_entry = None
         self._insert_action_append = None
+        self._insert_action_created_at = None
         self._insert_button_detail = None
         self._underlying_offer_error = None
         self._insert_offer_may_have_pasted = False
@@ -11469,6 +11489,7 @@ class DictationController(QtCore.QObject):
         text_entry: TranscriptHistoryEntry | None = None,
         stream_append: _StreamAppend | None = None,
         recorded_after_paste: int | None = None,
+        created_at: datetime | None = None,
     ) -> bool:
         """Paste ``text``; True when it was inserted.
 
@@ -11667,6 +11688,7 @@ class DictationController(QtCore.QObject):
                 self._insert_action_rows = ()
                 self._insert_action_entry = text_entry
                 self._insert_action_append = stream_append
+                self._insert_action_created_at = created_at
                 self._insert_offer_may_have_pasted = False
                 self._last_insert_offered = True
                 self._paint_not_inserted(
@@ -11751,6 +11773,7 @@ class DictationController(QtCore.QObject):
                 display_entry=entry,
                 whole_entry=entry,
                 whole_delivery=self._delivered_append_delivery,
+                created_at=self._delivered_created_at,
             )
             return
         self._repaste_last_unless_possibly_inserted()
@@ -11796,6 +11819,7 @@ class DictationController(QtCore.QObject):
             text,
             whole_entry=self._last_history_entry,
             whole_delivery=self._shown_append_delivery,
+            created_at=self._shown_transcript_created_at,
         )
 
     def insert_failed_text(self) -> None:
@@ -11819,6 +11843,7 @@ class DictationController(QtCore.QObject):
                 rowless_offer_revision=(
                     None if self._insert_action_rows else self._insert_offer_revision
                 ),
+                created_at=self._insert_action_created_at,
             )
             return
         self._repaste_last_unless_possibly_inserted()
@@ -11837,6 +11862,7 @@ class DictationController(QtCore.QObject):
         rowless_offer_revision: int | None = None,
         announce_hold: bool = True,
         displaced_focus: tuple[FocusSignature | None, FocusSignature] | None = None,
+        created_at: datetime | None = None,
     ) -> None:
         """Paste ``text`` into the focused window on the user's request.
 
@@ -11905,6 +11931,7 @@ class DictationController(QtCore.QObject):
                 whole_delivery=whole_delivery,
                 rowless_offer_revision=rowless_offer_revision,
                 after_stream=True,
+                created_at=created_at,
             )
             self._logger.info("repaste_held reason=streaming rows=%d", len(undelivered))
             if announce_hold:
@@ -11934,6 +11961,7 @@ class DictationController(QtCore.QObject):
                 whole_delivery=whole_delivery,
                 rowless_offer_revision=rowless_offer_revision,
                 displaced_focus=displaced_focus,
+                created_at=created_at,
             )
             self._logger.info(
                 "repaste_paced wait_ms=%d rows=%d", _pace_ms(wait_s), len(undelivered)
@@ -11960,6 +11988,12 @@ class DictationController(QtCore.QObject):
         # replace it, and a failed paste paint "Error" over it).
         session = self._overlay_session_active()
         rows = [*undelivered, *offer_rows]
+        if rows:
+            # A joined retry remains one paste. If it misses again, its
+            # new row stays in capture order with other waiting results.
+            created_at = min((row.created_at for row in rows), key=datetime.timestamp)
+        elif created_at is None:
+            created_at = datetime.now().astimezone()
         # Decided before the paste: a successful one retires its rows.
         carried = self._repaste_carries_offer(
             text,
@@ -12006,6 +12040,7 @@ class DictationController(QtCore.QObject):
             carries_offer=carried,
             keep_rows=rows,
             text_entry=text_entry,
+            created_at=created_at,
         )
         if not inserted:
             if self._last_insert_offered:
@@ -12033,7 +12068,7 @@ class DictationController(QtCore.QObject):
                             else self._record_undelivered_insert(
                                 whole,
                                 may_have_pasted=True,
-                                created_at=datetime.now().astimezone(),
+                                created_at=created_at,
                                 history_entry=text_entry,
                             )
                         )
@@ -12072,7 +12107,6 @@ class DictationController(QtCore.QObject):
             != text.strip()
         ):
             row_parts = ()
-        pasted_at = datetime.now().astimezone()
         if self._streaming_recording:
             # Into another window: the stream's next live insert would
             # overwrite the clipboard that window may still read from
@@ -12083,11 +12117,12 @@ class DictationController(QtCore.QObject):
         if owns_shown_result:
             # A held F10 may return here after a newer result took the
             # overlay. Install its own Edit target with the text it shows.
-            self._set_last_transcript(displayed, text_entry)
+            self._set_last_transcript(displayed, text_entry, created_at=created_at)
             self._shown_append_delivery = delivery
         elif display_entry is not self._KEEP_DISPLAY:
             self._transcript_delivery_revision += 1
             self._delivered_after_shown = (displayed, text_entry)
+            self._delivered_created_at = created_at
             self._delivered_append_delivery = delivery
         if not session:
             # A rowless Insert confirms the offered suffix. Edit and F10
@@ -12101,7 +12136,7 @@ class DictationController(QtCore.QObject):
             self._paste_check(
                 text,
                 text_entry,
-                created_at=pasted_at,
+                created_at=created_at,
                 identity="The transcript was",
                 background=session,
                 owns_shown_result=owns_shown_result,
