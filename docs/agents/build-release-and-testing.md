@@ -100,7 +100,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     the bundled runtime. This probe uses neither a cloud key nor a model
     download. GPU inference is outside the probe's scope.
   - The local frozen-bundle check requires the benchmark worker's `done`
-    event and a clean exit. Its `--node-models` pass counts a device only
+    event and a clean exit. Its main pass selects one cached model per
+    runtime, using an installed alternative when the preferred model is
+    unavailable. An empty, valid inventory covers the scan only and leaves
+    inference cases skipped. Its `--node-models` pass counts a device only
     when a case transcribes on that exact requested device. A CPU transcript
     from a WebGPU request does not establish WebGPU coverage. Every uncached
     Node model gets separate `SKIP` rows for WebGPU and CPU.

@@ -73,14 +73,14 @@ import _release_check_common as common
 
 common.add_src_to_sys_path()
 
-from stt_app.config import LOCAL_WEBGPU_MODEL_SIZES  # noqa: E402
+from stt_app.config import LOCAL_MODEL_RUNTIME, LOCAL_WEBGPU_MODEL_SIZES  # noqa: E402
+from stt_app.local_model_scan import load_scan_cached_models_payload  # noqa: E402
 from stt_app.update_checker import SKIP_STARTUP_UPDATE_CHECK_ENV_VAR  # noqa: E402
 
 EVENT_PREFIX = "@@STTBENCH@@"
 
-# One model per local runtime, in the order they are preferred. Only the
-# first cached faster-whisper size is taken: they are one runtime, and a
-# second size measures nothing new here.
+# One preferred model per local runtime. An installed model from the same
+# runtime can exercise the bundle when the preferred one is missing.
 PREFERRED = (
     "parakeet-tdt-0.6b-v3",  # onnx-asr, whose graphs are package data files
     "large-v3-turbo",  # faster-whisper / CTranslate2
@@ -89,24 +89,26 @@ PREFERRED = (
     # The app's own numpy features, the CPU ONNX Runtime and `tokenizers`.
     "granite-5.0-470m-turboctc-multi",
 )
-WHISPER_SIZES = ("large-v3-turbo",)
 NODE_MODELS = LOCAL_WEBGPU_MODEL_SIZES
 NODE_DEVICES = ("webgpu", "cpu")
 
 
 def plan_models(cached: list[str]) -> tuple[list[str], list[str]]:
-    """The preferred models to run, and the preferred ones that are not cached.
-
-    Only the first cached faster-whisper size is run (see `PREFERRED`), so a
-    second cached size is neither run nor reported missing.
-    """
-    whisper = next((name for name in WHISPER_SIZES if name in cached), None)
-    models = [
-        name
-        for name in PREFERRED
-        if name in cached and (name not in WHISPER_SIZES or name == whisper)
-    ]
-    missing = [name for name in PREFERRED if name not in cached]
+    """Choose a cached model per runtime and name the uncovered runtimes."""
+    models = []
+    missing = []
+    for preferred in PREFERRED:
+        selected: str | None = preferred
+        if preferred not in cached:
+            runtime = LOCAL_MODEL_RUNTIME[preferred]
+            selected = next(
+                (name for name in cached if LOCAL_MODEL_RUNTIME.get(name) == runtime),
+                None,
+            )
+        if selected is None:
+            missing.append(preferred)
+        else:
+            models.append(selected)
     return models, missing
 
 
@@ -292,16 +294,7 @@ def scan_pass(
         checks.failed("frozen.scan.worker_exits_cleanly", f"no exit: {exc}")
         checks.skipped("frozen.scan.lists_the_cached_models", "the worker did not exit")
         return []
-    cached: list[str] = []
-    # A worker that crashed or was killed while writing leaves half a file,
-    # and that is a finding about the bundle, not a reason to end the run.
-    unreadable = ""
-    if scan_out.exists():
-        try:
-            payload = json.loads(scan_out.read_text(encoding="utf-8"))
-            cached = [str(name) for name in payload.get("cached_models") or []]
-        except (OSError, ValueError, AttributeError, TypeError) as exc:
-            unreadable = f" unreadable_output={type(exc).__name__}: {exc}"[:200]
+    cached = load_scan_cached_models_payload(scan_out)
     seconds = round(time.perf_counter() - started, 2)
     checks.verdict(
         "frozen.scan.worker_exits_cleanly",
@@ -311,16 +304,20 @@ def scan_pass(
     )
     checks.verdict(
         "frozen.scan.lists_the_cached_models",
-        bool(cached),
-        f"{len(cached)} cached: {cached}{unreadable}",
+        cached is not None,
+        f"{len(cached)} cached: {cached}"
+        if cached is not None
+        else "The worker did not write a readable inventory with a cached_models list.",
     )
     checks.details["scan"] = {
         "exit": completed.returncode,
         "seconds": seconds,
-        "cached_models": cached,
+        "cached_models": cached or [],
         "stderr_tail": completed.stderr[-600:],
     }
-    return cached
+    if completed.returncode != 0:
+        return []
+    return cached or []
 
 
 def gui_pass(checks: common.Checks, exe: Path, sandbox: Path) -> None:
@@ -466,14 +463,16 @@ def main() -> int:
     cached = scan_pass(checks, args.exe, sandbox, model_dir)
 
     models, missing = plan_models(cached)
-    # One line per preferred model that is not covered: without it a missing
-    # default model would silently drop out of the check.
+    # Name every runtime that could not be exercised from the local cache.
     for name in missing:
-        checks.skipped(f"frozen.benchmark.{name}", f"{name} is not on this PC")
+        checks.skipped(
+            f"frozen.benchmark.{name}",
+            f"{name} is not on this PC and no alternative for its runtime is cached",
+        )
     if not models:
         checks.skipped(
             "frozen.benchmark.worker_exits_cleanly",
-            "none of the preferred models is cached on this machine",
+            "no model for the requested runtimes is cached on this machine",
         )
     if models:
         checks.details["benchmark"] = run_benchmark_pass(

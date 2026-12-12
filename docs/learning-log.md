@@ -132,6 +132,10 @@ already holds a lease.
   provider-specific shutdown behavior.
 - The GUI benchmark stays offline after inventory. The frozen check reports
   missing device cases separately and requires a completed worker protocol.
+- The frozen check now uses another cached model from the same runtime
+  when its preferred model is absent. The app and frozen check share the
+  scan result reader, which distinguishes a valid empty cache from a
+  malformed worker result. The regressions use synthetic inventories.
 - The import tests caught an incomplete Node state double after the fallback
   change. They now exercise the real state around the simulated pipe. A host
   proxy also changed the HTTP deadline tests' request paths when a lowercase

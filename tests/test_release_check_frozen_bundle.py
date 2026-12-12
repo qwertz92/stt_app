@@ -36,11 +36,12 @@ def test_the_default_model_is_one_of_the_preferred_models():
 def test_every_preferred_model_is_still_offered():
     """A retired model is no longer listed by the scan, so the check would
     skip its runtime for good: `small` was the only CTranslate2 model here."""
-    from stt_app.config import FASTER_WHISPER_MODEL_SIZES, VALID_MODEL_SIZES
+    from stt_app.config import LOCAL_MODEL_RUNTIME, VALID_MODEL_SIZES
 
     assert set(script.PREFERRED) <= set(VALID_MODEL_SIZES)
-    assert set(script.WHISPER_SIZES) <= set(FASTER_WHISPER_MODEL_SIZES)
-    assert set(script.WHISPER_SIZES) <= set(script.PREFERRED)
+    covered = [LOCAL_MODEL_RUNTIME[name] for name in script.PREFERRED]
+    assert len(covered) == len(set(covered))
+    assert set(covered) == set(LOCAL_MODEL_RUNTIME.values())
 
 
 def test_plan_models_runs_the_cached_ones_and_names_the_missing_ones():
@@ -52,6 +53,66 @@ def test_plan_models_runs_the_cached_ones_and_names_the_missing_ones():
         "cohere-transcribe-03-2026",
         "granite-5.0-470m-turboctc-multi",
     ]
+
+
+def test_plan_models_uses_installed_alternatives_for_each_runtime():
+    from stt_app.config import FLUID_SPEECH_PRO_MODEL_SIZE
+
+    cohere_nano = "cohere-transcribe-2.0-nano"
+    models, missing = script.plan_models(
+        [cohere_nano, FLUID_SPEECH_PRO_MODEL_SIZE, "large-v3"]
+    )
+
+    assert models == [FLUID_SPEECH_PRO_MODEL_SIZE, "large-v3", cohere_nano]
+    assert missing == [
+        "nemotron-3.5-asr-streaming-0.6b-int4",
+        "granite-5.0-470m-turboctc-multi",
+    ]
+
+
+def test_plan_models_keeps_preferred_models_when_alternatives_are_cached():
+    from stt_app.config import FLUID_SPEECH_PRO_MODEL_SIZE
+
+    models, missing = script.plan_models(
+        [
+            "large-v3",
+            "cohere-transcribe-2.0-nano",
+            FLUID_SPEECH_PRO_MODEL_SIZE,
+            *script.PREFERRED,
+        ]
+    )
+
+    assert models == list(script.PREFERRED)
+    assert missing == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_models", "valid"),
+    [
+        ({"cached_models": []}, [], True),
+        ({"cached_models": ["large-v3"]}, ["large-v3"], True),
+        ({}, [], False),
+        ({"cached_models": "large-v3"}, [], False),
+        (["large-v3"], [], False),
+    ],
+)
+def test_frozen_scan_checks_worker_payload_shape(
+    monkeypatch, tmp_path, payload, expected_models, valid
+):
+    def run_scan(command, **_kwargs):
+        output_path = Path(command[command.index("--output") + 1])
+        output_path.write_text(json.dumps(payload), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(script.common, "run_child", run_scan)
+    monkeypatch.setattr(script.common.Checks, "current", None)
+    checks = script.common.Checks("test")
+
+    assert (
+        script.scan_pass(checks, tmp_path / "stt_app.exe", tmp_path) == expected_models
+    )
+    verdicts = {item["name"]: item["ok"] for item in checks.items}
+    assert verdicts["frozen.scan.lists_the_cached_models"] is valid
 
 
 def test_a_missing_default_model_is_reported_and_not_silently_dropped(
@@ -112,7 +173,7 @@ def test_uncached_node_models_are_reported_for_each_device(monkeypatch, tmp_path
     measured = []
 
     def run_pass(checks, name, _exe, _sandbox, options):
-        measured.append((name, options["model_names"], options["webgpu_devices"]))
+        measured.append((name, options["model_names"], options.get("webgpu_devices")))
         checks.passed("synthetic measurement")
 
     monkeypatch.setattr(script.common, "make_sandbox", lambda _prefix: tmp_path)
@@ -136,7 +197,10 @@ def test_uncached_node_models_are_reported_for_each_device(monkeypatch, tmp_path
 
     assert script.main() == 0
 
-    assert measured == [("node", [model], ["webgpu", "cpu"])]
+    assert measured == [
+        ("benchmark", [model], None),
+        ("node", [model], ["webgpu", "cpu"]),
+    ]
     skipped = {
         item["name"]
         for item in json.loads(report.read_text(encoding="utf-8"))["checks"]

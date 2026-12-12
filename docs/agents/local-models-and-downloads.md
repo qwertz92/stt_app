@@ -51,8 +51,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
 - **Inventories live in their own JSON cache, not `settings.json`**, so the
   Models/Benchmark tabs render at once without mutating settings; disk
   verification follows after paint and at startup. The scan runs in a
-  subprocess so it cannot stall Qt. Timings are logged as `settings_timing`;
-  the lists keep `AdjustToContents` (check the log before changing that).
+  subprocess so it cannot stall Qt. A result must contain a `cached_models`
+  list. An empty list is a verified empty cache. A missing or malformed list
+  leaves the last verified inventory in place. Timings are logged as
+  `settings_timing`. The lists keep `AdjustToContents` (check the log before
+  changing that).
   The tray prepares a hidden settings dialog after startup; it reloads
   settings before showing.
 - **Every caller parked in the download slot is registered**

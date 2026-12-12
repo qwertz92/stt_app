@@ -78,6 +78,7 @@ def scan_cached_models_command(
 
 
 def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
+    """Read the worker's inventory. An invalid result returns None."""
     try:
         payload = json.loads(output_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -85,9 +86,11 @@ def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
         # any other unreadable one; `UnicodeDecodeError` would otherwise
         # propagate into the settings dialog's scan.
         return None
-    values = payload.get("cached_models", [])
+    if not isinstance(payload, dict):
+        return None
+    values = payload.get("cached_models")
     if not isinstance(values, list):
-        return []
+        return None
     return [value for value in values if isinstance(value, str)]
 
 
