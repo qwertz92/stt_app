@@ -584,12 +584,10 @@ async function loadRuntimeForDevice(options, device, webgpuAvailable) {
 async function runServer(options) {
   let runtime;
   let candidateDevices = [];
-  let runtimeIndex = options.startAt;
-  let webgpuAvailable = false;
-  let fallbackErrors = [];
+  const runtimeIndex = options.startAt;
   try {
     await loadRuntimeDependencies();
-    webgpuAvailable = await hasWebGpuAdapter();
+    const webgpuAvailable = await hasWebGpuAdapter();
     candidateDevices = resolveDevice(options.device, options.prefer);
     const device = candidateDevices[runtimeIndex];
     if (!device) throw new Error("No remaining inference device.");
@@ -612,50 +610,12 @@ async function runServer(options) {
     device: runtime.device,
     gpuAvailable: runtime.gpuAvailable,
     webgpuAvailable: runtime.webgpuAvailable,
-    fallbackErrors,
+    fallbackErrors: [],
   });
 
-  let retryLoad = false;
-  async function transcribeWithFallback(request) {
-    const errors = [];
-    for (let index = runtimeIndex; index < candidateDevices.length; index += 1) {
-      const device = candidateDevices[index];
-      try {
-        runtime ??= await loadRuntimeForDevice(options, device, webgpuAvailable);
-        const text = await runtime.transcribe(request);
-        runtimeIndex = index;
-        fallbackErrors.push(...errors);
-        return text;
-      } catch (error) {
-        errors.push(`${device}: ${conciseError(error)}`);
-        if (!runtime) {
-          retryLoad = index + 1 < candidateDevices.length;
-          fallbackErrors.push(...errors);
-          break;
-        }
-        // Do not keep a failed graph and its native sessions alive while
-        // loading the same model on another device.
-        try {
-          await runtime.dispose();
-        } catch (disposeError) {
-          // Count this device once, including its disposal error. The
-          // parent can resume on the next device only after this PID exits.
-          errors[errors.length - 1] += ` (release: ${conciseError(disposeError)})`;
-          retryLoad = index + 1 < candidateDevices.length;
-          fallbackErrors.push(...errors);
-          break;
-        } finally {
-          runtime = undefined;
-        }
-        if (!["auto", "gpu"].includes(options.device)) throw error;
-      }
-    }
-    throw new Error(`ONNX runtime failed during transcription.\n\n${errors.join("\n\n")}`);
-  }
-
   // The async iterator provides strict request serialization. A second stdin
-  // line cannot enter inference or mutate fallback runtime state until the
-  // first request has produced its response.
+  // line cannot enter inference until the first request has produced its
+  // response.
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const rawLine of lines) {
     let request;
@@ -692,15 +652,24 @@ async function runServer(options) {
 
     let text;
     try {
-      text = await transcribeWithFallback({ ...request, audio });
+      text = await runtime.transcribe({ ...request, audio });
     } catch (error) {
+      let deviceError = `${runtime.device}: ${conciseError(error)}`;
+      try {
+        await runtime.dispose();
+      } catch (disposeError) {
+        deviceError += ` (release: ${conciseError(disposeError)})`;
+      }
+      // Model disposal releases sessions. An interrupted generation can
+      // leave GPU output tensors behind even after the sessions are gone.
+      // Only the parent can retry on the next device in a fresh process.
       await writeJson({
         id: request.id,
         ok: false,
         error: formatError(error),
         runtimeFailed: true,
-        retryLoad,
-        fallbackErrors,
+        retryLoad: runtimeIndex + 1 < candidateDevices.length,
+        fallbackErrors: [deviceError],
       });
       return 1;
     }
@@ -712,7 +681,7 @@ async function runServer(options) {
       device: runtime.device,
       gpuAvailable: runtime.gpuAvailable,
       webgpuAvailable: runtime.webgpuAvailable,
-      fallbackErrors,
+      fallbackErrors: [],
     });
   }
   return 0;

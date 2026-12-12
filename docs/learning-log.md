@@ -38,6 +38,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   to the next device only after that child exits. The stdout reader can still
   hold its last reply afterwards. Only accelerated inference resets the GPU
   retry budget. The vendored Cohere decoder cache patch remains in place.
+- The vendored generation loop disposes its GPU cache after successful
+  generation. A throw in a later decoder step bypasses that code, and model
+  disposal releases only the sessions. Each attempted device now has its
+  own process. A Node stub keeps a simulated output alive after releasing
+  the model and exercises fallback for Nano and 2B.
 - The GUI benchmark stays offline after inventory. The frozen check reports
   missing device cases separately and requires a completed worker protocol.
 - The import tests caught an incomplete Node state double after the fallback

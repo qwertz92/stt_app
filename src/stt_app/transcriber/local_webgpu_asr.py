@@ -83,7 +83,7 @@ class _NodeProcessState:
         compare=False,
         repr=False,
     )
-    prior_load_errors: tuple[str, ...] = ()
+    prior_device_errors: tuple[str, ...] = ()
     stdout_done: threading.Event = field(
         default_factory=threading.Event, compare=False, repr=False
     )
@@ -1219,24 +1219,24 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                     "ONNX/WebGPU runtime protocol returned repeated non-object messages."
                 )
 
-    def _retry_failed_load(
+    def _retry_next_device(
         self, state: _NodeProcessState, reply: dict[str, Any], deadline: float
     ) -> bool:
-        # Each error consumes one device in the runner's policy order. Only a
-        # partially constructed model needs a new process to try the next one.
+        # Each error consumes one device in the runner's policy order. Wait
+        # for the failed runner to exit before starting the next device.
         errors = reply.get("fallbackErrors")
         if (
             reply.get("retryLoad") is not True
             or not isinstance(errors, list)
             or not errors
-            or len(state.prior_load_errors) + len(errors) >= 3
+            or len(state.prior_device_errors) + len(errors) >= 3
             or state.process.poll() is None
         ):
             return False
         self._raise_if_canceled()
         if time.monotonic() >= deadline:
             raise TranscriptionError("Timed out loading the next ONNX device.")
-        prior = state.prior_load_errors + tuple(str(error) for error in errors)
+        prior = state.prior_device_errors + tuple(str(error) for error in errors)
         self._start_process(prior, deadline)
         return True
 
@@ -1264,7 +1264,7 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             stdout_queue=queue.Queue(maxsize=128),
             stderr_lines=deque(maxlen=_STDERR_MAX_LINES),
             runner_presence=presence,
-            prior_load_errors=prior,
+            prior_device_errors=prior,
         )
         self._process_state = state
         self._start_reader_threads(state)
@@ -1279,7 +1279,7 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         if not bool(ready.get("ok")):
             detail = str(ready.get("error") or self._stderr_tail(state))
             self._discard_process_locked(state)
-            if self._retry_failed_load(state, ready, deadline):
+            if self._retry_next_device(state, ready, deadline):
                 return
             detail = "\n".join((*prior, detail))
             raise TranscriptionError(f"ONNX/WebGPU runtime failed to load: {detail}")
@@ -1397,14 +1397,14 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                     # A partially loaded or failed native graph cannot
                     # be reused, even to try the next device.
                     self._discard_process_locked(state)
-                    if self._retry_failed_load(state, response, deadline):
+                    if self._retry_next_device(state, response, deadline):
                         continue
                 detail = str(response.get("error") or self._stderr_tail(state))
                 if response.get("runtimeFailed") is True:
-                    # A warm CPU fallback can also fail on a later request.
-                    # Include prior devices even if they ran in this process.
+                    # A warm fallback can also fail on a later request.
+                    # Include prior devices and this device's release error.
                     previous = [
-                        *state.prior_load_errors,
+                        *state.prior_device_errors,
                         *(response.get("fallbackErrors") or []),
                     ]
                     detail = "\n".join(
@@ -1418,9 +1418,9 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                         ]
                     )
                 raise TranscriptionError(f"ONNX/WebGPU transcription failed: {detail}")
-            if state.prior_load_errors:
+            if state.prior_device_errors:
                 response["fallbackErrors"] = [
-                    *state.prior_load_errors,
+                    *state.prior_device_errors,
                     *(response.get("fallbackErrors") or []),
                 ]
             return response

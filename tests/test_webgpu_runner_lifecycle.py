@@ -100,7 +100,7 @@ def _wav(sample):
         ("granite-speech-5.0-2b", True),
     ],
 )
-def test_runner_releases_failed_runtime_and_flushes_before_exit(
+def test_runner_keeps_runtime_after_bad_audio_and_flushes_before_exit(
     stub_runner, tmp_path, model, shutdown
 ):
     node, runner = stub_runner
@@ -121,6 +121,8 @@ def test_runner_releases_failed_runtime_and_flushes_before_exit(
             model,
             "--model-path",
             str(tmp_path),
+            "--device",
+            "cpu",
         ],
         input="".join(json.dumps(command) + "\n" for command in commands),
         capture_output=True,
@@ -129,12 +131,12 @@ def test_runner_releases_failed_runtime_and_flushes_before_exit(
         timeout=60,
     )
     ready, invalid, success = map(json.loads, process.stdout.splitlines())
-    assert ready["device"] == "webgpu"
+    assert ready["device"] == "cpu"
     assert invalid["id"] == 1 and invalid["ok"] is False
     assert "runtimeFailed" not in invalid
     assert success["id"] == 2 and success["ok"] is True
     assert success["device"] == "cpu"
-    assert "webgpu inference failed" in " ".join(success["fallbackErrors"])
+    assert success["fallbackErrors"] == []
     assert success["text"] == "x" * (256 * 1024)
 
 
@@ -169,9 +171,12 @@ def test_parent_retires_only_terminal_inference_failure_and_retries_webgpu(
         assert retry is not None
         assert transcriber.runtime_device == "webgpu"
         assert transcriber.transcribe_batch(_wav(1)) == "x" * (256 * 1024)
+        assert retry.process.poll() is not None
+        warm_cpu = transcriber._process_state
+        assert warm_cpu is not None and warm_cpu is not retry
         assert transcriber.transcribe_batch(_wav(1)) == "x" * (256 * 1024)
         assert transcriber.runtime_device == "cpu"
-        assert transcriber._process_state is retry
+        assert transcriber._process_state is warm_cpu
         with pytest.raises(TranscriptionError) as failure:
             transcriber.transcribe_batch(_wav(-1))
         assert "webgpu inference failed" in str(failure.value)
@@ -273,5 +278,71 @@ def test_disposal_failure_does_not_block_another_device(
             transcriber.transcribe_batch(_wav(-1))
         assert "device lost" in str(failure.value)
         assert "cpu inference failed" in str(failure.value)
+    finally:
+        transcriber.close()
+
+
+@pytest.mark.parametrize(
+    "model", ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"]
+)
+def test_failed_generation_retires_output_buffers_before_device_fallback(
+    stub_runner, tmp_path, monkeypatch, model
+):
+    node, runner = stub_runner
+    stub = tmp_path / "node_modules/@huggingface/transformers/stub.js"
+    source = (
+        stub.read_text(encoding="utf-8")
+        .replace(
+            "let active;",
+            "let active; let liveOutputBuffers = 0;",
+        )
+        .replace(
+            "active = device;",
+            """
+          if (liveOutputBuffers) throw new Error("GPU output survived session release");
+          active = device;
+        """,
+        )
+        .replace(
+            "if (device !== 'cpu' || audio[0] < 0) throw new Error(`${device} inference failed`);",
+            """
+              if (device !== "cpu") {
+                // A successful decoder step leaves a GPU output tensor in
+                // generation's past-key-values cache. The next step throws,
+                // bypassing the normal epilogue that disposes the cache.
+                liveOutputBuffers += 1;
+                throw new Error("decoder failed after creating its GPU cache");
+              }
+        """,
+        )
+    )
+    stub.write_text(source, encoding="utf-8")
+    # Keep the process count fixed on every host.
+    runner.write_text(
+        runner.read_text(encoding="utf-8").replace(
+            "platform = process.platform,", 'platform = "linux",'
+        ),
+        encoding="utf-8",
+    )
+    transcriber = LocalOnnxWebGpuTranscriber(model, node_path=node, runner_path=runner)
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    original_spawn = transcriber._spawn_runner
+    attempts = []
+
+    def spawn(*args, **kwargs):
+        assert all(process.poll() is not None for process in attempts)
+        process = original_spawn(*args, **kwargs)
+        attempts.append(process)
+        return process
+
+    monkeypatch.setattr(transcriber, "_spawn_runner", spawn)
+    try:
+        assert transcriber.transcribe_batch(_wav(1)) == "x" * (256 * 1024)
+        assert len(attempts) == 2
+        assert transcriber.runtime_device == "cpu"
+        assert (
+            "decoder failed after creating its GPU cache"
+            in transcriber.runtime_details_text
+        )
     finally:
         transcriber.close()
