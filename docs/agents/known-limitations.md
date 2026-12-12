@@ -452,10 +452,13 @@ History layout and native runtime cleanup in its
   after the keystroke and received the *transcript*, because a transcript
   nobody has fetched is not replaced at 1.5 s. A renderer late by more than
   3 s still gets the old clipboard, and the paste is then reported as not
-  inserted. The owner's log has pastes into the Claude desktop app whose
-  caret check took 754 ms instead of the usual 28 ms, or found the caret
-  only at its third reading, followed by a hand-made re-paste seconds
-  later; a renderer late by more than 1.5 s was not observed directly.
+  inserted. If a second queued transcript has already replaced it when
+  the renderer resumes, both keystrokes can paste the second transcript and
+  the first can be lost from the target. The owner's log has pastes into the
+  Claude desktop app whose caret check took 754 ms instead of the usual
+  28 ms, or found the caret only at its third reading, followed by a
+  hand-made re-paste seconds later. A renderer late by more than 1.5 s
+  was not observed directly.
   Open for Chrome and Edge: a longer restore delay (costs the pace between
   queued pastes), or "Keep transcript in clipboard". Kept 2026-10-03: no
   API says a renderer read the clipboard.

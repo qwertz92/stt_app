@@ -86,6 +86,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     nothing pastes) arms the same retry with the counter read before the
     read-back, because the transcript most likely replaced the user's
     content. `flush_pending_restore` at shutdown does not retry.
+    If a verification read fails after a confirmed transcript write, the
+    transaction arms the same guarded restore. Before the keystroke the paste
+    is still refused. After synchronous WM_PASTE the result still reports that
+    the transcript may have landed. Both paths forbid replacing the clipboard
+    with the copy-on-error fallback.
   - *Whether the clipboard is still ours goes by Windows' sequence counter*
     (`TextInserter._restore_check`, owner's decision 2026-10-01). The record
     keeps `GetClipboardSequenceNumber` read right after our own last write:
@@ -181,9 +186,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     SendInput keystroke's restore window ends (0 after a WM_PASTE or before
     any paste); the controller paces queued pastes by it (below).
   - *The foreground is re-read immediately before `send_paste_with_mode`*
-    (SendInput goes to the focus, not `target_hwnd`); a change from the
-    snapshot raises retryable `TextInsertionError` and restores at once; an
-    unreadable (None) foreground is no change. WM_PASTE skips it.
+    (SendInput goes to the focus). The controller passes the selected
+    top-level handle separately from the WM_PASTE control. The raw foreground
+    must match it at transaction entry, before sending, and after any
+    modifier wait or zero-event retry. A different or unavailable foreground
+    raises retryable `TextInsertionError`. When the clipboard was already
+    touched, the guarded restore puts it back. Explicit WM_PASTE addresses
+    the selected control directly and skips the foreground check.
   - `wait_for_modifier_release` (bounded poll) runs before the clipboard is
     touched, or a hotkey's held Ctrl/Alt turns Ctrl+V into a no-op. WM_PASTE
     skips it.
@@ -364,7 +373,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     as it stands. Before, a copy of the pasted transcript itself (tray,
     "Copy last transcript" right after a paste) was undone 1.5 s later: the
     restore found its own text on the clipboard and took it for its own
-    write. A write that fails leaves the pending restore alone.
+    write. The Win32 copy captures what it will replace under the same open
+    clipboard, or reuses the pending restore's snapshot when an intact offer
+    or the verified sequence of a partial mutation proves ownership. For a
+    plain transcript, the sequence and the text must both match under the
+    open clipboard. A sequence read after closing the earlier write could
+    already describe a foreign copy. A write that fails before modifying the
+    clipboard leaves the pending restore alone. If the copy empties it or its
+    completed write cannot be verified, the retry puts back the saved contents
+    only while a verified sequence or the copied text still identifies the
+    app's mutation. A later copy by another program takes precedence.
   - `copy_text` answers False instead of raising, and a caller shows
     "Copied" only for True (the clipboard can be held by another program).
   - Gate: `tests/test_clipboard_copy.py` parses every module of the package

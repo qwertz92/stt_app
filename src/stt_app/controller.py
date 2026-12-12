@@ -10797,6 +10797,7 @@ class DictationController(QtCore.QObject):
                 insertion_text,
                 target_hwnd=insert_hwnd,
                 paste_mode=self._settings.paste_mode,
+                expected_foreground_hwnd=handle,
                 # When the transcript should stay in the clipboard anyway,
                 # skip the restore: a paste the target processes late then
                 # still reads the transcript instead of the restored previous

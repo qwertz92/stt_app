@@ -144,6 +144,7 @@ class PacedTextInserter(FakeTextInserter):
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         result = super().insert_text_with_options(
             text,
@@ -462,6 +463,7 @@ def test_background_insert_failure_does_not_overwrite_clipboard(
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         if "transcript A" in text:
@@ -1641,6 +1643,7 @@ class SelectiveTextInserter(PacedTextInserter):
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         if any(word in text for word in self.maybe):
             self.calls.append((text, target_hwnd, paste_mode))

@@ -52,7 +52,12 @@ class ReceiptInserter(FakeTextInserter):
         self.handler = handler
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         if text in self._fail_texts:
             self.calls.append((text, target_hwnd, paste_mode))

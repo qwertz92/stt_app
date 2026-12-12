@@ -9735,7 +9735,7 @@ def _post_paste_failure(inserter):
     from stt_app.text_inserter import TextMayHaveBeenPastedError
 
     def insert_text_with_options(
-        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True, **_kwargs
     ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         raise TextMayHaveBeenPastedError(
@@ -10292,7 +10292,12 @@ class _PostPasteFailsFor(FakeTextInserter):
         self.fail_for = fail_for
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         from stt_app.text_inserter import TextMayHaveBeenPastedError
 
@@ -10310,7 +10315,12 @@ class _SwitchableInserter(FakeTextInserter):
     post_paste = False
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         from stt_app.text_inserter import (
             TextInsertionError,

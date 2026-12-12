@@ -728,12 +728,12 @@ def test_a_failure_after_the_paste_keystroke_is_never_retryable():
 
     The road is WM_PASTE, because that is where a post-keystroke verification
     still happens inside the call. After a SendInput paste the same read
-    failure now falls to the deferred restore, which leaves the clipboard
-    alone and logs `outcome=skipped_changed` -- nothing to report to a caller
-    that was told, correctly, that the paste succeeded.
+    failure falls to the deferred restore, which retries the clipboard check.
     """
     inserter = TextInserter(
-        backend=_ClipboardBusyAfterPaste(), sleep_fn=lambda seconds: None
+        backend=_ClipboardBusyAfterPaste(),
+        sleep_fn=lambda seconds: None,
+        schedule_fn=RecordingScheduler(),
     )
 
     with pytest.raises(TextInsertionError) as excinfo:
@@ -1622,6 +1622,26 @@ def test_a_foreground_change_before_the_keystroke_aborts_the_paste():
     assert backend.state["text"] == "old"
 
 
+@pytest.mark.parametrize("mode", ["auto", "send_input"])
+@pytest.mark.parametrize("foreground", [9999, None])
+def test_the_initial_foreground_must_match_the_selected_top_level_window(
+    mode, foreground
+):
+    backend = ForegroundAwareBackend(foreground=foreground)
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+
+    with pytest.raises(TextInsertionError, match="foreground window changed"):
+        inserter.insert_text_with_options(
+            "hello",
+            target_hwnd=123,
+            paste_mode=mode,
+            expected_foreground_hwnd=4242,
+        )
+
+    assert backend.calls == []
+    assert backend.state["text"] == "old"
+
+
 def test_an_unchanged_foreground_still_pastes():
     """The other side of the cut: the same transaction with nobody switching."""
     backend = ForegroundAwareBackend(foreground=4242)
@@ -1631,7 +1651,10 @@ def test_an_unchanged_foreground_still_pastes():
     )
 
     assert inserter.insert_text_with_options(
-        "hello", target_hwnd=123, paste_mode="send_input"
+        "hello",
+        target_hwnd=123,
+        paste_mode="send_input",
+        expected_foreground_hwnd=4242,
     )
 
     assert "paste:123" in backend.calls
@@ -1651,7 +1674,10 @@ def test_the_wm_paste_road_does_not_re_read_the_foreground():
     inserter = TextInserter(backend=backend, sleep_fn=sleep)
 
     assert inserter.insert_text_with_options(
-        "hello", target_hwnd=123, paste_mode="wm_paste"
+        "hello",
+        target_hwnd=123,
+        paste_mode="wm_paste",
+        expected_foreground_hwnd=5555,
     )
 
     assert "paste:123" in backend.calls
@@ -3106,6 +3132,160 @@ def test_a_copy_while_failed_write_recovery_cannot_open_is_left_untouched(monkey
     assert scheduler.pending == []
     assert reports == []
     assert not raised.value.allow_clipboard_fallback
+
+
+@pytest.mark.parametrize("after_paste", [False, True])
+@pytest.mark.parametrize("foreign_copy", [False, True])
+def test_a_busy_verification_after_writing_a_transcript_retries_restore(
+    monkeypatch, after_paste, foreign_copy
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG), (CF_DIB, b"the screenshot")],
+        text="Guten Tag",
+    )
+    inserter, backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    pasted = []
+
+    def paste(mode, **_kwargs):
+        pasted.append(clipboard.text)
+        held["on"] = True
+        return mode
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", paste)
+    if not after_paste:
+        inserter._sleep_fn = lambda _seconds: held.update(on=True)
+
+    expected_error = (
+        TextMayHaveBeenPastedError if after_paste else ClipboardContentionError
+    )
+    with pytest.raises(expected_error) as raised:
+        inserter.insert_text_with_options("transcript", paste_mode="wm_paste")
+
+    assert not raised.value.allow_clipboard_fallback
+    assert pasted == (["transcript"] if after_paste else [])
+    assert clipboard.text == "transcript"
+    assert len(scheduler.pending) == 1
+
+    held["on"] = False
+    if foreign_copy:
+        clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == ("new copy" if foreign_copy else "Guten Tag")
+    if not foreign_copy:
+        assert clipboard.payloads[CF_DIB] == b"the screenshot"
+    assert scheduler.pending == []
+    assert reports == []
+
+
+@pytest.mark.parametrize("pending", ["none", "ours", "foreign"])
+@pytest.mark.parametrize("foreign_after_failure", [False, True])
+def test_a_failed_app_copy_restores_the_contents_it_actually_replaced(
+    monkeypatch, pending, foreign_after_failure
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG), (CF_DIB, b"the screenshot")],
+        text="Guten Tag",
+    )
+    inserter, _backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    if pending != "none":
+        inserter.insert_text_with_options("transcript")
+    write_text = clipboard.SetClipboardText
+    if pending == "foreign":
+        write_text("new copy", CF_UNICODETEXT)
+
+    def fail_copy(text, format_id):
+        if text == "copy from app":
+            raise OSError("the new contents could not be written")
+        return write_text(text, format_id)
+
+    clipboard.SetClipboardText = fail_copy
+    clipboard.calls.clear()
+    with pytest.raises(ClipboardEmptiedError):
+        inserter.copy_text("copy from app")
+
+    assert clipboard.payloads == {}
+    assert clipboard.calls.count("open") == 1, "capture and write used separate opens"
+    assert len(scheduler.pending) == 1
+    if foreign_after_failure:
+        write_text("latest copy", CF_UNICODETEXT)
+    assert scheduler.fire_pending() == 1
+
+    if foreign_after_failure:
+        assert clipboard.text == "latest copy"
+    elif pending == "foreign":
+        assert clipboard.text == "new copy"
+    else:
+        assert clipboard.text == "Guten Tag"
+        assert clipboard.payloads[CF_DIB] == b"the screenshot"
+    assert scheduler.pending == []
+    assert reports == []
+
+
+def test_a_failed_app_copy_does_not_inherit_a_foreign_post_close_marker(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write = clipboard.SetClipboardText
+    close = clipboard.CloseClipboard
+
+    def foreign_copy_after_close():
+        close()
+        clipboard.CloseClipboard = close
+        write("new copy", CF_UNICODETEXT)
+        held["on"] = True
+
+    def write_or_fail(text, format_id):
+        if text == "copy from app":
+            raise OSError("the new contents could not be written")
+        write(text, format_id)
+        if text == "transcript":
+            clipboard.CloseClipboard = foreign_copy_after_close
+
+    clipboard.SetClipboardText = write_or_fail
+    with pytest.raises(ClipboardContentionError):
+        inserter.insert_text_with_options("transcript")
+    assert len(scheduler.pending) == 1
+    assert clipboard.text == "new copy"
+
+    held["on"] = False
+    with pytest.raises(ClipboardEmptiedError):
+        inserter.copy_text("copy from app")
+    assert clipboard.text is None
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "new copy"
+    assert reports == []
+
+
+def test_an_unconfirmed_app_copy_restores_the_contents_it_replaced(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+
+    def lose_close(text, format_id):
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+
+    clipboard.SetClipboardText = lose_close
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text("copy from app")
+
+    assert clipboard.text == "copy from app"
+    held["on"] = False
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "Guten Tag"
+    assert reports == []
 
 
 @pytest.mark.parametrize("mode", ["send_input", "wm_paste"])

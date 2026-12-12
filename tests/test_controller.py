@@ -156,8 +156,33 @@ def test_controller_restores_target_focus_before_insert():
 
     assert focus_helper.restore_calls == [555]
     assert inserter.calls == [("hello world", 555, settings.paste_mode)]
+    assert inserter.expected_foregrounds == [555]
 
     controller.shutdown()
+    _ = app
+
+
+def test_controller_sends_the_top_level_target_and_the_focused_paste_child():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    inserter = FakeTextInserter()
+    focus = FakeWindowFocusHelper()
+    controller = DictationController(
+        settings_store=FakeSettingsStore(AppSettings(paste_mode="auto")),
+        hotkey_manager=FakeHotkeyManager(),
+        cancel_hotkey_manager=FakeHotkeyManager(),
+        overlay=FakeOverlay(),
+        text_inserter=inserter,
+        logger=logging.getLogger("test.controller"),
+        window_focus_helper=focus,
+    )
+    try:
+        assert controller._insert_text_at_target(
+            "hello", restore_focus=True, target_handle=focus.captured
+        )
+        assert inserter.calls == [("hello", focus.captured_caret, "auto")]
+        assert inserter.expected_foregrounds == [focus.captured]
+    finally:
+        controller.shutdown()
     _ = app
 
 
@@ -314,6 +339,7 @@ def test_controller_preserves_clipboard_on_contention_error(monkeypatch):
             target_hwnd=None,
             paste_mode="auto",
             restore_clipboard=True,
+            **_kwargs,
         ):
             raise TextInsertionError(
                 "Clipboard changed during paste.",
@@ -357,6 +383,7 @@ def test_failed_insert_shows_the_transcript_and_copies_only_it(monkeypatch):
             target_hwnd=None,
             paste_mode="auto",
             restore_clipboard=True,
+            **_kwargs,
         ):
             raise TextInsertionError("Target window did not accept the paste.")
 
@@ -3099,7 +3126,9 @@ def test_a_streaming_abort_over_rejected_inserts_says_why(monkeypatch):
     )
     inserter = FakeTextInserter()
 
-    def _refused(text, target_hwnd=None, paste_mode="auto", restore_clipboard=True):
+    def _refused(
+        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True, **_kwargs
+    ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         raise TextInsertionError(reason)
 

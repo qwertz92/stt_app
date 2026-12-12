@@ -83,7 +83,12 @@ class _PostPasteFailingInserter(FakeTextInserter):
     """The keystroke goes out, then the clipboard cleanup fails."""
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         raise TextMayHaveBeenPastedError(
@@ -97,7 +102,12 @@ class _SwitchableInserter(FakeTextInserter):
     post_paste = False
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         if self.post_paste:
             self.calls.append((text, target_hwnd, paste_mode))

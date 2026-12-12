@@ -303,6 +303,7 @@ class FakeTextInserter:
         self.should_fail = should_fail
         self.calls = []
         self.restore_flags = []
+        self.expected_foregrounds = []
 
     def insert_text(self, text, target_hwnd=None):
         self.calls.append((text, target_hwnd))
@@ -316,9 +317,12 @@ class FakeTextInserter:
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        *,
+        expected_foreground_hwnd=None,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         self.restore_flags.append(restore_clipboard)
+        self.expected_foregrounds.append(expected_foreground_hwnd)
         if self.should_fail:
             raise TextInsertionError("failed insert")
         return True

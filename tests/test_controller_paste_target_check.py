@@ -839,7 +839,9 @@ def test_a_queued_report_never_paints_over_another_jobs_result(monkeypatch, tmp_
     controller.background_insertion_failed.connect(messages.append)
     real_insert = inserter.insert_text_with_options
 
-    def _b_fails(text, target_hwnd=None, paste_mode="auto", restore_clipboard=True):
+    def _b_fails(
+        text, target_hwnd=None, paste_mode="auto", restore_clipboard=True, **_kwargs
+    ):
         if text == "transcript B":
             inserter.calls.append((text, target_hwnd, paste_mode))
             raise TextInsertionError("failed insert")

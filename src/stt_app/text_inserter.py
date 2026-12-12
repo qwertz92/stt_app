@@ -110,6 +110,10 @@ class ClipboardContentionError(TextInsertionError):
         super().__init__(message, allow_clipboard_fallback=False)
 
 
+class _ClipboardVerificationBusyError(ClipboardContentionError):
+    """The clipboard could not be read, so its contents are still unknown."""
+
+
 class _ClipboardContentionAfterPaste(
     ClipboardContentionError, TextMayHaveBeenPastedError
 ):
@@ -776,6 +780,7 @@ class Win32ClipboardBackend:
         exclude_from_history: bool = False,
         *,
         expected_sequence: int | None = None,
+        before_write: Callable[[], None] | None = None,
     ) -> ClipboardMarker:
         """Write `text` as the clipboard's only content and return its marker.
 
@@ -785,12 +790,15 @@ class Win32ClipboardBackend:
         no monitor ever sees the transcript without them. Best-effort: a format
         that cannot be registered or set is logged and costs the exclusion,
         never the write.
+
+        Run `before_write` under the same open clipboard, before emptying it.
         """
         return self._write_clipboard_text(
             text,
             exclude_from_history,
             readers=None,
             expected_sequence=expected_sequence,
+            before_write=before_write,
         )
 
     def offer_clipboard_text(
@@ -833,6 +841,7 @@ class Win32ClipboardBackend:
         *,
         readers: frozenset[int] | None,
         expected_sequence: int | None,
+        before_write: Callable[[], None] | None = None,
     ) -> ClipboardMarker:
         """The write behind both: plain data, or announced for `readers`."""
         owner = self._owner if readers is not None else None
@@ -862,6 +871,12 @@ class Win32ClipboardBackend:
                     "The clipboard changed before the transcript could be written; "
                     "left its content untouched."
                 )
+            if not emptied and before_write is not None:
+                # Snapshot the contents this write is about to replace.
+                # Once we have emptied the clipboard, a reopen must retain
+                # that snapshot even if the write fails again.
+                with self._own_read():
+                    before_write()
             try:
                 win32clipboard.EmptyClipboard()
             except Exception as exc:
@@ -1136,9 +1151,8 @@ class Win32ClipboardBackend:
         entirely, so an Alt+Tab during the modifier-release wait delivered the
         transcript to a window the user never dictated into.
 
-        None means "no answer", which every caller treats as "no evidence of a
-        change" rather than as a change -- a NULL foreground is what Windows
-        reports while no window is active at all, e.g. during a desktop switch.
+        A NULL foreground means no window is active, e.g. during a desktop
+        switch. A paste with a selected top-level window requires a match.
         """
         getter = getattr(self._user32, "GetForegroundWindow", None)
         if getter is None:
@@ -1883,20 +1897,71 @@ class TextInserter:
         was the pasted transcript itself, because the clipboard then still
         read as ours -- and that paste's receipt is final as it stands.
 
-        Raises `ClipboardContentionError` when the clipboard cannot be
-        written; the pending restore is then left as it was.
+        A failure before replacing the clipboard leaves a pending restore
+        alone. A destructive failure recovers the contents the copy replaced.
         """
         with self._insert_lock:
             record = self._pending_restore
-            self._backend.set_clipboard_text(text, exclude_from_history=False)
-            if record is None:
-                return
-            self._pending_restore = None
-            self._cancel_scheduled_restore(record)
-            if self._offer == record.offer:
-                self._offer = None
-            self._log_restore_outcome(record, "superseded_by_copy")
-            self._report_receipt(record)
+            backend = self._backend
+            if isinstance(backend, Win32ClipboardBackend):
+                previous_state = None
+
+                def capture_before_copy() -> None:
+                    nonlocal previous_state
+                    if record is not None and (
+                        (
+                            record.offer is not None
+                            and backend.offer_intact(record.offer)
+                        )
+                        or (
+                            record.offer is None
+                            and record.marker
+                            and record.marker == backend.get_clipboard_sequence_number()
+                            and (
+                                record.text is None
+                                or backend._unicode_text_or_none() == record.text
+                            )
+                        )
+                    ):
+                        # Verify plain text under this open: the write marker
+                        # sampled after CloseClipboard can belong to a later
+                        # writer. An intact offer needs no read, and a partial
+                        # mutation's marker was sampled inside its write.
+                        previous_state = record.previous_state
+                    else:
+                        previous_state = backend._capture_open_clipboard()
+
+                try:
+                    backend.set_clipboard_text(text, before_write=capture_before_copy)
+                except (ClipboardEmptiedError, _ClipboardWriteUnconfirmedError) as exc:
+                    self._settle_restore_after_copy(record)
+                    emptied = isinstance(exc, ClipboardEmptiedError)
+                    marker = exc.sequence if emptied else exc.marker
+                    if emptied and marker is None:
+                        self._report_restore_failure()
+                    else:
+                        self._arm_restore_retry(
+                            transaction_id=next(_PASTE_TRANSACTION_IDS),
+                            previous_state=previous_state,
+                            marker=marker,
+                            text=None if emptied else text,
+                            target_hwnd=None,
+                            failed_attempts=0,
+                        )
+                    raise
+            else:
+                backend.set_clipboard_text(text, exclude_from_history=False)
+            self._settle_restore_after_copy(record)
+
+    def _settle_restore_after_copy(self, record: _PendingRestore | None) -> None:
+        if record is None:
+            return
+        self._pending_restore = None
+        self._cancel_scheduled_restore(record)
+        if self._offer == record.offer:
+            self._offer = None
+        self._log_restore_outcome(record, "superseded_by_copy")
+        self._report_receipt(record)
 
     def insert_text(self, text: str, target_hwnd: int | None = None) -> bool:
         return self.insert_text_with_options(
@@ -1941,6 +2006,7 @@ class TextInserter:
         target_hwnd: int | None,
         paste_mode: str,
         restore_clipboard: bool = True,
+        expected_foreground_hwnd: int | None = None,
     ) -> bool:
         with self._insert_lock:
             record = _TransactionRecord(
@@ -1956,7 +2022,10 @@ class TextInserter:
             )
             try:
                 self._run_paste_transaction(
-                    text, record, restore_clipboard=restore_clipboard
+                    text,
+                    record,
+                    restore_clipboard=restore_clipboard,
+                    expected_foreground_hwnd=expected_foreground_hwnd,
                 )
                 record.outcome = "pasted"
                 return True
@@ -1987,6 +2056,7 @@ class TextInserter:
         record: _TransactionRecord,
         *,
         restore_clipboard: bool,
+        expected_foreground_hwnd: int | None,
     ) -> None:
         """The transaction itself. The caller holds `_insert_lock` and logs.
 
@@ -1998,7 +2068,23 @@ class TextInserter:
         target_hwnd = record.target_hwnd
         foreground_at_start = record.foreground
         transaction_id = record.transaction_id
+
+        def recheck_foreground() -> None:
+            if foreground_at_start is not None:
+                self._require_same_foreground(
+                    foreground_at_start,
+                    self._foreground_window(),
+                    allow_unknown=expected_foreground_hwnd is None,
+                )
+
         if requested_mode != "wm_paste":
+            # The selected top-level window and the exact WM_PASTE child are
+            # different handles. Do not let the initial sample silently adopt
+            # a window that replaced the controller's selected target.
+            if expected_foreground_hwnd is not None:
+                self._require_same_foreground(
+                    expected_foreground_hwnd, foreground_at_start
+                )
             # A held hotkey modifier would turn the injected Ctrl+V into
             # e.g. Ctrl+Alt+V for the target; wait for release first.
             self._wait_for_modifier_release()
@@ -2120,15 +2206,15 @@ class TextInserter:
                 # WM_PASTE is exempt: it addresses `target_hwnd` itself, so
                 # what happens to have the focus does not reach it, and a
                 # held key cannot turn a message into another shortcut.
-                self._raise_if_the_foreground_changed(foreground_at_start)
+                recheck_foreground()
                 self._hold_the_keystroke_while_a_modifier_is_down(
-                    clipboard_marker, text, foreground_at_start
+                    clipboard_marker, text, recheck_foreground
                 )
 
             if self._offer is not None:
                 self._backend.note_paste_keystroke(self._offer)
             actual_mode = self._send_paste(
-                requested_mode, target_hwnd, clipboard_marker, text, foreground_at_start
+                requested_mode, target_hwnd, clipboard_marker, text, recheck_foreground
             )
             paste_sent = True
             record.actual_mode = actual_mode
@@ -2175,7 +2261,10 @@ class TextInserter:
                 # read take the previous content instead of the transcript,
                 # which is the same trade the unresponsive-target branch
                 # above makes.
-                restore_previous_state = False
+                # An unreadable clipboard is the exception: the snapshot may
+                # still belong to it and can be checked again later.
+                if not isinstance(exc, _ClipboardVerificationBusyError):
+                    restore_previous_state = False
             elif write_landed:
                 try:
                     changed, restore_sequence = self._clipboard_change_check(
@@ -2188,10 +2277,25 @@ class TextInserter:
                             "the current clipboard untouched."
                         )
                 except ClipboardContentionError as contention:
-                    restore_previous_state = False
+                    if not isinstance(contention, _ClipboardVerificationBusyError):
+                        restore_previous_state = False
                     paste_error = contention
         finally:
-            if restore_previous_state and clipboard_was_set:
+            if (
+                restore_previous_state
+                and write_landed
+                and isinstance(paste_error, _ClipboardVerificationBusyError)
+            ):
+                self._arm_restore_retry(
+                    transaction_id=transaction_id,
+                    previous_state=previous_state,
+                    marker=clipboard_marker,
+                    text=text,
+                    target_hwnd=target_hwnd,
+                    failed_attempts=0,
+                )
+                record.restore = "retry"
+            elif restore_previous_state and clipboard_was_set:
                 record.restore = "immediate"
                 try:
                     if (
@@ -2313,11 +2417,11 @@ class TextInserter:
         target_hwnd: int | None,
         marker: int | None,
         text: str,
-        foreground_at_start: int | None,
+        recheck_foreground: Callable[[], None],
     ) -> str:
         def retry_guard() -> None:
             self._raise_if_the_clipboard_changed(marker, text)
-            self._raise_if_the_foreground_changed(foreground_at_start)
+            recheck_foreground()
             if not self._modifiers_released():
                 raise TextInsertionError(
                     "Paste canceled because a Ctrl, Alt, Shift, or Windows key "
@@ -2447,11 +2551,8 @@ class TextInserter:
     def _foreground_window(self) -> int | None:
         """Which window is in front, or None when that cannot be answered.
 
-        None also covers a backend without the probe -- every test double and
-        any older backend -- and every comparison treats an unknown reading as
-        "no evidence of a change" rather than as a change. Refusing to paste
-        because a probe is unavailable would break the far commoner case for
-        the sake of the rarer one.
+        None also covers a backend without the probe. Callers that bind a
+        paste to a specific foreground window need a positive match.
         """
         getter = getattr(self._backend, "get_foreground_window", None)
         if not callable(getter):
@@ -2459,8 +2560,7 @@ class TextInserter:
         try:
             hwnd = getter()
         except Exception:
-            # Probing the foreground must never be what breaks a paste, the
-            # same rule `_wait_for_modifier_release` follows.
+            # The paste guard decides what an unavailable reading means.
             return None
         if hwnd is None:
             return None
@@ -2469,24 +2569,17 @@ class TextInserter:
         except (TypeError, ValueError):
             return None
 
-    def _raise_if_the_foreground_changed(self, foreground_at_start: int | None) -> None:
-        """Abort before the keystroke when the user has switched windows.
-
-        Between the controller's own foreground check and the keystroke sit
-        the modifier-release wait (up to PASTE_MODIFIER_RELEASE_TIMEOUT_S) and
-        the clipboard settle sleep. An Alt+Tab inside that window sent Ctrl+V
-        into whatever had come to the front -- the transcript pasted into a
-        stranger's window while the app reported success. `target_hwnd` is no
-        help on this road: `SendInput` addresses the focus, not a handle.
-
-        Nothing has been pasted at this point, so this is a plain
-        `TextInsertionError`: retryable, and the clipboard is restored by the
-        caller's `finally` exactly as for every other pre-keystroke failure.
-        """
-        if foreground_at_start is None:
-            return
-        foreground_now = self._foreground_window()
-        if foreground_now is None or foreground_now == foreground_at_start:
+    @staticmethod
+    def _require_same_foreground(
+        expected_hwnd: int,
+        foreground_hwnd: int | None,
+        *,
+        allow_unknown: bool = False,
+    ) -> None:
+        """Refuse Ctrl+V unless the selected window still owns the foreground."""
+        if foreground_hwnd == expected_hwnd or (
+            allow_unknown and foreground_hwnd is None
+        ):
             return
         raise TextInsertionError(
             "The foreground window changed before the paste keystroke; "
@@ -2507,7 +2600,7 @@ class TextInserter:
         self,
         marker: int | None,
         text: str,
-        foreground_at_start: int | None,
+        recheck_foreground: Callable[[], None],
     ) -> None:
         """Never inject Ctrl+V into a modifier the user has just pressed.
 
@@ -2533,7 +2626,7 @@ class TextInserter:
                 return
             self._wait_for_modifier_release()
             self._raise_if_the_clipboard_changed(marker, text)
-            self._raise_if_the_foreground_changed(foreground_at_start)
+            recheck_foreground()
         if not self._modifiers_released():
             raise TextInsertionError(
                 "Paste canceled because a Ctrl, Alt, Shift, or Windows key "
@@ -2881,9 +2974,7 @@ class TextInserter:
             return
         try:
             handler(
-                "Your clipboard could not be put back after a paste: it may "
-                "hold the transcript, or nothing, instead of what you had "
-                "copied. The transcript is in history."
+                "Your clipboard could not be put back. Check its contents before pasting."
             )
         except Exception:
             _LOGGER.exception("Could not report the failed clipboard restore")
@@ -3044,8 +3135,8 @@ class TextInserter:
             if callable(getter):
                 return getter() != expected_text, None
         except Exception as exc:
-            raise ClipboardContentionError(
-                "Clipboard could not be verified; left the current clipboard untouched."
+            raise _ClipboardVerificationBusyError(
+                "The clipboard could not be verified because it could not be read."
             ) from exc
         # With no text reader, the counter is our only evidence.
         sequence = self._clipboard_sequence_number()
@@ -3058,6 +3149,8 @@ class TextInserter:
         target_hwnd: int | None = None,
         paste_mode: str = "auto",
         restore_clipboard: bool = True,
+        *,
+        expected_foreground_hwnd: int | None = None,
     ) -> bool:
         if not text or not text.strip():
             return False
@@ -3066,6 +3159,7 @@ class TextInserter:
             target_hwnd=target_hwnd,
             paste_mode=paste_mode,
             restore_clipboard=restore_clipboard,
+            expected_foreground_hwnd=expected_foreground_hwnd,
         )
 
 
