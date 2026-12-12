@@ -1262,6 +1262,9 @@ def test_recovery_retires_a_stale_row_without_calling_the_provider(
         ("move", "alias"),
         ("delete", "managed"),
         ("transcribe", "completed managed"),
+        ("delete", "archive and completed managed"),
+        ("move", "archive and completed managed"),
+        ("transcribe", "archive and completed managed"),
     ],
 )
 def test_recovery_leaves_the_audio_of_an_active_import(
@@ -1270,7 +1273,17 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
     controller._executor = _DoneExecutor()
     last = controller._last_recording_store
-    if source in {"managed", "completed managed"}:
+    if source == "archive and completed managed":
+        archive = tmp_path / "recordings"
+        controller._settings = replace(
+            controller.settings,
+            save_last_wav=True,
+            save_all_recordings=True,
+            recordings_dir=str(archive),
+        )
+        _archive_capture(monkeypatch, controller, b"RIFF-kept", "live_provider_failure")
+        [import_path] = archive.glob("*.wav")
+    elif source in {"managed", "completed managed"}:
         state = last.save_recording(
             b"RIFF-kept", keep_after_success=source == "completed managed"
         )
@@ -1298,7 +1311,7 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     provider_calls = []
     imported = []
     transcript = "Imported transcript"
-    if source in {"managed", "completed managed"}:
+    if source in {"managed", "completed managed", "archive and completed managed"}:
         transcript += " [no text returned for 0:00-0:10]"
 
     def _transcribe(path, *_args):
@@ -1327,6 +1340,12 @@ def test_recovery_leaves_the_audio_of_an_active_import(
             keep_dir=tmp_path / "recordings",
         )
     assert dialog is not None
+    if source == "archive and completed managed":
+        assert last.load().status == "completed"
+        [recording] = unfinished.list_recordings()
+        assert (
+            last.audio_path.read_bytes() == recording.path.read_bytes() == b"RIFF-kept"
+        )
     worker = threading.Thread(
         target=lambda: imported.append(
             controller.transcribe_audio_file(str(import_path))
@@ -1358,6 +1377,8 @@ def test_recovery_leaves_the_audio_of_an_active_import(
     assert provider_calls == [b"RIFF-kept"]
     [entry] = history.load()
     assert Path(entry.source_audio_path).read_bytes() == b"RIFF-kept"
+    if source == "archive and completed managed":
+        assert Path(entry.source_audio_path) == recording.path
     _ = app
 
 
@@ -1885,7 +1906,8 @@ def test_archive_import_retires_recovery_after_streaming_failure(
 
 
 @pytest.mark.parametrize(
-    "import_case", ["matching", "gap", "replaced", "external", "legacy"]
+    "import_case",
+    ["matching", "gap", "gap_with_changed_recovery", "replaced", "external", "legacy"],
 )
 def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
     monkeypatch, tmp_path, import_case
@@ -1902,6 +1924,7 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
     controller._executor = _DoneExecutor()
     audio = b"RIFF-archived-speech"
     sources = []
+    gap = import_case in {"gap", "gap_with_changed_recovery"}
 
     def transcribe(audio_source, *_args):
         sources.append(
@@ -1909,7 +1932,7 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
             if isinstance(audio_source, bytes)
             else Path(audio_source).read_bytes()
         )
-        if import_case == "gap":
+        if gap:
             assert audio_source == audio
             archived.write_bytes(b"RIFF-replaced-after-verification")
             return "Imported transcript [no text returned for 0:00-0:01]"
@@ -1923,7 +1946,9 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         assert unfinished.list_recordings() == []
         [archived] = archive.glob("*.wav")
         assert state.recording_id in archived.name
-        if import_case == "replaced":
+        if import_case == "gap_with_changed_recovery":
+            changed = _kept_recording(unfinished, b"RIFF-changed", state.recording_id)
+        elif import_case == "replaced":
             archived.write_bytes(b"RIFF-replaced")
         elif import_case == "external":
             archived = tmp_path / archived.name
@@ -1950,14 +1975,16 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         keep_dir=archive,
     )
     try:
-        if import_case in {"matching", "gap"}:
+        if import_case == "matching" or gap:
             assert dialog is None
             assert sources == [selected_audio]
             [entry] = history.load()
             assert entry.source_recording_id == state.recording_id
-            if import_case == "gap":
+            if gap:
                 assert Path(entry.source_audio_path).parent == unfinished.directory
                 assert Path(entry.source_audio_path).read_bytes() == selected_audio
+                if import_case == "gap_with_changed_recovery":
+                    assert changed.path.read_bytes() == b"RIFF-changed"
             else:
                 # A deliberate re-import stays available.
                 _start_archive_import_in_settings(

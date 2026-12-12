@@ -392,13 +392,17 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   claims a recovery identity only when the file is in the configured archive,
   has the UUID of the managed recording or a current unfinished recording,
   and matches its WAV byte for byte. A match with the managed recording
-  uses the verified snapshot bytes and reserves its UUID. A match with the
-  unfinished recording also reserves its WAV. A stale recovery row sees the
+  uses the verified snapshot bytes and reserves its UUID. Any matching
+  unfinished WAV is reserved as well, including while the managed slot still
+  holds the audio after startup recovery. Delete and Keep files then report
+  that the recording is in use. A stale recovery row sees the
   successful Import entry, even when the user picked the archive before Quit
   put the original in the unfinished store. A gap in an archive import links
   audio outside the archive count. If Import matched the managed snapshot,
-  its verified bytes can be kept under their original ID. Without a match,
-  it saves a new copy with a fresh identity before writing History.
+  its verified bytes can be kept under their original ID. If that ID already
+  names different audio, the import saves a new copy of the snapshot and leaves
+  the other WAV intact. Without a match, it saves a new copy with a fresh
+  identity before writing History.
   This also preserves gaps from older archive names. A refusal to keep the
   copy carries the gap text back to the dialog. Complete archive imports and
   unrelated files link their selected audio. An explicit Import can still

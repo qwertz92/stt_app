@@ -12971,13 +12971,22 @@ class DictationController(QtCore.QObject):
         return resolved, (match["recording_id"] or "").lower()
 
     def _matching_archive_recovery(
-        self, path: Path, recording_id: str
+        self,
+        path: Path,
+        recording_id: str,
+        snapshot: ManagedRecordingSnapshot | None,
     ) -> UnfinishedRecording | None:
         """Associate an app archive with unfinished audio of the same capture."""
         recording = self._unfinished_recording_store.find(recording_id)
         if recording is None:
             return None
         try:
+            if snapshot is not None:
+                return (
+                    recording
+                    if self._recording_matches_snapshot(recording.path, snapshot)
+                    else None
+                )
             with recording.path.open("rb") as original:
                 return (
                     recording if self._archive_matches_audio(path, original) else None
@@ -12996,13 +13005,19 @@ class DictationController(QtCore.QObject):
             snapshot = store.snapshot_managed_recording(
                 store.audio_path, expected_recording_id=recording_id
             )
-            if snapshot is not None:
-                with BytesIO(snapshot.audio_bytes) as original:
-                    if self._archive_matches_audio(path, original):
-                        return snapshot
+            if snapshot is not None and self._recording_matches_snapshot(
+                path, snapshot
+            ):
+                return snapshot
         except OSError:
             pass
         return None
+
+    def _recording_matches_snapshot(
+        self, path: Path, snapshot: ManagedRecordingSnapshot
+    ) -> bool:
+        with BytesIO(snapshot.audio_bytes) as original:
+            return self._archive_matches_audio(path, original)
 
     @staticmethod
     def _archive_matches_audio(path: Path, original: BinaryIO) -> bool:
@@ -13111,42 +13126,36 @@ class DictationController(QtCore.QObject):
                     archive_snapshot = self._matching_archive_managed_snapshot(
                         archive_wav, archive_id
                     )
-                    if archive_snapshot is None:
-                        archived_recovery = self._matching_archive_recovery(
-                            archive_wav, archive_id
-                        )
-                if archive_snapshot is not None:
-                    recovery_reservation.enter_context(
-                        self._history_store.reserve_recovery_recording(
-                            archive_snapshot.recording_id
-                        )
+                    archived_recovery = self._matching_archive_recovery(
+                        archive_wav, archive_id, archive_snapshot
                     )
-                    recording_id = archive_snapshot.recording_id
-                    audio_source = archive_snapshot.audio_bytes
-                elif archived_recovery is not None:
-                    try:
+                    if archive_snapshot is not None or archived_recovery is not None:
                         recovery_reservation.enter_context(
-                            self._history_store.reserve_recovery_recording(
-                                archived_recovery.recording_id
-                            )
+                            self._history_store.reserve_recovery_recording(archive_id)
                         )
+                if archived_recovery is not None:
+                    try:
                         recovery_reservation.enter_context(
                             self._history_store.reserve_recording_audio(
                                 archived_recovery.path, recovery=True
                             )
                         )
                     except (FileNotFoundError, NotADirectoryError):
-                        # The recovery action already finished. The user can
-                        # still explicitly transcribe the archived copy.
-                        recovery_reservation.close()
+                        # The user can still explicitly transcribe the archive
+                        # if the recovery action has already finished.
+                        if archive_snapshot is None:
+                            recovery_reservation.close()
                     except OSError as exc:
                         return False, str(exc)
                     else:
-                        recording_id = archived_recovery.recording_id
                         recovery_path = archived_recovery.path
-                        # Submit the bytes whose identity we verified, even
-                        # if something replaces the user-selected archive.
-                        audio_source = str(recovery_path)
+                # Submit the verified audio even if the selected archive changes.
+                if archive_snapshot is not None:
+                    recording_id = archive_snapshot.recording_id
+                    audio_source = archive_snapshot.audio_bytes
+                elif recovery_path is not None and archived_recovery is not None:
+                    recording_id = archived_recovery.recording_id
+                    audio_source = str(recovery_path)
             base_settings = settings_override or self._settings
             settings = replace(
                 _settings_with_displayed_local_language(base_settings), mode="batch"
@@ -13207,7 +13216,9 @@ class DictationController(QtCore.QObject):
                 kept_path = os.path.abspath(recovery_path)
             elif gap and archive_wav is not None:
                 if archive_snapshot is not None:
-                    _, recovery_path = self._save_managed_import_audio(archive_snapshot)
+                    _, recovery_path = self._save_managed_import_audio(
+                        archive_snapshot, verify_existing=True
+                    )
                 else:
                     # The archive name alone cannot verify a recovery identity.
                     recovery_path = self._keep_archive_gap_audio(archive_wav)
@@ -13325,21 +13336,36 @@ class DictationController(QtCore.QObject):
         return self._write_unfinished_recording(wav_bytes, uuid4().hex, recorded_at, "")
 
     def _save_managed_import_audio(
-        self, snapshot: ManagedRecordingSnapshot
+        self, snapshot: ManagedRecordingSnapshot, *, verify_existing: bool = False
     ) -> tuple[Path | None, Path | None]:
         """Return the new recovery copy and the path now holding these bytes."""
         store = self._unfinished_recording_store
         try:
+            recorded_at = (
+                self._recorded_at_by_recording_id.get(snapshot.recording_id)
+                or datetime.now()  # noqa: DTZ005 (local wall clock, as file names)
+            )
             created = store.save(
                 snapshot.audio_bytes,
                 recording_id=snapshot.recording_id,
-                recorded_at=self._recorded_at_by_recording_id.get(snapshot.recording_id)
-                or datetime.now(),  # noqa: DTZ005 (local wall clock, as file names)
+                recorded_at=recorded_at,
                 language_mode=snapshot.language_mode,
             )
             if created is not None:
                 return created, created
             existing = store.find(snapshot.recording_id)
+            if (
+                verify_existing
+                and existing is not None
+                and not self._recording_matches_snapshot(existing.path, snapshot)
+            ):
+                kept = self._write_unfinished_recording(
+                    snapshot.audio_bytes,
+                    uuid4().hex,
+                    recorded_at,
+                    snapshot.language_mode,
+                )
+                return kept, kept
             return None, existing.path if existing is not None else None
         except Exception:
             self._logger.exception("Failed to secure an imported last recording")

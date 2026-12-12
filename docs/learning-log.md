@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Reserve both copies of an archived recording during Import
+
+Startup can offer a recording in the recovery notice while Keep last recording
+leaves the same WAV in the managed slot. An archive import using that snapshot
+reserved the ID alone, so the notice let the user delete or move the unfinished
+WAV during Import and a gap result could recreate it. Import now reserves a
+matching unfinished WAV through the History save as well. A gap links the
+verified original or creates its own copy if the existing WAV holds different
+bytes. The regressions exercise Delete, Keep files and Transcribe with the
+archive import paused inside the provider call.
+
 ## 2026-12-12. Preserve known failures when a queued streaming finalizer is canceled
 
 The provider records a failure before calling the controller. Cancel could
