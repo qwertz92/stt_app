@@ -2437,6 +2437,91 @@ def test_stream_runtime_failure_cleans_up_active_session(monkeypatch):
     _ = app
 
 
+@pytest.mark.parametrize(
+    ("persisted", "archived"),
+    [
+        pytest.param(True, False, id="managed recording only"),
+        pytest.param(True, True, id="managed and archived"),
+        pytest.param(False, False, id="write refused"),
+    ],
+)
+def test_a_push_failure_during_stop_keeps_the_collected_recording(
+    monkeypatch, tmp_path, persisted, archived
+):
+    wav = pcm16_wav_bytes(b"\x00\x20" * 1600, 16000)
+    transcriber = FakeStreamingTranscriber(push_raises=RuntimeError("queue full"))
+
+    class DrainingCapture(FakeCapture):
+        def stop(self, *, drain=True):
+            assert drain
+
+            def deliver_late_audio():
+                transcriber.on_partial("words before the failure")
+                self.chunk_callback(b"late audio")
+
+            callback = threading.Thread(target=deliver_late_audio)
+            callback.start()
+            callback.join(timeout=2)
+            assert not callback.is_alive()
+            self._wav_bytes = wav
+            return super().stop(drain=drain)
+
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY,
+        mode="streaming",
+        model_size="small",
+        save_all_recordings=archived,
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    store = _StoreThatAssignsIds("rec-previous", save_raises=not persisted)
+    store._available = True
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", DrainingCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **_kw: transcriber
+    )
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(settings),
+        last_recording_store=store,
+        history_store=history,
+        overlay=overlay,
+    )
+    try:
+        _start_connected_stream(controller)
+        capture = controller._audio_capture
+        controller.stop_recording()
+        app.processEvents()
+
+        errors = [detail for state, detail in overlay.states if state == "Error"]
+        assert len(errors) == 1
+        assert errors[0].startswith("Streaming chunk push failed: queue full")
+        assert "use Retry" in errors[0]
+        assert ("last recording file" in errors[0]) is persisted
+        assert overlay.state_kwargs[-1].get("error_action") is None
+        assert transcriber.aborted and not transcriber.stopped
+        assert not controller._jobs
+        assert controller._last_failed_wav_bytes == wav
+        recording_id = "saved-1" if persisted else ""
+        assert controller._last_failed_recording_id == recording_id
+        assert store.saved == ([(wav, False)] if persisted else [])
+        assert store.failed_ids == ([recording_id] if persisted else [])
+        (entry,) = history.recent_entries(10)
+        assert entry.text == "words before the failure"
+        assert entry.source_recording_id == recording_id
+        assert entry.source_audio_path == (
+            str(capture.last_saved_path) if archived else ""
+        )
+        submit = MagicMock()
+        monkeypatch.setattr(controller, "_submit_batch_transcription", submit)
+        assert controller.retry_last_transcription()
+        submit.assert_called_once()
+        assert submit.call_args.args[0] == wav
+        assert submit.call_args.kwargs["source_recording_id"] == recording_id
+    finally:
+        controller.shutdown()
+
+
 def test_a_dead_microphone_ends_a_deepgram_stream_once_and_keeps_the_recording(
     monkeypatch,
 ):

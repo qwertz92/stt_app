@@ -342,7 +342,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   capture in `_stopping_capture` across `capture.stop()`, which
   `_on_stream_audio_chunk` accepts. Publish that reference before clearing
   `_audio_capture` so a callback arriving during the handoff reaches the
-  provider as well as the WAV. A healthy stream is behind
+  provider as well as the WAV. If a provider rejects a chunk during Stop,
+  the callback records the cause before queuing its failure signal. Stop
+  passes the collected WAV and any archive path to the streaming failure
+  handler, which keeps the WAV for Retry, links any partial to its recording,
+  and retires the queued signal. A healthy stream is behind
   by the first-callback delay plus one block (about 0.1-0.3 s), so its stop
   never waits (`test_stop_on_a_healthy_stream_neither_waits_nor_changes_the_audio`).
   A stop that will wait (`AudioCapture.backlog_wait_expected`, the same

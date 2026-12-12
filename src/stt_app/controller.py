@@ -1177,6 +1177,7 @@ class DictationController(QtCore.QObject):
         self._active_stream_runtime_lease: _TranscriberRuntimeLease | None = None
         self._active_stream_settings: AppSettings | None = None
         self._stream_chunk_error_reported = False
+        self._stream_chunk_push_failure = ""
         self._stream_abort_requested = False
         # True while another window holds focus during a live stream: the
         # session keeps recording, but nothing is pasted until it stops.
@@ -3979,10 +3980,19 @@ class DictationController(QtCore.QObject):
                 return
             finally:
                 self._stopping_capture = None
-            persisted = self._persist_last_recording_audio(
+            # A callback can fail to forward audio while Stop waits for it.
+            # Its Qt signal cannot run until this method returns. Finish the
+            # failure here with the WAV we collected and retire that signal.
+            stream_push_failure = self._stream_chunk_push_failure
+            persisted = not stream_push_failure and self._persist_last_recording_audio(
                 wav_bytes, self._open_recording_language()
             )
             source_audio_path = self._save_recording_artifacts(capture, wav_bytes)
+            if stream_push_failure:
+                self._on_transcription_failed(
+                    stream_push_failure, stopped_audio=(wav_bytes, source_audio_path)
+                )
+                return
             # The job's recording is the one this persist wrote, under the
             # id the write handed back. Registered from the store's slot, a
             # job whose write was refused -- a full disk, a locked file --
@@ -4673,6 +4683,7 @@ class DictationController(QtCore.QObject):
             # finalize that joined its handshake, which may still be parked
             # in that join while this reset runs from a cancel.
         self._stream_abort_requested = False
+        self._stream_chunk_push_failure = ""
         self._stream_insertion_suspended = False
         self._stream_insert_held = False
         self._stream_insert_failures = 0
@@ -8306,15 +8317,15 @@ class DictationController(QtCore.QObject):
         except Exception as exc:
             if self._stream_chunk_error_reported:
                 return
+            error_text = f"Streaming chunk push failed: {exc}"
             self._stream_chunk_error_reported = True
+            self._stream_chunk_push_failure = error_text
             self._stream_abort_requested = True
             self._logger.exception("Failed to push streaming audio chunk")
             # This push went into `_active_stream_transcriber`, i.e. into the
             # session that is live right now, so the live session token is
             # its own.
-            self._emit_stream_runtime_failure(
-                self._stream_session_token, f"Streaming chunk push failed: {exc}"
-            )
+            self._emit_stream_runtime_failure(self._stream_session_token, error_text)
 
     @staticmethod
     def _transcriber_identity(settings: AppSettings) -> _TranscriberIdentity:
@@ -10093,6 +10104,7 @@ class DictationController(QtCore.QObject):
         error_text: str,
         *,
         request_token: int | None = None,
+        stopped_audio: tuple[bytes, str] | None = None,
     ) -> None:
         # Whether this failure's own audio is in the retry slot, which is
         # what the Error's Retry button and its guidance are about. It
@@ -10192,6 +10204,9 @@ class DictationController(QtCore.QObject):
             wav_bytes, live_source_audio_path, queued_partial = (
                 self._teardown_active_stream_runtime()
             )
+            if stopped_audio is not None:
+                # The user's Stop already collected and archived the capture.
+                wav_bytes, live_source_audio_path = stopped_audio
             if pending_finalize is None:
                 partial_transcript = (
                     queued_partial

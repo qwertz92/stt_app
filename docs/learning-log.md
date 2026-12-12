@@ -13,6 +13,17 @@ and allows 16 MiB of container overhead on top of the 512 MiB data limit.
 Small synthetic WAVs with a stub runtime verify the errors and reuse the
 same child for a valid 8 kHz file.
 
+## 2026-12-12: Preserve the recording when a streaming push fails during Stop
+
+If the provider rejects a chunk while Stop collects delayed microphone
+audio, the failure can reach the Qt queue while Stop is still running. Stop
+used to see only an abort flag and discard the provider's error. It now
+passes the cause and the WAV from Stop through the normal streaming failure
+path, preserving Retry even if the managed write fails. Any queued partial
+uses the WAV's own recording identity and archive path. The synthetic test
+queues the failure from a callback thread during Stop and checks the message,
+the History link and the WAV and id delivered by Retry.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback
