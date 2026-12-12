@@ -3,6 +3,24 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
+
+The first-callback watchdog can time out while the PortAudio callback
+is already delivering its first block. The streaming branch aborted the
+provider and only saved that late WAV when recording archival was enabled.
+It now uses the existing streaming failure path, which aborts the provider,
+preserves the capture for Retry, and marks the recording by its own id.
+With no audio, the older failure still belongs to the tray's Retry and the
+watchdog error offers no Retry. The synthetic timeout test reproduces the
+handoff with a nonzero WAV and checks which WAV an explicit Retry submits.
+The normal Stop publishes its stopping capture before clearing the active
+capture. A synthetic callback during the handoff now reaches the provider
+once, like every block the capture keeps until it closes.
+
+Clicking the tray's Retry while the app was recording and had no failed
+audio replaced Listening with Error while capture continued. The refusal
+uses `show_overlay_error`, which routes it to the tray during the session.
+
 ## 2026-12-12: Use the committed credential storage mode for new jobs
 
 After either Save button committed plaintext fallback opt-out, a locked

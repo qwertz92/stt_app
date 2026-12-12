@@ -241,10 +241,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   start said "Speak now" here, on the grounds that the audio is buffered --
   true for a starved callback thread, false for a device that starts late
   or a stream that is dead but reported running. The abort
-  itself is unchanged: late bytes are kept for Retry, never submitted; only
-  late bytes write the retry slot (persisted, marked failed under the id the
-  persist returned); without them the Error offers no Retry. Snapshot
-  diagnostics before `capture.stop()`.
+  keeps any bytes that reached the capture between the last callback check
+  and `capture.stop(drain=False)`, in batch and streaming. Streaming uses
+  the runtime failure path to save the recording for Retry and abort the
+  provider without finalizing it. The retry slot changes only when this
+  capture supplied audio. The persisted recording is marked failed by its
+  own id, and the timeout offers Retry only for this capture's bytes.
+  Snapshot diagnostics before stopping the capture.
 - **Every microphone stream asks for a 20 s PortAudio input buffer**
   (`AUDIO_INPUT_BUFFER_S`, passed as `latency` by `_open_input_stream`, the
   one constructor both the cold capture and the warm stream use;
@@ -337,8 +340,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   before the stop (review F3: 4.0 of 5.0 s kept). The blocks the wait
   collects in streaming reach the transcriber: `stop_recording` keeps the
   capture in `_stopping_capture` across `capture.stop()`, which
-  `_on_stream_audio_chunk` accepts (review F4: with `_audio_capture` already
-  cleared they were dropped while the Qt thread waited). A healthy stream is behind
+  `_on_stream_audio_chunk` accepts. Publish that reference before clearing
+  `_audio_capture` so a callback arriving during the handoff reaches the
+  provider as well as the WAV. A healthy stream is behind
   by the first-callback delay plus one block (about 0.1-0.3 s), so its stop
   never waits (`test_stop_on_a_healthy_stream_neither_waits_nor_changes_the_audio`).
   A stop that will wait (`AudioCapture.backlog_wait_expected`, the same

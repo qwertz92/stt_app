@@ -3366,11 +3366,10 @@ class DictationController(QtCore.QObject):
                 "Disable Keep microphone warm if it repeats."
             )
         if self._streaming_recording:
-            self._abort_streaming_session(
-                detail,
-                beep=False,
-                finalize_stream=False,
-            )
+            # A callback can fill the buffer after the check above. The
+            # streaming failure path keeps those bytes for Retry and retires
+            # the session without finalizing it.
+            self._on_transcription_failed(detail)
             if warm_stream:
                 self.request_audio_device_refresh()
             return
@@ -3941,12 +3940,11 @@ class DictationController(QtCore.QObject):
             # pending insertion is unaffected.
             self._overlay.reveal_temporarily()
             self._cancel_audio_callback_watchdog(capture)
+            # Keep forwarding accepted audio to the streaming provider from
+            # this handoff through capture.stop(), including any backlog.
+            self._stopping_capture = capture
             self._audio_capture = None
             warm_stream, callback_count = self._audio_capture_runtime_context(capture)
-            # Review F4: cleared above, `_audio_capture` made
-            # `_on_stream_audio_chunk` drop every block the stop then waited
-            # for. Only the PortAudio thread runs while this waits.
-            self._stopping_capture = capture
             # Review round 2 P2: the wait holds the Qt thread for seconds,
             # through which the overlay kept saying "Speak now". Painted
             # directly: `processEvents` would deliver queued signals (a
@@ -11903,9 +11901,7 @@ class DictationController(QtCore.QObject):
 
     def retry_last_transcription(self) -> bool:
         if not self._last_failed_wav_bytes:
-            self._paint_status_keeping_offer(
-                "Error", "No failed transcription to retry."
-            )
+            self.show_overlay_error("No failed transcription to retry.")
             return False
         if (
             self._recording_start_in_progress

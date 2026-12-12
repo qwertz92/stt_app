@@ -2060,6 +2060,36 @@ def test_audio_callback_watchdog_aborts_streaming_capture(monkeypatch, caplog):
     _ = app
 
 
+def test_streaming_stop_keeps_a_chunk_arriving_during_capture_handoff(monkeypatch):
+    settings = AppSettings(hotkey=FALLBACK_HOTKEY, mode="streaming", model_size="small")
+    transcriber = FakeStreamingTranscriber()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **kw: transcriber
+    )
+    controller, app = _make_controller(settings_store=FakeSettingsStore(settings))
+    _start_connected_stream(controller)
+    read_capture_context = controller._audio_capture_runtime_context
+    last_chunk = b"\x00\x20" * 640
+
+    def capture_context_with_audio(capture):
+        # Deliver a callback after Stop detaches the capture from the UI,
+        # while AudioCapture still accepts the block into the WAV.
+        capture.chunk_callback(last_chunk)
+        return read_capture_context(capture)
+
+    monkeypatch.setattr(
+        controller, "_audio_capture_runtime_context", capture_context_with_audio
+    )
+
+    controller.stop_recording()
+
+    assert transcriber.chunks == [last_chunk]
+    assert controller._stopping_capture is None
+    controller.shutdown()
+    _ = app
+
+
 def test_stop_recording_streaming_with_abort_requested(monkeypatch):
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
@@ -2622,6 +2652,26 @@ def test_retry_last_transcription_returns_false_without_failed_audio():
     _ = app
 
 
+def test_retry_without_failed_audio_leaves_a_live_recording_visible(monkeypatch):
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    controller, app = _make_controller(overlay=overlay)
+    notices = []
+    controller.busy_overlay_error.connect(notices.append)
+    controller.start_recording()
+    capture = controller._audio_capture
+    listening = overlay.states[-1]
+    assert listening[0] == "Listening"
+
+    assert controller.retry_last_transcription() is False
+
+    assert overlay.states[-1] == listening
+    assert controller._audio_capture is capture
+    assert notices == ["No failed transcription to retry."]
+    controller.shutdown()
+    _ = app
+
+
 def test_retry_last_transcription_resubmits_failed_audio():
     controller, app = _make_controller()
     captured = []
@@ -3121,6 +3171,75 @@ def test_a_stream_runtime_failure_retains_the_sessions_own_id(monkeypatch, persi
     assert transcriber.aborted is True
     assert controller._last_failed_wav_bytes == b"RIFF"
     assert controller._last_failed_recording_id == ("saved-1" if persisted else "")
+    controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("late_audio", [True, False], ids=["late audio", "no audio"])
+def test_streaming_watchdog_only_offers_retry_for_this_capture(monkeypatch, late_audio):
+    wav = pcm16_wav_bytes(b"\x00\x20" * 640, 16_000)
+
+    class CaptureAtDeadline(FakeCapture):
+        def stop(self, *, drain=True):
+            # A callback can reach the WAV buffer after the watchdog last
+            # checked the callback count and before it seals the capture.
+            self._wav_bytes = wav if late_audio else b""
+            return super().stop(drain=drain)
+
+    settings = AppSettings(
+        hotkey=FALLBACK_HOTKEY,
+        mode="streaming",
+        model_size="small",
+        save_all_recordings=False,
+    )
+    transcriber = FakeStreamingTranscriber()
+    store = _StoreThatAssignsIds("previous")
+    overlay = FakeOverlay()
+    monkeypatch.setattr("stt_app.controller.AudioCapture", CaptureAtDeadline)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda _s, **kw: transcriber
+    )
+    FakeCapture.instances = []
+    controller, app = _make_controller(
+        settings_store=FakeSettingsStore(settings),
+        last_recording_store=store,
+        overlay=overlay,
+    )
+    controller._last_failed_wav_bytes = b"older failure"
+    controller._last_failed_recording_id = "older"
+    controller._executor = ImmediateExecutor()
+    retried = []
+    monkeypatch.setattr(
+        controller,
+        "_transcribe_worker",
+        lambda _token, audio, _settings, job: retried.append(
+            (audio, job.source_recording_id)
+        ),
+    )
+    _start_connected_stream(controller)
+
+    _expire_first_callback_watchdog(controller)
+
+    assert FakeCapture.instances[-1].stop_calls == [{"drain": False}]
+    assert transcriber.aborted and not transcriber.stopped
+    assert controller._audio_capture is None
+    assert controller._jobs == {}
+    assert retried == []
+    assert overlay.state == "Error"
+    if late_audio:
+        assert controller._last_failed_wav_bytes == wav
+        assert controller._last_failed_recording_id == "saved-1"
+        assert store.failed_ids == ["saved-1"]
+        assert overlay.state_kwargs[-1].get("error_action") is None
+        assert controller.retry_last_transcription()
+        assert retried == [(wav, "saved-1")]
+    else:
+        assert controller._last_failed_wav_bytes == b"older failure"
+        assert controller._last_failed_recording_id == "older"
+        assert store.saves == 0
+        assert overlay.state_kwargs[-1].get("error_action") == (
+            OVERLAY_ERROR_ACTION_NONE
+        )
     controller.shutdown()
     _ = app
 

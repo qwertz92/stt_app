@@ -120,7 +120,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     `_last_failed_recording_id`, kept beside `_last_failed_wav_bytes` on
     every road that keeps audio for Retry (the job's own id, or the
     persist's id for the watchdog abort and a dying stream, "" if that write
-    failed).
+    failed). With no failed audio, `show_overlay_error` sends the refusal to
+    the tray while a live session owns the overlay.
   - The silence gate submits nothing, so `_is_foreground_transcription`
     keeps a demoted history-only job in the background (else its text was
     pasted in `history` mode).
