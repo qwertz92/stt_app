@@ -33,6 +33,13 @@ Agents and developers: use this as a knowledge base for past issues and solution
 - Explicit history deletion must retire the old backup before publishing the
   new history. This includes deletions confirmed when reducing the history
   limit. An empty settings object must not override unlimited retention.
+- A background audio import could apply the saved lower limit before the
+  dialog trimmed, then leave deleted transcripts in a backup it could not
+  refresh. An append to a history already over its committed limit now retires
+  that backup before publishing. If retirement is blocked, the original
+  history stays intact and the user can copy the completed transcript from
+  the failure message. Appends at the existing limit still accept a failed
+  backup refresh.
 - A readable settings file can have a damaged limit, too. With 501 entries,
   a null limit over an unlimited backup lost two entries on the next
   dictation. Recover the limit from the backup under its schema and retain

@@ -105,10 +105,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   backup refuses the clear.
 - **Clear History, selected transcript deletion and an explicit reduction of
   the history limit retire the old backup before publishing the new primary.**
-  Appending a newly finished transcript still keeps the old backup if the
-  backup refresh fails. An explicit deletion requires a readable and usable
-  primary. Stage the update, remove the readable backup, and replace the
-  primary. A refused backup removal leaves the original primary in place.
+  If the resident count already exceeds the committed positive limit, an
+  append uses the same protected write. A background audio import can apply
+  the newly saved limit before the dialog trims, or after its trim was refused.
+  Ordinary appends at or below the limit keep the old backup if its refresh
+  fails. A protected write requires a readable and usable primary. Stage the
+  update, remove the readable backup, and replace the primary. A refused backup
+  removal leaves the original primary in place and follows the normal history
+  write failure path, which keeps the completed transcript available to copy.
   A refused primary replacement keeps the live history and attempts to
   restore the old backup. A failed backup refresh after a successful deletion
   leaves no stale copy to restore. History accepts only nonblank string

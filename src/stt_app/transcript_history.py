@@ -266,12 +266,17 @@ class TranscriptHistoryStore:
             self._refuse_when_unreadable()
             # A queued file import must not trim with the former limit after
             # another history operation changed the committed retention.
-            limit = max_items() if callable(max_items) else max_items
+            limit = _normalize_limit(max_items() if callable(max_items) else max_items)
             merged = self._trim_entries(current + incoming, max_items=limit)
             retained_ids = {id(item) for item in merged}
             retained = sum(id(item) in retained_ids for item in incoming)
             if retained:
-                self.save(merged)
+                # An append can be the first writer to apply a lower limit
+                # after settings commit. Retire the pre-reduction backup too.
+                if 0 < limit < len(current):
+                    self._write_after_deletion(merged)
+                else:
+                    self.save(merged)
             return retained
 
     def append_import_entries(

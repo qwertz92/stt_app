@@ -702,7 +702,7 @@ def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):
     assert not [item for item in tmp_path.iterdir() if ".corrupt." in item.name]
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete", "trim"])
+@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "append"])
 @pytest.mark.parametrize("blocked", ["read backup", "remove backup", "replace primary"])
 def test_explicit_history_deletion_leaves_both_copies_on_failure(
     tmp_path, monkeypatch, operation, blocked
@@ -744,8 +744,11 @@ def test_explicit_history_deletion_leaves_both_copies_on_failure(
                 store.clear()
             elif operation == "delete":
                 store.delete_entry(old)
-            else:
+            elif operation == "trim":
                 store.apply_max_items(1)
+            else:
+                incoming = _dated("2026-09-01T09:00:00+00:00", "incoming transcript")
+                store.add_entry(incoming, max_items=1)
 
     assert path.read_bytes() == primary_bytes
     assert backup.read_bytes() == backup_bytes
@@ -803,6 +806,32 @@ def test_explicit_deletion_cannot_resurrect_transcripts_after_backup_refresh_fai
     assert store.load() == ([] if operation == "clear" else [new])
     path.unlink()
     assert store.load() == []
+
+
+def test_full_history_rotation_keeps_the_previous_backup_if_it_cannot_refresh(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    resident = _dated("2026-08-30T09:00:00+00:00", "resident transcript")
+    incoming = _dated("2026-08-31T09:00:00+00:00", "incoming transcript")
+    store.save([resident])
+
+    write = persistence.atomic_write_text
+
+    def refuse_backup(file, *args, **kwargs):
+        if file == backup:
+            raise PermissionError("backup cannot be refreshed")
+        return write(file, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(persistence, "atomic_write_text", refuse_backup)
+        assert store.add_entry(incoming, max_items=1)
+
+    assert store.load() == [incoming]
+    path.unlink()
+    assert TranscriptHistoryStore(path).load() == [resident]
 
 
 def test_imported_timestamp_outside_convertible_utc_range_still_displays(tmp_path):

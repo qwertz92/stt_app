@@ -44,7 +44,7 @@ from test_deepgram_provider import (
     _FakeWebSocketModule,
 )
 
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, persistence
 from stt_app import controller as controller_module
 from stt_app.audio_capture import AudioCaptureError
 from stt_app.config import (
@@ -4283,6 +4283,84 @@ def test_a_background_history_write_reads_retention_after_waiting_for_the_lock(
             "Audio import",
             "JSON import",
         }
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("blocked", [None, "remove backup", "refresh backup"])
+def test_an_audio_import_winning_the_history_lock_applies_a_reduction_safely(
+    monkeypatch, tmp_path, blocked
+):
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=0))
+    history_path = tmp_path / "history.json"
+    history_backup = backup_path(history_path)
+    history = TranscriptHistoryStore(history_path)
+    path = tmp_path / "import.wav"
+    path.write_bytes(b"RIFF")
+    controller, _app = _make_controller(
+        settings_store=settings_store, history_store=history
+    )
+    started = threading.Event()
+    finish = threading.Event()
+
+    class Transcriber:
+        def transcribe_batch(self, _path):
+            started.set()
+            assert finish.wait(timeout=3)
+            return "New audio import"
+
+    write = persistence.atomic_write_text
+    unlink = Path.unlink
+
+    def refuse_refresh(file, *args, **kwargs):
+        if file == history_backup and blocked in {"refresh backup", "remove backup"}:
+            raise PermissionError("backup cannot be refreshed")
+        return write(file, *args, **kwargs)
+
+    def refuse_removal(file, *args, **kwargs):
+        if file == history_backup and blocked == "remove backup":
+            raise PermissionError("backup cannot be removed")
+        return unlink(file, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_args, **_kwargs: Transcriber()
+    )
+    try:
+        controller._on_transcription_ready("First dictation")
+        controller._on_transcription_ready("Second dictation")
+        resident = history.load()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(controller.transcribe_audio_file, str(path))
+            assert started.wait(timeout=2)
+            settings_store.update_fields(history_max_items=1)
+            with monkeypatch.context() as fault:
+                fault.setattr(persistence, "atomic_write_text", refuse_refresh)
+                fault.setattr(Path, "unlink", refuse_removal)
+                finish.set()
+                ok, result = pending.result(timeout=3)
+                if blocked == "remove backup":
+                    assert not ok
+                    assert "New audio import" in result
+                    with pytest.raises(
+                        PermissionError, match="backup cannot be removed"
+                    ):
+                        history.apply_max_items(1)
+                else:
+                    assert (ok, result) == (True, "New audio import")
+                    assert history.apply_max_items(1) == 0
+
+        if blocked == "remove backup":
+            assert history.load() == resident
+            history_path.unlink()
+            assert TranscriptHistoryStore(history_path).load() == resident
+        else:
+            assert [entry.text for entry in history.load()] == ["New audio import"]
+            history_path.unlink()
+            expected = [] if blocked == "refresh backup" else ["New audio import"]
+            assert [
+                entry.text for entry in TranscriptHistoryStore(history_path).load()
+            ] == expected
     finally:
         controller.shutdown()
 
