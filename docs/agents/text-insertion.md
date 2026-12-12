@@ -204,10 +204,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     `GetGUIThreadInfo` runs after the foreground sample and may have reported
     a control in another top-level window on the same GUI thread. A missing or
     different root refuses the paste.
-    A live streaming partial additionally requires the recorded focus and
-    caret at dispatch in every paste mode. Changing edit fields inside the
-    same window during the clipboard or modifier wait otherwise redirects
-    Ctrl+V while the top-level handle still matches.
+    The controller checks the native focus and caret again in every paste
+    mode, including a zero-event SendInput retry. A non-live paste uses the
+    field it found after bringing the selected window forward. A live partial
+    uses the recording's original field. Changing between native edit fields
+    during the clipboard or modifier wait refuses the paste even when the
+    top-level window stayed the same. A refused live partial stays uncommitted.
   - `wait_for_modifier_release` (bounded poll) runs before the clipboard is
     touched, or a hotkey's held Ctrl/Alt turns Ctrl+V into a no-op. WM_PASTE
     skips it.

@@ -4,12 +4,14 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from conftest import FakeSettingsStore, FakeWindowFocusHelper, make_controller
 
 import stt_app.text_inserter as text_inserter
 from stt_app.config import (
     CLIPBOARD_RESTORE_RETRY_ATTEMPTS,
     CLIPBOARD_RESTORE_RETRY_DELAY_S,
 )
+from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import (
     INPUT,
     ClipboardContentionError,
@@ -3544,7 +3546,7 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
             "transcript",
             target_hwnd=100,
             paste_mode="auto",
-            live_focus_guard=lambda: same_control,
+            focus_guard=lambda: same_control,
         )
 
     assert send_input.batches == [4] * zeroes
@@ -3691,6 +3693,76 @@ def test_native_sendinput_uses_foreground_without_sending_to_the_child(
     )
     assert delivered == ["transcript"]
     assert scheduler.fire_pending() == 1
+    assert clipboard.text == "Guten Tag"
+
+
+@pytest.mark.parametrize("mode", ["auto", "send_input"])
+@pytest.mark.parametrize("change", ["before_send", "before_retry", None])
+def test_controller_binds_non_live_paste_to_the_newly_selected_native_field(
+    monkeypatch, mode, change
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    focus = FakeWindowFocusHelper()
+    # The field on the recording snapshot no longer has focus when the
+    # result is ready. The field currently selected in that window is valid.
+    focus.current_focus = focus.current_caret = 102
+    monkeypatch.setattr(backend, "get_foreground_window", focus.get_foreground_window)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+    monkeypatch.setattr(backend, "wait_for_paste_target_ready", lambda *_args: True)
+    monkeypatch.setattr(text_inserter, "SENDINPUT_RETRY_SLEEP_S", 0)
+
+    def change_focus():
+        focus.current_focus = focus.current_caret = 103
+
+    def settle(_seconds):
+        if change == "before_send":
+            change_focus()
+
+    delivered = []
+
+    def deliver(count):
+        if change == "before_retry" and focus.current_focus == 102:
+            change_focus()
+            return 0
+        delivered.append((focus.current_focus, clipboard.text))
+        return count
+
+    send_input = _FakeSendInput(deliver)
+    monkeypatch.setattr(text_inserter.ctypes, "WinDLL", _fake_user32(send_input))
+    copied = []
+    monkeypatch.setattr("stt_app.controller.copy_text", copied.append)
+    scheduler = RecordingScheduler()
+    controller, _ = make_controller(
+        text_inserter=TextInserter(
+            backend=backend, sleep_fn=settle, schedule_fn=scheduler
+        ),
+        window_focus_helper=focus,
+        settings_store=FakeSettingsStore(AppSettings(paste_mode=mode)),
+    )
+    captured = focus.capture_target_signature()
+
+    inserted = controller._insert_text_at_target(
+        "transcript",
+        restore_focus=True,
+        target_handle=captured[0],
+        target_signature=captured,
+    )
+
+    if change is None:
+        assert inserted
+        assert delivered == [(102, "transcript")]
+        assert scheduler.fire_pending() == 1
+    else:
+        assert delivered == []
+        assert not inserted
+        assert not controller._last_insert_may_have_pasted
+        assert controller._insert_action_text == "transcript"
+        assert send_input.batches == ([4] if change == "before_retry" else [])
+    assert copied == []
     assert clipboard.text == "Guten Tag"
 
 

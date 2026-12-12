@@ -10928,6 +10928,7 @@ class DictationController(QtCore.QObject):
         self._last_insert_offered = False
         self._last_insert_foreground = None
         paste_foreground: int | None = None
+        focus_guard = self._is_stream_target_active if not restore_focus else None
         try:
             if not handle:
                 raise TextInsertionError(
@@ -10954,17 +10955,21 @@ class DictationController(QtCore.QObject):
                         "Target window focus could not be restored; transcript was "
                         "not pasted into another window."
                     )
-                if self._settings.paste_mode != "send_input" and callable(
+                if callable(
                     getattr(self._window_focus_helper, "get_focus_signature", None)
                 ):
-                    # WM_PASTE addresses a control directly, including as the
-                    # Auto fallback. Read it after bringing the target window
-                    # forward, so a field focused since recording gets the text.
+                    # The field selected after bringing the window forward
+                    # gets the transcript, even if focus moved since recording.
                     signature = self._current_focus_signature()
                     if signature and signature[0] and signature[0] != handle:
                         raise TextInsertionError(
                             "Target window focus changed before insertion."
                         )
+                    if signature and signature[0] == handle:
+
+                        def focus_guard() -> bool:
+                            return self._current_focus_signature() == signature
+
             insert_hwnd = self._target_insert_window(
                 signature if signature and signature[0] == handle else None, handle
             )
@@ -10992,11 +10997,7 @@ class DictationController(QtCore.QObject):
                 restore_clipboard=not bool(
                     getattr(self._settings, "keep_transcript_in_clipboard", False)
                 ),
-                **(
-                    {}
-                    if restore_focus
-                    else {"live_focus_guard": self._is_stream_target_active}
-                ),
+                focus_guard=focus_guard,
             )
         except TextInsertionError as exc:
             # Two failure paths happen *after* the paste keystroke went out, so

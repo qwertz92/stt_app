@@ -3,6 +3,17 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12: Keep Ctrl+V in its selected native field
+
+The foreground HWND stayed the same when focus moved between native fields
+during a clipboard transaction. Auto and SendInput could then paste a batch
+result into the newer field despite having selected the earlier one. A
+non-live paste now snapshots focus after activating its window and uses the
+live paste's dispatch and retry guard with that snapshot. Synthetic tests
+switch fields at the clipboard settle and after a zero-event SendInput.
+They also verify that a field selected before the transaction still takes
+the paste.
+
 ## 2026-12-12: Check failed microphone startup across the handshake
 
 A runtime test intermittently saw the lease still in use after a capture

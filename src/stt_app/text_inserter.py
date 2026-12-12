@@ -49,6 +49,11 @@ except Exception:  # pragma: no cover - import guarded for testability
 
 _LOGGER = logging.getLogger(__name__)
 
+_PASTE_FIELD_CHANGED = (
+    "The focused field changed before the paste. "
+    "Focus the field you want and choose Insert."
+)
+
 # One id per paste transaction, so the `paste_transaction` line and the
 # `clipboard_restore` line(s) that belong to it can be read together in a log
 # where several dictations interleave. Process-wide and never reset: a
@@ -1754,8 +1759,7 @@ class Win32ClipboardBackend:
                 or self.get_foreground_window() != expected_top_level_hwnd
             ):
                 raise TextInsertionError(
-                    "The focused field changed before the paste. "
-                    "Focus the field you want and choose Insert.",
+                    _PASTE_FIELD_CHANGED,
                     allow_clipboard_fallback=False,
                 )
         sent, last_error = self._send_message_timeout_result(
@@ -2064,7 +2068,7 @@ class TextInserter:
         paste_mode: str,
         restore_clipboard: bool = True,
         expected_foreground_hwnd: int | None = None,
-        live_focus_guard: Callable[[], bool] | None = None,
+        focus_guard: Callable[[], bool] | None = None,
     ) -> bool:
         with self._insert_lock:
             record = _TransactionRecord(
@@ -2084,7 +2088,7 @@ class TextInserter:
                     record,
                     restore_clipboard=restore_clipboard,
                     expected_foreground_hwnd=expected_foreground_hwnd,
-                    live_focus_guard=live_focus_guard,
+                    focus_guard=focus_guard,
                 )
                 record.outcome = "pasted"
                 return True
@@ -2116,7 +2120,7 @@ class TextInserter:
         *,
         restore_clipboard: bool,
         expected_foreground_hwnd: int | None,
-        live_focus_guard: Callable[[], bool] | None,
+        focus_guard: Callable[[], bool] | None,
     ) -> None:
         """The transaction itself. The caller holds `_insert_lock` and logs.
 
@@ -2279,7 +2283,7 @@ class TextInserter:
                 text,
                 recheck_foreground,
                 expected_foreground_hwnd=expected_foreground_hwnd,
-                live_focus_guard=live_focus_guard,
+                focus_guard=focus_guard,
             )
             paste_sent = True
             record.actual_mode = actual_mode
@@ -2485,14 +2489,14 @@ class TextInserter:
         recheck_foreground: Callable[[], None],
         *,
         expected_foreground_hwnd: int | None,
-        live_focus_guard: Callable[[], bool] | None,
+        focus_guard: Callable[[], bool] | None,
     ) -> str:
-        def check_live_focus() -> None:
-            if live_focus_guard is None:
+        def check_focus() -> None:
+            if focus_guard is None:
                 return
-            if not live_focus_guard():
+            if not focus_guard():
                 raise TextInsertionError(
-                    "Live paste canceled because the recording field lost focus.",
+                    _PASTE_FIELD_CHANGED,
                     allow_clipboard_fallback=False,
                 )
             # The controller's focus resolver skips this app's own popups.
@@ -2507,9 +2511,9 @@ class TextInserter:
                     "Paste canceled because a Ctrl, Alt, Shift, or Windows key "
                     "was pressed. Release the keys and retry."
                 )
-            check_live_focus()
+            check_focus()
 
-        check_live_focus()
+        check_focus()
         if isinstance(self._backend, Win32ClipboardBackend):
             return self._backend.send_paste_with_mode(
                 mode,
@@ -3237,7 +3241,7 @@ class TextInserter:
         restore_clipboard: bool = True,
         *,
         expected_foreground_hwnd: int | None = None,
-        live_focus_guard: Callable[[], bool] | None = None,
+        focus_guard: Callable[[], bool] | None = None,
     ) -> bool:
         if not text or not text.strip():
             return False
@@ -3247,7 +3251,7 @@ class TextInserter:
             paste_mode=paste_mode,
             restore_clipboard=restore_clipboard,
             expected_foreground_hwnd=expected_foreground_hwnd,
-            live_focus_guard=live_focus_guard,
+            focus_guard=focus_guard,
         )
 
 
