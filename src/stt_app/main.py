@@ -221,6 +221,19 @@ def _connect_tray_notifications(tray_icon, controller) -> None:
     set_node_packages_notice_handler(controller.node_packages_not_updated.emit)
 
 
+def _report_profile_failure(location: str) -> None:
+    styled_message_box(
+        icon=QtWidgets.QMessageBox.Critical,
+        title=APP_DISPLAY_NAME,
+        text=(
+            f"{APP_DISPLAY_NAME} could not open or lock its settings folder. "
+            f"Check that you can write to this location and try again.\n\n{location}"
+        ),
+        buttons=QtWidgets.QMessageBox.Ok,
+        default_button=QtWidgets.QMessageBox.Ok,
+    ).exec()
+
+
 def run() -> int:
     # SSL: trust OS certificate store (handles corporate proxies like Zscaler)
     # and synchronize env vars so all HTTP libraries use the same CA bundle.
@@ -238,9 +251,17 @@ def run() -> int:
     # including the ones built by the QMessageBox convenience statics.
     install_selectable_message_text(app)
 
-    instance_lock = QtCore.QLockFile(str(appdata_root() / "stt_app.lock"))
+    try:
+        profile = appdata_root()
+    except OSError as exc:
+        _report_profile_failure(exc.filename or str(exc))
+        return 1
+    instance_lock = QtCore.QLockFile(str(profile / "stt_app.lock"))
     instance_lock.setStaleLockTime(0)
     if not instance_lock.tryLock(0):
+        if instance_lock.error() != QtCore.QLockFile.LockError.LockFailedError:
+            _report_profile_failure(str(profile))
+            return 1
         styled_message_box(
             icon=QtWidgets.QMessageBox.Information,
             title=APP_DISPLAY_NAME,

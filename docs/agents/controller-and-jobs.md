@@ -9,6 +9,10 @@ order is kept, so "above/below" refers to this file; "Known limitations" is
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-jobs.md` (original AGENTS.md: `df2642a`).
 
+- **Startup reports lock contention separately from profile errors.**
+  Only `QLockFile.LockFailedError` indicates another instance. If creating
+  the profile or opening its lock fails, surface the location before the
+  logger is available and return a failure code.
 - **Associate queued microphone and transcription events with their owner**
   (2026-12-02). VAD stops carry the capture object and streaming partials
   carry their session token. The Qt receiver checks that identity. A failed

@@ -2053,3 +2053,60 @@ def test_a_mode_only_notice_is_titled_for_the_mode(monkeypatch):
         )
 
     assert titles == ["Dictation mode changed", "Speech model updated"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["LockFailedError", "PermissionError", "UnknownError", "profile"]
+)
+def test_startup_distinguishes_instance_from_profile_failure(
+    monkeypatch, tmp_path, failure
+):
+    app = SimpleNamespace(
+        setApplicationName=lambda _: None,
+        setWindowIcon=lambda _: None,
+        setQuitOnLastWindowClosed=lambda _: None,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "QtWidgets",
+        SimpleNamespace(QApplication=lambda _: app, QMessageBox=QtWidgets.QMessageBox),
+    )
+    monkeypatch.setattr(main_module, "load_app_icon", lambda: None)
+    for name in (
+        "inject_system_trust_store",
+        "sync_ca_bundle_env_vars",
+        "_set_windows_app_user_model_id",
+        "install_selectable_message_text",
+    ):
+        monkeypatch.setattr(main_module, name, lambda *_: None)
+    messages = []
+
+    def profile():
+        if failure == "profile":
+            raise PermissionError(13, "Access denied", str(tmp_path))
+        return tmp_path
+
+    class RefusedLock(QtCore.QLockFile):
+        def tryLock(self, timeout):
+            return False
+
+        def error(self):
+            return getattr(self.LockError, failure)
+
+    def show(**options):
+        messages.append(options)
+        return SimpleNamespace(exec=lambda: None)
+
+    monkeypatch.setattr(main_module, "appdata_root", profile)
+    monkeypatch.setattr(QtCore, "QLockFile", RefusedLock)
+    monkeypatch.setattr(main_module, "styled_message_box", show)
+    result = main_module.run()
+    assert len(messages) == 1
+    if failure == "LockFailedError":
+        assert result == 0
+        assert "already running" in messages[0]["text"]
+    else:
+        assert result != 0
+        assert "already running" not in messages[0]["text"]
+        assert str(tmp_path) in messages[0]["text"]
+        assert messages[0]["icon"] == QtWidgets.QMessageBox.Critical

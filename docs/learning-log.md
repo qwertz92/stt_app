@@ -24,6 +24,13 @@ uses the WAV's own recording identity and archive path. The synthetic test
 queues the failure from a callback thread during Stop and checks the message,
 the History link and the WAV and id delivered by Retry.
 
+## 2026-12-12: Identify startup failures before logging is available
+
+A profile with restricted write access could produce either an uncaught
+directory creation error or an "already running" message and a successful
+exit. Startup now shows the affected location and exits with an error.
+The normal second-launch path stays informational.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback
