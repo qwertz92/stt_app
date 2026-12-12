@@ -255,7 +255,7 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("azure", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -279,12 +279,12 @@ class AzureLlmSpeechTranscriber(ProgressReporter, ITranscriber):
             # of the base timeout (an hour-long part is what the 120 s alone
             # cut off). Audio whose duration cannot be read keeps the base.
             timeout = self._request_timeout_s + wav_seconds(audio_source)
-            self._raise_if_canceled()
+            self._raise_if_batch_upload_canceled()
             with open_request(
                 req,
                 timeout=timeout,
                 provider_name="Azure LLM Speech",
-                check_upload=self._raise_if_canceled,
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 return self._parse_transcript(resp.read())
         except FileNotFoundError as exc:

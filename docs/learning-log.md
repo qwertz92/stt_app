@@ -78,6 +78,11 @@ Agents and developers: use this as a knowledge base for past issues and solution
   window open. All eleven REST engines now check again before handing the
   audio body to the socket. A transport double cancels during the handshake
   and checks that only headers can have left the process.
+- Quit during the handshake still let a dictation and an import send their
+  audio. The shared batch upload check now sees the shutdown signal before
+  unfinished-recording saves and job cancellation, including on the file
+  paths without a dictation job. Existing uploads and job waits keep their
+  provider-specific shutdown behavior.
 - The GUI benchmark stays offline after inventory. The frozen check reports
   missing device cases separately and requires a completed worker protocol.
 - The import tests caught an incomplete Node state double after the fallback

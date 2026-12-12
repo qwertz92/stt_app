@@ -338,7 +338,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
     unstarted future, marks the job's recording canceled
     (`_mark_job_recording_canceled`, keyed; unknown id only while
     foreground). Stopping the pending finalize clears the session so the
-    next recording is not blocked. Remote providers only skip-if-not-started.
+    next recording is not blocked. Remote batch providers skip each audio
+    request whose body has not started. The same check observes Quit before
+    shutdown marks individual jobs as aborting, including for audio-file
+    workers that have no dictation job.
   - Queue rows scroll in `_queue_scroll` past `OVERLAY_QUEUE_MAX_HEIGHT`;
     `_apply_queue_scroll_height` keeps `OVERLAY_DETAIL_MIN_HEIGHT` using the
     *layout* sizeHint; `set_transcription_queue` re-asserts size after the

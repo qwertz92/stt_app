@@ -17,7 +17,11 @@ import pytest
 
 from stt_app.transcriber import assemblyai_provider, groq_provider
 from stt_app.transcriber._sdk_http_deadline import SDKDeadlineTransport
-from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionCanceled,
+    TranscriptionError,
+    request_transcription_shutdown,
+)
 
 _SDK_REQUEST_TIMEOUT = 1.2
 _SLOW_BYTES = 100
@@ -122,8 +126,9 @@ def audio():
 
 @pytest.mark.parametrize("engine", ["groq", "assemblyai"])
 @pytest.mark.parametrize("cancel_before_body", [False, True])
+@pytest.mark.parametrize("quit_app", [False, True], ids=["cancel-job", "quit-app"])
 def test_sdk_audio_upload_checks_cancellation_at_its_first_body_chunk(
-    engine, cancel_before_body, monkeypatch, audio
+    engine, cancel_before_body, quit_app, monkeypatch, audio
 ):
     """Stub the asynchronous network boundary while keeping both real SDKs."""
     import assemblyai
@@ -136,8 +141,14 @@ def test_sdk_audio_upload_checks_cancellation_at_its_first_body_chunk(
     uploaded = bytearray()
     canceled = False
 
-    async def send(_client, request, *, stream):
+    def cancel():
         nonlocal canceled
+        if quit_app:
+            request_transcription_shutdown()
+        else:
+            canceled = True
+
+    async def send(_client, request, *, stream):
         method, path = request.method, request.url.path
         requests.append((method, path))
         assert stream is True
@@ -145,11 +156,11 @@ def test_sdk_audio_upload_checks_cancellation_at_its_first_body_chunk(
         if is_upload and cancel_before_body:
             # Simulate cancel during connection setup, after both the SDK
             # and its transport have begun the request, before body writes.
-            canceled = True
+            cancel()
         async for chunk in request.stream:
             if is_upload and chunk:
                 uploaded.extend(chunk)
-                canceled = True  # An upload already in progress still finishes.
+                cancel()  # An upload already in progress still finishes.
         if engine == "groq":
             return httpx.Response(
                 200,
@@ -200,16 +211,19 @@ def test_sdk_audio_upload_checks_cancellation_at_its_first_body_chunk(
             assert requests == [("POST", upload_path)]
             assert not uploaded
         else:
-            assert transcriber.transcribe_batch(audio) == "transcribed speech"
+            if quit_app and engine == "assemblyai":
+                # An accepted audio upload still creates its job. The
+                # existing shutdown rule then stops waiting for that job.
+                with pytest.raises(TranscriptionError, match="local-job-id"):
+                    transcriber.transcribe_batch(audio)
+            else:
+                assert transcriber.transcribe_batch(audio) == "transcribed speech"
             assert audio in uploaded
             expected = [("POST", upload_path)]
             if engine == "assemblyai":
-                expected.extend(
-                    [
-                        ("POST", "/v2/transcript"),
-                        ("GET", "/v2/transcript/local-job-id"),
-                    ]
-                )
+                expected.append(("POST", "/v2/transcript"))
+                if not quit_app:
+                    expected.append(("GET", "/v2/transcript/local-job-id"))
             assert requests == expected
 
 

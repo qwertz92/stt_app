@@ -417,6 +417,12 @@ class ITranscriber(ABC):
         if self._is_cancel_requested():
             raise TranscriptionCanceled()
 
+    def _raise_if_batch_upload_canceled(self) -> None:
+        """Check for Quit or Cancel before sending a new batch audio body."""
+        if transcription_shutdown_requested():
+            raise TranscriptionCanceled("The application is shutting down.")
+        self._raise_if_canceled()
+
     def set_language_mode(self, mode: str) -> None:
         """Apply a language selection to an already-created transcriber.
 

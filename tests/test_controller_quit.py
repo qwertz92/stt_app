@@ -4,6 +4,8 @@ does, and which recordings a quit keeps for the next start."""
 from __future__ import annotations
 
 import concurrent.futures
+import http.client
+import io
 import logging
 import os
 import threading
@@ -25,6 +27,8 @@ from conftest import (
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
 from stt_app.settings_store import AppSettings
+from stt_app.transcriber.base import request_transcription_shutdown
+from stt_app.transcriber.openai_provider import OpenAITranscriber
 from stt_app.transcript_history import TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
@@ -166,6 +170,63 @@ def test_quit_waits_for_a_file_transcription_through_history_commit(
     assert controller.quit_pending_work().transcribing == 0
     assert history.load()[0].text == "transcript"
     assert source.read_bytes() == b"RIFF original audio"
+    _ = app
+
+
+@pytest.mark.parametrize("entry_point", ["dictation", "import"])
+def test_quit_during_connection_sends_no_audio(monkeypatch, tmp_path, entry_point):
+    controller, app, _overlay, _unfinished, history = _controller(
+        monkeypatch, tmp_path, engine="openai"
+    )
+    transcriber = OpenAITranscriber(api_key="synthetic-key")
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: transcriber
+    )
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    sent = []
+
+    class Connection:
+        def sendall(self, data):
+            sent.append(data)
+
+        def makefile(self, *_args, **_kwargs):
+            reply = b'{"text":"finished"}'
+            return io.BytesIO(
+                b"HTTP/1.1 200 OK\r\nContent-Length: "
+                + str(len(reply)).encode()
+                + b"\r\n\r\n"
+                + reply
+            )
+
+        def close(self):
+            pass
+
+    def connect(connection):
+        # Shutdown publishes this before it saves unfinished work and marks
+        # running dictation jobs as aborting. Imports have no such job flag.
+        request_transcription_shutdown()
+        connection.sock = Connection()
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
+    audio = b"RIFF synthetic audio"
+    try:
+        if entry_point == "dictation":
+            token = controller._next_request_token()
+            job = controller._register_transcription_job(
+                token, controller.settings, "batch", source_recording_id=""
+            )
+            controller._transcribe_worker(token, audio, controller.settings, job)
+        else:
+            controller._executor = _DoneExecutor()
+            source = tmp_path / "import.wav"
+            source.write_bytes(audio)
+            controller.transcribe_audio_file(str(source))
+
+        assert len(sent) == 1 and sent[0].endswith(b"\r\n\r\n")
+        assert not history.load()
+    finally:
+        controller.shutdown()
     _ = app
 
 

@@ -25,7 +25,11 @@ from stt_app.config import (
 )
 from stt_app.transcriber import custom_endpoint_provider as provider_module
 from stt_app.transcriber._http_utils import redirect_keeps_origin
-from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionCanceled,
+    TranscriptionError,
+    request_transcription_shutdown,
+)
 from stt_app.transcriber.custom_endpoint_provider import (
     CustomEndpointModel,
     CustomEndpointTranscriber,
@@ -576,16 +580,22 @@ def test_a_401_reruns_the_command_once_and_retries(runs, server):
 
 @pytest.mark.parametrize("api_mode", ["transcriptions", "chat"])
 @pytest.mark.parametrize("cancel_during_refresh", [False, True])
+@pytest.mark.parametrize("quit_app", [False, True], ids=["cancel-job", "quit-app"])
 def test_cancel_during_the_key_command_prevents_the_next_upload(
-    monkeypatch, server, api_mode, cancel_during_refresh
+    monkeypatch, server, api_mode, cancel_during_refresh, quit_app
 ):
     helper_calls = 0
     canceled = False
+    cancel_at = 2 if cancel_during_refresh else 1
 
     def run_helper(*_args, **_kwargs):
         nonlocal helper_calls, canceled
         helper_calls += 1
-        canceled = helper_calls == (2 if cancel_during_refresh else 1)
+        if helper_calls == cancel_at:
+            if quit_app:
+                request_transcription_shutdown()
+            else:
+                canceled = True
         return _completed(f"synthetic-token-{helper_calls}\n")
 
     monkeypatch.setattr(provider_module, "run_bounded", run_helper)
@@ -596,7 +606,7 @@ def test_cancel_during_the_key_command_prevents_the_next_upload(
     with pytest.raises(TranscriptionCanceled):
         transcriber.transcribe_batch(WAV)
 
-    assert helper_calls == (2 if cancel_during_refresh else 1)
+    assert helper_calls == cancel_at
     assert len(fake.requests) == (1 if cancel_during_refresh else 0)
 
 

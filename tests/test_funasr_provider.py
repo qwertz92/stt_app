@@ -16,7 +16,11 @@ from unittest.mock import patch
 
 import pytest
 
-from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionCanceled,
+    TranscriptionError,
+    request_transcription_shutdown,
+)
 from stt_app.transcriber.funasr_provider import (
     DEFAULT_FUNASR_MODEL,
     FunAsrTranscriber,
@@ -432,6 +436,19 @@ class TestFunAsrInit:
 
 
 class TestFunAsrBatch:
+    def test_quit_before_connect_skips_the_upload(self):
+        transcriber = FunAsrTranscriber(api_key="synthetic-key")
+        transcriber.set_progress_callback(
+            lambda _text: request_transcription_shutdown()
+        )
+        with (
+            patch.object(transcriber, "_connect") as connect,
+            pytest.raises(TranscriptionCanceled),
+        ):
+            transcriber.transcribe_batch(_wav_bytes())
+
+        connect.assert_not_called()
+
     @pytest.mark.parametrize("cancel_during_open", [True, False])
     def test_cancel_before_audio_is_sent(self, cancel_during_open):
         canceled = False

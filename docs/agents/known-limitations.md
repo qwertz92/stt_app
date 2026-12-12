@@ -98,8 +98,9 @@ History layout and native runtime cleanup in its
 - **Remote batch parts are independent**: a sentence across a cut is split,
   language detection runs per part, no previous-part prompt (vocabulary goes
   with every part). A cancel between parts discards finished parts (audio
-  stays reachable via Import/recovery, not Retry); a request in flight runs on.
-  Neither Cancel nor Quit ends it; its socket bound does. For Google Gemini
+  stays reachable via Import/recovery, not Retry). Cancel and Quit can stop a
+  new upload after connection setup. An HTTP request whose body has started
+  runs on until its socket bound. For Google Gemini
   that bound is 120 s plus the part's length (`_REQUEST_BASE_TIMEOUT_S`, the
   request is synchronous), so up to about 32 minutes for a 30-minute part.
   By design: a previous-part prompt differs per provider and is not offered

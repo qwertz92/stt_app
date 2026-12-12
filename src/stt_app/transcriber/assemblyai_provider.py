@@ -240,7 +240,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
 
         def check_upload_canceled(request: httpx.Request) -> None:
             if request.url.path.endswith(aai.api.ENDPOINT_UPLOAD):
-                self._raise_if_canceled()
+                self._raise_if_batch_upload_canceled()
 
         class BatchClient(aai.Client):
             def __init__(self, *, api_key) -> None:
@@ -462,7 +462,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
             )
             if self._progress_callback is not None:
                 self._emit_progress("Uploading audio to AssemblyAI...")
-                self._raise_if_canceled()
+                self._raise_if_batch_upload_canceled()
                 audio_url = transcriber.upload_file(file_path)
                 self._emit_progress(
                     "Upload complete. Submitting transcription to AssemblyAI..."
@@ -473,7 +473,7 @@ class AssemblyAITranscriber(ProgressReporter, ITranscriber):
                     transcript = transcriber.submit(audio_url, config=config)
                 self._emit_progress("AssemblyAI is transcribing audio...")
             else:
-                self._raise_if_canceled()
+                self._raise_if_batch_upload_canceled()
                 with model_refusal_marked():
                     transcript = transcriber.submit(file_path, config=config)
             transcript = self._wait_for_transcript(aai, transcript, client)

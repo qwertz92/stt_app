@@ -30,11 +30,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   the HTTP reader matched a credential before applying its text limit.
 - **Check a batch upload after preparation and before the first body byte.**
   A progress callback, DNS lookup or TLS handshake can outlast the job.
-  Pass the cancel check to `open_request` on each audio POST. Its iterable
-  body polls once after headers, retaining the original Content-Length.
+  The batch upload check reads both the job's cancel hook and the process-wide
+  shutdown flag. Quit publishes that flag before saving unfinished work.
+  Imports, History retranscriptions and recovered recordings use the same
+  guard even though they have no dictation job. Check each new request,
+  including subsequent parts and token retries. Pass the check to
+  `open_request` on each audio POST. Its iterable body polls once after
+  headers, retaining the original Content-Length.
   Request headers can already have been sent. Once the audio upload starts,
-  let it complete and preserve its result. Polls, cleanup and follow-up
-  requests for an already uploaded recording do not carry the audio check.
+  let the HTTP request complete. Polls, cleanup and follow-up requests for an
+  already uploaded recording keep their own rules for shutdown.
 - **Bound a REST request by elapsed time.** One monotonic deadline covers
   setup, upload, TLS, redirects and response reads. A timed-out operating
   system resolver can finish only in a bounded pool of background threads
@@ -60,9 +65,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Both providers check for cancellation before calling the SDK. The HTTPX
   body stream checks again before yielding its first nonempty audio upload
   chunk, after DNS, connection and TLS setup. Once the upload starts,
-  AssemblyAI still submits and polls the job, and Groq still reads the
-  response. Groq unwraps the SDK's connection error only when its cause
-  is the transport's cancellation.
+  AssemblyAI still submits the job and uses its normal polling rules, and
+  Groq still reads the response. Groq unwraps the SDK's connection error
+  only when its cause is the transport's cancellation.
 
 - **A vendor's superseded model is removed, and a saved choice of it is moved
   once with a notice (2026-11-24, owner's rule).** The app offers a vendor's
@@ -298,9 +303,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   bounded SDK transport from the same batch client. Tests pin the shape (installed SDK
   with a stub raising on a second poll; a fake poisoning `get_by_id`).
 - **Fun-ASR receive loop** (`funasr_provider.py`):
-  - **Cancel before upload**: the batch worker checks after opening the
-    WebSocket and after receiving `task-started`. A cancellation at either
-    boundary closes the connection before sending any recording audio.
+  - **Cancel before upload**: the batch worker checks Cancel and Quit before
+    opening the WebSocket, after it opens, and after receiving `task-started`.
+    A stop after opening closes the connection before sending any recording audio.
     Each subsequent frame and the finish message check again.
   - **An empty-text final ends the sentence with the pending partial**
     (`result-generated`, `sentence_end`, empty `text` used to drop it and

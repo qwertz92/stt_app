@@ -136,7 +136,9 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 "Groq",
                 verify=verify,
                 default_timeout=60,
-                check_upload_canceled=lambda _request: self._raise_if_canceled(),
+                check_upload_canceled=lambda _request: (
+                    self._raise_if_batch_upload_canceled()
+                ),
             ),
         )
         # A failed response can arrive after the service accepted the audio.
@@ -172,7 +174,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
                 self._transcribe_request,
                 limit=remote_batch_part_limit("groq", self._model),
                 progress_text=_UPLOAD_PROGRESS,
-                raise_if_canceled=self._raise_if_canceled,
+                raise_if_canceled=self._raise_if_batch_upload_canceled,
                 silence_threshold=self._silence_gate_threshold,
             )
 
@@ -215,7 +217,7 @@ class GroqTranscriber(ProgressReporter, ITranscriber):
             with open(file_path, "rb") as audio_file:
                 kwargs["file"] = (Path(file_path).name, audio_file)
                 self._emit_progress(progress_text)
-                self._raise_if_canceled()
+                self._raise_if_batch_upload_canceled()
                 transcription = client.audio.transcriptions.create(**kwargs)
 
             # response_format="text" returns a string directly.

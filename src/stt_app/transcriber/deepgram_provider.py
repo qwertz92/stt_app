@@ -404,12 +404,12 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to Deepgram and waiting for transcription..."
             )
-            self._raise_if_canceled()
+            self._raise_if_batch_upload_canceled()
             with open_request(
                 req,
                 timeout=120,
                 provider_name="Deepgram",
-                check_upload=self._raise_if_canceled,
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 payload = resp.read()
 

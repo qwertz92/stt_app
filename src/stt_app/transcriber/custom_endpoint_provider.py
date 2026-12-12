@@ -555,7 +555,9 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             provider_name=self._name,
             redirect_hint=self._redirect_hint,
             max_response_bytes=max_bytes + 1,
-            check_upload=self._raise_if_canceled if request.data is not None else None,
+            check_upload=self._raise_if_batch_upload_canceled
+            if request.data is not None
+            else None,
         ) as resp:
             payload = resp.read(max_bytes + 1)
         if len(payload) > max_bytes:
@@ -828,7 +830,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             partial(self._transcribe_request, request_tokens=[]),
             limit=remote_batch_part_limit(self._engine, self._model, self._api_mode),
             progress_text=self._upload_progress,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -882,7 +884,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
             request_tokens=request_tokens,
-            check_canceled=self._raise_if_canceled,
+            check_canceled=self._raise_if_batch_upload_canceled,
         )
         # The request asks for `response_format=json`, so a body that is not
         # JSON -- "Internal Server Error" from a proxy -- is an error, not a
@@ -965,7 +967,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
             request_tokens=request_tokens,
-            check_canceled=self._raise_if_canceled,
+            check_canceled=self._raise_if_batch_upload_canceled,
         )
 
     def _chat_transcribe(

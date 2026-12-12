@@ -305,7 +305,7 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
             return pcm16_wav_of(
                 source,
                 target_rate=AUDIO_SAMPLE_RATE,
-                check_canceled=self._raise_if_canceled,
+                check_canceled=self._raise_if_batch_upload_canceled,
             )
         except TranscriptionError as exc:
             if type(exc) is not TranscriptionError:
@@ -325,7 +325,7 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("gemini", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -345,12 +345,12 @@ class GeminiTranscriber(ProgressReporter, ITranscriber):
             request.add_header("Content-Type", "application/json")
             request.add_header("Accept", "application/json")
             self._emit_progress(progress_text)
-            self._raise_if_canceled()
+            self._raise_if_batch_upload_canceled()
             with open_request(
                 request,
                 timeout=_REQUEST_BASE_TIMEOUT_S + wav_seconds(audio),
                 provider_name=_PROVIDER_NAME,
-                check_upload=self._raise_if_canceled,
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:

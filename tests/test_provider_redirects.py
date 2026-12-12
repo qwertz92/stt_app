@@ -23,7 +23,11 @@ import pytest
 
 from stt_app.config import ENGINE_LABELS
 from stt_app.transcriber import _http_utils
-from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
+from stt_app.transcriber.base import (
+    TranscriptionCanceled,
+    TranscriptionError,
+    request_transcription_shutdown,
+)
 
 KEY = "secret-key-0123456789"
 UNSAFE_KEYS = (
@@ -311,7 +315,8 @@ def test_cancel_after_preparation_never_opens_an_upload(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", BATCH_ENGINES)
-def test_cancel_during_connection_setup_sends_no_audio(monkeypatch, engine):
+@pytest.mark.parametrize("quit_app", [False, True], ids=["cancel-job", "quit-app"])
+def test_cancel_during_connection_setup_sends_no_audio(monkeypatch, engine, quit_app):
     _, transcriber = _build(engine, KEY)
     sent = []
     connected = False
@@ -331,18 +336,24 @@ def test_cancel_during_connection_setup_sends_no_audio(monkeypatch, engine):
         nonlocal connected
         connected = True
         connection.sock = Connection()
+        if quit_app:
+            request_transcription_shutdown()
 
     monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.setenv("no_proxy", "*")
     monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
-    transcriber.set_cancel_check(lambda: connected)
+    if not quit_app:
+        transcriber.set_cancel_check(lambda: connected)
     with pytest.raises(TranscriptionCanceled):
         transcriber.transcribe_batch(WAV)
     assert connected and closed
     assert not sent or sent[0].endswith(b"\r\n\r\n")
 
 
-def test_original_audio_bytes_and_framing_survive_the_last_cancel_check(monkeypatch):
+@pytest.mark.parametrize("quit_app", [False, True], ids=["cancel-job", "quit-app"])
+def test_original_audio_bytes_and_framing_survive_the_last_cancel_check(
+    monkeypatch, quit_app
+):
     # The header and body are separate writes. Once the first body byte
     # has gone out, a later cancel must not discard the finished transcript.
     _, transcriber = _build("openai", KEY)
@@ -351,6 +362,8 @@ def test_original_audio_bytes_and_framing_survive_the_last_cancel_check(monkeypa
     class Connection:
         def sendall(self, data):
             sent.append(data)
+            if quit_app and len(sent) == 2:
+                request_transcription_shutdown()
 
         def makefile(self, *_args, **_kwargs):
             body = b'{"text":"finished"}'
@@ -370,7 +383,8 @@ def test_original_audio_bytes_and_framing_survive_the_last_cancel_check(monkeypa
     monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.setenv("no_proxy", "*")
     monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
-    transcriber.set_cancel_check(lambda: len(sent) >= 2)
+    if not quit_app:
+        transcriber.set_cancel_check(lambda: len(sent) >= 2)
     assert transcriber.transcribe_batch(WAV) == "finished"
     header, body = sent
     assert b"transfer-encoding" not in header.lower()

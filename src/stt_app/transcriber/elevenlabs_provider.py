@@ -266,12 +266,12 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to ElevenLabs and waiting for transcription..."
             )
-            self._raise_if_canceled()
+            self._raise_if_batch_upload_canceled()
             with open_request(
                 req,
                 timeout=self._request_timeout_s,
                 provider_name="ElevenLabs",
-                check_upload=self._raise_if_canceled,
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 payload = resp.read()
 
