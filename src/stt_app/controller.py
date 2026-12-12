@@ -2948,8 +2948,8 @@ class DictationController(QtCore.QObject):
                     return f"Streaming chunk push failed: {exc}"
         if dropped:
             self._logger.warning(
-                "streaming_preconnect_buffer_overflow: the provider took too "
-                "long to connect and buffered audio was dropped."
+                "streaming_preconnect_buffer_overflow: the speech service "
+                "could not take buffered audio fast enough."
             )
         return None
 
@@ -6681,6 +6681,11 @@ class DictationController(QtCore.QObject):
         job.runtime_lease = runtime_lease
         job.stream_audio_cancellation = self._active_stream_audio_cancellation
         self._active_stream_audio_cancellation = None
+        # Capture has stopped, so no later microphone block can change this
+        # session's loss marker. Keep it with the job across a Cancel or reset.
+        with self._stream_preconnect_lock:
+            if self._stream_preconnect_dropped:
+                job.stream_incomplete_reason = "The speech service fell behind and the streaming audio buffer filled."
         if wav_bytes:
             # The session's audio, kept for Retry exactly as a batch job's
             # is: a finalize that fails promotes it under the job's own id.
@@ -8178,6 +8183,8 @@ class DictationController(QtCore.QObject):
                 text = stop_cancellable(lambda: job.aborting)
             else:
                 text = transcriber.stop_stream()
+            if job is not None and job.stream_incomplete_reason and not text.strip():
+                raise TranscriptionError(job.stream_incomplete_reason)
             terminal_kind = "ready"
             terminal_payload = text
         except TranscriptionCanceled:
@@ -8373,8 +8380,8 @@ class DictationController(QtCore.QObject):
                 if buffered + len(chunk) <= STREAMING_PRECONNECT_BUFFER_MAX_BYTES:
                     pending.append(chunk)
                 else:
-                    # Keep the *oldest* audio: it holds the first words, and a
-                    # connection this slow is going to fail anyway.
+                    # Keep the oldest audio so the first words still reach
+                    # the provider. The full capture remains available to retry.
                     self._stream_preconnect_dropped = True
                 return
         if self._stream_audio_retired(generation):

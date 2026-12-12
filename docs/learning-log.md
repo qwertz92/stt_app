@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Preserve recordings when the streaming buffer overflows
+
+A provider that caught up before Stop could return text for only the audio it
+received. Stop now carries the overflow into the finalize job, reports an
+incomplete result and retains the full microphone recording. A service that
+returns no text leaves the full recording available for Retry. The regression
+test blocks the preconnect flush until the buffer drops a block and verifies
+that the following recording completes normally.
+
 ## 2026-12-12: Validate model names in scan results
 
 Blank and unknown names passed the worker output check and could overwrite

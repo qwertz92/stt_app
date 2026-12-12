@@ -2483,6 +2483,94 @@ def test_incomplete_stream_keeps_the_partial_and_the_full_audio(monkeypatch, tmp
         controller.shutdown()
 
 
+@pytest.mark.parametrize("provider_text", ["The start", ""])
+def test_preconnect_overflow_keeps_the_full_recording(
+    monkeypatch, tmp_path, provider_text
+):
+    controller, _app, overlay, _inserter, _focus, history = _make_queue_controller(
+        monkeypatch,
+        tmp_path,
+        mode="insert",
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    controller._settings = replace(controller._settings, mode="streaming")
+    chunk = b"\x12\x00"
+    full_recording = wav_bytes(np.full(4, 0.125, dtype=np.float32))
+    connecting = threading.Event()
+    allow_connect = threading.Event()
+    flushing = threading.Event()
+    allow_flush = threading.Event()
+    warnings = []
+    controller.busy_overlay_error.connect(warnings.append)
+
+    class BackpressuredProvider(FakeStreamingTranscriber):
+        def start_stream(self, on_partial=None, on_error=None):
+            connecting.set()
+            assert allow_connect.wait(5)
+
+        def push_audio_chunk(self, data, *, block_timeout_s=None):
+            if not self.chunks:
+                flushing.set()
+                assert allow_flush.wait(5)
+            self.chunks.append(data)
+
+        def stop_stream(self):
+            return provider_text if len(self.chunks) > 1 else "Next transcript"
+
+    provider = BackpressuredProvider()
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    monkeypatch.setattr(
+        "stt_app.controller.STREAMING_PRECONNECT_BUFFER_MAX_BYTES", len(chunk)
+    )
+    try:
+        controller.start_recording()
+        assert connecting.wait(3)
+        capture = controller._audio_capture
+        capture._wav_bytes = full_recording
+        capture.chunk_callback(chunk)
+        allow_connect.set()
+        assert flushing.wait(3)
+        capture.chunk_callback(chunk)
+        capture.chunk_callback(chunk)  # The connect worker has not made room.
+        assert controller._stream_preconnect_dropped
+        controller.stop_recording()
+        allow_flush.set()
+        worker, args, _kwargs = controller._executor.calls.pop()
+        worker(*args)
+
+        assert provider.chunks == [chunk, chunk]
+        assert overlay.states[-1][0] == "Error"
+        if provider_text:
+            [entry] = history.load()
+            assert entry.text == provider_text
+            assert Path(entry.source_audio_path).read_bytes() == full_recording
+            assert len(warnings) == 1
+            assert "buffer" in warnings[0]
+        else:
+            assert "buffer" in overlay.states[-1][1]
+            assert (
+                controller._last_recording_store.selectable_path().read_bytes()
+                == full_recording
+            )
+            assert not history.load()
+
+        provider.chunks.clear()
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        controller._audio_capture.chunk_callback(chunk)
+        controller.stop_recording()
+        worker, args, _kwargs = controller._executor.calls.pop()
+        worker(*args)
+        assert overlay.states[-1] == ("Done", "Next transcript")
+        assert sum("buffer" in warning for warning in warnings) == bool(provider_text)
+    finally:
+        allow_connect.set()
+        allow_flush.set()
+        controller.shutdown()
+
+
 def test_cancel_during_pending_stream_finalize_unblocks_recording(
     monkeypatch,
     tmp_path,

@@ -279,7 +279,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
 - **A remote stream handshake never runs on the Qt thread** (Deepgram
   `connected.wait(timeout=8.0)`): `_begin_stream_connect` opens the mic,
   connects on a worker, buffers audio in `_stream_preconnect_chunks`
-  (`STREAMING_PRECONNECT_BUFFER_MAX_BYTES`, newest dropped with a warning)
+  (`STREAMING_PRECONNECT_BUFFER_MAX_BYTES`, drops newest when full)
   and flushes it in order (`_flush_preconnect_buffer`) before signalling.
   Overlay: "Connecting to the speech service. You can speak now." once the
   microphone delivers (`_invite_speech`, `docs/agents/overlay.md`); a
@@ -290,6 +290,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     less than the 62.5 s buffer) and a burst of
     `put_nowait` never let the sender run. The flush re-checks the
     generation between chunks.
+  - Stop copies the recording's overflow flag to its finalize job. A recovered
+    connection can still finalize the audio that reached the service. With text,
+    the user sees an incomplete result and History keeps the full recording.
+    With no text, Stop reports the overflow and keeps the capture for Retry.
   - The finalize joins the connect thread for at most
     `STREAMING_CONNECT_JOIN_TIMEOUT_S` (15 s); past it
     `_await_stream_connect` answers False, the worker aborts and raises a
