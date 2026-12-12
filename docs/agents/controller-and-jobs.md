@@ -32,6 +32,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **File jobs count towards Quit.** An audio import or retranscription
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
+- **Save dictation work before teardown can block.** After confirmed Quit,
+  close the result handoff and stop capturing microphone blocks before
+  restoring the clipboard. Write known transcripts and recovery WAVs before
+  stopping microphone handles or waiting for Settings workers. The later
+  teardown still stops the capture and closes the warm handle.
 - **Personal corrections run before a completed batch result is delivered.**
   Use the job's settings snapshot for dictation, retry, and audio import.
   Store and insert the same resulting text. Preserve gap markers and

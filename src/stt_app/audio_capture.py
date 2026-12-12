@@ -1451,12 +1451,20 @@ class AudioCapture:
                 # again if it died, after the cold recording releases it.
                 warm.recover_inactive_stream(cold_succeeded=True)
 
+        return self.take_buffered_wav()
+
+    def seal_for_shutdown(self) -> None:
+        """Stop accepting blocks without stopping or releasing native handles."""
+        with self._lock:
+            self._accepting_audio = False
+
+    def take_buffered_wav(self) -> bytes:
+        """Take the recorded audio after sealing or stopping the capture."""
         with self._lock:
             if not self._chunks:
                 return b""
             audio = np.concatenate(self._chunks)
             self._chunks = []
-
         return self._to_wav_bytes(audio)
 
     def _drain_backlog_locked(self, wall_s: float) -> None:

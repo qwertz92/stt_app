@@ -10,9 +10,11 @@ import logging
 import os
 import threading
 import time
+import wave
 from dataclasses import replace
 from datetime import datetime
 
+import numpy as np
 import pytest
 from conftest import (
     FakeCapture,
@@ -24,6 +26,7 @@ from conftest import (
     make_controller,
 )
 
+from stt_app.audio_capture import AudioCapture, WarmMicrophoneStream
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
 from stt_app.settings_store import AppSettings
@@ -252,6 +255,110 @@ def test_a_quit_keeps_every_queued_recording_and_the_open_one(monkeypatch, tmp_p
     ]
     ids = {item.recording_id for item in kept}
     assert {first_id, second_id} <= ids
+    _ = app
+
+
+@pytest.mark.parametrize("keep_warm", [False, True])
+def test_quit_keeps_known_text_and_audio_before_native_close(
+    monkeypatch, tmp_path, keep_warm
+):
+    controller, app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, engine="deepgram"
+    )
+    ready = _record(controller, b"RIFF-ready")
+    pending = _record(controller, b"RIFF-pending")
+    controller._publish_final_transcript(controller._jobs[ready], "finished batch")
+    pending_id = controller._jobs[pending].source_recording_id
+
+    close_started = threading.Event()
+    release_close = threading.Event()
+    observations = []
+    block = np.full((1600, 1), 0.1, dtype=np.float32)
+    transcriber = FakeStreamingTranscriber()
+
+    class NativeInput:
+        active = True
+        closed = False
+
+        def start(self):
+            pass
+
+        def stop(self):
+            self.active = False
+
+        def close(self):
+            close_started.set()
+            self.closed = release_close.wait(5)
+
+    stream = NativeInput()
+
+    def open_input(*, callback, **_kwargs):
+        stream.callback = callback
+        return stream, 0.0
+
+    monkeypatch.setattr("stt_app.audio_capture._open_input_stream", open_input)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", AudioCapture)
+    monkeypatch.setattr(
+        "stt_app.audio_devices.resolve_input_device", lambda _name: None
+    )
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_args, **_kwargs: transcriber
+    )
+    if keep_warm:
+        controller._warm_mic_stream = WarmMicrophoneStream()
+        assert controller._warm_mic_stream.ensure_started()
+    controller._settings = replace(controller.settings, mode="streaming")
+    controller.start_recording()
+    capture = controller._audio_capture
+    assert capture.uses_warm_stream is keep_warm
+    controller._stream_connect_done.result(timeout=5)
+    feeder = threading.Thread(
+        target=stream.callback, args=(block, len(block), None, None)
+    )
+    feeder.start()
+    feeder.join(5)
+    assert not feeder.is_alive()
+    assert len(transcriber.chunks) == 1
+    # The driver can still deliver blocks as clipboard restoration waits.
+    # A committed quit has already ended this recording.
+    monkeypatch.setattr(
+        controller,
+        "_flush_pending_clipboard_restore",
+        lambda: stream.callback(block, len(block), None, None),
+    )
+
+    def inspect_during_close():
+        try:
+            if close_started.wait(5):
+                recordings = unfinished.list_recordings()
+                open_frames = []
+                for item in recordings:
+                    audio = item.path.read_bytes()
+                    if audio[8:12] == b"WAVE":
+                        with wave.open(io.BytesIO(audio), "rb") as wav:
+                            open_frames.append(wav.getnframes())
+                observations.append(
+                    (
+                        sorted(entry.text for entry in history.load()),
+                        any(item.recording_id == pending_id for item in recordings),
+                        open_frames,
+                    )
+                )
+        finally:
+            release_close.set()
+
+    inspector = threading.Thread(target=inspect_during_close, daemon=True)
+    inspector.start()
+    try:
+        controller.shutdown()
+    finally:
+        release_close.set()
+        inspector.join(5)
+
+    assert observations == [(["finished batch", "stream"], True, [len(block)])]
+    assert stream.closed
+    assert transcriber.aborted
+    assert controller._text_inserter.calls == []
     _ = app
 
 

@@ -448,7 +448,10 @@ def run() -> int:
     app.aboutToQuit.connect(controller.begin_transcription_shutdown)
     # Arm the watchdog before teardown so a step that hangs is still bounded.
     app.aboutToQuit.connect(lambda: _arm_quit_watchdog(crash_log, logger))
-    # First: a hand-registered icon must be removed explicitly, or a dead icon
+    # Save work before native audio and Settings teardown can wait on drivers
+    # or workers. The controller still releases the handles below.
+    app.aboutToQuit.connect(controller.preserve_transcription_on_shutdown)
+    # A hand-registered icon must be removed explicitly, or a dead icon
     # stays in the tray until the user hovers over it. Doing it before the
     # shutdown work below also makes it disappear immediately instead of after
     # however long stopping the runtimes takes.

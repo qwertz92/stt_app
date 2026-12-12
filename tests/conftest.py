@@ -490,6 +490,13 @@ class FakeCapture:
         self.stop_calls.append({"drain": drain})
         return self._wav_bytes
 
+    def seal_for_shutdown(self):
+        pass
+
+    def take_buffered_wav(self):
+        wav_bytes, self._wav_bytes = self._wav_bytes, b""
+        return wav_bytes
+
     def save_wav(self, path, wav_bytes):
         self.last_saved_path = path
         self.last_saved_bytes = wav_bytes

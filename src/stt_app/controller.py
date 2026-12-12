@@ -1071,6 +1071,7 @@ class DictationController(QtCore.QObject):
         self._transcription_result_lock = threading.Lock()
         self._published_stream_partial: tuple[object, str] | None = None
         self._shutdown_started = False
+        self._shutdown_teardown_started = False
         self._hotkey_registration_ok = False
         self._hotkey_notice: str | None = None
         # Which hotkey is actually registered right now. May differ from
@@ -1417,17 +1418,13 @@ class DictationController(QtCore.QObject):
             if job.stream_audio_cancellation is not None:
                 job.stream_audio_cancellation.cancel()
 
-    def shutdown(self) -> None:
-        # Before anything else: the executor shutdown below cannot stop a
-        # worker that is already inside a remote poll, and the interpreter
-        # joins that worker at exit. The poll loops end within a slice once
-        # this is set.
-        self.begin_transcription_shutdown()
+    def preserve_transcription_on_shutdown(self) -> None:
+        """Save known text and audio before stopping native handles and workers."""
         with self._transcription_result_lock:
             if self._shutdown_started:
                 return
             self._shutdown_started = True
-            # The stream teardown below clears the token. Take a partial
+            # The stream teardown clears the token. Take a partial
             # still queued in Qt at the same cutoff as completed results.
             pending = self._published_stream_partial
             queued_partial = (
@@ -1435,11 +1432,43 @@ class DictationController(QtCore.QObject):
                 if pending and pending[0] is self._stream_session_token
                 else ""
             )
+        capture = self._audio_capture
+        if capture is not None:
+            try:
+                capture.seal_for_shutdown()
+            except Exception:
+                self._logger.exception("Failed to seal the open capture at shutdown")
+        self.begin_transcription_shutdown()
         # Early, and before the slow teardown below: the clipboard restore
         # after a paste waits on a daemon timer, which exit kills. Without
         # this the user's clipboard keeps the last transcript for good -- and
         # quitting right after a dictation is the ordinary way to end one.
         self._flush_pending_clipboard_restore()
+
+        try:
+            self._save_transcripts_on_quit(normalize_stream_text(queued_partial))
+        except BaseException:
+            self._logger.exception("Failed to keep transcript text at shutdown")
+        capture_wav = b""
+        capture_language = ""
+        if capture is not None:
+            capture_language = self._open_recording_language()
+            try:
+                capture_wav = capture.take_buffered_wav()
+            except Exception:
+                self._logger.exception("Failed to save the open capture at shutdown")
+        # Before any native closing calls or marking jobs aborting. A stuck
+        # microphone driver can outlast the quit watchdog.
+        try:
+            self._keep_unfinished_recordings(capture_wav, capture_language)
+        except BaseException:
+            self._logger.exception("Failed to keep the unfinished recordings")
+
+    def shutdown(self) -> None:
+        if self._shutdown_teardown_started:
+            return
+        self._shutdown_teardown_started = True
+        self.preserve_transcription_on_shutdown()
         self._release_all_global_hotkeys()
         self._focus_poll_timer.stop()
         # A paced paste still waiting is dropped with the process; its text
@@ -1463,13 +1492,9 @@ class DictationController(QtCore.QObject):
         self._preload_cancel_requested = True
         self._cancel_preload_generation(self._preload_generation)
         self._terminate_preload_download_process()
-        capture_wav = b""
-        capture_language = ""
         if self._audio_capture is not None:
-            capture_language = self._open_recording_language()
             try:
-                # No backlog wait at quit (`AudioCapture.stop`).
-                capture_wav = self._audio_capture.stop(drain=False) or b""
+                self._audio_capture.stop(drain=False)
             except Exception:
                 self._logger.exception("Failed to stop the open capture at shutdown")
             self._audio_capture = None
@@ -1481,16 +1506,7 @@ class DictationController(QtCore.QObject):
             self._warm_mic_stream = None
         # Aborting keeps shutdown independent of a provider's final decode.
         self._retire_active_stream_runtime()
-        try:
-            self._save_transcripts_on_quit(normalize_stream_text(queued_partial))
-        except BaseException:
-            self._logger.exception("Failed to keep transcript text at shutdown")
         self._active_stream_settings = None
-        # Before the jobs below are marked aborting and their audio dropped.
-        try:
-            self._keep_unfinished_recordings(capture_wav, capture_language)
-        except BaseException:
-            self._logger.exception("Failed to keep the unfinished recordings")
         for job in list(self._jobs.values()):
             job.aborting = True
             future = job.future
