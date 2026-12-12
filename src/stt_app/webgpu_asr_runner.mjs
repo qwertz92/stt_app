@@ -19,6 +19,7 @@ async function loadRuntimeDependencies() {
 }
 
 const TARGET_SAMPLE_RATE = 16000;
+const FAILED_RUNTIME_RELEASE_MS = 500;
 const GRANITE_MAX_CHUNK_SECONDS = 30;
 const GRANITE_BOUNDARY_CONTEXT_SECONDS = 5;
 const GRANITE_MIN_ENERGY_WINDOW_SAMPLES = 1600;
@@ -655,10 +656,23 @@ async function runServer(options) {
       text = await runtime.transcribe({ ...request, audio });
     } catch (error) {
       let deviceError = `${runtime.device}: ${conciseError(error)}`;
+      // The failed child is never reused. Do not make the next device
+      // wait through the full request timeout for an unsettled release.
+      let timer;
       try {
-        await runtime.dispose();
+        await Promise.race([
+          runtime.dispose(),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("release timed out")),
+              FAILED_RUNTIME_RELEASE_MS,
+            );
+          }),
+        ]);
       } catch (disposeError) {
         deviceError += ` (release: ${conciseError(disposeError)})`;
+      } finally {
+        clearTimeout(timer);
       }
       // Model disposal releases sessions. An interrupted generation can
       // leave GPU output tensors behind even after the sessions are gone.

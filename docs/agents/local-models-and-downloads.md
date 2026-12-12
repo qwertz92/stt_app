@@ -1434,9 +1434,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   A partial load can leave native sessions without a returned model.
   An interrupted Cohere generation can leave GPU output tensors even when
   the model's disposal releases its ONNX sessions. The runner attempts
-  disposal after inference errors and reports any release error alongside
-  the original failure. Python waits for that child to exit before
-  advancing to the next device and resends the same request. Each attempt
+  disposal after inference errors. An asynchronous release has 500 ms
+  to settle because the child must exit anyway. A rejection or timeout
+  is reported with the original failure. Python waits for that child to
+  exit before advancing to the next device and resends the same request. Each attempt
   consumes one device in the current policy order and uses the current
   deadline for the reply. After the devices are exhausted, Retry starts
   from the original policy. WAV decoding errors preserve the loaded model.

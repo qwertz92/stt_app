@@ -85,6 +85,9 @@ already holds a lease.
   disposal releases only the sessions. Each attempted device now has its
   own process. A Node stub keeps a simulated output alive after releasing
   the model and exercises fallback for Nano and 2B.
+- A failed decoder could wait for the whole request timeout on a pending
+  release promise. Limit asynchronous cleanup so the parent can retire
+  that process and use the remaining budget for fallback.
 - A device retry reopened the package lock inside a running request. Keep
   the package presence while handing over to the next child and account
   for the startup time of rejected devices as well as the successful one.

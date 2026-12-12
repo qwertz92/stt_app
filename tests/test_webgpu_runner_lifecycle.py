@@ -254,29 +254,39 @@ def test_a_partly_loaded_second_device_resumes_the_same_request_on_cpu(
         transcriber.close()
 
 
+@pytest.mark.parametrize(
+    ("release_code", "diagnostic"),
+    [
+        ('throw new Error("device lost")', "device lost"),
+        ("await new Promise(() => {})", "release timed out"),
+    ],
+)
 def test_disposal_failure_does_not_block_another_device(
-    stub_runner, tmp_path, monkeypatch
+    stub_runner, tmp_path, monkeypatch, release_code, diagnostic
 ):
     node, runner = stub_runner
     stub = tmp_path / "node_modules/@huggingface/transformers/stub.js"
     stub.write_text(
         stub.read_text(encoding="utf-8").replace(
             "active = undefined;",
-            'if (device !== "cpu") throw new Error("device lost"); active = undefined;',
+            f'if (device !== "cpu") {release_code}; active = undefined;',
         ),
         encoding="utf-8",
     )
     transcriber = LocalOnnxWebGpuTranscriber(
-        "cohere-transcribe-2.0-nano", node_path=node, runner_path=runner
+        "cohere-transcribe-2.0-nano",
+        node_path=node,
+        runner_path=runner,
+        request_timeout_s=8,
     )
     monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
     try:
         assert transcriber.transcribe_batch(_wav(1)) == "x" * (256 * 1024)
         assert transcriber.runtime_device == "cpu"
-        assert "device lost" in transcriber.runtime_details_text
+        assert diagnostic in transcriber.runtime_details_text
         with pytest.raises(TranscriptionError) as failure:
             transcriber.transcribe_batch(_wav(-1))
-        assert "device lost" in str(failure.value)
+        assert diagnostic in str(failure.value)
         assert "cpu inference failed" in str(failure.value)
     finally:
         transcriber.close()
