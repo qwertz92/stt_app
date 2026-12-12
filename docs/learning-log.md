@@ -46,6 +46,17 @@ checks and explicitly confirmed model downloads happen outside this scope.
 The regression exercises Tokenizers' actual Hub call with a synthetic callback
 and verifies restoration on success and failure, without network access.
 
+## 2026-12-12: Preserve completed batch text at the quit handoff
+
+A batch worker could finish transcribing before Quit while diagnostics or
+runtime cleanup still held the result, or while its signal waited for Qt.
+Quit kept the recording as unfinished even though its transcript was ready.
+Batch and streaming now publish ready text through the same cutoff. Quit
+saves the result under the job's recording ID, preserves audio if History
+refuses the write, and retires a successful retry's matching audio. Synthetic
+workers exercised cleanup, queued and delivered signals, both Cancel
+orderings, a refused write, and a result after the cutoff.
+
 ## 2026-12-12: Keep streaming audio that arrives at the watchdog deadline
 
 The first-callback watchdog can time out while the PortAudio callback

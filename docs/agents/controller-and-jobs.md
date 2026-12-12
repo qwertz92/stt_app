@@ -989,9 +989,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   `_recordings_without_transcript`, which the stop's securing uses too
   (since 2026-11-24 every such recording is written when the slot moves on,
   `_secure_recordings_without_transcript`; the quit's save skips those ids).
-  Quit also saves finished streaming text still awaiting Qt delivery, or the
-  latest known partial if finalization is still pending. The streaming quit
-  behavior is described in [streaming.md](streaming.md).
+  Batch and streaming workers publish completed text on their job before
+  runtime cleanup and the Qt signal. Quit closes publication and writes any
+  such result already available to History, including a late result of a
+  canceled job. Qt takes ownership on normal delivery. Quit adds no paste or
+  notification. It retires the matching Retry audio only after History took
+  the result and, when required, the job retained its audio copy. A refused
+  History write leaves that recording available at the next start. The
+  streaming partial path is described in [streaming.md](streaming.md).
 - **The WebGPU runner exits on `shutdown` and stdin EOF**
   (`webgpu_asr_runner.mjs`). ONNX Runtime's native WebGPU handles can keep
   Node alive after the request loop, holding resources after the parent

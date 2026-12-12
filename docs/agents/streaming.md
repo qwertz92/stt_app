@@ -35,10 +35,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
 - **Shutdown aborts a live stream, never stops it**: `shutdown()` runs on the
   Qt thread (`app.aboutToQuit`) and `stop_stream()` joins without timeout;
   teardowns prefer `abort_stream()`. The finalize worker publishes its ready
-  text on the job before emitting its Qt signal. Quit closes publication and
-  saves the finished text once even if the signal is still queued, including
-  after Cancel. If the worker has not published text, Quit saves the latest
-  known live or post-stop partial and keeps any unfinished audio for recovery.
+  text on the job before runtime cleanup and Qt delivery, through the same
+  handoff as batch. Quit closes publication and saves the finished text once
+  even if the signal is still queued, including after Cancel. If the worker
+  has not published text, Quit saves the latest known live or post-stop partial
+  and keeps any unfinished audio for recovery.
   The quit path writes to History without pasting. A canceled finalize's
   late partial can move the shown transcript only when the delivery revision
   is still current. An edit of the shown or last-delivered text advances that

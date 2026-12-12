@@ -456,7 +456,7 @@ class _TranscriptionJob:
     post_stop_partial: str = ""
     # Published before queuing the terminal signal so Quit can save the
     # finished result even if the Qt event loop cannot deliver that signal.
-    stream_final_text: str = ""
+    final_text: str = ""
     # A rescued partial may take the Copy/Edit/re-paste target while this
     # revision is current and the overlay has no active session.
     transcript_revision_at_submission: int = 0
@@ -474,6 +474,13 @@ class _TranscriptionJob:
     # list it and Clear queue or its Cancel cannot drop it. Cleared when a
     # recording or a window defers it again, which lists it as before.
     pace_held: bool = False
+
+    def needs_audio_for(self, text: str) -> bool:
+        return bool(
+            self.language_fallback_from
+            or self.stream_incomplete_reason
+            or transcript_has_gap(text)
+        )
 
     def seal_stream_partial(self, published: str = "", live: str = "") -> None:
         """Move the best known partial to the job's terminal fallback."""
@@ -1031,7 +1038,7 @@ class DictationController(QtCore.QObject):
         # leaves it for the next shared-cache acquisition. Either way the
         # in-flight runtime is never closed out from under active work.
         self._pending_transcriber_cache_reset = False
-        self._stream_finalize_result_lock = threading.Lock()
+        self._transcription_result_lock = threading.Lock()
         self._published_stream_partial: tuple[object, str] | None = None
         self._shutdown_started = False
         self._hotkey_registration_ok = False
@@ -1377,7 +1384,7 @@ class DictationController(QtCore.QObject):
         # joins that worker at exit. The poll loops end within a slice once
         # this is set.
         request_transcription_shutdown()
-        with self._stream_finalize_result_lock:
+        with self._transcription_result_lock:
             if self._shutdown_started:
                 return
             self._shutdown_started = True
@@ -1436,11 +1443,9 @@ class DictationController(QtCore.QObject):
         # Aborting keeps shutdown independent of a provider's final decode.
         self._retire_active_stream_runtime()
         try:
-            self._save_streaming_transcripts_on_quit(
-                normalize_stream_text(queued_partial)
-            )
+            self._save_transcripts_on_quit(normalize_stream_text(queued_partial))
         except BaseException:
-            self._logger.exception("Failed to keep streaming text at shutdown")
+            self._logger.exception("Failed to keep transcript text at shutdown")
         self._active_stream_settings = None
         # Before the jobs below are marked aborting and their audio dropped.
         try:
@@ -1496,8 +1501,8 @@ class DictationController(QtCore.QObject):
             except BaseException:
                 self._logger.exception("Failed to shut down the %s executor", name)
 
-    def _save_streaming_transcripts_on_quit(self, queued: str) -> None:
-        """Save known stream text without waiting for or pasting a result."""
+    def _save_transcripts_on_quit(self, queued: str) -> None:
+        """Save completed results and known stream text without waiting or pasting."""
         active_token = self._active_request_token
         active_job = self._jobs.get(active_token)
         live_partial = queued or self._current_streaming_partial_text()
@@ -1514,26 +1519,28 @@ class DictationController(QtCore.QObject):
             )
 
         for job in list(self._jobs.values()):
-            if job.mode != "streaming" or job.history_entry is not None:
+            if job.history_entry is not None:
                 continue
-            text = job.stream_final_text
+            text = job.final_text
             if not text:
-                if job is active_job:
-                    job.seal_stream_partial(queued, live_partial)
-                else:
-                    job.seal_stream_partial()
-                self._save_stashed_streaming_partial(job)
+                if job.mode == "streaming":
+                    if job is active_job:
+                        job.seal_stream_partial(queued, live_partial)
+                    else:
+                        job.seal_stream_partial()
+                    self._save_stashed_streaming_partial(job)
                 continue
 
             payload = self._request_audio_by_token.get(job.token)
             job.delivery_audio = payload[0] if payload is not None else b""
-            needs_audio = bool(job.stream_incomplete_reason or transcript_has_gap(text))
+            needs_audio = job.needs_audio_for(text)
             if needs_audio and not job.audio_copied:
                 self._keep_audio_of_a_delivery(job)
             self._handle_background_transcription_ready(job, text)
             if job.history_entry is not None and (not needs_audio or job.audio_copied):
                 # History owns this result. The worker still owns its runtime
                 # cleanup, and no unfinished recovery entry is needed.
+                self._retire_retry_audio_delivered_by(job.token, job)
                 del self._jobs[job.token]
 
     def _keep_unfinished_recordings(
@@ -1610,20 +1617,17 @@ class DictationController(QtCore.QObject):
     def _job_recording_needs_recovery(job: _TranscriptionJob) -> bool:
         if not job.aborting:
             return not job.insertion_deferred or job.history_refused
-        # Cancel ordinarily discards the recording. A finalizer that already
+        # Cancel ordinarily discards the recording. A worker that already
         # published a result still needs audio if History refused that result
         # or the incomplete transcript could not retain its own copy.
         return bool(
-            job.stream_final_text
+            job.final_text
             and (
                 job.history_refused
                 or (
                     job.history_entry is not None
                     and not job.audio_copied
-                    and (
-                        job.stream_incomplete_reason
-                        or transcript_has_gap(job.stream_final_text)
-                    )
+                    and job.needs_audio_for(job.final_text)
                 )
             )
         )
@@ -2782,7 +2786,7 @@ class DictationController(QtCore.QObject):
             self._emit_stream_runtime_failure(connect_token, error_text)
 
         def _on_partial(text: str) -> None:
-            with self._stream_finalize_result_lock:
+            with self._transcription_result_lock:
                 if (
                     self._shutdown_started
                     or connect_token is not self._stream_session_token
@@ -5389,15 +5393,7 @@ class DictationController(QtCore.QObject):
                 self._settle_the_audio_copy_of_an_unsaved_transcript(job)
             if entry is None:
                 self._secure_audio_of_an_unsaved_transcript(job, delivery_audio)
-            needs_audio = (
-                bool(
-                    job.language_fallback_from
-                    or job.stream_incomplete_reason
-                    or transcript_has_gap(entry.text)
-                )
-                if entry is not None
-                else True
-            )
+            needs_audio = entry is None or job.needs_audio_for(entry.text)
             if entry is not None and not needs_audio and not job.audio_copied:
                 # The complete transcript is in History and needs no audio:
                 # the durable copy written when the slot moved on is no
@@ -5437,12 +5433,13 @@ class DictationController(QtCore.QObject):
             or job.settings.language_mode,
         )
         if path is None:
-            self.busy_overlay_error.emit(
-                "A recording whose transcript could not be saved to History "
-                "could not be saved to "
-                f"{self._unfinished_recording_store.directory} either (see the "
-                "log); a crash or the next recordings lose its audio."
-            )
+            if not self._shutdown_started:
+                self.busy_overlay_error.emit(
+                    "A recording whose transcript could not be saved to History "
+                    "could not be saved to "
+                    f"{self._unfinished_recording_store.directory} either (see the "
+                    "log); a crash or the next recordings lose its audio."
+                )
             return
         self._secured_recordings[recording_id] = path
 
@@ -5556,10 +5553,11 @@ class DictationController(QtCore.QObject):
                 "The audio is kept: Retranscribe... in History runs it in "
                 "another language."
             )
-        self.busy_overlay_error.emit(
-            f"The retry ran in {ran} because {recorded} is not offered by the "
-            f"current engine and model. {outcome}"
-        )
+        if not self._shutdown_started:
+            self.busy_overlay_error.emit(
+                f"The retry ran in {ran} because {recorded} is not offered by the "
+                f"current engine and model. {outcome}"
+            )
 
     def _keep_audio_in_recordings_folder(
         self,
@@ -7954,6 +7952,8 @@ class DictationController(QtCore.QObject):
             # because a close during release must not race a live cancel
             # hook; only the guarantee is new.
             try:
+                if terminal_kind == "ready":
+                    self._publish_final_transcript(job, terminal_payload)
                 transcribe_elapsed_ms = (
                     round((time.perf_counter() - transcribe_started_at) * 1000)
                     if transcribe_started_at is not None
@@ -8152,11 +8152,9 @@ class DictationController(QtCore.QObject):
             self._logger.exception("Streaming finalization raised a BaseException")
             terminal_payload = f"Unexpected streaming error: {exc}"
         finally:
+            if terminal_kind == "ready":
+                self._publish_final_transcript(job, terminal_payload)
             if job is not None:
-                if terminal_kind == "ready" and terminal_payload.strip():
-                    with self._stream_finalize_result_lock:
-                        if not self._shutdown_started:
-                            job.stream_final_text = terminal_payload
                 self._release_stream_job_runtime(
                     job, abort=abort, interrupt_connect=interrupt_connect
                 )
@@ -8171,6 +8169,15 @@ class DictationController(QtCore.QObject):
             self.transcription_canceled.emit(request_token)
         else:
             self.transcription_failed.emit(request_token, terminal_payload)
+
+    def _publish_final_transcript(
+        self, job: _TranscriptionJob | None, text: str
+    ) -> None:
+        """Expose ready text before runtime cleanup and the queued Qt delivery."""
+        if job is not None and text.strip():
+            with self._transcription_result_lock:
+                if not self._shutdown_started:
+                    job.final_text = text
 
     def _emit_stream_runtime_failure(self, token: object, error_text: str) -> None:
         """Report a streaming runtime failure of the session `token` names."""
@@ -8206,7 +8213,7 @@ class DictationController(QtCore.QObject):
 
     def _retire_published_stream_partial(self) -> str:
         """Take the last partial for the live token and close its handoff."""
-        with self._stream_finalize_result_lock:
+        with self._transcription_result_lock:
             pending = self._published_stream_partial
             token = self._stream_session_token
             self._stream_session_token = None
@@ -8568,13 +8575,11 @@ class DictationController(QtCore.QObject):
             )
             return
         if job is not None:
+            # Qt has taken ownership from the worker's handoff.
+            job.final_text = ""
             payload = self._request_audio_by_token.get(job.token)
             job.delivery_audio = payload[0] if payload is not None else b""
-        if job is not None and (
-            job.language_fallback_from
-            or job.stream_incomplete_reason
-            or transcript_has_gap(text)
-        ):
+        if job is not None and job.needs_audio_for(text):
             # Before either road writes its History entry: the entry links it.
             self._keep_audio_of_a_delivery(job)
         if job is not None and job.stream_incomplete_reason:
@@ -9023,7 +9028,8 @@ class DictationController(QtCore.QObject):
         if job.history_entry is not None and not job.aborting:
             self._mark_last_recording_completed(job, text)
         if (
-            job.background_delivery == CONCURRENT_TRANSCRIPTION_MODE_INSERT
+            not self._shutdown_started
+            and job.background_delivery == CONCURRENT_TRANSCRIPTION_MODE_INSERT
             and job.mode != "streaming"
         ):
             if self._should_defer_background_insertion(job=job):

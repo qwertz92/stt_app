@@ -255,6 +255,134 @@ def test_a_quit_keeps_every_queued_recording_and_the_open_one(monkeypatch, tmp_p
     _ = app
 
 
+@pytest.mark.parametrize(
+    ("cutoff", "cancel", "refuse_history"),
+    [
+        ("cleanup", "", False),
+        ("queued", "", False),
+        ("queued", "before", False),
+        ("queued", "after", False),
+        ("queued", "", True),
+        ("queued", "before", True),
+        ("delivered", "", False),
+        ("transcribing", "", False),
+    ],
+)
+def test_quit_keeps_a_finished_batch_once_at_the_qt_handoff(
+    monkeypatch, tmp_path, cutoff, cancel, refuse_history
+):
+    controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
+    started = threading.Event()
+    finish = threading.Event()
+    cleaning = threading.Event()
+    finish_cleanup = threading.Event()
+
+    class _BatchTranscriber(FakeStreamingTranscriber):
+        def transcribe_batch(self, audio_source):
+            assert audio_source == b"RIFF-first"
+            started.set()
+            assert finish.wait(5)
+            return "finished batch"
+
+        @property
+        def runtime_device(self):
+            cleaning.set()
+            assert finish_cleanup.wait(5)
+            return "cpu"
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("history write blocked")
+
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_kw: _BatchTranscriber()
+    )
+    if refuse_history:
+        monkeypatch.setattr(history, "add_entry", refuse)
+
+    first = _record(controller, b"RIFF-first")
+    first_id = controller._jobs[first].source_recording_id
+    # A later recording moves the first to the unfinished store. Successful
+    # delivery at shutdown must retire that secured copy, using the first ID.
+    second = _record(controller, b"RIFF-second")
+    second_id = controller._jobs[second].source_recording_id
+    assert first_id and second_id and first_id != second_id
+    worker_fn, args, kwargs = controller._executor.calls[0]
+    worker = threading.Thread(target=worker_fn, args=args, kwargs=kwargs)
+    worker.start()
+    try:
+        assert started.wait(5)
+        if cancel == "before":
+            controller.cancel_queued_transcription(first)
+        if cutoff != "transcribing":
+            finish.set()
+            assert cleaning.wait(5)
+        if cancel == "after":
+            controller.cancel_queued_transcription(first)
+        if cutoff in {"queued", "delivered"}:
+            finish_cleanup.set()
+            worker.join(5)
+            assert not worker.is_alive()
+        if cutoff == "delivered":
+            app.processEvents()
+            assert [entry.text for entry in history.load()] == ["finished batch"]
+        else:
+            assert history.load() == []
+
+        inserted = list(controller._text_inserter.calls)
+        controller.shutdown()
+        finish.set()
+        finish_cleanup.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        app.processEvents()
+
+        saved = cutoff != "transcribing" and not refuse_history
+        entries = history.load()
+        assert [(entry.source_recording_id, entry.text) for entry in entries] == (
+            [(first_id, "finished batch")] if saved else []
+        )
+        kept = {
+            item.recording_id: item.path.read_bytes()
+            for item in unfinished.list_recordings()
+        }
+        assert kept == (
+            {second_id: b"RIFF-second"}
+            if saved
+            else {first_id: b"RIFF-first", second_id: b"RIFF-second"}
+        )
+        assert controller._text_inserter.calls == inserted
+    finally:
+        finish.set()
+        finish_cleanup.set()
+        worker.join(5)
+        controller.shutdown()
+
+
+def test_quit_keeps_a_finished_batch_once_when_it_was_a_retry(monkeypatch, tmp_path):
+    controller, app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
+    token = _record(controller, b"RIFF-retry")
+    recording_id = controller._jobs[token].source_recording_id
+    controller._on_transcription_failed("first attempt failed", request_token=token)
+    assert controller.retry_last_transcription()
+    worker_fn, args, kwargs = controller._executor.calls[-1]
+    worker = threading.Thread(target=worker_fn, args=args, kwargs=kwargs)
+    worker.start()
+    try:
+        worker.join(5)
+        assert not worker.is_alive()
+        assert history.load() == []
+
+        controller.shutdown()
+        app.processEvents()
+
+        [entry] = history.load()
+        assert (entry.text, entry.source_recording_id) == ("batch", recording_id)
+        assert unfinished.list_recordings() == []
+        assert controller._text_inserter.calls == []
+    finally:
+        controller.shutdown()
+
+
 def test_a_quit_does_not_keep_a_finished_or_cancelled_recording(monkeypatch, tmp_path):
     """A finished transcript waiting for its paste is in history, and the user
     stopped a cancelled one: offering either at the next start would make a
