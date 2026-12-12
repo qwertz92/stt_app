@@ -747,7 +747,16 @@ def test_quit_saves_already_ready_stream_text_and_keeps_a_cut_short_recording(
         controller.shutdown()
 
 
-@pytest.mark.parametrize("outcome", ["empty", "partial", "send-error"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "empty",
+        "partial",
+        "send-error",
+        "before-close-send-error",
+        "own-close-send-error",
+    ],
+)
 def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
     monkeypatch, tmp_path, outcome
 ):
@@ -769,11 +778,13 @@ def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
     entered = threading.Event()
     release = threading.Event()
     draining = threading.Event()
+    allow_drain = threading.Event()
+    late_send_error = outcome in {"before-close-send-error", "own-close-send-error"}
 
     def send_audio(_socket):
         entered.set()
         assert release.wait(3)
-        if outcome == "send-error":
+        if outcome == "send-error" or late_send_error:
             raise OSError("connection disconnected during send")
 
     _FakeSocket.on_chunk = staticmethod(send_audio)
@@ -802,9 +813,27 @@ def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
 
         def record_drain(sender):
             draining.set()
+            if late_send_error:
+                assert allow_drain.wait(3)
             return original_drain(sender)
 
         monkeypatch.setattr(session, "_drain_sender", record_drain)
+        if late_send_error:
+            monkeypatch.setattr(elevenlabs_realtime, "_DRAIN_TIMEOUT_S", 0.05)
+            if outcome == "before-close-send-error":
+                close_owner, close_name = session, "_close_socket"
+            else:
+                close_owner, close_name = socket, "close"
+            close = getattr(close_owner, close_name)
+
+            def close_after_failing_write():
+                assert session._closing.is_set() == (outcome == "own-close-send-error")
+                release.set()
+                session._sender.join(timeout=2)
+                assert not session._sender.is_alive()
+                close()
+
+            monkeypatch.setattr(close_owner, close_name, close_after_failing_write)
         controller._hold_failed_audio_for_retry(previous_retry, "")
         capture.chunk_callback(b"first frame")
         assert entered.wait(3)
@@ -813,7 +842,9 @@ def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
         job = controller._jobs[controller._active_request_token]
         assert draining.wait(3)
         controller.cancel_current_action()
-        release.set()
+        allow_drain.set()
+        if not late_send_error:
+            release.set()
         job.future.result(timeout=3)
         app.processEvents()
 
@@ -823,7 +854,7 @@ def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
             b"first frame"
         ]
         assert controller._text_inserter.calls == []
-        if outcome == "send-error":
+        if outcome in {"send-error", "before-close-send-error"}:
             assert len(failures) == 1
             assert "connection disconnected during send" in failures[0]
             assert controller._last_failed_wav_bytes == wav
@@ -837,5 +868,6 @@ def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
         else:
             assert history.load() == []
     finally:
+        allow_drain.set()
         release.set()
         controller.shutdown()

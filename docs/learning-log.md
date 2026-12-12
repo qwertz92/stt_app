@@ -3,6 +3,15 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Preserve an ElevenLabs send failure until the socket starts closing
+
+An in-flight ElevenLabs write could fail independently after a canceled
+drain reached its deadline and before socket teardown began. The finalizer
+read that failure after teardown but returned cancellation, dropping the
+recording from Retry. It now reports failures recorded before the app starts
+closing the socket and ignores a write broken by its own close. The fake
+socket regressions exercise both orderings without extending the wait.
+
 ## 2026-12-12. Keep a recovery row tied to the result that produced it
 
 A background paste could report an unread receipt or a doubtful caret,

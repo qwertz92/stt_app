@@ -277,6 +277,8 @@ class ElevenLabsRealtimeSession:
     def _fail(self, message: str) -> None:
         """Keep the first reason the session failed; tell the user once if it ran."""
         with self._lock:
+            if self._closing.is_set():
+                return
             self._keep_error_locked(message)
             notify = (
                 self._state == "active"
@@ -617,12 +619,12 @@ class ElevenLabsRealtimeSession:
             text = self._combined_locked()
             error = self._error
             self._on_partial = None
-        if drain_interrupted:
-            StreamDrainCanceled().raise_with_partial(text)
         if error is not None:
             if text:
                 raise IncompleteStreamError(error, text)
             raise TranscriptionError(error)
+        if drain_interrupted:
+            StreamDrainCanceled().raise_with_partial(text)
         return text
 
     def _await_final_answer(self) -> bool:
@@ -672,9 +674,9 @@ class ElevenLabsRealtimeSession:
             self._state = "retiring"
             self._on_partial = self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+            self._closing.set()
         self._halted.set()
         self._ready.set()
-        self._closing.set()
         if ws is not None:
             self._close_socket()
         try:
@@ -686,10 +688,13 @@ class ElevenLabsRealtimeSession:
                 worker.join(timeout=0.2)
 
     def _close_socket(self) -> None:
-        ws = self._ws
+        with self._lock:
+            ws = self._ws
+            # Order this with _fail: a write can still fail independently
+            # after the drain deadline but before we close the connection.
+            self._closing.set()
         if ws is None:
             return
-        self._closing.set()
         error = _bounded(ws.close, timeout_s=_CLOSE_TIMEOUT_S, name="close")
         if error is not None:
             logger.warning(

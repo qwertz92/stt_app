@@ -315,9 +315,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   transcript. If it has no text, the interrupted drain completes as a
   cancellation and leaves Retry alone. An actual socket write failure still
   follows the failure path, even when the write began before Cancel and
-  reported its error afterwards. The same cancellation rule applies to a
-  preconnect push or join that runs out of time after retirement. A
-  recorded handshake failure is still reported by its own finalizer.
+  reported its error afterwards. ElevenLabs keeps a write failure reported
+  before the app starts closing the socket, even if the drain deadline has
+  expired. A write interrupted by the app's own close stays a cancellation.
+  The same cancellation rule applies to a preconnect push or join that runs
+  out of time after retirement. A recorded handshake failure is still
+  reported by its own finalizer.
   A provider error reported before cancellation is recorded under the same
   session generation, even after the buffered handoff. During graceful Stop
   the finalizer owns error reporting. The provider records an observed
