@@ -14,6 +14,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   without creating the archive. Open Folder reports creation errors. The
   Import Audio and Benchmark file pickers fall back to the profile directory
   if neither their chosen archive nor the default archive can be created.
+- **The Import Audio file picker binds the managed recording at selection.**
+  Choosing the managed WAV, including through an alias, captures its ID under
+  the slot lock. Start still checks that ID before using the audio. If the
+  selected recording has been replaced, the user can choose a file again.
 
 - **Round 41: wording and enabled states** (2026-12-08; labels, hints and
   enabled states only: no key, default or behaviour changed).

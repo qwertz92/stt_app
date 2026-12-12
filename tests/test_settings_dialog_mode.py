@@ -6675,7 +6675,10 @@ def test_an_import_history_refused_shows_its_transcript_and_no_settings_advice()
     _ = app
 
 
-@pytest.mark.parametrize("selection", ("use_last", "settings_history", "standalone"))
+@pytest.mark.parametrize(
+    "selection",
+    ("use_last", "settings_history", "standalone", "picker", "picker_alias"),
+)
 def test_import_does_not_send_a_replacement_for_the_selected_recording(
     monkeypatch, tmp_path, selection
 ):
@@ -6697,8 +6700,8 @@ def test_import_does_not_send_a_replacement_for_the_selected_recording(
     )
     provider_calls = []
 
-    def transcribe(_audio_source, *_args):
-        provider_calls.append(True)
+    def transcribe(audio_source, *_args):
+        provider_calls.append(audio_source)
         return "transcribed"
 
     monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
@@ -6722,20 +6725,31 @@ def test_import_does_not_send_a_replacement_for_the_selected_recording(
     )
     dialog._history_store = history
     try:
+        selected_path = recording_store.audio_path
         if selection == "settings_history":
             dialog._refresh_history_list(force=True)
             dialog.history_list.item(0).setSelected(True)
             dialog._prepare_selected_history_retranscription()
+        elif selection in {"picker", "picker_alias"}:
+            if selection == "picker_alias":
+                siblings = tmp_path / "other"
+                siblings.mkdir()
+                selected_path = siblings / ".." / recording_store.audio_path.name
+            dialog.tabs.setCurrentWidget(dialog._import_tab)
+            dialog.import_file_button.click()
+            chooser = dialog._import_file_dialog
+            assert chooser is not None
+            chooser.fileSelected.emit(str(selected_path))
         else:
             assert dialog._select_last_recording_file()
-        assert dialog._selected_import_file_path == str(recording_store.audio_path)
+        assert dialog._selected_import_file_path == str(selected_path)
         assert dialog.import_start_button.isEnabled()
 
         assert controller._persist_last_recording_audio(b"RIFF-second", "en")
         dialog._transcribe_selected_import_file()
         app.processEvents()
 
-        assert len(provider_calls) == 0
+        assert provider_calls == []
         assert (
             "selected recording was replaced or removed"
             in dialog.import_result_label.text()

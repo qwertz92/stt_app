@@ -330,10 +330,28 @@ class _ImportTabMixin:
         )
         dialog.setMinimumSize(720, 500)
         dialog.resize(target)
-        dialog.fileSelected.connect(self._set_selected_import_file)
+        dialog.fileSelected.connect(self._on_import_file_selected)
         dialog.finished.connect(self._on_import_file_dialog_finished)
         self._import_file_dialog = dialog
         dialog.show()
+
+    def _on_import_file_selected(self, path: str) -> None:
+        if self._import_progress_started_at is not None:
+            return
+        error = SELECTED_RECORDING_UNAVAILABLE
+        try:
+            selection = self._last_recording_store.select_audio_file(path)
+        except OSError as exc:
+            selection = None
+            error = f"The last recording could not be read: {exc}"
+        if selection is None:
+            self._set_selected_import_file("")
+            self.import_result_label.setText(error)
+            self.import_result_label.setStyleSheet("color: #b71c1c;")
+            return
+        self._set_selected_import_file(
+            path, expected_recording_id=selection.recording_id
+        )
 
     def _on_import_file_dialog_finished(self, _result: int) -> None:
         if self._import_file_dialog is not None:

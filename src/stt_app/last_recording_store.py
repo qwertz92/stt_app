@@ -491,11 +491,24 @@ class LastRecordingStore:
                 return None
             if path != self._audio_path:
                 return SelectedAudioFile(path)
-            self._refuse_when_unreadable()
-            if state is None:
-                return None
-            self._ensure_recording_identity(state)
-            return SelectedAudioFile(path, state.recording_id, state.language_mode)
+            return self._select_managed_audio_file(path, state)
+
+    def select_audio_file(self, path: str | Path) -> SelectedAudioFile | None:
+        """Bind a chosen managed path to its recording without reading the WAV."""
+        path = Path(path)
+        with self._lock:
+            if not self.is_managed_audio_path(path):
+                return SelectedAudioFile(path)
+            return self._select_managed_audio_file(path, self.load())
+
+    def _select_managed_audio_file(
+        self, path: Path, state: LastRecordingState | None
+    ) -> SelectedAudioFile | None:
+        self._refuse_when_unreadable()
+        if state is None or not self._audio_path.is_file():
+            return None
+        self._ensure_recording_identity(state)
+        return SelectedAudioFile(path, state.recording_id, state.language_mode)
 
     def _selectable_path(
         self,

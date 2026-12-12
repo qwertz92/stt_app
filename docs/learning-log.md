@@ -14202,3 +14202,12 @@ to the provider again. The reservation and History lookup use the file's
 spelling of the ID. The original ID still identifies conditional slot
 updates. The regression starts with old slot metadata and exercises the
 startup notice after an Import, including cleanup of the extra WAV.
+
+### Choosing the managed WAV also binds its recording ID
+
+The modeless Import Audio picker left a managed selection as a path alone.
+A dictation ending before Start could replace that file, so the selected
+provider received the replacement audio. The picker now captures the current
+ID through the last-recording store even when the selected path is an alias.
+Start verifies the ID before submitting any audio. Regression tests run the
+file-selection signal and advance the slot before starting Import.
