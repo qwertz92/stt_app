@@ -335,7 +335,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   and there is no real error, the stop reports a cancellation with any usable
   text. The SDK may still send a frame until the helper reaches its disconnect.
   The app cannot interrupt a write already in progress or promise when the
-  provider stops metering a session.
+  provider stops metering a session. AssemblyAI also reports a real error
+  during graceful disconnect before waiting for the SDK to close. If Cancel
+  already knows the failure, its recording remains recoverable even when
+  another dictation replaces the managed WAV and Quit overtakes the worker.
 - **Stop/abort never race an in-flight handshake** (a stop refused mid
   `start_stream()` left an orphan session: "Streaming session already
   active"): `_submit_stream_finalize` hands the connect thread to the job and
@@ -359,8 +362,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
     signal. A canceled or timed-out finalize uses that cause when it cannot
     ask the provider. An ordinary finalize still calls `stop_stream()` for a
     runtime failure so the provider can return partial text. The `not ok` arm
-    returns while finalization is pending. The next handshake prunes records
-    no registered job can read. Cancel's reset keeps them.
+    returns while finalization is pending. The worker's read leaves the cause
+    available to Cancel, and the next handshake prunes records no registered
+    job can read.
   - Cancel and capture failure still retire the handshake
     (`_abort_streaming_session`, `_teardown_pending_stream_connect`; a test
     pins it).

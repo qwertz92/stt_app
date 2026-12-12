@@ -465,6 +465,9 @@ class _TranscriptionJob:
     runtime_transcriber: object | None = None
     runtime_lease: object | None = None
     stream_audio_cancellation: StreamAudioCancellation | None = None
+    # A provider failure known at Cancel still needs its recording while the
+    # worker and its terminal Qt signal are pending.
+    keep_audio_after_cancel: bool = False
     # The partial sealed when the session's callback handoff closed. Saved
     # if the finalizer does not return text and cleared by successful delivery.
     stashed_partial: str = ""
@@ -1713,9 +1716,9 @@ class DictationController(QtCore.QObject):
 
     @staticmethod
     def _job_recording_needs_recovery(job: _TranscriptionJob) -> bool:
-        if job.stashed_partial.strip():
-            # A rescued partial keeps its WAV in the unfinished store, so
-            # even a refused History write leaves it available for recovery.
+        if job.stashed_partial.strip() or job.keep_audio_after_cancel:
+            # A rescued partial or a known failure keeps its WAV even if
+            # Quit arrives before the finalizer can report it.
             return not job.audio_copied
         if not job.aborting:
             return not job.insertion_deferred or job.history_refused
@@ -3137,11 +3140,11 @@ class DictationController(QtCore.QObject):
     def _stream_connect_failure_for(
         self, job: _TranscriptionJob | None
     ) -> _StreamConnectFailure | None:
-        """Take the recorded failure of the handshake `job` finalizes, if any."""
+        """Read the stream failure until its finalizer and recovery are done."""
         if job is None or job.mode != "streaming":
             return None
         with self._stream_preconnect_lock:
-            return self._stream_connect_failures.pop(job.connect_generation, None)
+            return self._stream_connect_failures.get(job.connect_generation)
 
     def _on_stream_connect_finished(
         self, generation: int, ok: bool, error_text: str
@@ -6631,6 +6634,8 @@ class DictationController(QtCore.QObject):
             job.insertion_deferred = False
             self._finish_transcription_job(request_token)
             return
+        if self._stream_connect_failure_for(job) is not None:
+            job.keep_audio_after_cancel = True
         ends_current_stream = (
             request_token == self._active_request_token
             and job.mode == "streaming"

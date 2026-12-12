@@ -1009,11 +1009,9 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     self._stream_on_partial = None
                     self._stream_on_error = None
                 raise TranscriptionError("Streaming session is not active.")
-            # Drop the error callback only for a stop that proceeds: close
-            # events after a normal stop must not surface as runtime failures.
-            # Dropping it above the guard silenced a session that survived the
-            # refusal, so a dead socket was never reported for the rest of it.
-            self._stream_on_error = None
+            # The controller already handed this session to the finalizer.
+            # Keep reporting real errors while the SDK disconnect runs so the
+            # controller can preserve failed audio if the user quits first.
             self._stream_state = "retiring"
 
         retired = False

@@ -512,8 +512,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     2026-11-25 reproduced a move that failed (recordings folder not
     writable), History linking the file in the unfinished folder, and the
     release then unlinking it. A Cancel keeps the file if Retry or another
-    job still needs it (`_recording_still_pending`) or if the streaming
-    finalizer left a usable partial. The partial's History entry links the
+    job still needs it (`_recording_still_pending`), the streaming finalizer
+    left a usable partial, or Cancel already knew of a streaming failure.
+    A known failure remains recoverable through the next recording or Quit
+    while the finalizer and its terminal signal are still pending. The
+    partial's History entry links the
     file in the unfinished store even if Cancel retired a queued worker or
     Quit arrived before the worker returned. Quit can release an aborting
     job's secured file once its audio is no longer needed. A failure pushed

@@ -437,6 +437,8 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
         ("cancel", "partial"),
         ("cancel", "provider-error"),
         ("quit", "partial"),
+        ("cancel-and-quit", "empty"),
+        ("cancel-and-quit", "provider-error"),
         ("stop", "acknowledged"),
     ],
 )
@@ -452,10 +454,12 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
     partial_seen = Event()
     closing = Event()
     allow_close = Event()
+    sockets = []
 
     class Socket:
         def __init__(self, uri, **_options):
             self.protocol = SimpleNamespace(uri=parse_uri(uri))
+            sockets.append(self)
 
         def send(self, payload):
             if isinstance(payload, str) and json.loads(payload)["type"] == "Terminate":
@@ -471,22 +475,30 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
             closing.set()
             # The SDK dispatches a server error before closing and setting
             # its shared Stop event. Hold that close to order Cancel in between.
-            if outcome == "provider-error":
+            if self is sockets[0] and (
+                outcome == "provider-error" or ending == "cancel-and-quit"
+            ):
                 assert allow_close.wait(5)
 
     monkeypatch.setattr(sdk_client, "websocket_connect", Socket)
     monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
     provider = AssemblyAITranscriber(api_key="synthetic")
+    providers = iter((provider, AssemblyAITranscriber(api_key="synthetic")))
     monkeypatch.setattr(
-        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: next(providers)
     )
     history = TranscriptHistoryStore(tmp_path / "history.json")
+    unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
+    last_recording = LastRecordingStore(
+        audio_path=tmp_path / "last.wav", state_path=tmp_path / "last.json"
+    )
     controller, app = make_controller(
         settings_store=FakeSettingsStore(
             AppSettings(engine="assemblyai", mode="streaming", has_assemblyai_key=True)
         ),
         history_store=history,
-        unfinished_recording_store=UnfinishedRecordingStore(tmp_path / "unfinished"),
+        unfinished_recording_store=unfinished,
+        last_recording_store=last_recording,
     )
     previous_retry = b"RIFF older failed recording"
     wav = b"RIFF captured synthetic audio"
@@ -523,6 +535,24 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
             assert closing.wait(3)
         if ending == "cancel":
             controller.cancel_current_action()
+        elif ending == "cancel-and-quit":
+            controller.cancel_current_action()
+            assert closing.wait(3)
+            controller.start_recording()
+            controller._stream_connect_done.result(timeout=3)
+            replacement = b"RIFF newer dictation"
+            controller._audio_capture._wav_bytes = replacement
+            controller.stop_recording()
+            assert last_recording.audio_path.read_bytes() == replacement
+            assert not job.future.done()
+            controller.begin_transcription_shutdown()
+            controller.preserve_transcription_on_shutdown()
+            kept = unfinished.find(job.source_recording_id)
+            if outcome == "provider-error":
+                assert kept is not None
+                assert kept.path.read_bytes() == wav
+            else:
+                assert kept is None
         elif ending == "quit":
             controller.begin_transcription_shutdown()
             controller.preserve_transcription_on_shutdown()
@@ -542,7 +572,7 @@ def test_assemblyai_sdk_disconnect_preserves_the_real_stop_outcome(
             )
         else:
             assert history.load() == []
-        if outcome == "provider-error":
+        if outcome == "provider-error" and ending == "cancel":
             [failure] = failures
             assert "the service rejected the stream" in failure
             assert controller._last_failed_wav_bytes == wav
