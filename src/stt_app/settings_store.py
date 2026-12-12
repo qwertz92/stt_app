@@ -129,6 +129,7 @@ from .persistence import (
     refuse_to_overwrite_unreadable,
     store_unavailable_error,
 )
+from .secret_store import ENDPOINT_KEY_PROVIDERS, credential_endpoint_digest
 from .transcript_history import TranscriptHistoryStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -136,6 +137,7 @@ _LOGGER = logging.getLogger(__name__)
 logger = logging.getLogger(__name__)
 
 CURRENT_SCHEMA_VERSION = SCHEMA_VERSION
+_UNAVAILABLE_LEGACY_KEY_ROUTE = "unavailable"
 _HISTORY_RETENTION_SCHEMA_VERSION = 16
 _SILENCE_GATE_DEFAULT_SCHEMA_VERSION = 22
 _LEGACY_DEFAULT_HISTORY_MAX_ITEMS = 20
@@ -527,6 +529,10 @@ class AppSettings:
     # list. The key command, when set, prints a short-lived token and wins
     # over a stored key; it is a command line, not a secret.
     custom_endpoint: str = DEFAULT_CUSTOM_ENDPOINT
+    # Pin raw credentials to the route saved before its first change. An
+    # empty value denotes an unmodified configuration from before binding.
+    azure_legacy_key_digest: str = ""
+    custom_legacy_key_digest: str = ""
     custom_model: str = DEFAULT_CUSTOM_MODEL
     custom_api_mode: str = DEFAULT_CUSTOM_API_MODE
     custom_key_command: str = DEFAULT_CUSTOM_KEY_COMMAND
@@ -972,6 +978,8 @@ class AppSettings:
             azure_endpoint=azure_endpoint,
             funasr_model=remote_models["funasr"],
             custom_endpoint=_text_setting(merged.get("custom_endpoint")),
+            azure_legacy_key_digest=_legacy_key_digest(raw, "azure"),
+            custom_legacy_key_digest=_legacy_key_digest(raw, "custom"),
             custom_model=_text_setting(merged.get("custom_model")),
             custom_api_mode=custom_api_mode,
             custom_key_command=_text_setting(merged.get("custom_key_command")),
@@ -1010,7 +1018,48 @@ class AppSettings:
         data["discovered_models"] = {
             engine: list(models) for engine, models in self.discovered_models.items()
         }
+        for provider in ENDPOINT_KEY_PROVIDERS:
+            field = f"{provider}_legacy_key_digest"
+            if not data[field]:
+                data.pop(field)
         return data
+
+    def allows_legacy_endpoint_key(self, provider: str, endpoint: str) -> bool:
+        digest = credential_endpoint_digest(provider, endpoint)
+        if not digest:
+            return False
+        saved_digest = getattr(self, f"{provider}_legacy_key_digest")
+        if not saved_digest:
+            saved_digest = credential_endpoint_digest(
+                provider, getattr(self, f"{provider}_endpoint")
+            )
+        return digest == saved_digest
+
+    def with_legacy_key_routes(self, stored: AppSettings) -> AppSettings:
+        """Keep raw keys tied to the first saved route, even while inaccessible."""
+        changes = {}
+        for provider in ENDPOINT_KEY_PROVIDERS:
+            field = f"{provider}_legacy_key_digest"
+            endpoint_field = f"{provider}_endpoint"
+            saved_digest = getattr(stored, field)
+            previous = getattr(stored, endpoint_field)
+            endpoint = getattr(self, endpoint_field)
+            if not saved_digest and previous != endpoint:
+                previous_digest = credential_endpoint_digest(provider, previous)
+                if previous_digest != credential_endpoint_digest(provider, endpoint):
+                    saved_digest = previous_digest or _UNAVAILABLE_LEGACY_KEY_ROUTE
+            if saved_digest != getattr(self, field):
+                changes[field] = saved_digest
+        return replace(self, **changes) if changes else self
+
+
+def _legacy_key_digest(raw: dict[str, Any], provider: str) -> str:
+    field = f"{provider}_legacy_key_digest"
+    return (
+        (_text_setting(raw[field]) or _UNAVAILABLE_LEGACY_KEY_ROUTE)
+        if field in raw
+        else ""
+    )
 
 
 def apply_engine_model_selection(

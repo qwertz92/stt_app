@@ -16,6 +16,7 @@ from pathlib import Path
 # string. Keys are never in `settings.json` (they live in the credential
 # manager), and the custom key command is deliberately not read: it would run
 # a command of the user's.
+LEGACY_KEY_DIGEST_FIELDS = ("azure_legacy_key_digest", "custom_legacy_key_digest")
 REAL_SETTINGS_FIELDS = (
     "assemblyai_region",
     "deepgram_region",
@@ -25,6 +26,7 @@ REAL_SETTINGS_FIELDS = (
     "custom_endpoint",
     "custom_model",
     "custom_api_mode",
+    *LEGACY_KEY_DIGEST_FIELDS,
 )
 
 
@@ -51,11 +53,17 @@ def real_settings_fields(
             return {}
         if not isinstance(data, dict):
             return {}
-        return {
+        routing = {
             field: data[field].strip()
             for field in REAL_SETTINGS_FIELDS
             if isinstance(data.get(field), str) and data[field].strip()
         }
+        for field in LEGACY_KEY_DIGEST_FIELDS:
+            if field in data:
+                # Absence means an unchanged legacy profile. Damage to an
+                # existing binding cannot make an unbound key usable again.
+                routing.setdefault(field, "invalid")
+        return routing
     return {}
 
 

@@ -1981,6 +1981,23 @@ def test_the_preferred_device_survives_settings_without_the_field():
     assert preferred_onnx_device(SimpleNamespace()) == ""
 
 
+@pytest.mark.parametrize(
+    ("provider", "endpoint"),
+    [
+        ("azure", "a-resource"),
+        ("custom", "https://a.example.invalid/v1"),
+    ],
+)
+def test_an_invalid_legacy_route_does_not_authorize_a_new_server(
+    tmp_path, provider, endpoint
+):
+    store = SettingsStore(tmp_path / "settings.json")
+    initial = AppSettings()
+    edited = dataclasses.replace(initial, **{f"{provider}_endpoint": endpoint})
+    store.save(edited.with_legacy_key_routes(initial))
+    assert not store.load().allows_legacy_endpoint_key(provider, endpoint)
+
+
 def test_the_custom_endpoint_settings_round_trip_and_default(tmp_path):
     from stt_app.settings_store import apply_engine_model_selection
 

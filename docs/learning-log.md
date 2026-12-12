@@ -10,6 +10,18 @@ construction error. A handshake in progress must keep its lease until it
 returns. Hold the handshake deliberately, verify that ownership, then
 release it and require both an abort and a free lock within the deadline.
 
+## 2026-12-12. Keep raw provider keys with their original destination
+
+Changing an Azure or custom endpoint without re-entering the key used to
+authorize the raw key at the newly saved destination. The first change now
+writes the previous destination digest with the route. Dictation, Import,
+provider tests, model discovery and release checks respect the binding.
+Profiles that keep their original endpoint require no migration write.
+A transient Credential Manager read failure also used to let a legacy copy
+replace an unseen newer key. A failed read now permits fallback reads while
+preventing the migration write. Synthetic cases exercise both Save buttons,
+restored fallback access, and a read failure followed by a successful write.
+
 ## 2026-12-12: Bound native WAV decoding in the ONNX runner
 
 The native RIFF route bypasses the Python resampler's 8 kHz rate check. A

@@ -169,6 +169,31 @@ def test_keyring_secret_store_missing_delete_is_safe():
     assert store.get_api_key("azure") is None
 
 
+def test_legacy_lookup_does_not_replace_primary_after_read_error():
+    backend = FakeKeyringBackend()
+    store = KeyringSecretStore(
+        keyring_backend=backend,
+        service_name="primary",
+        legacy_service_names=("legacy",),
+    )
+    store.set_endpoint_api_key("azure", "synthetic-new-key", "new-resource")
+    backend.set_password("legacy", "azure", "synthetic-older-key")
+    read_password = backend.get_password
+
+    def read_during_outage(service, provider):
+        if service == "primary":
+            raise OSError("temporary Credential Manager read failure")
+        return read_password(service, provider)
+
+    with pytest.MonkeyPatch.context() as outage:
+        outage.setattr(backend, "get_password", read_during_outage)
+        assert not store.get_endpoint_api_key(
+            "azure", "new-resource", allow_legacy=False
+        )
+    assert store.get_endpoint_api_key("azure", "new-resource") == "synthetic-new-key"
+    assert backend.get_password("legacy", "azure") == "synthetic-older-key"
+
+
 def test_keyring_secret_store_reads_legacy_service_and_migrates():
     backend = FakeKeyringBackend()
     backend.set_password("tts-app-test", "openai", "legacy-key")

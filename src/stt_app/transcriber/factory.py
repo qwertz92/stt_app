@@ -159,7 +159,12 @@ def create_transcriber(
     if settings.engine == "azure":
         endpoint = getattr(settings, "azure_endpoint", DEFAULT_AZURE_ENDPOINT)
         return AzureLlmSpeechTranscriber(
-            api_key=provider_api_key(secret_store, "azure", endpoint=endpoint),
+            api_key=provider_api_key(
+                secret_store,
+                "azure",
+                endpoint=endpoint,
+                allow_legacy=settings.allows_legacy_endpoint_key("azure", endpoint),
+            ),
             endpoint=endpoint,
             language_mode=settings.language_mode,
             model=getattr(settings, "azure_speech_model", DEFAULT_AZURE_SPEECH_MODEL),
@@ -174,7 +179,12 @@ def create_transcriber(
     if settings.engine == "custom":
         return CustomEndpointTranscriber(
             api_key=provider_api_key(
-                secret_store, "custom", endpoint=settings.custom_endpoint
+                secret_store,
+                "custom",
+                endpoint=settings.custom_endpoint,
+                allow_legacy=settings.allows_legacy_endpoint_key(
+                    "custom", settings.custom_endpoint
+                ),
             ),
             endpoint=settings.custom_endpoint,
             model=settings.custom_model,

@@ -19,7 +19,7 @@ from .config import (
     DEFAULT_LANGUAGE_MODE,
 )
 from .dialog_style import make_label_selectable
-from .secret_store import ENDPOINT_KEY_PROVIDERS, credential_endpoint, provider_api_key
+from .secret_store import ENDPOINT_KEY_PROVIDERS, provider_api_key
 from .settings_dialog_helpers import (
     _REMOTE_PROVIDER_GRID_SPACING_PX,
     _REMOTE_PROVIDER_LABEL_EXTRA_PX,
@@ -714,19 +714,18 @@ class _RemoteProvidersMixin:
                 return field.text().strip()
         return None
 
-    def _legacy_key_applies(self, provider: str, endpoint: str | None) -> bool:
-        if endpoint is None:
-            return True
-        saved = getattr(self._loaded_settings, f"{provider}_endpoint")
-        return credential_endpoint(provider, endpoint) == credential_endpoint(
-            provider, saved
-        )
-
-    def _stored_key_source(self, provider: str, *, endpoint: str | None = None) -> str:
-        allow_legacy = True
+    def _stored_key_source(
+        self,
+        provider: str,
+        *,
+        endpoint: str | None = None,
+        settings: AppSettings | None = None,
+    ) -> str:
         if endpoint is None:
             endpoint = self._provider_endpoint_shown(provider)
-            allow_legacy = self._legacy_key_applies(provider, endpoint)
+        allow_legacy = endpoint is None or (
+            settings or self._loaded_settings
+        ).allows_legacy_endpoint_key(provider, endpoint)
         endpoint_source = getattr(
             self._secret_store, "get_endpoint_api_key_source", None
         )
@@ -1238,11 +1237,14 @@ class _RemoteProvidersMixin:
         return self._stored_api_key(
             provider,
             endpoint=endpoint,
-            allow_legacy=self._legacy_key_applies(provider, endpoint),
         )
 
     def _stored_api_key(
-        self, provider: str, *, endpoint: str | None = None, allow_legacy: bool = True
+        self,
+        provider: str,
+        *,
+        endpoint: str | None = None,
+        settings: AppSettings | None = None,
     ) -> str:
         try:
             return str(
@@ -1250,7 +1252,10 @@ class _RemoteProvidersMixin:
                     self._secret_store,
                     provider,
                     endpoint=endpoint,
-                    allow_legacy=allow_legacy,
+                    allow_legacy=endpoint is None
+                    or (settings or self._loaded_settings).allows_legacy_endpoint_key(
+                        provider, endpoint
+                    ),
                 )
             )
         except Exception:
@@ -1378,7 +1383,9 @@ class _RemoteProvidersMixin:
     ) -> bool:
         fields = _PROVIDER_TEST_SETTINGS_FIELDS.get(provider, {})
         return snapshot.api_key == self._stored_api_key(
-            provider, endpoint=getattr(settings, f"{provider}_endpoint", None)
+            provider,
+            endpoint=getattr(settings, f"{provider}_endpoint", None),
+            settings=settings,
         ) and all(
             getattr(snapshot, test_field) == getattr(settings, settings_field)
             for test_field, settings_field in fields.items()

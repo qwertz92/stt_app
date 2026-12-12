@@ -3479,7 +3479,7 @@ def test_failed_key_set_and_delete_are_not_reported_as_changes():
     )
     dialog.openai_key_edit.setText("new-key")
 
-    _states, errors, changed, staged = dialog._persist_provider_key_changes()
+    _states, errors, changed, staged, _routes = dialog._persist_provider_key_changes()
 
     assert changed == []
     assert staged == {}
@@ -3488,7 +3488,7 @@ def test_failed_key_set_and_delete_are_not_reported_as_changes():
 
     dialog.openai_key_edit.clear()
     dialog._mark_provider_key_for_clear("groq")
-    _states, errors, changed, staged = dialog._persist_provider_key_changes()
+    _states, errors, changed, staged, _routes = dialog._persist_provider_key_changes()
 
     assert changed == []
     assert staged == {}
@@ -3654,6 +3654,109 @@ def test_saved_static_key_cannot_cross_endpoints(
     finally:
         held.release()
         controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("provider", ["custom", "azure"])
+@pytest.mark.parametrize("storage", ["keyring", "insecure"])
+def test_endpoint_only_save_keeps_raw_credentials_at_original_route(
+    tmp_path, monkeypatch, save_method, provider, storage
+):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    field = f"{provider}_endpoint"
+    flag = f"has_{provider}_key"
+    old, new = (
+        ("a-resource", "b-resource")
+        if provider == "azure"
+        else ("https://a.example.invalid/v1", "https://b.example.invalid/v1")
+    )
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(AppSettings(engine=provider, **{field: old, flag: True}))
+    assert f"{provider}_legacy_key_digest" not in json.loads(
+        store.path.read_text(encoding="utf-8")
+    )
+    _, backend = _memory_keyring()
+    secrets = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    raw_key = "synthetic-raw-credential"
+    if storage == "keyring":
+        secrets.set_api_key(provider, raw_key)
+    else:
+        secrets._write_insecure_store({provider: raw_key})
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    stale = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    route_widget = getattr(dialog, f"{field}_edit")
+    key_widget = dialog._provider_key_edits[provider]
+    if storage == "keyring":
+        assert dialog._connection_test_snapshot(provider, key_widget).api_key == raw_key
+
+    route_widget.setText(new)
+    assert not dialog._connection_test_snapshot(provider, key_widget).api_key
+    getattr(dialog, save_method)()
+    if storage == "insecure":
+        dialog.insecure_key_storage_checkbox.setChecked(True)
+        getattr(dialog, save_method)()
+    getattr(stale, save_method)()
+
+    reopened_settings = SettingsStore(store.path).load()
+    reopened_secrets = KeyringSecretStore(
+        keyring_backend=backend, legacy_service_names=()
+    )
+    reopened_secrets.set_insecure_fallback_enabled(
+        reopened_settings.allow_insecure_key_storage
+    )
+    assert getattr(reopened_settings, field) == new
+    assert old not in getattr(reopened_settings, f"{provider}_legacy_key_digest")
+    assert not dialog._connection_test_snapshot(provider, key_widget).api_key
+    assert not getattr(reopened_settings, flag)
+    with pytest.raises(TranscriptionError, match="key is missing"):
+        create_transcriber(reopened_settings, secret_store=reopened_secrets)
+
+    route_widget.setText(old)
+    getattr(dialog, save_method)()
+    restored = create_transcriber(store.load(), secret_store=reopened_secrets)
+    assert restored._api_key == raw_key
+    _ = app
+
+
+def test_newly_saved_route_wins_over_an_in_flight_legacy_key_flag(
+    tmp_path, monkeypatch
+):
+    old = "https://old.example.invalid/v1"
+    new = "https://new.example.invalid/v1"
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(AppSettings(custom_endpoint=old))
+    _, backend = _memory_keyring()
+    secrets = KeyringSecretStore(keyring_backend=backend, legacy_service_names=())
+    secrets.set_api_key("custom", "synthetic-raw-credential")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    stale = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    edited = SettingsDialog(
+        settings_store=store, secret_store=secrets, app_logger=_FakeLogger()
+    )
+    edited.custom_endpoint_edit.setText(new)
+    commit = stale._commit_dialog_edits
+
+    def move_route_before_commit(*args, **kwargs):
+        edited._save_api_keys_only()
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(stale, "_commit_dialog_edits", move_route_before_commit)
+    stale._save()
+
+    saved = store.load()
+    assert saved.custom_endpoint == new
+    assert not saved.has_custom_key
+    assert saved.allows_legacy_endpoint_key("custom", old)
+    assert not saved.allows_legacy_endpoint_key("custom", new)
+    _ = app
 
 
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])

@@ -131,7 +131,9 @@ def test_fetch_models_fills_the_combo_from_the_typed_fields(monkeypatch):
 
         assert seen == [
             {
-                "api_key": "stored-key",
+                # The typed endpoint can use its key command. The stored
+                # static key belongs to the saved endpoint.
+                "api_key": "",
                 "endpoint": "http://localhost:8000/v1",
                 "api_mode": "chat",
                 "key_command": "token-helper --print",

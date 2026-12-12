@@ -85,6 +85,21 @@ def _write_settings(appdata: Path, folder: str, data: object) -> Path:
     return path
 
 
+@pytest.mark.parametrize("damaged", ["", None, 3])
+def test_a_damaged_legacy_key_binding_does_not_enable_a_release_request(
+    tmp_path, damaged
+):
+    endpoint = "https://new.example.invalid/v1"
+    _write_settings(
+        tmp_path,
+        "stt_app",
+        {"custom_endpoint": endpoint, "custom_legacy_key_digest": damaged},
+    )
+    routing = plan.real_settings_fields(str(tmp_path), ("stt_app",))
+    settings = replace(AppSettings(), **routing)
+    assert not settings.allows_legacy_endpoint_key("custom", endpoint)
+
+
 def test_only_the_named_routing_fields_are_read_from_the_real_settings(tmp_path):
     path = _write_settings(
         tmp_path,

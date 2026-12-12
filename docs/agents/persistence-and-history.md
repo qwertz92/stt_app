@@ -13,19 +13,25 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   invalid primary does not supersede a usable backup.
 - **Legacy credential migration is ordered with edits in the same profile.**
   Reading and migrating a legacy key completes under the same process lock
-  as saving or deleting a key. The app's single-instance guard protects
-  regular app sessions. Separately launched keyring consumers have their
-  own lifecycle.
-- **New Azure and custom endpoint keys belong to their destination.** The
+  as saving or deleting a key. Migration requires a successful empty read
+  from each higher-priority keyring entry. A read error falls through
+  without moving the key. The app's single-instance guard protects regular
+  app sessions. Separately launched keyring consumers have their own
+  lifecycle.
+- **Azure and custom endpoint keys belong to their destination.** The
   existing keyring slot or fallback entry holds one versioned value containing
   the key and a digest of the provider's normalized destination. One write
   replaces both. Runtime and widget requests ask for the key at the endpoint
   they will use. Read precedence still applies when the first record belongs
-  to a different endpoint. Old raw keys remain usable with their saved
-  configuration and are never repacked on read. The new records contain a
-  newline, which older versions reject as an HTTP header. Re-enter a key when
-  downgrading. Credential Manager's size limit also applies to the record
-  metadata, and a refused write leaves the typed value available for retry.
+  to a different endpoint. An unchanged legacy profile can use its raw key
+  at its saved route. The first endpoint change pins raw keys to the previous
+  destination's digest in the same settings write, independent of whether
+  the credential stores can be read. An invalid previous destination blocks
+  unbound keys. Raw keys stay in their original format. The new records
+  contain a newline, which older versions reject as an HTTP header. Re-enter
+  a key when downgrading. Credential Manager's size limit also applies to the
+  record metadata, and a refused write leaves the typed value available for
+  retry.
 - **The fallback mode revision advances only on a committed mode change.**
   `KeyringSecretStore` increments it under the credential lock. The temporary
   mode used by a save to stage or inspect credentials leaves this revision

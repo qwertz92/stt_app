@@ -130,7 +130,11 @@ from stt_app.config import (  # noqa: E402
     VALID_ENGINES,
     offered_listed_model,
 )
-from stt_app.secret_store import KeyringSecretStore  # noqa: E402
+from stt_app.secret_store import (  # noqa: E402
+    ENDPOINT_KEY_PROVIDERS,
+    KeyringSecretStore,
+    provider_api_key,
+)
 from stt_app.settings_store import LISTED_MODEL_ENGINES, AppSettings  # noqa: E402
 from stt_app.transcriber import base as transcriber_base  # noqa: E402
 from stt_app.transcriber.factory import create_transcriber  # noqa: E402
@@ -555,7 +559,21 @@ def main() -> int:
     # private resource.
     checks.details["saved_routing_fields_used"] = sorted(routing)
     store = KeyringSecretStore(migrate_legacy_keys=False)
-    available = {engine: store.has_api_key(engine) for engine in engines}
+    available = {}
+    for engine in engines:
+        if engine in ENDPOINT_KEY_PROVIDERS:
+            settings = settings_for(engine, "auto", routing)
+            endpoint = getattr(settings, f"{engine}_endpoint")
+            available[engine] = bool(
+                provider_api_key(
+                    store,
+                    engine,
+                    endpoint=endpoint,
+                    allow_legacy=settings.allows_legacy_endpoint_key(engine, endpoint),
+                )
+            )
+        else:
+            available[engine] = store.has_api_key(engine)
     checks.details["providers_with_a_key"] = available
     cases: list[dict[str, object]] = []
     checks.details["cases"] = cases

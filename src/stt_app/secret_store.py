@@ -40,7 +40,10 @@ def credential_endpoint(provider: str, endpoint: str) -> str:
     return ""
 
 
-def _endpoint_digest(destination: str) -> str:
+def credential_endpoint_digest(provider: str, endpoint: str) -> str:
+    destination = credential_endpoint(provider, endpoint)
+    if not destination:
+        return ""
     return urlsafe_b64encode(sha256(destination.encode()).digest()).decode().rstrip("=")
 
 
@@ -70,6 +73,8 @@ def provider_api_key(
     read_endpoint = getattr(store, "get_endpoint_api_key", None)
     if endpoint is not None and callable(read_endpoint):
         return read_endpoint(provider, endpoint, allow_legacy=allow_legacy) or ""
+    if endpoint is not None and not allow_legacy:
+        return ""
     return store.get_api_key(provider) or ""
 
 
@@ -269,17 +274,8 @@ class KeyringSecretStore:
             self._write_insecure_store(payload)
             return True
 
-    def _get_keyring_value(
-        self, service_name: str, provider: str, *, verify: bool = False
-    ) -> str | None:
-        try:
-            value = self._keyring.get_password(service_name, provider)
-        except Exception:
-            if verify:
-                raise
-            # keyring backends can fail with FileNotFoundError, OSError,
-            # or backend-specific errors on misconfigured systems.
-            return None
+    def _get_keyring_value(self, service_name: str, provider: str) -> str | None:
+        value = self._keyring.get_password(service_name, provider)
         if value is None:
             return None
         # A backend may answer "" for nothing stored (a credential with an
@@ -304,12 +300,9 @@ class KeyringSecretStore:
         settings dialog's existing failure path reports while keeping the typed
         value.
 
-        Two answers proceed to the fallback write. `None` means nothing in the
-        keyring can shadow the new key -- and `_get_keyring_value` also answers
-        `None` for a read that raised and for a blank value, which is exactly
-        what every other reader does with them, so the fallback copy is the
-        value they will all return. The new key itself means the write landed
-        before the backend raised.
+        An empty answer leaves the fallback usable. A failed primary read
+        leaves the secure write unverified. A matching value means the write
+        landed before the backend raised.
 
         Every name `get_api_key` reads is asked, in its order: the legacy
         service names shadow the fallback file exactly as the primary one does,
@@ -321,7 +314,7 @@ class KeyringSecretStore:
         unverified = False
         for service_name in (self._service_name, *self._legacy_service_names):
             try:
-                stored = self._get_keyring_value(service_name, provider, verify=True)
+                stored = self._get_keyring_value(service_name, provider)
             except Exception:
                 if service_name == self._service_name:
                     unverified = True
@@ -355,9 +348,7 @@ class KeyringSecretStore:
             except Exception as exc:
                 if not self._insecure_fallback_enabled:
                     try:
-                        stored = self._get_keyring_value(
-                            self._service_name, provider, verify=True
-                        )
+                        stored = self._get_keyring_value(self._service_name, provider)
                     except Exception:
                         raise PartialCredentialChangeError(str(exc)) from exc
                     if stored == api_key:
@@ -393,12 +384,12 @@ class KeyringSecretStore:
             return unverified
 
     def set_endpoint_api_key(self, provider: str, api_key: str, endpoint: str) -> bool:
-        destination = credential_endpoint(provider, endpoint)
-        if not destination:
+        digest = credential_endpoint_digest(provider, endpoint)
+        if not digest:
             raise ValueError("Enter a valid endpoint before saving its API key.")
         # One backend write publishes the credential and binding together.
         # Older builds cannot put a value containing an LF in an HTTP header.
-        value = f"{_ENDPOINT_KEY_VERSION}\n{_endpoint_digest(destination)}\n{api_key}"
+        value = f"{_ENDPOINT_KEY_VERSION}\n{digest}\n{api_key}"
         try:
             return self.set_api_key(provider, value)
         except Exception as exc:
@@ -416,11 +407,21 @@ class KeyringSecretStore:
         self, provider: str, *, migrate: bool, include_disabled: bool = False
     ) -> tuple[str, str]:
         """Return the backend value and its source, in key read order."""
-        value = self._get_keyring_value(self._service_name, provider)
-        if value is not None:
-            return value, "keyring"
+        try:
+            value = self._get_keyring_value(self._service_name, provider)
+        except Exception:
+            # A later write could succeed and overwrite the unseen primary.
+            # Fall through for reads only while precedence is unverified.
+            migrate = False
+        else:
+            if value is not None:
+                return value, "keyring"
         for legacy_name in self._legacy_service_names:
-            legacy_value = self._get_keyring_value(legacy_name, provider)
+            try:
+                legacy_value = self._get_keyring_value(legacy_name, provider)
+            except Exception:
+                migrate = False
+                continue
             if legacy_value is None:
                 continue
             if migrate and self._migrate_legacy_keys:
@@ -461,8 +462,7 @@ class KeyringSecretStore:
         key, digest = _unpack_endpoint_key(value)
         if not digest:
             return (key or None) if allow_legacy else None
-        destination = credential_endpoint(provider, endpoint)
-        if destination and _endpoint_digest(destination) == digest:
+        if credential_endpoint_digest(provider, endpoint) == digest:
             return key or None
         return None
 

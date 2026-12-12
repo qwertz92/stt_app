@@ -477,7 +477,7 @@ class _PersistenceMixin:
 
     def _persist_provider_key_changes(
         self,
-    ) -> tuple[dict[str, bool], list[str], list[str], dict[str, str]]:
+    ) -> tuple[dict[str, bool], list[str], list[str], dict[str, str], dict[str, str]]:
         """Persist pending key edits and report which providers changed.
 
         The provider names matter, not just "something changed": the controller
@@ -497,6 +497,7 @@ class _PersistenceMixin:
 
         endpoint_setter = getattr(self._secret_store, "set_endpoint_api_key", None)
         endpoint_routes = {}
+        saved = self._loaded_settings
         if callable(endpoint_setter):
             try:
                 saved = self._load_settings_for_edit()
@@ -507,8 +508,8 @@ class _PersistenceMixin:
                         ["Could not read the saved endpoints. Retry the key changes."],
                         [],
                         {},
+                        {},
                     )
-                saved = self._loaded_settings
             for provider in ENDPOINT_KEY_PROVIDERS:
                 field = f"{provider}_endpoint"
                 shown = self._provider_endpoint_shown(provider) or ""
@@ -528,7 +529,7 @@ class _PersistenceMixin:
                         f"{label}: The saved endpoint changed. Review the endpoint before saving its key."
                     )
             if errors:
-                return {}, errors, [], {}
+                return {}, errors, [], {}, {}
 
         enabled = self.insecure_key_storage_checkbox.isChecked()
         if enabled == self._populated_settings.allow_insecure_key_storage:
@@ -573,7 +574,7 @@ class _PersistenceMixin:
                 changed.append(provider)
             keys = {
                 provider: self._stored_api_key(
-                    provider, endpoint=endpoint_routes.get(provider)
+                    provider, endpoint=endpoint_routes.get(provider), settings=saved
                 )
                 for provider in _REMOTE_API_KEY_PROVIDERS
             }
@@ -609,6 +610,7 @@ class _PersistenceMixin:
             errors,
             changed,
             staged,
+            endpoint_routes,
         )
 
     def _show_key_storage_result(self, errors: list[str], changed: bool) -> None:
@@ -644,6 +646,7 @@ class _PersistenceMixin:
         widget_settings: AppSettings,
         key_changes: list[str],
         staged_keys: dict[str, str],
+        endpoint_key_routes: dict[str, str],
         *,
         keys_only: bool = False,
     ) -> tuple[AppSettings, AppSettings, bool, set[str]]:
@@ -659,7 +662,19 @@ class _PersistenceMixin:
         path = getattr(self._settings_store, "path", None)
         with lock_for_path(path) if path is not None else nullcontext():
             stored_settings = self._load_settings_for_edit()
-            updated = self._dialog_edits_over_stored(widget_settings, stored_settings)
+            updated = self._dialog_edits_over_stored(
+                widget_settings, stored_settings
+            ).with_legacy_key_routes(stored_settings)
+            # A key flag is meaningful only for the route it was read for.
+            for provider, read_route in endpoint_key_routes.items():
+                flag = f"has_{provider}_key"
+                route_matches = credential_endpoint(
+                    provider, read_route
+                ) == credential_endpoint(
+                    provider, getattr(updated, f"{provider}_endpoint")
+                )
+                flag_source = widget_settings if route_matches else stored_settings
+                updated = replace(updated, **{flag: getattr(flag_source, flag)})
             changed_list_engines = set()
             for engine in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
                 region = _REMOTE_REGION_FIELDS.get(engine)
@@ -733,7 +748,9 @@ class _PersistenceMixin:
             for provider in _REMOTE_API_KEY_PROVIDERS
             if getattr(widget_settings, f"has_{provider}_key")
             and self._stored_key_source(
-                provider, endpoint=getattr(saved, f"{provider}_endpoint", None)
+                provider,
+                endpoint=getattr(saved, f"{provider}_endpoint", None),
+                settings=saved,
             )
             == "insecure-disabled"
         }
@@ -749,6 +766,15 @@ class _PersistenceMixin:
                     provider
                     for provider in existing_fallback
                     if not getattr(stored, f"has_{provider}_key")
+                    and (
+                        provider not in ENDPOINT_KEY_PROVIDERS
+                        or credential_endpoint(
+                            provider, getattr(saved, f"{provider}_endpoint")
+                        )
+                        == credential_endpoint(
+                            provider, getattr(stored, f"{provider}_endpoint")
+                        )
+                    )
                 }
                 affected = newly_available.intersection(
                     LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES
@@ -817,7 +843,7 @@ class _PersistenceMixin:
         )
 
     def _save_api_keys_only(self) -> None:
-        key_states, key_storage_errors, changed, staged = (
+        key_states, key_storage_errors, changed, staged, endpoint_key_routes = (
             self._persist_provider_key_changes()
         )
         if changed:
@@ -878,7 +904,11 @@ class _PersistenceMixin:
         try:
             stored_settings, updated, settings_changed, cleared_lists = (
                 self._commit_dialog_edits(
-                    widget_settings, changed, staged, keys_only=True
+                    widget_settings,
+                    changed,
+                    staged,
+                    endpoint_key_routes,
+                    keys_only=True,
                 )
             )
         except Exception as exc:
@@ -1071,6 +1101,8 @@ class _PersistenceMixin:
             # this field stays out of `edited` by construction rather than by
             # arithmetic that happens to cancel.
             schema_version=self._populated_settings.schema_version,
+            azure_legacy_key_digest=self._populated_settings.azure_legacy_key_digest,
+            custom_legacy_key_digest=self._populated_settings.custom_legacy_key_digest,
             hotkey=hotkey if hotkey is not None else self._loaded_settings.hotkey,
             cancel_hotkey=(
                 cancel_hotkey
@@ -1223,7 +1255,7 @@ class _PersistenceMixin:
         settings = self._construct_settings_from_widgets(
             engine=engine_override,
             language_mode=language_override,
-        )
+        ).with_legacy_key_routes(self._loaded_settings)
         effective_engine = str(
             engine_override or self.engine_combo.currentData() or DEFAULT_ENGINE
         )
@@ -1342,9 +1374,13 @@ class _PersistenceMixin:
             if answer != QtWidgets.QMessageBox.Yes:
                 return
 
-        key_states, key_storage_errors, key_storage_changed, staged = (
-            self._persist_provider_key_changes()
-        )
+        (
+            key_states,
+            key_storage_errors,
+            key_storage_changed,
+            staged,
+            endpoint_key_routes,
+        ) = self._persist_provider_key_changes()
         if key_storage_changed:
             self.provider_keys_changed.emit(list(key_storage_changed))
         if key_storage_errors or key_storage_changed:
@@ -1367,7 +1403,7 @@ class _PersistenceMixin:
 
         try:
             stored_settings, settings, settings_changed, _ = self._commit_dialog_edits(
-                widget_settings, key_storage_changed, staged
+                widget_settings, key_storage_changed, staged, endpoint_key_routes
             )
         except Exception as exc:
             logger = getattr(self, "_settings_perf_logger", None)
