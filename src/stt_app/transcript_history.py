@@ -28,6 +28,7 @@ from .persistence import (
     quarantine_corrupt_file,
     store_unavailable_error,
 )
+from .unfinished_recordings import safe_recording_id
 
 _LOGGER = logging.getLogger(__name__)
 _SOURCE_PARTIAL = "partial"
@@ -188,8 +189,10 @@ class TranscriptHistoryEntry:
 
 
 def imported_recording_id(entry: TranscriptHistoryEntry) -> str:
-    """Only an Import proves that the recording has been processed for recovery."""
-    return entry.source_recording_id if entry.mode == "import" else ""
+    """Return an Import's recording ID in the unfinished WAV's spelling."""
+    return (
+        safe_recording_id(entry.source_recording_id) if entry.mode == "import" else ""
+    )
 
 
 def edited_entry(entry: TranscriptHistoryEntry, text: str) -> TranscriptHistoryEntry:
@@ -287,7 +290,9 @@ class TranscriptHistoryStore:
         self, recording_id: str
     ) -> AbstractContextManager[None]:
         """Serialize recovery and managed Import even when they use different WAVs."""
-        return self._reserve_audio(("recording", recording_id), exclusive=True)
+        return self._reserve_audio(
+            ("recording", safe_recording_id(recording_id)), exclusive=True
+        )
 
     @contextmanager
     def _reserve_audio(
@@ -333,8 +338,9 @@ class TranscriptHistoryStore:
             links = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
             if links.contains(path):
                 raise RecoveryAudioLinkedError()
-            if recording_id and any(
-                imported_recording_id(entry) == recording_id for entry in entries
+            recording_key = safe_recording_id(recording_id)
+            if recording_key and any(
+                imported_recording_id(entry) == recording_key for entry in entries
             ):
                 raise RecoveryAlreadyTranscribedError()
             # A different app worker cannot link the path until the action ends.

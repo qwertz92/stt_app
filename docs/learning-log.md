@@ -14174,3 +14174,13 @@ retained managed slot and the notice's WAV can be separate files.
 Regression tests replay that slot replacement with both original job
 results, check that an existing History link survives cleanup and a move,
 and exercise stale recovery rows and the busy refusal in both directions.
+
+### Legacy recording timestamps identify the same audio in both flows
+
+Old managed slots use their creation timestamp as the recording ID. The
+unfinished WAV's name replaces punctuation in that ID, so a managed Import
+could succeed while the startup notice still submitted the same recording
+to the provider again. The reservation and History lookup use the file's
+spelling of the ID. The original ID still identifies conditional slot
+updates. The regression starts with old slot metadata and exercises the
+startup notice after an Import, including cleanup of the extra WAV.

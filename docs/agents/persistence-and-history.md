@@ -376,7 +376,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   WAV. Managed Import reserves any existing unfinished WAV too. A stale row
   with an Import entry for the same ID stops before provider work, even when
   History associates the transcript with the managed slot instead of linking
-  the unfinished path. Dictation completion, rollback and quit check both
+  the unfinished path. Recovery reservations and History lookups use the
+  unfinished file's spelling of the ID, including legacy timestamp IDs.
+  Conditional updates to the managed slot use the original stored ID.
+  Dictation completion, rollback and quit check both
   reservations and existing History links before moving or deleting a shared
   WAV. If a move is refused, a gap transcript can link the original. History
   checks that an unfinished path exists through its commit. Managed Import

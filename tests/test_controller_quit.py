@@ -6,6 +6,7 @@ from __future__ import annotations
 import concurrent.futures
 import http.client
 import io
+import json
 import logging
 import os
 import threading
@@ -1603,14 +1604,33 @@ def test_the_wait_lasts_until_the_last_paste_has_settled(monkeypatch, tmp_path):
     _ = app
 
 
+@pytest.mark.parametrize("legacy_metadata", [False, True])
 def test_managed_import_retires_an_open_recovery_row_by_recording_id(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, legacy_metadata
 ):
     controller, app, _overlay, unfinished, history = _controller(
         monkeypatch, tmp_path, save_last_wav=True, save_all_recordings=False
     )
     last = controller._last_recording_store
-    state = last.save_recording(b"RIFF-kept", keep_after_success=True)
+    if legacy_metadata:
+        last.audio_path.parent.mkdir(parents=True, exist_ok=True)
+        last.audio_path.write_bytes(b"RIFF-kept")
+        recording_id = "2026-11-24T10:00:00+00:00"
+        last.state_path.write_text(
+            json.dumps(
+                {
+                    "audio_path": str(last.audio_path),
+                    "created_at": recording_id,
+                    "status": "captured",
+                    "keep_after_success": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+    else:
+        recording_id = last.save_recording(
+            b"RIFF-kept", keep_after_success=True
+        ).recording_id
     controller._executor = _DoneExecutor()
     sources = []
 
@@ -1630,7 +1650,7 @@ def test_managed_import_retires_an_open_recovery_row_by_recording_id(
     try:
         assert last.load().status == "completed"
         assert controller.transcribe_audio_file(
-            str(last.audio_path), expected_recording_id=state.recording_id
+            str(last.audio_path), expected_recording_id=recording_id
         ) == (True, "Imported transcript")
         dialog.transcribe_all_button.click()
         deadline = time.monotonic() + 5
@@ -1640,10 +1660,13 @@ def test_managed_import_retires_an_open_recovery_row_by_recording_id(
         assert not dialog._running
         assert sources == [b"RIFF-kept"]
         [entry] = history.load()
-        assert entry.source_recording_id == state.recording_id
+        assert entry.source_recording_id == recording_id
         assert not dialog.transcribe_all_button.isEnabled()
         assert "History" in dialog.table.item(0, 3).text()
         assert last.audio_path.read_bytes() == b"RIFF-kept"
+        [recording] = unfinished.list_recordings()
+        assert _without_transcribed_recordings([recording], history, unfinished) == []
+        assert not recording.path.exists()
     finally:
         dialog.close()
         controller.shutdown()
