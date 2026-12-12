@@ -83,6 +83,7 @@ class _NodeProcessState:
         compare=False,
         repr=False,
     )
+    launch_paths: tuple[str, Path, Path] | None = None
     prior_device_errors: tuple[str, ...] = ()
     stdout_done: threading.Event = field(
         default_factory=threading.Event, compare=False, repr=False
@@ -1230,27 +1231,47 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             or not isinstance(errors, list)
             or not errors
             or len(state.prior_device_errors) + len(errors) >= 3
-            or state.process.poll() is None
+            or state.launch_paths is None
         ):
+            self._discard_process_locked(state)
             return False
-        self._raise_if_canceled()
-        if time.monotonic() >= deadline:
-            raise TranscriptionError("Timed out loading the next ONNX device.")
+
+        # A new child needs the same checked packages as its predecessor.
+        # Releasing the presence here would allow a pending npm update to
+        # take the package lock while this request is still in flight.
+        self._process_state = None
+        self._end_process(state.process, graceful=False)
+        if state.process.poll() is None:
+            # Retain the presence for a child that refused to exit.
+            return False
         prior = state.prior_device_errors + tuple(str(error) for error in errors)
-        self._start_process(prior, deadline)
+        self._start_process(prior, deadline, previous=state)
         return True
 
     def _start_process(
-        self, prior: tuple[str, ...] = (), deadline: float | None = None
+        self,
+        prior: tuple[str, ...] = (),
+        deadline: float | None = None,
+        *,
+        previous: _NodeProcessState | None = None,
     ) -> None:
         started_at = time.monotonic()
-        node_path = self._node_executable()
-        runner = self._runner_file()
-        snapshot = self._ensure_snapshot()
-        presence = _ensure_js_runtime_available(
-            node_path, runner, progress=self._emit_progress
-        )
+        if previous is None:
+            node_path = self._node_executable()
+            runner = self._runner_file()
+            snapshot = self._ensure_snapshot()
+            presence = _ensure_js_runtime_available(
+                node_path, runner, progress=self._emit_progress
+            )
+        else:
+            assert previous.launch_paths is not None
+            node_path, runner, snapshot = previous.launch_paths
+            presence = previous.runner_presence
         try:
+            if deadline is not None:
+                self._raise_if_canceled()
+                if time.monotonic() >= deadline:
+                    raise TranscriptionError("Timed out loading the next ONNX device.")
             process = self._spawn_runner(
                 node_path, runner, snapshot, start_at=len(prior)
             )
@@ -1264,21 +1285,21 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             stdout_queue=queue.Queue(maxsize=128),
             stderr_lines=deque(maxlen=_STDERR_MAX_LINES),
             runner_presence=presence,
+            launch_paths=(node_path, runner, snapshot),
             prior_device_errors=prior,
         )
         self._process_state = state
-        self._start_reader_threads(state)
-
         try:
+            self._start_reader_threads(state)
             if deadline is None:
                 deadline = time.monotonic() + self.startup_timeout_s
             ready = self._read_json_message(state, deadline)
         except Exception:
             self._discard_process_locked(state)
             raise
+        self.runtime_start_ms_total += round((time.monotonic() - started_at) * 1000)
         if not bool(ready.get("ok")):
             detail = str(ready.get("error") or self._stderr_tail(state))
-            self._discard_process_locked(state)
             if self._retry_next_device(state, ready, deadline):
                 return
             detail = "\n".join((*prior, detail))
@@ -1289,7 +1310,6 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
             ready.get("gpuAvailable"),
             [*prior, *(ready.get("fallbackErrors") or [])],
         )
-        self.runtime_start_ms_total += round((time.monotonic() - started_at) * 1000)
         self._emit_progress(self.runtime_status_text())
 
     def _spawn_runner(
@@ -1393,12 +1413,12 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                 self._discard_process_locked(state)
                 raise
             if not bool(response.get("ok")):
-                if response.get("runtimeFailed") is True:
-                    # A partially loaded or failed native graph cannot
-                    # be reused, even to try the next device.
-                    self._discard_process_locked(state)
-                    if self._retry_next_device(state, response, deadline):
-                        continue
+                # A partially loaded or failed native graph cannot
+                # be reused, even to try the next device.
+                if response.get("runtimeFailed") is True and self._retry_next_device(
+                    state, response, deadline
+                ):
+                    continue
                 detail = str(response.get("error") or self._stderr_tail(state))
                 if response.get("runtimeFailed") is True:
                     # A warm fallback can also fail on a later request.

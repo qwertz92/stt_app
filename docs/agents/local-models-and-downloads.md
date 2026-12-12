@@ -914,8 +914,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   - Never under a live runner, in any process of the user: every runner
     child holds a `RunnerPresence` (an OS lock file under
     `locks/node-runners`, `file_lock.is_lock_held` reads it) from before its
-    `Popen` until `_terminate_process` sees it exit; an update with a held
-    presence is deferred to the next start. Registration and the update
+    `Popen` until the last child exits. A device fallback keeps the same
+    presence, runner paths and model snapshot across the process change.
+    Repeating package checks could block the request on a concurrent npm
+    update beyond the original deadline. Cancel, timeout or failure to
+    spawn a successor releases the presence once the last child has
+    exited. An update with a held presence is deferred to the next start.
+    Registration and the update
     both run under `package_root_lock` (cross-process) inside
     `_JS_RUNTIME_LOCK` (in-process), so neither can slip between the
     other's check and act. Measured: Windows renames `node_modules` while a

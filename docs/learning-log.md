@@ -68,6 +68,9 @@ Agents and developers: use this as a knowledge base for past issues and solution
   disposal releases only the sessions. Each attempted device now has its
   own process. A Node stub keeps a simulated output alive after releasing
   the model and exercises fallback for Nano and 2B.
+- A device retry reopened the package lock inside a running request. Keep
+  the package presence while handing over to the next child and account
+  for the startup time of rejected devices as well as the successful one.
 - Even a check immediately before a REST call left the connection setup
   window open. All eleven REST engines now check again before handing the
   audio body to the socket. A transport double cancels during the handshake

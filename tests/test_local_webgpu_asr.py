@@ -2366,3 +2366,71 @@ def test_exited_runner_still_delivers_its_final_stdout_line():
     assert transcriber._read_json_message(state, time.monotonic() + 1) == {
         "retryLoad": True
     }
+
+
+@pytest.mark.parametrize("end", ["ready", "cancel", "timeout", "spawn"])
+def test_fallback_holds_the_same_package_lease_until_the_last_runner_exits(
+    monkeypatch, tmp_path, end
+):
+    runner = tmp_path / "runner.mjs"
+    runner.touch()
+    model = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", node_path="node", runner_path=runner
+    )
+    clock = [0.0]
+    leases = []
+    starts = []
+    releases = []
+
+    def preflight(*args, **kwargs):
+        lease = SimpleNamespace(release=lambda: releases.append(len(starts)))
+        leases.append(lease)
+        return lease
+
+    def spawn(*_args, start_at):
+        assert start_at == len(starts)
+        if start_at and end == "spawn":
+            raise OSError("child start refused")
+        process = _FakeProcess()
+        starts.append(process)
+        return process
+
+    def reply(_state, deadline):
+        clock[0] += 2
+        if len(starts) == 1:
+            if end == "timeout":
+                clock[0] = deadline + 1
+            return {
+                "ok": False,
+                "fallbackErrors": ["webgpu: failed"],
+                "retryLoad": True,
+            }
+        return {"ok": True, "device": "cpu"}
+
+    monkeypatch.setattr(
+        local_webgpu_asr, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr(local_webgpu_asr, "_ensure_js_runtime_available", preflight)
+    monkeypatch.setattr(model, "_ensure_snapshot", lambda: tmp_path)
+    monkeypatch.setattr(model, "_spawn_runner", spawn)
+    monkeypatch.setattr(model, "_start_reader_threads", lambda _state: None)
+    monkeypatch.setattr(model, "_read_json_message", reply)
+    model.set_cancel_check(lambda: end == "cancel" and bool(starts))
+    try:
+        if end == "ready":
+            model.preload_model()
+            assert model.runtime_start_ms_total == 4_000
+            assert not releases
+        else:
+            error = {
+                "cancel": TranscriptionCanceled,
+                "timeout": TranscriptionError,
+                "spawn": OSError,
+            }[end]
+            with pytest.raises(error):
+                model.preload_model()
+    finally:
+        model.close()
+    assert len(leases) == 1
+    assert all(process.poll() is not None for process in starts)
+    assert releases == [len(starts)]
