@@ -3,6 +3,16 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-12. Keep a live ending separate across manual recovery
+
+A combined F10 could place a failed batch between the live words and their
+ending. If the joined paste failed again, a History edit could then put the
+entire live transcript in place of the suffix. Recover each append alone,
+track the original prefix through refusals and check delivery identity even
+when no warning could take the overlay. A held F10 now follows its original
+entry through edits and late receipts. Clear cannot turn an uncertain retry
+into permission to send the entire dictation again.
+
 ## 2026-12-12. Report recordings folder failures from History
 
 The History shortcut could raise in its Qt slot when a file occupied the

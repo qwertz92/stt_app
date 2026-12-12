@@ -345,6 +345,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     a recoverable append. That row retains the separator and the original
     prefix through edits, manual Insert and re-paste. A late receipt cannot
     take another dictation's Edit target.
+    F10 recovers one live ending at a time before joining other eligible
+    rows. The user places the caret after the live prefix. Even a second
+    failure or an intervening edit preserves this boundary. A whole result
+    matching the suffix by text alone cannot retire its check. A queued F10
+    follows the requested History entry through edits and a late negative
+    verdict. If the retry may have landed, neither full-text fallback may
+    bypass the warning, even after the original Done screen was cleared.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no
@@ -705,8 +712,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   (2026-10-03, `paste_target_check.PasteTargetCheck`, wired in `main.py`;
   the controller's `paste_target_check` argument defaults to None = no
   check, which every test that does not pass one gets). After a foreground
-  batch paste, a queued paste and a re-paste (not streaming live inserts or
-  the finalize tail) `_check_paste_target` hands a `_PasteCheck` to the
+  batch paste, a queued paste (including a paced final suffix) and a
+  re-paste `_check_paste_target` hands a `_PasteCheck` to the
   worker thread (MTA COM, one check at a time; a second request while one
   runs is refused, never queued) and returns; the answer comes back through
   `paste_target_checked`, or `PASTE_TARGET_CHECK_TIMEOUT_MS` (1 s) answers
@@ -844,7 +851,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
   completion tone keeps its timing (it follows the target check), so an
   `unread` report can come up to 3 s after a tone. `quit_pending_work`
   counts only running target checks as `paste_settling`; the pace covers
-  the receipt wait. Streaming live inserts and the finalize tail get a
+  the receipt wait. Streaming live inserts and an immediate final tail get a
   `paste_receipt` log line and no report.
 - **The overlay's Insert pastes the text that failed** (a streaming
   finalize's tail past `committed_text`, not all of `_last_transcript`).
@@ -907,9 +914,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     re-paste fallback; a shown coalesced row's joined text, which has no
     entry, takes the rejoined row text so Copy yields the edit, while Edit
     still refuses there) and the offer -- rejoined from its rows, or for a
-    row-less offer `streaming_text.retarget_tail` against its own entry
-    (`_insert_action_entry`: the dictation whose streaming tail it is, or
-    the one a failed re-paste pasted whole): the words in front of the tail
+    row-less offer against its own entry (`_insert_action_entry`). For a
+    live suffix, use the exact prefix recorded in `_insert_action_append`,
+    including punctuation that the provider revised. Otherwise use
+    `streaming_text.retarget_tail`. The words in front of the tail
     are in the document, so an edit can only move the tail; an edit that
     removes it retires the offer, one that changes those words keeps the
     offer and says so. Matched against the shown transcript instead, a
