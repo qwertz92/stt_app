@@ -22,6 +22,17 @@ any earlier Retry recording in place. An actual send error still follows the
 failure path. The controller's recorded-audio test covers all three outcomes
 with an in-flight ElevenLabs send and a second block waiting behind it.
 
+## 2026-12-12. Keep a paced live tail separate from the whole dictation
+
+An edit could replace a waiting suffix with the whole transcript and paste
+the prefix twice. A subsequent F10 could paste just the suffix. The queue
+now treats the suffix as an append, independent of whole results even for
+the same window. A refused tail uses the streaming Insert offer, including
+its leading separator. Saving an edit cannot overwrite an in-flight paste.
+The guarded replacement follows the latest edit while an explicit copy
+wins. Tests exercise both editors before and after dispatch, F10, refusal,
+removed or changed prefixes, and a later batch in the same field.
+
 ## 2026-12-12. Preserve recordings when the streaming buffer overflows
 
 A provider that caught up before Stop could return text for only the audio it

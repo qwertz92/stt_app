@@ -1924,6 +1924,7 @@ class TextInserter:
         # `paste_pace_remaining_s` can read it without blocking on a restore.
         self._last_async_paste: _AsyncPaste | None = None
         self.last_kept_paste: KeptPaste | None = None
+        self._pending_keep: tuple[KeptPaste, str] | None = None
 
     def set_restore_failure_handler(self, handler) -> None:
         """Who hears of a clipboard restore that failed for good."""
@@ -2046,22 +2047,46 @@ class TextInserter:
                 backend.set_clipboard_text(text, exclude_from_history=False)
             self._settle_restore_after_copy(record)
 
+    def kept_paste_pending(self, paste: KeptPaste) -> bool:
+        """Whether this append is still in its read or retention window."""
+        pending = self._pending_keep
+        return self.last_kept_paste is paste and (
+            (pending is not None and pending[0] is paste)
+            or (paste.replace_at is not None and self._clock() < paste.replace_at)
+        )
+
     def keep_full_transcript(self, text: str, paste: KeptPaste) -> None:
-        """Replace a stream append once its target has had time to read it."""
-        if text == paste.text:
-            return
-        if paste.replace_at is None:
-            self._replace_kept_paste(text, paste)
-            return
+        """Replace a stream append once, following edits until its timer runs."""
+        with self._insert_lock:
+            if self._closed or self.last_kept_paste is not paste:
+                return
+            if self._pending_keep is not None and self._pending_keep[0] is paste:
+                self._pending_keep = (paste, text)
+                return
+            if text == paste.text:
+                return
+            if paste.replace_at is None:
+                self._replace_kept_paste(text, paste)
+                return
+            self._pending_keep = (paste, text)
         delay = max(0.0, paste.replace_at - self._clock())
 
         def replace_when_ready() -> None:
-            if self._wait_for_paste_target_ready(paste.target_hwnd):
-                self._replace_kept_paste(text, paste)
+            ready = self._wait_for_paste_target_ready(paste.target_hwnd)
+            with self._insert_lock:
+                pending = self._pending_keep
+                if pending is None or pending[0] is not paste:
+                    return
+                self._pending_keep = None
+                if ready and pending[1] != paste.text:
+                    self._replace_kept_paste(pending[1], paste)
 
         try:
             self._schedule_fn(delay, replace_when_ready)
         except Exception:
+            with self._insert_lock:
+                if self._pending_keep is not None and self._pending_keep[0] is paste:
+                    self._pending_keep = None
             _LOGGER.exception("Could not schedule keeping the full transcript")
 
     def _replace_kept_paste(self, text: str, paste: KeptPaste) -> None:

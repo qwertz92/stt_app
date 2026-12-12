@@ -478,9 +478,9 @@ class _TranscriptionJob:
     # list it and Clear queue or its Cancel cannot drop it. Cleared when a
     # recording or a window defers it again, which lists it as before.
     pace_held: bool = False
-    # Set when an already live-inserted stream is completing through the
-    # queue. The paste is only its tail, but the clipboard keeps the whole.
-    full_clipboard_text: str = ""
+    # A paced stream tail is an append to an existing dictation. Only its
+    # missing suffix goes to the document. Edits and F10 use the whole.
+    stream_tail_for: str = ""
 
     def needs_audio_for(self, text: str) -> bool:
         return bool(
@@ -1233,6 +1233,7 @@ class DictationController(QtCore.QObject):
         self._stream_waits_for_paste_pace = False
         self._stream_insert_ambiguous = False
         self._stream_kept_paste: KeptPaste | None = None
+        self._retained_stream: tuple[TranscriptHistoryEntry, KeptPaste] | None = None
         # The finalize a stream's runtime failure left in flight
         # (`_reset_streaming_state(keep_finalize_token=...)`): it still pastes
         # the tail, so a re-paste held for the stream waits for it too.
@@ -8847,7 +8848,7 @@ class DictationController(QtCore.QObject):
                     final_insertion,
                     history_entry,
                     shown=final_text,
-                    full_clipboard_text=text if tail_waits_for_paste else "",
+                    stream_tail_for=text if tail_waits_for_paste else "",
                 )
                 return
             # Ordinary live appends advance with the locked prefix. A tail
@@ -8872,8 +8873,7 @@ class DictationController(QtCore.QObject):
                     if final_insertion
                     else self._stream_kept_paste
                 )
-                if paste is not None:
-                    self._text_inserter.keep_full_transcript(text, paste)
+                self._retain_stream_text(text, history_entry, paste)
         else:
             if not self._insert_text_at_target(
                 text,
@@ -8939,7 +8939,7 @@ class DictationController(QtCore.QObject):
         history_entry: TranscriptHistoryEntry | None,
         *,
         shown: str | None = None,
-        full_clipboard_text: str = "",
+        stream_tail_for: str = "",
     ) -> None:
         """Show a foreground result now and paste it with the paste queue.
 
@@ -8956,12 +8956,12 @@ class DictationController(QtCore.QObject):
         paste itself skips the restore then, so the clipboard ends up with
         the text that was pasted, the joined one when others went with it.
 
-        A streaming result none of which was inserted live comes here too;
-        ``shown`` is its finalized transcript, painted instead of the
-        insertion text.
+        For a stream, ``shown`` is the final transcript. A tail behind
+        a possibly delivered prefix waits here too, but is always sent
+        separately, with the normal streaming recovery and edit rules.
         """
         job.history_entry = history_entry
-        job.full_clipboard_text = full_clipboard_text
+        job.stream_tail_for = stream_tail_for
         job.insertion_deferred = True
         # A foreground result waits for nothing but the restore window: a
         # transcription started meanwhile must not hold it back.
@@ -8970,7 +8970,7 @@ class DictationController(QtCore.QObject):
         self._deferred_background_results.append((job, text))
         self._show_transcription_result(job, text if shown is None else shown)
         self._reveal_overlay_result(is_error=bool(job.stream_incomplete_reason))
-        self._mark_last_recording_completed(job, text)
+        self._mark_last_recording_completed(job, stream_tail_for or text)
         self._last_transcribe_settings = None
         self._reset_streaming_state()
         self._flush_deferred_background_results()
@@ -9373,6 +9373,59 @@ class DictationController(QtCore.QObject):
         ) or self._current_foreground_window()
         return current_handle, current_signature
 
+    def _retain_stream_text(
+        self,
+        text: str,
+        entry: TranscriptHistoryEntry | None,
+        paste: KeptPaste | None,
+    ) -> None:
+        if paste is None or not self._settings.keep_transcript_in_clipboard:
+            return
+        self._retained_stream = (entry, paste) if entry is not None else None
+        self._text_inserter.keep_full_transcript(text, paste)
+
+    def _insert_paced_stream_tail(self, job: _TranscriptionJob, tail: str) -> bool:
+        """Finish a live paste without treating its suffix as a new result.
+
+        A failed append has the same spaced Insert offer as an immediate
+        stream tail. No whole-result queue row or delayed field check can
+        replace that offer, the shown transcript or its Edit target.
+        """
+        owns_overlay = (
+            self._shown_transcript_token == job.token
+            and not self._overlay_session_active()
+            and not self._foreground_delivery_pending
+        )
+        handle, signature = self._resolve_insert_target(
+            job.target_handle, job.target_signature
+        )
+        inserted = self._insert_text_at_target(
+            tail,
+            restore_focus=True,
+            copy_on_error=False,
+            show_overlay_error=owns_overlay,
+            target_handle=handle,
+            target_signature=signature,
+            text_entry=job.history_entry,
+            recorded_after_paste=job.recorded_after_paste,
+        )
+        if not inserted:
+            if owns_overlay:
+                self._reveal_overlay_result(is_error=True)
+            else:
+                self.background_insertion_failed.emit(
+                    f"End of streaming transcript: {self._last_insert_error_text}"
+                )
+            return owns_overlay
+        self._transcript_delivery_revision += 1
+        self._delivered_after_shown = (job.stream_tail_for, job.history_entry)
+        self._retain_stream_text(
+            job.stream_tail_for,
+            job.history_entry,
+            getattr(self._text_inserter, "last_kept_paste", None),
+        )
+        return False
+
     def _insert_background_transcription(
         self,
         job: _TranscriptionJob,
@@ -9409,16 +9462,6 @@ class DictationController(QtCore.QObject):
             ),
         )
         if inserted:
-            if (
-                job_count == 1
-                and job.full_clipboard_text
-                and self._settings.keep_transcript_in_clipboard
-            ):
-                paste = getattr(self._text_inserter, "last_kept_paste", None)
-                if paste is not None:
-                    self._text_inserter.keep_full_transcript(
-                        job.full_clipboard_text, paste
-                    )
             # The last text that reached a window, which the re-paste pastes
             # while the overlay keeps showing the foreground transcript. A
             # coalesced paste delivered its joined text and has no single
@@ -10075,6 +10118,19 @@ class DictationController(QtCore.QObject):
                 continue
             for job in jobs:
                 job.insertion_deferred = False
+            if jobs[0].stream_tail_for:
+                try:
+                    claimed_overlay = (
+                        self._insert_paced_stream_tail(jobs[0], text) or claimed_overlay
+                    )
+                except Exception:
+                    self._logger.exception("Failed to append the end of a stream")
+                    self.background_insertion_failed.emit(
+                        "Check the target window for the end of the streaming transcript."
+                    )
+                finally:
+                    self._finish_transcription_job(jobs[0].token)
+                continue
             # Each result with its own entry, so an edit of one of them
             # reaches a row the joined paste leaves behind.
             parts = (
@@ -10137,6 +10193,12 @@ class DictationController(QtCore.QObject):
         index_by_target: dict[tuple, int] = {}
         for job, text in pending:
             key = self._paste_group_key(job, single_group=single_group)
+            if job.stream_tail_for:
+                # A tail must preserve its leading space and its own identity.
+                # Do not let a later whole result join one before this tail.
+                index_by_target.pop(key, None)
+                groups.append(([(job, text)], key))
+                continue
             index = index_by_target.get(key)
             if index is None:
                 index_by_target[key] = len(groups)
@@ -11730,9 +11792,22 @@ class DictationController(QtCore.QObject):
             # A recording started while the dialog was open owns the overlay;
             # the confirmation must not paint over "Listening".
             self._paint_after_edit(offer)
-        if self._settings.keep_transcript_in_clipboard:
+        # Save is not an explicit Copy. Do not replace the clipboard while
+        # a keystroke can still read it. The queued tail or guarded retention
+        # follows the edit instead.
+        if (
+            self._settings.keep_transcript_in_clipboard
+            and self._paste_pace_wait_s() <= 0
+            and not self._stream_retention_pending()
+        ):
             copy_text(self._last_transcript)
         return True
+
+    def _stream_retention_pending(self) -> bool:
+        retained = self._retained_stream
+        return retained is not None and self._text_inserter.kept_paste_pending(
+            retained[1]
+        )
 
     def on_history_entry_edited(
         self,
@@ -11851,12 +11926,38 @@ class DictationController(QtCore.QObject):
                 ),
                 parts=check_parts if check.parts else (),
             )
+        retained = self._retained_stream
+        if retained is not None and is_original(retained[0]):
+            self._retained_stream = (updated, retained[1])
+            if self._stream_retention_pending():
+                self._text_inserter.keep_full_transcript(new_text, retained[1])
         queued = 0
-        for index, (job, _text) in enumerate(self._deferred_background_results):
-            if is_original(job.history_entry):
-                job.history_entry = updated
-                self._deferred_background_results[index] = (job, new_text)
-                queued += 1
+        retired = []
+        for index, (job, pending_text) in enumerate(self._deferred_background_results):
+            if not is_original(job.history_entry):
+                continue
+            job.history_entry = updated
+            insertion = new_text
+            if job.stream_tail_for:
+                # Already inserted words cannot be rewritten by an append.
+                # If the edit no longer has that prefix, retire automatic
+                # delivery rather than guessing or sending the entire edit.
+                prefix = tail_prefix(job.stream_tail_for, pending_text)
+                tail = retarget_tail(job.stream_tail_for, new_text, pending_text)
+                if not prefix or not tail:
+                    retired.append(job.token)
+                    if not prefix or tail is None:
+                        self.busy_overlay_error.emit(
+                            "The edit changed text already in the window. "
+                            "No automatic append was made. Check the window."
+                        )
+                    continue
+                insertion = tail
+                job.stream_tail_for = new_text
+            self._deferred_background_results[index] = (job, insertion)
+            queued += 1
+        for token in retired:
+            self._finish_transcription_job(token)
         delivered = self._delivered_after_shown
         delivered_followed = delivered is not None and is_original(delivered[1])
         if delivered_followed:

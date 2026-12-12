@@ -331,7 +331,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     A short send or timeout without a receipt uses the full receipt window.
     A streaming dictation waits for its own ambiguous live send's pace before
     sending either another partial or its final tail. A waiting tail goes
-    through the existing queue with its leading separator intact.
+    through the existing queue with its leading separator intact. It forms
+    a separate group even if a batch result arrives for the same window.
+    Only the missing suffix goes to the field or to the foreground Insert
+    offer on refusal. F10 after success still addresses the full transcript.
+    Editing a queued tail changes just the remaining suffix. Removing the
+    suffix retires it. If the prefix changed or cannot be identified, stop
+    automatic delivery and ask the user to check the field.
   - *An announced transcript is never read back.* The pre-keystroke check,
     the take-over and the restore check ask `offer_intact` instead: the
     owner window still owns the clipboard and has had no
@@ -347,6 +353,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md`
     the replacement's own open. A new paste, explicit Copy, or external
     copy wins, including a same-text copy. A still-busy target keeps the last
     append and the complete text remains available through Copy and History.
+    Saving an edit in the overlay is an automatic clipboard write. It must
+    wait for the in-flight paste. Edits in History and in the overlay update
+    the text of the same pending replacement without a second timer.
   - *Clipboard sync programs are refused* (`CLIPBOARD_SYNC_PROGRAMS`:
     `msrdc.exe`). WSLg's `msrdc.exe` asked for the text 1-3 ms after every
     write on the owner's PC, before any keystroke; served, every receipt

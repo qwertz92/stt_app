@@ -3105,6 +3105,159 @@ def test_stream_waits_for_its_own_ambiguous_live_paste(monkeypatch, final):
     controller.shutdown()
 
 
+def _paced_tail(monkeypatch, tmp_path, *, refuse=False):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    delivered = []
+
+    def send(_mode, **_kwargs):
+        delivered.append(clipboard.text)
+        if len(delivered) == 1:
+            raise TextMayHaveBeenPastedError("slow target")
+        if refuse and len(delivered) == 2:
+            raise TextInsertionError("target refused")
+        return "send_input"
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", send)
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    controller._audio_capture = None
+    controller._active_request_token = 1
+    controller._register_transcription_job(
+        1, controller.settings, "streaming", source_recording_id=""
+    )
+    controller._on_transcription_ready("first second", request_token=1)
+    return controller, clipboard, scheduler, clock, delivered
+
+
+def _edit_stream(controller, monkeypatch, via_overlay, text):
+    from stt_app.transcript_edit_dialog import TranscriptEditDialog
+    from stt_app.transcript_history import edited_entry
+
+    if via_overlay:
+        monkeypatch.setattr(TranscriptEditDialog, "get_text", lambda *_: text)
+        assert controller.edit_last_transcript()
+    else:
+        entry = controller._last_history_entry
+        assert controller._history_store.update_entry_text(entry, text) == 1
+        controller.on_history_entry_edited(entry, edited_entry(entry, text))
+
+
+@pytest.mark.parametrize("overlay", [True, False])
+@pytest.mark.parametrize("before_dispatch", [True, False])
+def test_edits_never_replace_an_in_flight_append_with_the_whole_transcript(
+    monkeypatch, tmp_path, overlay, before_dispatch
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    if before_dispatch:
+        _edit_stream(controller, monkeypatch, overlay, "first corrected")
+        assert clipboard.text == "first"
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    if not before_dispatch:
+        _edit_stream(controller, monkeypatch, overlay, "first corrected")
+    tail = " corrected" if before_dispatch else " second"
+    assert delivered == ["first", tail]
+    assert clipboard.text == tail
+    clock.advance(3)
+    scheduler.fire_pending()
+    assert clipboard.text == "first corrected"
+    assert controller._last_transcript == "first corrected"
+    controller.shutdown()
+
+
+def test_repasting_after_the_paced_tail_inserts_the_whole_dictation(
+    monkeypatch, tmp_path
+):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    clock.advance(3)
+    controller.repaste_last_transcript()
+    assert delivered == ["first", " second", "first second"]
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("text", ["first", "different start second"])
+def test_an_edit_without_a_safe_tail_retires_the_automatic_append(
+    monkeypatch, tmp_path, text
+):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    _edit_stream(controller, monkeypatch, False, text)
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first"]
+    assert controller._last_transcript == text
+    assert not controller._deferred_background_results
+    assert not controller._jobs
+    controller.shutdown()
+
+
+def test_refused_paced_tail_offers_only_the_spaced_edit(monkeypatch, tmp_path):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path, refuse=True
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert controller._insert_action_text == " second"
+    _edit_stream(controller, monkeypatch, False, "first corrected")
+    controller.insert_failed_text()
+    assert delivered == ["first", " second", " corrected"]
+    controller.shutdown()
+
+
+def test_the_paced_tail_is_not_coalesced_with_a_later_batch(monkeypatch, tmp_path):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    controller._target_window_handle, controller._target_focus_signature = (
+        controller._current_insert_target()
+    )
+    controller._register_transcription_job(
+        2, controller.settings, "batch", source_recording_id=""
+    )
+    controller._on_transcription_ready("later", request_token=2)
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first", " second"]
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first", " second", "later"]
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("external_copy", [True, False])
+def test_only_the_latest_edit_can_replace_the_append(
+    monkeypatch, tmp_path, external_copy
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    _edit_stream(controller, monkeypatch, True, "first edit")
+    if external_copy:
+        clipboard.EmptyClipboard()
+        clipboard.SetClipboardText(" second", CF_UNICODETEXT)
+    _edit_stream(controller, monkeypatch, False, "first latest")
+    assert len(scheduler.pending) == 1
+    assert delivered == ["first", " second"]
+    clock.advance(3)
+    scheduler.fire_pending()
+    assert clipboard.text == (" second" if external_copy else "first latest")
+    controller.shutdown()
+
+
 def _copy_after_next_close(clipboard):
     close = clipboard.CloseClipboard
 
