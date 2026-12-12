@@ -189,6 +189,59 @@ def test_an_unsaved_current_profile_does_not_use_stale_legacy_routes(tmp_path):
     assert plan.real_settings_fields(tmp_path) == {}
 
 
+def test_an_unusable_current_profile_cannot_authorize_legacy_routes(tmp_path):
+    _write_settings(tmp_path, "tts_app", {"soniox_region": "jp"})
+    (tmp_path / "stt_app").touch()
+
+    with pytest.raises(OSError):
+        plan.real_settings_fields(tmp_path)
+
+
+def test_an_unusable_appdata_base_cannot_authorize_defaults(tmp_path):
+    appdata = tmp_path / "not-an-appdata-directory"
+    appdata.touch()
+
+    with pytest.raises(OSError):
+        plan.real_settings_fields(appdata)
+
+
+def test_an_unresolvable_primary_cannot_authorize_a_stale_backup(tmp_path, monkeypatch):
+    path = _write_settings(tmp_path, "stt_app", {"soniox_region": "eu"})
+    path.with_suffix(".json.bak").write_text('{"soniox_region":"us"}', encoding="utf-8")
+    stat = Path.stat
+
+    def unresolved_target(self, *, follow_symlinks=True):
+        if self == path and follow_symlinks:
+            raise FileNotFoundError("settings link target is unavailable")
+        return stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", unresolved_target)
+
+    with pytest.raises(OSError):
+        plan.real_settings_fields(tmp_path)
+
+
+def test_first_save_during_lookup_cannot_authorize_defaults(tmp_path, monkeypatch):
+    profile = tmp_path / "stt_app"
+    profile.mkdir()
+    path = profile / "settings.json"
+    backup = path.with_suffix(".json.bak")
+    stat = Path.stat
+    saved = False
+
+    def save_while_checking_for_backup(self, *, follow_symlinks=True):
+        nonlocal saved
+        if self == backup and not saved:
+            path.write_text('{"soniox_region":"eu"}', encoding="utf-8")
+            saved = True
+        return stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", save_while_checking_for_backup)
+
+    with pytest.raises(ValueError, match="saved provider routes"):
+        plan.real_settings_fields(tmp_path)
+
+
 @pytest.mark.parametrize("primary", [None, "{not json", "[1, 2]", "{}"])
 def test_the_backup_supplies_routes_without_republishing_settings(tmp_path, primary):
     legacy = _write_settings(tmp_path, "tts_app", {"soniox_region": "jp"})

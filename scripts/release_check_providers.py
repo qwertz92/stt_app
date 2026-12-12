@@ -62,9 +62,10 @@ WHAT IT TOUCHES
   custom endpoint with its model and API style. A check against another host
   than the one the user's keys work on would prove nothing. The saved
   settings are read from the active profile without changing any files. A
-  missing or damaged primary can use its backup. A primary that cannot be
-  opened, or saved settings without a usable snapshot, stops the check
-  before reading keys or making requests. The custom key command is not used.
+  missing or damaged primary can use its backup. An inaccessible profile or
+  primary, a profile change during lookup, or saved settings without a usable
+  snapshot stops the check before it reads keys or makes requests. The custom
+  key command is not used.
 * Nothing else. `APPDATA` and `LOCALAPPDATA` point at a throwaway folder
   under %TEMP% before the first `stt_app` import, so the real history and
   recordings are unreachable.
@@ -558,8 +559,8 @@ def main() -> int:
         routing = plan.real_settings_fields(REAL_APPDATA)
     except (OSError, ValueError) as exc:
         raise common.MissingPrerequisite(
-            "Cannot read the saved provider routes from settings.json or its backup. "
-            "Verify the active profile's routes in Settings before retrying."
+            "Cannot verify the saved provider routes. "
+            "Check the active profile's routes in Settings before retrying."
         ) from exc
     # Which fields were found, never their values: an endpoint can name a
     # private resource.

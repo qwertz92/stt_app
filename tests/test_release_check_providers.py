@@ -256,6 +256,52 @@ def test_damaged_settings_stop_the_check_before_reading_keys(
         script.main()
 
 
+@pytest.mark.parametrize("was_legacy", [True, False])
+def test_profile_change_stops_the_check_before_reading_keys(
+    script, monkeypatch, tmp_path, was_legacy
+):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    legacy = tmp_path / "tts_app"
+    current = tmp_path / "stt_app"
+    if was_legacy:
+        legacy.mkdir()
+        (legacy / "settings.json").write_text(
+            '{"soniox_region":"eu"}', encoding="utf-8"
+        )
+    existing_appdata_root = script.plan.existing_appdata_root
+
+    def concurrent_startup(**kwargs):
+        profile = existing_appdata_root(**kwargs)
+        if not current.exists():
+            if was_legacy:
+                legacy.rename(current)
+            else:
+                current.mkdir()
+                (current / "settings.json").write_text(
+                    '{"soniox_region":"eu"}', encoding="utf-8"
+                )
+        return profile
+
+    monkeypatch.setattr(script.plan, "existing_appdata_root", concurrent_startup)
+    monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["release_check_providers.py", "--engine", "soniox", "--clip", str(clip)],
+    )
+    monkeypatch.setattr(
+        script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
+    )
+
+    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
+        script.main()
+
+    assert (current / "settings.json").read_text(encoding="utf-8") == (
+        '{"soniox_region":"eu"}'
+    )
+
+
 def test_the_provider_check_uses_the_recovered_region(script, monkeypatch, tmp_path):
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"RIFF")

@@ -41,6 +41,11 @@ profile's settings backup when the primary is missing or damaged. A locked
 primary may have newer routes, so the diagnostic stops before it reads keys
 or uploads audio. It also stops if neither saved snapshot is usable. A
 leftover legacy profile cannot supply routes for a current profile.
+The diagnostic rechecks the selected profile before reading keys. If app
+startup moves the legacy directory during lookup or a first save arrives
+while both files are being checked, the diagnostic stops before it can
+upload to default regions. An unresolved directory or file entry also
+stops the check.
 
 ## 2026-12-12: Match shutdown tests to the observed transport phase
 

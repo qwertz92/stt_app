@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from stt_app.app_paths import existing_appdata_root
+from stt_app.app_paths import existing_appdata_root, verified_path_mode
 from stt_app.persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     backup_path,
@@ -39,6 +39,13 @@ _MISSING_ENDPOINT_REASONS = {
 }
 
 
+def _has_saved_settings(path: Path) -> bool:
+    return any(
+        verified_path_mode(candidate) is not None
+        for candidate in (path, backup_path(path))
+    )
+
+
 def real_settings_fields(appdata: Path) -> dict[str, str]:
     """The non-secret routing fields of the user's saved settings, read-only.
 
@@ -47,14 +54,19 @@ def real_settings_fields(appdata: Path) -> dict[str, str]:
     use defaults. A temporarily unreadable primary can hold newer routes than
     its backup, so it cannot authorize diagnostic uploads.
     """
-    profile = existing_appdata_root(base=appdata)
-    if profile is None:
-        return {}
-    path = profile / "settings.json"
-    if not path.exists() and not backup_path(path).exists():
-        return {}
-    data, source = load_json_with_backup(path, expected_type=dict, is_usable=bool)
-    if data is None or source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
+    profile = existing_appdata_root(base=appdata, verify_access=True)
+    path = profile / "settings.json" if profile is not None else None
+    data = {}
+    if path is not None and _has_saved_settings(path):
+        data, source = load_json_with_backup(path, expected_type=dict, is_usable=bool)
+        if data is None or source == SOURCE_BACKUP_PRIMARY_UNREADABLE:
+            raise ValueError("The saved provider routes could not be verified.")
+
+    # Startup can move the legacy directory between selection and reading,
+    # and a first save can arrive while both settings files appear absent.
+    if existing_appdata_root(base=appdata, verify_access=True) != profile or (
+        not data and path is not None and _has_saved_settings(path)
+    ):
         raise ValueError("The saved provider routes could not be verified.")
     routing = {
         field: data[field].strip()
