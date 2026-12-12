@@ -124,6 +124,7 @@ from .persistence import (
     lock_for_path,
     note_unreadable_store,
     parse_json_bool,
+    publish_after_retiring_backup,
     quarantine_corrupt_file,
     refuse_to_overwrite_unreadable,
     store_unavailable_error,
@@ -1303,12 +1304,27 @@ class SettingsStore:
                 note_unreadable_store(self._path)
                 raise store_unavailable_error(self._path)
             stored = _valid_moves(_stored_moves(payload)) if payload else []
-            self._write(replace(settings, pending_model_moves=stored), extra)
+            withdraws_insecure_fallback = (
+                not settings.allow_insecure_key_storage
+                and payload is not None
+                and parse_json_bool(payload.get("allow_insecure_key_storage"))
+            )
+            if withdraws_insecure_fallback and source != "primary":
+                # Recovery may not have been able to republish the primary.
+                # Never retire the only usable settings snapshot.
+                raise store_unavailable_error(self._path)
+            self._write(
+                replace(settings, pending_model_moves=stored),
+                extra,
+                retire_backup=withdraws_insecure_fallback,
+            )
 
     def _write(
         self,
         settings: AppSettings,
         extra: dict[str, object] | None,
+        *,
+        retire_backup: bool = False,
     ) -> None:
         with self._lock:
             # Before anything is written: a `settings.json` that is there and
@@ -1336,6 +1352,9 @@ class SettingsStore:
                 payload,
                 ensure_ascii=True,
                 keep_backup=True,
+                # An ordinary backup refresh can fail after the primary commits.
+                # The previous backup must not be able to grant fallback again.
+                publish=publish_after_retiring_backup if retire_backup else None,
             )
 
 

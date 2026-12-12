@@ -21,6 +21,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   mode used by a save to stage or inspect credentials leaves this revision
   alone. Remote runtime leases use it to retire clients built under a prior
   policy.
+- **Disabling plaintext fallback retires the backup that could grant it.**
+  Settings require a usable primary and use the same protected publish as
+  an explicit history deletion. A refused backup removal leaves the primary
+  unchanged. A refused primary replacement restores the previous backup when
+  possible. If the new primary commits while the backup cannot be refreshed,
+  the previous opt-in cannot be recovered from that backup on startup.
 
 - **Publish last-recording audio and identity together** (2026-12-02).
   Stage the WAV, publish pending metadata containing its recording ID, then
@@ -108,8 +114,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   republishes it: `LastRecordingStore.clear()` brought back a state pointing
   at a deleted WAV (`_orphaned_audio_state()` unreachable). An undeletable
   backup refuses the clear.
-- **Clear History, selected transcript deletion and an explicit reduction of
-  the history limit retire the old backup before publishing the new primary.**
+- **Clear History, selected transcript deletion, transcript edits and an explicit
+  reduction of the history limit retire the old backup before publishing the new
+  primary.** This keeps text removed in an edit from returning during recovery.
   If the resident count already exceeds the committed positive limit, an
   append uses the same protected write. A background audio import can apply
   the newly saved limit before the dialog trims, or after its trim was refused.
@@ -137,7 +144,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
 - **Non-UTF-8 must reach recovery**: it raises `UnicodeDecodeError`, not
   `JSONDecodeError`, and killed the app at startup. `persistence` and
   `local_model_scan` catch `(OSError, ValueError)`;
-  `transcript_history.import_from_file` has a user-facing arm.
+  `transcript_history.import_from_file` has user-facing messages for its decoding
+  errors and excessive JSON nesting.
+- **History exports require a separate destination.** The export releases the
+  history lock before writing its snapshot. Reject destinations that resolve to
+  the history primary or backup, even through an alias, so the export cannot
+  overwrite a subsequent append or restore text that was removed.
 - **An unreadable insecure key file is not empty**: `_load_insecure_payload`
   returns `(payload, damaged)`; `_save_insecure_api_keys` and
   `delete_api_key(provider, strict=True)` raise `RuntimeError` naming the path

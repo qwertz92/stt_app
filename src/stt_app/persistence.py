@@ -205,6 +205,25 @@ def publish_new_file(staged: Path, path: Path) -> None:
         os.link(staged, path)
 
 
+def publish_after_retiring_backup(staged: Path, path: Path) -> None:
+    """Replace a usable primary only after removing a stale backup."""
+    backup = backup_path(path)
+    try:
+        previous_backup = backup.read_bytes()
+    except FileNotFoundError:
+        previous_backup = None
+    backup.unlink(missing_ok=True)
+    try:
+        staged.replace(path)
+    except OSError:
+        if previous_backup is not None:
+            try:
+                atomic_write_bytes(backup, previous_backup, publish=publish_new_file)
+            except OSError:
+                _LOGGER.exception("Could not restore the backup %s", backup)
+        raise
+
+
 def atomic_write_json(
     path: Path,
     payload: Any,

@@ -523,6 +523,34 @@ def test_export_and_import_roundtrip(tmp_path):
     assert [item.text for item in imported] == ["one", "two"]
 
 
+@pytest.mark.parametrize("destination", ["primary", "backup"])
+def test_export_refuses_a_path_resolving_to_managed_history(tmp_path, destination):
+    path = tmp_path / "history.json"
+    backup = backup_path(path)
+    store = TranscriptHistoryStore(path)
+    store.save([_dated("2026-11-12T09:00:00+00:00", "stored transcript")])
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+    subdir = tmp_path / "exports"
+    subdir.mkdir()
+    name = path.name if destination == "primary" else backup.name
+
+    with pytest.raises(ValueError, match="Choose a different destination"):
+        store.export_to_file(subdir / ".." / name)
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+
+
+def test_import_reports_excessive_json_nesting_as_an_invalid_file(tmp_path):
+    store = TranscriptHistoryStore(tmp_path / "history.json")
+    exported = tmp_path / "export.json"
+    exported.write_text("[" * 10000 + "]" * 10000, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="nested too deeply"):
+        store.import_from_file(exported)
+
+
 def test_importing_a_file_that_is_not_utf8_says_so_in_words(tmp_path):
     """The caller shows this message verbatim, so it has to be readable.
 
@@ -702,9 +730,9 @@ def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):
     assert not [item for item in tmp_path.iterdir() if ".corrupt." in item.name]
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "append"])
+@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "append", "edit"])
 @pytest.mark.parametrize("blocked", ["read backup", "remove backup", "replace primary"])
-def test_explicit_history_deletion_leaves_both_copies_on_failure(
+def test_protected_history_commit_leaves_both_copies_on_failure(
     tmp_path, monkeypatch, operation, blocked
 ):
     path = tmp_path / "history.json"
@@ -746,6 +774,8 @@ def test_explicit_history_deletion_leaves_both_copies_on_failure(
                 store.delete_entry(old)
             elif operation == "trim":
                 store.apply_max_items(1)
+            elif operation == "edit":
+                store.update_entry_text(old, "corrected transcript")
             else:
                 incoming = _dated("2026-09-01T09:00:00+00:00", "incoming transcript")
                 store.add_entry(incoming, max_items=1)
@@ -776,8 +806,8 @@ def test_clear_does_not_delete_only_copy_when_primary_recovery_cannot_write(
     assert backup.read_bytes() == backup_bytes
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete", "trim"])
-def test_explicit_deletion_cannot_resurrect_transcripts_after_backup_refresh_failure(
+@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "edit"])
+def test_protected_history_commit_cannot_resurrect_text_after_backup_refresh_failure(
     tmp_path, monkeypatch, operation
 ):
     path = tmp_path / "history.json"
@@ -798,12 +828,18 @@ def test_explicit_deletion_cannot_resurrect_transcripts_after_backup_refresh_fai
         fault.setattr(persistence, "atomic_write_text", refuse_backup)
         if operation == "clear":
             assert store.clear() == 2
+            expected = []
         elif operation == "delete":
             assert store.delete_entry(old) == 1
-        else:
+            expected = [new]
+        elif operation == "trim":
             assert store.apply_max_items(1) == 1
+            expected = [new]
+        else:
+            assert store.update_entry_text(old, "corrected transcript") == 1
+            expected = [replace(old, text="corrected transcript"), new]
 
-    assert store.load() == ([] if operation == "clear" else [new])
+    assert store.load() == expected
     path.unlink()
     assert store.load() == []
 

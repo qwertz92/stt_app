@@ -48,6 +48,22 @@ publishing a staged key later fails. Synthetic tests exercise both buttons,
 the failed settings write, the local cache, and overlap with a job that
 already holds a lease.
 
+Settings backup refresh is best-effort. An opt-out could therefore succeed
+with an opted-in backup still on disk, and startup would use that backup
+when a scanner held the primary or the primary disappeared. Both Save
+buttons now use the protected publish already required for history
+deletions when they disable fallback. Tests simulate backup and primary
+failures, recover with a fresh credential store, and check that a refused
+commit preserves unrelated settings and the only usable copy.
+
+## 2026-12-12: Preserve history edits and protect import and export
+
+A transcript edit now retires stale backups like a deletion, so recovery
+cannot restore text removed by the user. The import reader turns excessive
+JSON nesting into the existing Import failed warning. The export writer
+rejects the managed history paths after resolution, preventing an export from
+overwriting the store or its backup with an earlier snapshot.
+
 ## 2026-12-12: Retain the right dictation across device and session changes
 
 - A live whole-session hypothesis can retract a repeated phrase. Inferring

@@ -5,6 +5,7 @@ import math
 
 import pytest
 
+from stt_app import persistence
 from stt_app.config import (
     DEFAULT_ALLOW_INSECURE_KEY_STORAGE,
     DEFAULT_ASSEMBLYAI_MODEL,
@@ -48,6 +49,77 @@ from stt_app.settings_store import (
     AppSettings,
     SettingsStore,
 )
+
+
+@pytest.mark.parametrize("failure", ["backup read", "backup unlink", "primary replace"])
+def test_storage_opt_out_preserves_settings_if_commit_is_refused(
+    tmp_path, monkeypatch, failure
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    old = AppSettings(allow_insecure_key_storage=True, history_max_items=0)
+    store.save(old, extra={"future_setting": "keep"})
+    primary_bytes = path.read_bytes()
+    backup_bytes = backup.read_bytes()
+    path_type = type(path)
+    read_bytes = path_type.read_bytes
+    unlink = path_type.unlink
+    replace = path_type.replace
+
+    def read_or_refuse(file):
+        if file == backup and failure == "backup read":
+            raise PermissionError("backup read refused")
+        return read_bytes(file)
+
+    def unlink_or_refuse(file, *args, **kwargs):
+        if file == backup and failure == "backup unlink":
+            raise PermissionError("backup unlink refused")
+        return unlink(file, *args, **kwargs)
+
+    def replace_or_refuse(file, target):
+        if target == path and failure == "primary replace":
+            raise PermissionError("primary replace refused")
+        return replace(file, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(path_type, "read_bytes", read_or_refuse)
+        fault.setattr(path_type, "unlink", unlink_or_refuse)
+        fault.setattr(path_type, "replace", replace_or_refuse)
+        with pytest.raises(PermissionError, match="refused"):
+            store.update_fields(allow_insecure_key_storage=False)
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    store.update_fields(allow_insecure_key_storage=False)
+    path.unlink()
+    assert store.load().history_max_items == 0
+    assert not store.load().allow_insecure_key_storage
+    assert json.loads(path.read_bytes())["future_setting"] == "keep"
+
+
+def test_storage_opt_out_preserves_only_copy_when_primary_cannot_be_recovered(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    store = SettingsStore(path)
+    store.save(AppSettings(allow_insecure_key_storage=True, history_max_items=0))
+    backup_bytes = backup.read_bytes()
+    path.unlink()
+    write = persistence.atomic_write_text
+
+    def refuse_primary(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("primary recovery refused")
+        return write(file, *args, **kwargs)
+
+    monkeypatch.setattr(persistence, "atomic_write_text", refuse_primary)
+    with pytest.raises(StoreUnavailableError):
+        store.update_fields(allow_insecure_key_storage=False)
+
+    assert not path.exists()
+    assert backup.read_bytes() == backup_bytes
 
 
 def test_an_empty_settings_object_does_not_reset_unlimited_history(tmp_path):

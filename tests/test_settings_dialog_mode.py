@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 import stt_app.controller as controller_module
 import stt_app.settings_dialog as settings_dialog_module
 import stt_app.settings_dialog_import as settings_dialog_import_module
-from stt_app import clipboard_copy, local_model_download
+from stt_app import clipboard_copy, local_model_download, persistence
 from stt_app.app_paths import debug_audio_path
 from stt_app.benchmark_history import (
     BenchmarkHistoryEntry,
@@ -3620,6 +3620,61 @@ def test_storage_opt_out_controls_new_jobs_with_stale_settings(
         assert close_calls == [True]
     finally:
         held.release()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
+@pytest.mark.parametrize("primary_issue", ["unreadable", "missing"])
+def test_storage_opt_out_survives_failed_backup_refresh_and_primary_loss(
+    tmp_path, monkeypatch, files_no_read_gets_past, save_method, primary_issue
+):
+    settings = AppSettings(
+        engine="groq",
+        allow_insecure_key_storage=True,
+        has_groq_key=True,
+        history_max_items=0,
+    )
+    keyring = _refusing_keyring()
+    store, secrets, _hotkeys, controller, dialog = _storage_mode_session(
+        tmp_path, monkeypatch, settings, keyring
+    )
+    backup = backup_path(store.path)
+    write = persistence.atomic_write_text
+
+    def refuse_backup(file, *args, **kwargs):
+        if file == backup:
+            raise PermissionError("backup refresh refused")
+        return write(file, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(persistence, "atomic_write_text", refuse_backup)
+            dialog.insecure_key_storage_checkbox.setChecked(False)
+            getattr(dialog, save_method)()
+        assert not secrets.insecure_fallback_enabled
+        assert store.load().history_max_items == 0
+
+        def assert_restarted_fallback_is_disabled():
+            restarted_secrets = KeyringSecretStore(
+                keyring_backend=keyring, legacy_service_names=()
+            )
+            assert restarted_secrets.get_api_key_source("groq") == "insecure-disabled"
+            restarted, _app = make_controller(
+                settings_store=SettingsStore(store.path), secret_store=restarted_secrets
+            )
+            try:
+                assert not restarted.settings.allow_insecure_key_storage
+                assert restarted_secrets.get_api_key("groq") is None
+            finally:
+                restarted.shutdown()
+
+        if primary_issue == "missing":
+            store.path.unlink()
+            assert_restarted_fallback_is_disabled()
+        else:
+            with files_no_read_gets_past(store.path):
+                assert_restarted_fallback_is_disabled()
+    finally:
         controller.shutdown()
 
 

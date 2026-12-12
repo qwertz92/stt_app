@@ -14,13 +14,12 @@ from .app_paths import transcript_history_path
 from .persistence import (
     SOURCE_BACKUP_PRIMARY_UNREADABLE,
     SOURCE_UNREADABLE,
-    atomic_write_bytes,
     atomic_write_json,
     backup_path,
     load_json_with_backup,
     lock_for_path,
     note_unreadable_store,
-    publish_new_file,
+    publish_after_retiring_backup,
     quarantine_corrupt_file,
     store_unavailable_error,
 )
@@ -212,8 +211,10 @@ class TranscriptHistoryStore:
             publish=publish,
         )
 
-    def _write_after_deletion(self, entries: list[TranscriptHistoryEntry]) -> None:
-        """Publish a deletion only when the old backup can be removed."""
+    def _write_without_stale_backup(
+        self, entries: list[TranscriptHistoryEntry]
+    ) -> None:
+        """Publish a deletion or edit only when the old backup can be removed."""
         # Recovery normally republishes the primary. If it could not, the
         # backup may still be the only copy, so it cannot be removed first.
         _, source = load_json_with_backup(
@@ -221,31 +222,7 @@ class TranscriptHistoryStore:
         )
         if source != "primary":
             raise store_unavailable_error(self._path)
-        backup = backup_path(self._path)
-
-        def publish(staged: Path, path: Path) -> None:
-            # The old primary remains authoritative until the staged JSON is
-            # installed. Preserve the backup too if installation is refused.
-            try:
-                previous_backup = backup.read_bytes()
-            except FileNotFoundError:
-                previous_backup = None
-            backup.unlink(missing_ok=True)
-            try:
-                staged.replace(path)
-            except OSError:
-                if previous_backup is not None:
-                    try:
-                        atomic_write_bytes(
-                            backup, previous_backup, publish=publish_new_file
-                        )
-                    except OSError:
-                        _LOGGER.exception(
-                            "Could not restore the history backup %s", backup
-                        )
-                raise
-
-        self._write(entries, publish=publish)
+        self._write(entries, publish=publish_after_retiring_backup)
 
     def add_entry(
         self, entry: TranscriptHistoryEntry, max_items: int | Callable[[], int]
@@ -274,7 +251,7 @@ class TranscriptHistoryStore:
                 # An append can be the first writer to apply a lower limit
                 # after settings commit. Retire the pre-reduction backup too.
                 if 0 < limit < len(current):
-                    self._write_after_deletion(merged)
+                    self._write_without_stale_backup(merged)
                 else:
                     self.save(merged)
             return retained
@@ -315,7 +292,7 @@ class TranscriptHistoryStore:
             trimmed = self._trim_entries(entries, max_items=max_items)
             removed = len(entries) - len(trimmed)
             if removed > 0:
-                self._write_after_deletion(trimmed)
+                self._write_without_stale_backup(trimmed)
             return removed
 
     def clear(self) -> int:
@@ -323,7 +300,7 @@ class TranscriptHistoryStore:
             removed = self.count()
             self._refuse_when_unreadable()
             if removed:
-                self._write_after_deletion([])
+                self._write_without_stale_backup([])
             return removed
 
     def delete_entry(self, entry: TranscriptHistoryEntry) -> int:
@@ -352,7 +329,7 @@ class TranscriptHistoryStore:
                 current.pop(index)
                 removed += 1
             if removed > 0:
-                self._write_after_deletion(current)
+                self._write_without_stale_backup(current)
                 _LOGGER.info("history_entries_deleted count=%d", removed)
             return removed
 
@@ -382,7 +359,7 @@ class TranscriptHistoryStore:
             except ValueError:
                 return 0
             current[index] = updated
-            self.save(current)
+            self._write_without_stale_backup(current)
             return 1
 
     def recent_entries(self, limit: int = 10) -> list[TranscriptHistoryEntry]:
@@ -406,6 +383,10 @@ class TranscriptHistoryStore:
         return list(reversed(selected))
 
     def export_to_file(self, path: Path) -> int:
+        if path.resolve() in {self._path.resolve(), backup_path(self._path).resolve()}:
+            raise ValueError(
+                "Choose a different destination. This file is used by transcript history."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
             # The destination is a file the user picked in a Save dialog, and
@@ -423,6 +404,7 @@ class TranscriptHistoryStore:
     def import_from_file(self, path: Path) -> list[TranscriptHistoryEntry]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+            return self._entries_from_payload(payload)
         except OSError as exc:
             raise ValueError(f"Failed to read import file: {exc}") from exc
         except UnicodeDecodeError as exc:
@@ -438,7 +420,8 @@ class TranscriptHistoryStore:
             ) from exc
         except json.JSONDecodeError as exc:
             raise ValueError("Selected file is not valid JSON.") from exc
-        return self._entries_from_payload(payload)
+        except RecursionError as exc:
+            raise ValueError("Selected file contains JSON nested too deeply.") from exc
 
     def _trim_entries(
         self,
