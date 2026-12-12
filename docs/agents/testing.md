@@ -9,6 +9,11 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Keep transport doubles at the I/O boundary.** Use the real
+  `_NodeProcessState` around a simulated Node pipe so its fallback and
+  reader state exist. For a simulated HTTP host, set both `NO_PROXY` and
+  `no_proxy`. Otherwise urllib can select a proxy and send an absolute URL.
+  Check the connection address and reject unknown paths on the socket pair.
 - **Wait for the result the test asserts.** Prepare unrelated prerequisites
   directly. When delivery matters, poll or wait for its observable completion
   with a generous deadline that costs a passing test only the time it needed.

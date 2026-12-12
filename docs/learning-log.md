@@ -36,6 +36,10 @@ Agents and developers: use this as a knowledge base for past issues and solution
   retry budget. The vendored Cohere decoder cache patch remains in place.
 - The GUI benchmark stays offline after inventory. The frozen check reports
   missing device cases separately and requires a completed worker protocol.
+- The import tests caught an incomplete Node state double after the fallback
+  change. They now exercise the real state around the simulated pipe. A host
+  proxy also changed the HTTP deadline tests' request paths when a lowercase
+  override took precedence over the test's uppercase setting.
 
 ## 2026-12-12: Bind a release to the metadata checked before publication
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import queue
 import shutil
 import wave
+from collections import deque
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,13 +25,25 @@ from stt_app.transcriber.base import TranscriptionCanceled, TranscriptionError
 from stt_app.transcriber.local_granite_ctc import LocalGraniteCtcTranscriber
 from stt_app.transcriber.local_nemotron import LocalNemotronTranscriber
 from stt_app.transcriber.local_onnx_asr import LocalOnnxAsrTranscriber, read_local_audio
-from stt_app.transcriber.local_webgpu_asr import LocalOnnxWebGpuTranscriber
+from stt_app.transcriber.local_webgpu_asr import (
+    LocalOnnxWebGpuTranscriber,
+    _NodeProcessState,
+)
 
 
 def _tone(sample_rate: int) -> np.ndarray:
     return (
         0.3 * np.sin(np.arange(sample_rate) * (2 * np.pi * 440 / sample_rate))
     ).astype(np.float32)
+
+
+def _assert_import_tone(waveform: np.ndarray) -> None:
+    # Lossy MP3 can reduce gain. Check that the samples reproduce the tone,
+    # including its sign and frequency, rather than decode as noise or silence.
+    reference = _tone(AUDIO_SAMPLE_RATE)
+    assert waveform.shape == reference.shape
+    assert waveform.max() == pytest.approx(reference.max(), rel=0.15)
+    assert np.corrcoef(waveform, reference)[0, 1] > 0.99
 
 
 def _write_wave(path: Path, sample_rate: int, sample_width: int) -> None:
@@ -110,12 +124,7 @@ def test_local_runtime_decodes_real_import_before_inference(
     assert transcriber.transcribe_batch(audio_file) == "recognized tone"
     (waveform,) = decoded
     assert waveform.dtype == np.float32
-    assert waveform.shape == (AUDIO_SAMPLE_RATE,)
-    # Lossy MP3 can reduce gain. Check that the samples reproduce the tone,
-    # including its sign and frequency, rather than decode as noise or silence.
-    reference = _tone(AUDIO_SAMPLE_RATE)
-    assert np.corrcoef(waveform, reference)[0, 1] > 0.99
-    assert waveform.max() == pytest.approx(reference.max(), rel=0.15)
+    _assert_import_tone(waveform)
 
 
 @pytest.mark.parametrize("runtime", ["granite", "onnx-asr"])
@@ -152,7 +161,7 @@ def test_node_receives_a_native_or_normalized_absolute_wav(audio_file, monkeypat
         model_size="cohere-transcribe-03-2026", device="cpu"
     )
     process = SimpleNamespace(stdin=io.StringIO(), poll=lambda: 0)
-    transcriber._process_state = SimpleNamespace(process=process)
+    transcriber._process_state = _NodeProcessState(process, queue.Queue(), deque())
     monkeypatch.setattr(transcriber, "_ensure_process", lambda: None)
     sent_paths = []
 
@@ -167,6 +176,9 @@ def test_node_receives_a_native_or_normalized_absolute_wav(audio_file, monkeypat
             assert wav.getframerate() == AUDIO_SAMPLE_RATE
             assert wav.getnframes() == AUDIO_SAMPLE_RATE
             assert wav.getsampwidth() == (3 if audio_file.suffix == ".wav" else 2)
+            if audio_file.suffix != ".wav":
+                samples = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+                _assert_import_tone(samples / 32768.0)
         return {"id": request["id"], "ok": True, "text": "recognized tone"}
 
     monkeypatch.setattr(transcriber, "_read_json_message", reply)
