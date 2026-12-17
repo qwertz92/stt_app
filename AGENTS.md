@@ -35,9 +35,8 @@ Read every applicable binding guide **before editing**. Update decisions in
 the same commit (rule, why, measurements). Keep only universal rules here;
 use the [module map](docs/agents/architecture.md) and
 [file index](docs/agents/architecture.md#file-to-guide-index)
-to locate code,
-[learning log](docs/learning-log.md) for history and [roadmap](docs/ROADMAP.md)
-for later ideas.
+to locate code. Record history in the [learning log](docs/learning-log.md)
+and later ideas in the [roadmap](docs/ROADMAP.md).
 
 - UI: [settings and saves](docs/agents/settings-dialog.md),
   [overlay and controller painting](docs/agents/overlay.md),
@@ -68,9 +67,11 @@ for later ideas.
 - Never close an in-use runtime; evict before closing. Honor the selected
   local model without substituting or saving a fallback. Use one download slot.
 - Never treat an unreadable store as empty or corrupt or overwrite it.
-  Recover from `.bak` when appropriate. Delete it only when explicitly clearing
-  the store. Save settings by applying edits relative
-  to `_populated_settings` to a fresh `load()`.
+  Recover from `.bak` when appropriate. When a clear deletes the primary file,
+  delete the backup first. If that fails, leave the primary in place. A history
+  cleared to `[]` is valid and takes precedence over any older backup. Refresh
+  its backup with `[]` when possible. Apply settings edits relative to
+  `_populated_settings` to a fresh `load()`.
 
 ## Tests
 
@@ -82,7 +83,7 @@ traces, not a timeout. See [test details](docs/agents/testing.md).
 
 ## Commit and handoff
 
-- Commit validated work in logical units and push unless explicitly told not to.
+- Commit only your validated changes in logical units and push unless told otherwise.
   Repository-wide improvements require merging and pushing `main` unless the
   user requested review first or PR only. Follow [commit format](docs/agents/commits.md).
 - State the branch and whether work is in `main` at every handoff. If not merged,
