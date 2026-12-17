@@ -36,7 +36,7 @@ from stt_app.config import (
 from stt_app.paste_target_check import VERDICT_NOT_TEXT_FIELD, VERDICT_TEXT_FIELD
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError, TextMayHaveBeenPastedError
-from stt_app.transcript_history import TranscriptHistoryStore
+from stt_app.transcript_history import TranscriptHistoryStore, edited_entry
 
 EVIDENCE = "reason=test reader=- read_ms=- refused=0"
 
@@ -584,6 +584,94 @@ def test_an_unrelated_equal_receipt_keeps_its_row_separate_from_a_refused_f10_of
         controller.shutdown()
 
 
+def test_f10_of_equal_transcript_without_history_keeps_the_other_receipt(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        TranscriptHistoryStore, "add_entry", lambda *_args, **_kwargs: False
+    )
+    controller, app, overlay, inserter, _beeps, tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    text = "same words"
+    try:
+        _dictate(controller, text)
+        _dictate(controller, text)
+        assert controller._last_history_entry is None
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [text] * 3
+
+        # F10 repeated the second result. Only the first is still missing.
+        inserter.settle(app, 101, RECEIPT_UNREAD)
+        (row,) = controller._insertable_undelivered()
+        assert row.text == text and row.history_entry is None
+        inserter.settle(app, 102, RECEIPT_UNREAD)
+        inserter.settle(app, 103, RECEIPT_READ)
+        assert controller._insertable_undelivered() == [row]
+        assert overlay.state == "Done"
+        assert sum("no window took the text" in message for message in tray) == 1
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("action", "receipt_before_retry"),
+    [("insert", True), ("insert", False), ("f10", False)],
+    ids=["insert-after-receipt", "insert-before-receipt", "f10-before-receipt"],
+)
+def test_edited_joined_receipt_updates_the_refused_f10_offer(
+    monkeypatch, tmp_path, action, receipt_before_retry
+):
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=("first", "second")
+    )
+    try:
+        _dictate(controller, "first")
+        _dictate(controller, "second")
+        inserter._fail_texts.clear()
+        controller.repaste_last_transcript()
+        assert not controller._insertable_undelivered()
+
+        inserter._fail_texts.add("first second")
+        controller.repaste_last_transcript()
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        original = next(
+            row for row in controller._history_store.load() if row.text == "first"
+        )
+        assert controller._history_store.update_entry_text(original, "corrected") == 1
+        controller.on_history_entry_edited(
+            original, edited_entry(original, "corrected")
+        )
+        if receipt_before_retry:
+            inserter.settle(app, 101, RECEIPT_UNREAD)
+            assert [row.text for row in controller._insertable_undelivered()] == [
+                "corrected second"
+            ]
+        offered = overlay.copy_text
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        inserter._fail_texts.clear()
+        if action == "insert":
+            controller.insert_failed_text()
+        else:
+            controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [
+            "first",
+            "second",
+            "first second",
+            "first second",
+            "corrected second",
+        ]
+        assert offered == "corrected second"
+        if not receipt_before_retry:
+            inserter.settle(app, 101, RECEIPT_UNREAD)
+        assert not controller._insertable_undelivered()
+        assert not controller._insert_action_text
+    finally:
+        controller.shutdown()
+
+
 @pytest.mark.parametrize("doubtful", [False, True])
 def test_uncertain_recovery_row_blocks_its_background_fallback(
     monkeypatch, tmp_path, doubtful
@@ -974,8 +1062,6 @@ def _waiting_stream_tail(monkeypatch, tmp_path, check=None, *, committed="first"
 
 
 def _correct_transcript(controller, text):
-    from stt_app.transcript_history import edited_entry
-
     entry = controller._last_history_entry
     assert controller._history_store.update_entry_text(entry, text) == 1
     controller.on_history_entry_edited(entry, edited_entry(entry, text))

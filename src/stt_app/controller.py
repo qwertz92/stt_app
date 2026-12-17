@@ -631,6 +631,8 @@ class _RepasteResult:
     """Identity and outcome of a repeat of a specific whole transcript."""
 
     may_have_pasted: bool = False
+    # A joined result keeps its History parts even before a receipt lists it.
+    group_parts: tuple[tuple[TranscriptHistoryEntry | None, str], ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -6459,12 +6461,14 @@ class DictationController(QtCore.QObject):
             and not may_have_pasted
             and self._insert_action_append is None
             and stream_append is None
-            and transcript == self._insert_action_text.strip()
         )
         # A late receipt may change an already requested whole F10 into
         # recovery. Bind now so dismissal before the timer fires wins too.
         held = self._pending_repaste
         if backs_offer:
+            offer_changed = transcript != self._insert_action_text
+            self._insert_action_text = transcript
+            self._insert_action_entry = entry.history_entry
             self._insert_action_rows = (entry,)
             self._insert_action_fallback_result = None
             if (
@@ -6472,6 +6476,21 @@ class DictationController(QtCore.QObject):
                 and held.rowless_offer_revision == self._insert_offer_revision
             ):
                 self._pending_repaste = replace(held, offer_rows=(entry,))
+            # A History edit can have reached the receipt's parts while the
+            # whole offer still showed the earlier text. Refresh that offer
+            # only if its Insert button still owns the screen.
+            if (
+                offer_changed
+                and self._overlay.state == "Error"
+                and self._overlay.detail == self._insert_button_detail
+                and not self._overlay_session_active()
+            ):
+                if self._underlying_offer_error is None:
+                    self._paint_after_edit("followed")
+                else:
+                    self._paint_status_keeping_offer(
+                        "Error", self._underlying_offer_error
+                    )
         if (
             held is not None
             and held.rowless_offer_revision is None
@@ -10156,6 +10175,9 @@ class DictationController(QtCore.QObject):
         own = not self._insert_action_text and (
             owns_idle or (owns_shown_result and shown[0] == "Done")
         )
+        parts = tuple(parts)
+        if fallback_result is not None and stream_append is None and len(parts) > 1:
+            fallback_result.group_parts = parts
         return _PasteCheck(
             text=text,
             history_entry=history_entry,
@@ -10168,7 +10190,7 @@ class DictationController(QtCore.QObject):
             foreground=self._last_insert_foreground,
             paste_serial=self._paste_serial,
             capture=self._audio_capture,
-            parts=tuple(parts),
+            parts=parts,
             receipt_id=self._pending_receipt_id(),
             whole_delivery=whole_delivery,
             stream_append=stream_append,
@@ -10270,7 +10292,7 @@ class DictationController(QtCore.QObject):
 
     @staticmethod
     def _repeats_paste(waiting: _PasteCheck, pending: _PasteCheck) -> bool:
-        """An unrelated whole dictation can read exactly like a live suffix."""
+        """Whether the pending paste repeats the same result and payload."""
         previous, current = waiting.stream_append, pending.stream_append
         if (
             previous is not None
@@ -10285,6 +10307,9 @@ class DictationController(QtCore.QObject):
                 and current is not None
                 and previous.delivery is current.delivery
             )
+        if waiting.fallback_result is not pending.fallback_result:
+            # Equal text and no History entry can still be two dictations.
+            return False
         if waiting.history_entry != pending.history_entry:
             return False
         if waiting.parts and pending.parts and waiting.parts != pending.parts:
@@ -10292,9 +10317,9 @@ class DictationController(QtCore.QObject):
         return waiting.text.strip() == pending.text.strip()
 
     def _drop_receipts_of_repeated_text(self, pending: _PasteCheck) -> None:
-        """A re-paste goes out: receipts for the same text are moot.
+        """A re-paste goes out: receipts for the repeated result are moot.
 
-        The user is pasting this text again, into whichever window, so an
+        The user is pasting this result again, into whichever window, so an
         "unread" receipt of its earlier paste would list as missing what they
         have just dealt with. Only pastes whose target check has answered: a
         running check keeps the rule of `_check_paste_target`.
@@ -12165,6 +12190,12 @@ class DictationController(QtCore.QObject):
         )
         if whole_entry is not None and whole_entry != self._insert_action_entry:
             carried = False
+        if (
+            self._insert_action_fallback_result is not None
+            and fallback_result is not self._insert_action_fallback_result
+        ):
+            # A rowless offer with a known owner belongs to that whole result.
+            carried = False
         # The entry the text belongs to, for an offer a failure paints: a
         # background delivery's or a row's, the shown transcript's, or the
         # pending offer's own (its Insert, a streaming tail included).
@@ -12263,7 +12294,10 @@ class DictationController(QtCore.QObject):
         # (`_UndeliveredInsert.parts`): without them a joined F10 that the
         # check reports listed `(None, joined text)`, which no edit reached.
         # Carry parts only when they make up this actual paste.
-        row_parts = tuple(part for row in rows for part in row.parts)
+        if not rows and fallback_result is not None:
+            row_parts = fallback_result.group_parts
+        else:
+            row_parts = tuple(part for row in rows for part in row.parts)
         # A joined paste has no single transcript to rewrite. For one
         # ordinary transcript, bind later edits to this retry's clipboard
         # sequence, including when Insert did not take the shown pair.
@@ -12566,7 +12600,29 @@ class DictationController(QtCore.QObject):
         def is_original(entry: TranscriptHistoryEntry | None) -> bool:
             return entry is not None and entry == original
 
+        def edited_parts(
+            parts: tuple[tuple[TranscriptHistoryEntry | None, str], ...],
+        ) -> tuple[tuple[TranscriptHistoryEntry | None, str], ...]:
+            return tuple(
+                (updated, new_text) if is_original(entry) else (entry, part)
+                for entry, part in parts
+            )
+
         held = self._pending_repaste
+        edited_groups: dict[_RepasteResult | None, str] = {}
+        for result in {
+            self._shown_repaste_result,
+            self._delivered_repaste_result,
+            self._insert_action_fallback_result,
+            held.fallback_result if held is not None else None,
+        }:
+            if result is not None and any(
+                is_original(entry) for entry, _part in result.group_parts
+            ):
+                result.group_parts = edited_parts(result.group_parts)
+                edited_groups[result] = _join_transcripts(
+                    [part for _entry, part in result.group_parts]
+                )
         if held is not None and is_original(held.whole_entry):
             self._pending_repaste = replace(
                 held,
@@ -12575,6 +12631,10 @@ class DictationController(QtCore.QObject):
                 display_entry=(
                     updated if is_original(held.display_entry) else held.display_entry
                 ),
+            )
+        elif held is not None and held.fallback_result in edited_groups:
+            self._pending_repaste = replace(
+                held, text=edited_groups[held.fallback_result]
             )
         old_shown = self._last_transcript
         shown_row = self._shown_transcript_row
@@ -12602,10 +12662,7 @@ class DictationController(QtCore.QObject):
                 continue
             if row is shown_row and row.text == old_shown.strip():
                 shows_joined_row = self._last_history_entry is None
-            row.parts = tuple(
-                (updated, new_text) if is_original(entry) else (entry, part)
-                for entry, part in row.parts
-            )
+            row.parts = edited_parts(row.parts)
             row.text = _join_transcripts([part for _entry, part in row.parts])
             changed_rows.append(row)
         # A paste whose target check still runs becomes a row on a "not a
@@ -12636,10 +12693,7 @@ class DictationController(QtCore.QObject):
                     parts=((updated, tail),) if check.parts else (),
                 )
                 continue
-            check_parts = tuple(
-                (updated, new_text) if is_original(entry) else (entry, part)
-                for entry, part in check_parts
-            )
+            check_parts = edited_parts(check_parts)
             self._paste_checks[check_id] = replace(
                 check,
                 text=_join_transcripts([part for _entry, part in check_parts]),
@@ -12687,16 +12741,26 @@ class DictationController(QtCore.QObject):
         for token in retired:
             self._finish_transcription_job(token)
         delivered = self._delivered_after_shown
-        delivered_followed = delivered is not None and is_original(delivered[1])
-        if delivered_followed:
-            self._delivered_after_shown = (new_text, updated)
+        delivered_followed = False
+        if delivered is not None:
+            delivered_group = edited_groups.get(self._delivered_repaste_result)
+            if delivered_group is not None:
+                self._delivered_after_shown = (delivered_group, delivered[1])
+                delivered_followed = True
+            elif is_original(delivered[1]):
+                self._delivered_after_shown = (new_text, updated)
+                delivered_followed = True
         shown_followed = is_original(self._last_history_entry)
+        shown_group = edited_groups.get(self._shown_repaste_result)
         # Not through `_set_last_transcript`: its setter forgets the shown
         # transcript's row and queued token, and the re-paste fallback reads
         # both to never paste that dictation twice.
         if shown_followed:
             self._shown_transcript = new_text
             self._last_history_entry = updated
+        elif shown_group is not None:
+            self._shown_transcript = shown_group
+            shown_followed = True
         elif shows_joined_row:
             # The shown transcript is a coalesced row's joined text, with no
             # entry of its own: Copy yields the row as edited (owner's rule
@@ -12708,6 +12772,7 @@ class DictationController(QtCore.QObject):
         offer = ""
         pending = self._insert_action_text
         offer_rows = self._insert_action_rows
+        offer_group = edited_groups.get(self._insert_action_fallback_result)
         if removed_rows:
             self._retire_undelivered(removed_rows)
             if any(row is removed for row in offer_rows for removed in removed_rows):
@@ -12726,6 +12791,9 @@ class DictationController(QtCore.QObject):
                     [row.text for row in offer_rows]
                 )
                 offer = "followed"
+        elif pending and offer_group is not None:
+            self._insert_action_text = offer_group
+            offer = "followed"
         elif pending and is_original(self._insert_action_entry):
             # A row-less offer follows its own dictation only: a streaming
             # tail of it, or all of it after a failed re-paste. Matched
