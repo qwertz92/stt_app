@@ -233,7 +233,12 @@ class _HistoryTabMixin:
         history_management_buttons.addWidget(self.history_export_button)
         history_management_buttons.addWidget(self.history_import_button)
         history_management_buttons.addWidget(self.history_clear_button)
-        history_management_buttons.addStretch(1)
+        # Use the free part of this row so even a long error leaves the
+        # splitter and both rows of buttons at their original positions.
+        self.history_status_label = ElidingLabel()
+        make_label_selectable(self.history_status_label)
+        self.history_status_label.setStyleSheet("color: #555;")
+        history_management_buttons.addWidget(self.history_status_label, 1)
         history_layout.addLayout(history_management_buttons)
 
         history_entry_buttons = QtWidgets.QHBoxLayout()
@@ -246,16 +251,6 @@ class _HistoryTabMixin:
         history_entry_buttons.addStretch(1)
         history_layout.addLayout(history_entry_buttons)
 
-        self.history_status_label = QtWidgets.QLabel("")
-        make_label_selectable(self.history_status_label)
-        self.history_status_label.setWordWrap(True)
-        self.history_status_label.setStyleSheet("color: #555;")
-        # Reserve the space instead of toggling visibility: the label sits
-        # below the stretching history splitter, so appearing and disappearing
-        # resized the visible transcript list after every export/import/delete.
-        self._reserve_dynamic_hint_height(self.history_status_label)
-        history_layout.addWidget(self.history_status_label)
-
         layout.addWidget(history_box, 1)
         self._history_tab_index = self.tabs.addTab(tab, "History")
 
@@ -265,7 +260,6 @@ class _HistoryTabMixin:
         self.history_status_label.setStyleSheet(
             "color: #b71c1c;" if error else "color: #555;"
         )
-        self.history_status_label.setToolTip(text)
 
     def _update_history_count_label(self, total: int, matches: int | None) -> None:
         self.history_count_label.setText(

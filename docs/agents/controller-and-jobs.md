@@ -50,6 +50,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   Use the job's settings snapshot for dictation, retry, and audio import.
   Store and insert the same resulting text. Preserve gap markers and
   streaming output because they determine recovery and append-only delivery.
+  If explicit rules remove the entire dictation, finish without a paste or an
+  empty History row. A file import must explain why there is no transcript
+  and leave recovery audio available. A blank model response remains an error.
 - **History describes the job that produced the result.** Use that job's
   settings and mode on foreground delivery too. A failed live stream can
   clear the overlay's settings while an earlier batch request is still

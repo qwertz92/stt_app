@@ -16,6 +16,8 @@ from stt_app.config import (
     language_modes_for_selection,
 )
 from stt_app.dialog_style import make_label_selectable
+from stt_app.personal_corrections import parse_corrections
+from stt_app.personal_corrections_dialog import PersonalCorrectionsDialog
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import (
     _DEFAULT_SETTINGS_DIALOG_SIZE,
@@ -105,21 +107,60 @@ def test_vocabulary_hint_explains_parsing_only(dialog: SettingsDialog) -> None:
         assert name not in hint, name
 
 
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("points", [9.0, 11.25, 13.5])
+def test_history_feedback_shares_the_management_row_without_moving_controls(
+    dialog: SettingsDialog, points: float, copied_texts
+) -> None:
+    font = dialog.font()
+    font.setPointSizeF(points)
+    dialog.setFont(font)
+    _switch_to_tab(dialog, "History")
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    clear = dialog.history_clear_button
+    delete = dialog.history_delete_button
+    status = dialog.history_status_label
+    group = delete.parentWidget()
+    assert group is not None
+    gap = group.height() - delete.geometry().bottom() - 1
+    assert (
+        gap
+        <= group.layout().contentsMargins().bottom() + group.contentsMargins().bottom()
+    )
+    assert status.x() > clear.geometry().right()
+    assert status.geometry().center().y() == pytest.approx(
+        clear.geometry().center().y(), abs=1
+    )
+    controls = (dialog.history_splitter, clear, delete)
+    before = [widget.geometry() for widget in controls]
+    message = "Could not import " + "folder/" * 80 + "history.json\nTry again."
+    for text in ("History cleared.", message, ""):
+        dialog._set_history_status(text, error=text == message)
+        QtWidgets.QApplication.processEvents()
+        assert [widget.geometry() for widget in controls] == before
+        assert status.text() == status.toolTip() == text
+        if text == message:
+            assert QtWidgets.QLabel.text(status).endswith("…")
+            status.copy_message()
+            assert copied_texts[-1] == message
+
+
 def test_personal_corrections_validate_and_save_as_a_settings_edit(
     dialog: SettingsDialog, monkeypatch
 ) -> None:
-    edits = iter([("Splonk", True), ("Splonk => Splunk", True)])
-    warnings = []
-    monkeypatch.setattr(
-        QtWidgets.QInputDialog,
-        "getMultiLineText",
-        lambda *_args: next(edits),
-    )
-    monkeypatch.setattr(
-        QtWidgets.QMessageBox, "warning", lambda *_args: warnings.append(_args[-1])
-    )
+    def edit(editor):
+        row = editor.rows[0]
+        row.source.setText("Splonk")
+        editor.accept()
+        assert "choose Remove" in editor.feedback.text()
+        assert not editor.result()
+        row.target.setText("Splunk")
+        editor.accept()
+        return editor.result()
+
+    monkeypatch.setattr(PersonalCorrectionsDialog, "exec", edit)
     dialog.personal_corrections_button.click()
-    assert warnings == ["Line 1: use text => replacement."]
     assert dialog.has_unsaved_changes()
     assert dialog._settings_store.load().personal_corrections == ""
 
@@ -127,6 +168,79 @@ def test_personal_corrections_validate_and_save_as_a_settings_edit(
 
     assert dialog._settings_store.load().personal_corrections == "Splonk => Splunk"
     assert not dialog.has_unsaved_changes()
+
+
+def test_corrections_editor_adds_fillers_once_and_keeps_existing_rules(
+    dialog, monkeypatch
+):
+    dialog._set_personal_corrections("äh => existing")
+
+    def edit(editor):
+        editor.fillers.click()
+        editor.fillers.click()
+        assert len(editor.rows) == 4
+        editor.add.click()
+        row = editor.rows[-1]
+        row.source.setText("äh")
+        row.target.setText("example")
+        editor.accept()
+        assert not editor.result()
+        assert "already" in editor.feedback.text()
+        row.source.setText("hmm")
+        row.action.setCurrentText("Remove")
+        assert not row.target.isEnabled()
+        row.action.setCurrentText("Replace")
+        assert row.target.text() == "example"
+        row.action.setCurrentText("Remove")
+        editor.accept()
+        return editor.result()
+
+    monkeypatch.setattr(PersonalCorrectionsDialog, "exec", edit)
+    dialog.personal_corrections_button.click()
+    assert parse_corrections(dialog._personal_corrections) == {
+        "äh": "existing",
+        "ähm": "",
+        "Äh": "",
+        "Ähm": "",
+        "hmm": "",
+    }
+    assert dialog.has_unsaved_changes()
+    dialog._save_button.click()
+    assert (
+        dialog._settings_store.load().personal_corrections
+        == dialog._personal_corrections
+    )
+
+
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("size", [9.0, 11.25, 13.5])
+def test_corrections_editor_fits_and_keeps_controls_still(dialog, size):
+    font = dialog.font()
+    font.setPointSizeF(size)
+    dialog.setFont(font)
+    editor = PersonalCorrectionsDialog({"hello": "world"}, dialog)
+    editor.resize(560, 320)
+    editor.show()
+    try:
+        QtWidgets.QApplication.processEvents()
+        row = editor.rows[0]
+        widgets = (row.source, row.action, row.target, row.delete)
+        before = [w.geometry() for w in widgets]
+        assert len({rect.height() for rect in before}) == 1
+        assert editor.scroll.horizontalScrollBar().maximum() == 0
+        assert row.action.width() >= row.action.sizeHint().width()
+        row.action.setCurrentText("Remove")
+        QtWidgets.QApplication.processEvents()
+        assert [w.geometry() for w in widgets] == before
+        for _ in range(12):
+            editor.add.click()
+        QtWidgets.QApplication.processEvents()
+        assert editor.scroll.horizontalScrollBar().maximum() == 0
+        assert editor.scroll.verticalScrollBar().maximum() > 0
+        assert editor.rows[-1].source.visibleRegion().boundingRect().height() > 0
+    finally:
+        editor.close()
+        editor.deleteLater()
 
 
 def test_the_vocabulary_note_says_whether_the_selected_model_uses_the_terms(
