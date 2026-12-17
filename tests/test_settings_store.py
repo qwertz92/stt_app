@@ -49,6 +49,7 @@ from stt_app.settings_store import (
     AppSettings,
     SettingsStore,
 )
+from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 
 
 @pytest.mark.parametrize("failure", ["backup read", "backup unlink", "primary replace"])
@@ -187,6 +188,74 @@ def test_valid_or_missing_history_limit_uses_the_primary(
     assert store.load_for_edit().history_max_items == expected
 
 
+@pytest.mark.parametrize(
+    ("primary", "entry_count", "expected_limit"),
+    [
+        ("malformed limit", 19, 20),
+        ("malformed limit", 20, 0),
+        ("malformed limit", 21, 0),
+        ("missing limit", DEFAULT_HISTORY_MAX_ITEMS, 0),
+        ("missing file", 21, 0),
+    ],
+)
+def test_recovering_history_retention_keeps_existing_entries_on_next_append(
+    tmp_path, primary, entry_count, expected_limit
+):
+    path = tmp_path / "settings.json"
+    settings_store = SettingsStore(path)
+    settings_store.save(AppSettings(history_max_items=20))
+    if primary == "missing file":
+        path.unlink()
+    elif primary == "missing limit":
+        path.write_text('{"language_mode": "de"}', encoding="utf-8")
+    else:
+        path.write_text('{"history_max_items": null}', encoding="utf-8")
+
+    history = TranscriptHistoryStore(path=tmp_path / "transcript_history.json")
+    entries = [
+        TranscriptHistoryEntry.from_dict({"text": f"Existing transcript {index}"})
+        for index in range(entry_count)
+    ]
+    history.save(entries)
+    new_entry = TranscriptHistoryEntry.from_dict({"text": "Finished transcript"})
+
+    assert history.add_entry(
+        new_entry, lambda: settings_store.load_for_edit().history_max_items
+    )
+
+    assert history.load() == [*entries, new_entry]
+    assert settings_store.load_for_edit().history_max_items == expected_limit
+
+
+def test_recovering_a_backup_history_limit_waits_for_a_readable_count(
+    tmp_path, files_no_read_gets_past
+):
+    path = tmp_path / "settings.json"
+    backup = backup_path(path)
+    history = tmp_path / "transcript_history.json"
+    store = SettingsStore(path)
+    store.save(AppSettings(history_max_items=20))
+    primary_bytes = b'{"history_max_items": null, "language_mode": "de"}'
+    path.write_bytes(primary_bytes)
+    backup_bytes = backup.read_bytes()
+    history_payload = json.dumps([{"text": "An entry"}] * 19)
+    history.write_text(history_payload, encoding="utf-8")
+    # The readable backup cannot tell us how many entries the primary holds.
+    backup_path(history).write_text("[]", encoding="utf-8")
+
+    with files_no_read_gets_past(history):
+        startup = store.load()
+        assert startup.language_mode == "de"
+        assert startup.history_max_items == 0
+        with pytest.raises(StoreUnavailableError, match="transcript_history.json"):
+            store.load_for_edit()
+
+    assert path.read_bytes() == primary_bytes
+    assert backup.read_bytes() == backup_bytes
+    assert history.read_text(encoding="utf-8") == history_payload
+    assert store.load_for_edit().history_max_items == 20
+
+
 @pytest.mark.parametrize("damaged", ["primary", "backup"])
 def test_settings_recover_after_excessive_json_nesting(tmp_path, damaged):
     path = tmp_path / "settings.json"
@@ -237,7 +306,6 @@ def test_startup_keeps_a_temporarily_unreadable_history_limit_backup(
             {"schema_version": 15, "history_max_items": 20},
             DEFAULT_HISTORY_MAX_ITEMS + 1,
         ),
-        ({"language_mode": "de"}, DEFAULT_HISTORY_MAX_ITEMS + 1),
     ],
 )
 def test_history_reset_preserves_a_valid_limit_or_a_default_with_room(

@@ -1163,13 +1163,20 @@ class SettingsStore:
         )
 
     def _history_limit_after_reset(self) -> int:
+        return self._history_limit_with_room(DEFAULT_HISTORY_MAX_ITEMS) or 0
+
+    def _history_limit_with_room(self, limit: int) -> int | None:
+        if limit == 0:
+            return 0
         history_path = transcript_history_path(root=self._path.parent)
         count = TranscriptHistoryStore.snapshot_count(history_path)
-        if count is None or count >= DEFAULT_HISTORY_MAX_ITEMS:
-            # Applying the default here could delete existing entries on the
-            # next append. A finite limit can still be chosen in History.
+        if count is None:
+            return None
+        if count >= limit:
+            # A recovered limit needs room for the first append. The user can
+            # still choose a finite limit through the usual confirmation.
             return 0
-        return DEFAULT_HISTORY_MAX_ITEMS
+        return limit
 
     def _load(self, *, require_readable: bool) -> AppSettings:
         with self._lock:
@@ -1214,15 +1221,14 @@ class SettingsStore:
 
             settings = AppSettings.from_dict(raw)
             can_normalize = not primary_unreadable
-            if (
-                can_normalize
-                and "history_max_items" in raw
-                and _exact_int_or_none(raw["history_max_items"]) is None
-            ):
+            invalid_limit = _exact_int_or_none(raw.get("history_max_items")) is None
+            if can_normalize and (invalid_limit or source == "backup"):
                 # The rest of this snapshot can still be newer than the backup.
                 try:
                     limit = (
-                        self._backup_history_limit() if source == "primary" else None
+                        self._backup_history_limit()
+                        if source == "primary" and "history_max_items" in raw
+                        else None
                     )
                 except OSError as exc:
                     note_unreadable_store(self._path)
@@ -1232,9 +1238,18 @@ class SettingsStore:
                     can_normalize = False
                     limit = None
                 if can_normalize:
+                    candidate = settings.history_max_items if limit is None else limit
+                    limit = self._history_limit_with_room(candidate)
                     if limit is None:
-                        limit = self._history_limit_after_reset()
-                    settings = replace(settings, history_max_items=limit)
+                        if require_readable:
+                            history_path = transcript_history_path(
+                                root=self._path.parent
+                            )
+                            raise store_unavailable_error(history_path)
+                        # A transient history read failure must leave the
+                        # recovered limit available to verify on a later read.
+                        can_normalize = False
+                settings = replace(settings, history_max_items=limit or 0)
             payload = settings.to_dict()
             # Keys this build does not know are a newer build's, and dropping
             # them is how a shared settings file loses a setting just because
