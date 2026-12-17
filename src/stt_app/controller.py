@@ -1756,6 +1756,9 @@ class DictationController(QtCore.QObject):
             return not job.audio_copied
         if not job.aborting:
             return not job.insertion_deferred or job.history_refused
+        cancellation = job.stream_audio_cancellation
+        if cancellation is not None and cancellation.socket_write_failed():
+            return not job.audio_copied
         # Cancel ordinarily discards the recording. A worker that already
         # published a result still needs audio if History refused that result
         # or the incomplete transcript could not retain its own copy.

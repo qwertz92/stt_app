@@ -269,17 +269,18 @@ class ElevenLabsRealtimeSession:
 
     # -- socket callbacks ---------------------------------------------------------
 
-    def _keep_error_locked(self, message: str) -> None:
+    def _keep_error_locked(self, message: str, *, socket_write: bool = False) -> None:
+        if self._error is None or socket_write:
+            self._audio_cancellation.record_provider_failure(socket_write=socket_write)
         if self._error is None:
             self._error = message
-            self._audio_cancellation.record_provider_failure()
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, *, socket_write: bool = False) -> None:
         """Keep the first reason the session failed; tell the user once if it ran."""
         with self._lock:
             if self._closing.is_set():
                 return
-            self._keep_error_locked(message)
+            self._keep_error_locked(message, socket_write=socket_write)
             notify = (
                 self._state == "active"
                 and self._on_error is not None
@@ -549,7 +550,7 @@ class ElevenLabsRealtimeSession:
             try:
                 ws.send(message)
             except Exception as exc:
-                self._fail(self._describe_socket_error(exc))
+                self._fail(self._describe_socket_error(exc), socket_write=True)
                 return
             idle_s = idle_s_next
 

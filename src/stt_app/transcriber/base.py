@@ -60,19 +60,26 @@ class StreamAudioCancellation:
         self._lock = threading.Lock()
         self._on_cancel: Callable[[], None] | None = None
         self._provider_failure = False
+        self._socket_write_failed = False
 
     def requested(self) -> bool:
         return self._canceled.is_set() or transcription_shutdown_requested()
 
-    def record_provider_failure(self) -> None:
-        """Latch an observed failure before cancellation can retire the stream."""
+    def record_provider_failure(self, *, socket_write: bool = False) -> None:
+        """Latch a failure before Cancel, or a write that failed before local close."""
         with self._lock:
             if not self.requested():
                 self._provider_failure = True
+            if socket_write:
+                self._socket_write_failed = True
 
     def provider_failed_before_cancel(self) -> bool:
         with self._lock:
             return self._provider_failure
+
+    def socket_write_failed(self) -> bool:
+        with self._lock:
+            return self._socket_write_failed
 
     def cancel(self) -> None:
         with self._lock:

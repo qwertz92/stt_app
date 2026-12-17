@@ -391,11 +391,14 @@ def test_confirmed_quit_publishes_stream_abort_before_controller_cleanup(monkeyp
         ("cancel", "provider-error"),
         ("cancel", "late-sender-error"),
         ("cancel", "late-sender-error-with-partial"),
+        ("cancel", "post-drain-sender-error"),
+        ("cancel", "close-interrupted-write"),
         ("quit", "partial"),
         ("cancel-and-quit", "empty"),
         ("cancel-and-quit", "provider-error"),
         ("cancel-and-quit", "control-error"),
         ("cancel-and-quit", "drain-timeout"),
+        ("cancel-and-quit", "post-drain-sender-error"),
         ("stop", "empty"),
     ],
 )
@@ -412,6 +415,7 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
     controls = []
     socket = None
     late_sender_error = outcome.startswith("late-sender-error")
+    post_drain_sender_error = outcome == "post-drain-sender-error"
     has_partial = outcome in {"partial", "late-sender-error-with-partial"}
 
     class Socket:
@@ -445,13 +449,18 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 return
             entered_send.set()
             assert release_send.wait(5)
-            if late_sender_error:
+            if late_sender_error or post_drain_sender_error:
                 raise OSError("the socket write timed out after Cancel")
+            if outcome == "close-interrupted-write":
+                raise OSError("our socket close interrupted the write")
 
         def deliver(self, message):
             self.on_message(self, json.dumps(message))
 
         def close(self):
+            if self.first_session and outcome == "close-interrupted-write":
+                release_send.set()
+                sender.join(timeout=3)
             self.on_close(self, 1000, "")
 
     providers = {
@@ -537,9 +546,11 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             return drain(*args, **kwargs)
 
         monkeypatch.setattr(drain_owner, drain_name, pause_drain)
-        if outcome in {"drain-timeout", "control-error"}:
+        if outcome in {"drain-timeout", "control-error", "post-drain-sender-error"}:
             close_name = (
-                "_close_streaming_socket" if engine == "deepgram" else "_close_socket"
+                "_close_finalizing_stream_socket"
+                if engine == "deepgram"
+                else "_close_socket"
             )
             close = getattr(drain_owner, close_name)
 
@@ -561,7 +572,10 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             socket.on_error(socket, OSError("connection broke during Stop"))
         if ending in {"cancel", "cancel-and-quit"}:
             controller.cancel_current_action()
-        if late_sender_error:
+        if post_drain_sender_error:
+            allow_drain.set()
+            assert closing.wait(3)
+        if late_sender_error or post_drain_sender_error:
             release_send.set()
             sender.join(timeout=3)
             assert not sender.is_alive()
@@ -582,6 +596,9 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
             controller.shutdown()
         else:
             app.processEvents()
+        if outcome == "close-interrupted-write":
+            assert release_send.is_set()
+            assert not sender.is_alive()
         assert len(sent_audio) == (2 if outcome == "control-error" else 1)
         assert len(controls) == (1 if outcome == "control-error" else 0)
         assert controller._text_inserter.calls == []
@@ -600,7 +617,9 @@ def test_a_blocked_socket_sender_keeps_the_real_drain_outcome(
                 )
         else:
             assert history.load() == []
-        if outcome == "late-sender-error":
+        if ending == "cancel" and (
+            outcome == "late-sender-error" or post_drain_sender_error
+        ):
             [failure] = failures
             assert "the socket write timed out after Cancel" in failure
             assert controller._last_failed_wav_bytes == wav
