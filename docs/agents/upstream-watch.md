@@ -6,13 +6,28 @@ more than 7 days old) and the two dates; this file holds everything else. Moved 
 `AGENTS.md` on 2026-12-09, because Codex loads only the first 32,768 bytes of that file
 and the detail below had pushed its last sections past that limit.
 
+## Check on 2026-12-17
+
+Both ONNX Runtime issues remain open (no new replies since 2026-12-09).
+PRs #33913 and #34074 closed unmerged; the latter points to the still-open
+[replacement #34624](https://github.com/microsoft/onnxruntime/pull/34624).
+#32148 remains closed. npm still reports `onnxruntime-node` latest 1.31.1,
+dev 1.33.0-dev.20261112-74f861c52. No newer npm build to benchmark; keep 1.29.0.
+
+[Transformers.js #1995](https://github.com/huggingface/transformers.js/pull/1995)
+is open. The author reported a decoder cache disposal fix and regression test
+on December 11 and requested a rerun on Arc A750 without the local patch:
+60 s, 300 s, 60 s for Nano and 2B, comparing GPU memory, latency and transcript
+parity. That rerun is outstanding, not evidence of a released fix. npm still
+reports latest 4.3.2 and next 4.4.0-next.1.
+
 ## Open upstream bugs -- check them at the start of a session
 
 onnxruntime-node stays pinned at 1.29.0 (`package.json`) because of two regressions on WebGPU,
 reported by Thomas on 2026-11-04. When the [project trigger](../../AGENTS.md#open-upstream-bugs-and-awaited-support----check-them-at-the-start-of-a-session)
 applies, check both issues (`gh issue view 33855 --repo microsoft/onnxruntime --comments`
-and 33856), their proposed fixes (`gh pr view 34074 --repo microsoft/onnxruntime`
-and 33913), whether the closed PR 32148 was reopened (`gh pr view 32148 --repo microsoft/onnxruntime`),
+and 33856), their proposed fixes (`gh pr view 34624 --repo microsoft/onnxruntime`
+and the status of #34074 and #33913), whether the closed PR 32148 was reopened (`gh pr view 32148 --repo microsoft/onnxruntime`),
 and `npm view onnxruntime-node dist-tags`. Record the date in AGENTS.md and
 the findings below. Tell Thomas in one or two sentences what changed.
 
@@ -31,7 +46,7 @@ label (Thomas's account has read access), so a comment within every 30 days keep
 #33856 has had maintainer replies since 2026-11-05 (Intel wrote both pull requests); #33855 has
 none.
 
-Last checked: 2026-12-09 (`gh` and `npm view`: nothing changed since 2026-12-07. Both issues are
+Checked: 2026-12-09 (`gh` and `npm view`: nothing changed since 2026-12-07. Both issues are
 open and labelled `stale` with no maintainer comment, PR #34074 still waits for a review with no
 activity since 2026-11-11, PR #33913 is still a draft, npm still has latest 1.31.1 and dev
 1.33.0-dev.20261112, so the pin stays). 2026-12-07 (all of it read that day; `microsoft/onnxruntime` answers again, the 404
@@ -75,7 +90,7 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
   The app loads both models with an Apache-2.0 4.3.2 backport of
   [PR #1995](https://github.com/huggingface/transformers.js/pull/1995). The
   [vendored package](../../vendor/README.md) records the source revisions.
-  - Last checked 2026-12-09. npm reports 4.3.2 as latest and 4.4.0-next.1
+  - Checked 2026-12-09. npm reports 4.3.2 as latest and 4.4.0-next.1
     as next. Check with `npm view @huggingface/transformers dist-tags` and
     `gh pr view 1995 --repo huggingface/transformers.js`.
   - When a release loads `cohere_asr_v2`, switch the manifest to the
