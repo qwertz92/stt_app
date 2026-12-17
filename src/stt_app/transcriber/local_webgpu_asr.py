@@ -68,6 +68,20 @@ class _UnexpectedRunnerExit(_RuntimeProtocolError):
     """The runner exited abnormally before sending its awaited reply."""
 
 
+def _require_same_wav_file(path: Path, expected: os.stat_result) -> None:
+    message = "The WAV file changed or is no longer available. Select it again."
+    try:
+        current = path.stat()
+    except OSError as exc:
+        raise TranscriptionError(message) from exc
+    if not os.path.samestat(expected, current) or (
+        expected.st_size,
+        expected.st_mtime_ns,
+        expected.st_ctime_ns,
+    ) != (current.st_size, current.st_mtime_ns, current.st_ctime_ns):
+        raise TranscriptionError(message)
+
+
 @dataclass
 class _NodeProcessState:
     """Reader state that must never be shared across child generations."""
@@ -1427,13 +1441,24 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
         state = self._process_state
         return state is not None and state.process.poll() is None
 
-    def _send_request(self, request: dict[str, Any], deadline: float) -> dict[str, Any]:
+    def _send_request(
+        self,
+        request: dict[str, Any],
+        deadline: float,
+        *,
+        native_wav_stat: os.stat_result | None = None,
+    ) -> dict[str, Any]:
+        audio_path = Path(request["audioPath"])
         while True:
             state = self._process_state
             if state is None or state.process.stdin is None:
                 raise TranscriptionError("ONNX/WebGPU runtime is not available.")
             process = state.process
             self._emit_progress(f"Transcribing with {self.runtime_status_text()}")
+            if native_wav_stat is not None:
+                # Each child reopens the external path. Check again after
+                # any device fallback has finished starting its successor.
+                _require_same_wav_file(audio_path, native_wav_stat)
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()
@@ -1486,6 +1511,10 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                         ]
                     )
                 raise TranscriptionError(f"ONNX/WebGPU transcription failed: {detail}")
+            if native_wav_stat is not None:
+                # The child may have opened the path after it changed between
+                # our check and the actual open.
+                _require_same_wav_file(audio_path, native_wav_stat)
             if state.prior_device_errors:
                 response["fallbackErrors"] = [
                     *state.prior_device_errors,
@@ -1502,9 +1531,11 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                 if isinstance(audio_source, bytes)
                 else Path(audio_source).absolute()
             )
+            native_wav_stat = source_path.stat() if source_path is not None else None
             if source_path is not None and is_native_riff_wav(source_path):
                 audio_path = source_path
             else:
+                native_wav_stat = None
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
                     # Claim the path before writing; a failed write or decode
                     # (for example, on a full disk) still leaves a file to remove.
@@ -1535,7 +1566,9 @@ class LocalOnnxWebGpuTranscriber(ProgressReporter, ITranscriber):
                 if not cohere_v2:
                     request["maxNewTokens"] = 1024
                 response = self._send_request(
-                    request, time.monotonic() + self.request_timeout_s
+                    request,
+                    time.monotonic() + self.request_timeout_s,
+                    native_wav_stat=native_wav_stat,
                 )
                 previous_device = self._runtime_device
                 self._set_runtime_status(
