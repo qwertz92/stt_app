@@ -1227,12 +1227,15 @@ def _adopt_recoverable_last_recording(
                 .astimezone()
                 .replace(tzinfo=None)
             )
-        unfinished_store.save(
+        kept = unfinished_store.save(
             snapshot.audio_bytes,
             recording_id=snapshot.recording_id,
             recorded_at=recorded_at,
             language_mode=snapshot.language_mode,
+            verify_existing=True,
         )
+        if kept is None:
+            return f"The last recording could not be copied; it is at {audio_path}."
     except (OSError, ValueError) as exc:
         return (
             f"The last recording could not be added to this list ({exc}); it is "

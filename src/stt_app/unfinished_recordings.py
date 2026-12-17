@@ -21,7 +21,10 @@ import threading
 import wave
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
+from io import BytesIO
 from pathlib import Path
+from typing import BinaryIO
 
 from .app_paths import (
     KEPT_RECORDING_NAME_RE,
@@ -59,6 +62,15 @@ def safe_recording_id(recording_id: str) -> str:
     return _ID_UNSAFE_RE.sub("-", str(recording_id or "").strip()).strip("-")
 
 
+def recording_audio_matches(path: Path, original: BinaryIO) -> bool:
+    """Compare a file and an audio stream byte for byte without another full copy."""
+    with path.open("rb") as selected:
+        for chunk in iter(partial(selected.read, 1024 * 1024), b""):
+            if original.read(len(chunk)) != chunk:
+                return False
+    return not original.read(1)
+
+
 def wav_duration_seconds(path: Path) -> float | None:
     """The WAV header's length, or None for a file that is not a readable WAV."""
     try:
@@ -91,11 +103,15 @@ class UnfinishedRecordingStore:
         recording_id: str,
         recorded_at: datetime,
         language_mode: str = "",
+        verify_existing: bool = False,
     ) -> Path | None:
         """Keep one recording; None when the same recording is already kept.
 
         `language_mode` is the language selection it was made under, kept in
         the file name so that its transcription can use it; "" when unknown.
+        When `verify_existing` is set, return an existing path only after its
+        bytes match. A conflicting WAV stays under its ID and the verified save
+        uses the next free suffix. Use this before releasing any other source.
         Raises `OSError` when the file cannot be written.
         """
         if not wav_bytes:
@@ -107,11 +123,40 @@ class UnfinishedRecordingStore:
         language = safe_recording_id(language_mode).lower()
         suffix = f".{language}" if language else ""
         with self._save_lock:
-            if self.find(safe_id) is not None:
+            if verify_existing:
+                candidate_id, verified = self._verified_save_destination(
+                    safe_id, wav_bytes
+                )
+                if verified is not None:
+                    return verified
+            elif self.find(safe_id) is not None:
                 return None
-            path = self.directory / f"unfinished_{stamp}_{safe_id}{suffix}.wav"
+            else:
+                candidate_id = safe_id
+            path = self.directory / f"unfinished_{stamp}_{candidate_id}{suffix}.wav"
             atomic_write_bytes(path, bytes(wav_bytes))
             return path
+
+    def _verified_save_destination(
+        self, recording_id: str, wav_bytes: bytes
+    ) -> tuple[str, Path | None]:
+        recordings: dict[str, list[Path]] = {}
+        for recording in self.list_recordings():
+            recordings.setdefault(recording.recording_id, []).append(recording.path)
+        counter = 1
+        candidate_id = recording_id
+        while candidate_id in recordings:
+            for path in recordings[candidate_id]:
+                try:
+                    if recording_audio_matches(path, BytesIO(wav_bytes)):
+                        return candidate_id, path
+                except OSError:
+                    # A locked file still occupies its ID, but cannot stand in
+                    # for this recording.
+                    pass
+            counter += 1
+            candidate_id = f"{recording_id}-{counter}"
+        return candidate_id, None
 
     def find(self, recording_id: str) -> UnfinishedRecording | None:
         safe_id = safe_recording_id(recording_id)

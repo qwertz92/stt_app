@@ -405,6 +405,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   names audio that differs or cannot be read, a gap gets a new copy of the
   snapshot. For either result, History links the imported audio without the
   shared ID, so the other WAV remains available for recovery after a restart.
+  A successful conflict import releases the matching managed slot only while
+  the saved History link still matches its snapshot bytes. Startup adoption
+  and the last-slot overwrite likewise require a byte-verified recovery copy.
+  If the ID is already held by a different or unreadable WAV, write the
+  managed bytes under a free ID suffix and keep the existing WAV. Verify and
+  reuse that suffix if a prior attempt saved the copy but could not complete
+  the managed slot.
   Without a match, a gap gets a new copy with a fresh identity before writing
   History.
   This also preserves gaps from older archive names. A refusal to keep the

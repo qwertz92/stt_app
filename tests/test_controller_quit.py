@@ -1775,6 +1775,34 @@ def test_managed_import_refuses_unverified_recovery_before_provider(
         controller.shutdown()
 
 
+def test_next_capture_keeps_previous_managed_audio_despite_a_recovery_id_conflict(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, unfinished, _history = _controller(
+        monkeypatch, tmp_path, save_all_recordings=False
+    )
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    changed_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    next_audio = pcm16_wav_bytes(b"\x00\x60" * 16000, 16000)
+    state = last.save_recording(audio, keep_after_success=False, language_mode="de")
+    existing = _kept_recording(unfinished, changed_audio, state.recording_id)
+
+    try:
+        _record(controller, next_audio)
+
+        assert last.audio_path.read_bytes() == next_audio
+        assert existing.path.read_bytes() == changed_audio
+        [recovered] = [
+            item for item in unfinished.list_recordings() if item != existing
+        ]
+        assert recovered.recording_id != existing.recording_id
+        assert recovered.path.read_bytes() == audio
+        assert recovered.language_mode == "de"
+    finally:
+        controller.shutdown()
+
+
 @pytest.fixture
 def archived_capture_recovery(monkeypatch, tmp_path, request):
     archive = tmp_path / "recordings"

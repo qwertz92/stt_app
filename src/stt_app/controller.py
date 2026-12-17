@@ -15,7 +15,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from queue import Full
-from typing import BinaryIO, NamedTuple
+from typing import NamedTuple
 from uuid import uuid4
 
 from PySide6 import QtCore, QtGui
@@ -192,7 +192,11 @@ from .transcript_history import (
     edited_entry,
     unsaved_transcript_failure,
 )
-from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
+from .unfinished_recordings import (
+    UnfinishedRecording,
+    UnfinishedRecordingStore,
+    recording_audio_matches,
+)
 from .vad import EnergyVad, measure_peak_windowed_rms
 from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHelper
 
@@ -1841,7 +1845,7 @@ class DictationController(QtCore.QObject):
             if not recording_id or recording_id in self._secured_recordings:
                 continue
             path = self._write_unfinished_recording(
-                wav_bytes, recording_id, recorded_at, language
+                wav_bytes, recording_id, recorded_at, language, verify_existing=True
             )
             if path is not None:
                 self._secured_recordings[recording_id] = path
@@ -1869,6 +1873,8 @@ class DictationController(QtCore.QObject):
         recording_id: str,
         recorded_at: datetime,
         language: str,
+        *,
+        verify_existing: bool = False,
     ) -> Path | None:
         """Where the unfinished store holds this recording now (a file it
         already held under the id counts), None when the write failed."""
@@ -1879,8 +1885,9 @@ class DictationController(QtCore.QObject):
                 recording_id=recording_id,
                 recorded_at=recorded_at,
                 language_mode=language,
+                verify_existing=verify_existing,
             )
-            if path is None:
+            if path is None and not verify_existing:
                 kept = store.find(recording_id)
                 path = kept.path if kept is not None else None
         except (OSError, ValueError):
@@ -4741,6 +4748,7 @@ class DictationController(QtCore.QObject):
             snapshot.recording_id,
             recorded_at,
             snapshot.language_mode,
+            verify_existing=True,
         )
         if kept is None:
             raise OSError("Could not keep the previous unfinished recording.")
@@ -5723,6 +5731,7 @@ class DictationController(QtCore.QObject):
             job.created_at,
             self._recorded_language_by_recording_id.get(recording_id)
             or job.settings.language_mode,
+            verify_existing=True,
         )
         if path is None:
             if not self._shutdown_started:
@@ -13071,7 +13080,7 @@ class DictationController(QtCore.QObject):
             return None, True
         try:
             with recording.path.open("rb") as original:
-                if self._archive_matches_audio(path, original):
+                if recording_audio_matches(path, original):
                     return recording, False
         except OSError:
             pass
@@ -13099,8 +13108,7 @@ class DictationController(QtCore.QObject):
     def _recording_matches_snapshot(
         self, path: Path, snapshot: ManagedRecordingSnapshot
     ) -> bool:
-        with BytesIO(snapshot.audio_bytes) as original:
-            return self._archive_matches_audio(path, original)
+        return recording_audio_matches(path, BytesIO(snapshot.audio_bytes))
 
     def _recovery_matches_snapshot(
         self, path: Path, snapshot: ManagedRecordingSnapshot
@@ -13110,14 +13118,6 @@ class DictationController(QtCore.QObject):
         except OSError:
             # A temporarily unreadable WAV cannot authorize cleanup by ID.
             return False
-
-    @staticmethod
-    def _archive_matches_audio(path: Path, original: BinaryIO) -> bool:
-        with path.open("rb") as selected:
-            for chunk in iter(partial(selected.read, 1024 * 1024), b""):
-                if original.read(len(chunk)) != chunk:
-                    return False
-        return not original.read(1)
 
     def _transcribe_audio_file_in_use(
         self,
@@ -13413,6 +13413,22 @@ class DictationController(QtCore.QObject):
                     )
                 else:
                     self._last_recording_store.mark_completed(**conditional_transition)
+            elif (
+                archive_snapshot is not None
+                and recovery_conflict
+                and self._recovery_matches_snapshot(Path(kept_path), archive_snapshot)
+            ):
+                # This entry deliberately has no shared ID. Its linked copy
+                # is verified, so startup needs neither to reoffer this WAV
+                # nor to infer which bytes the other recovery WAV holds.
+                try:
+                    self._last_recording_store.mark_completed(
+                        expected_recording_id=archive_snapshot.recording_id
+                    )
+                except OSError:
+                    self._logger.exception(
+                        "Failed to release the managed copy of an archived recording"
+                    )
             return True, text
         except Exception as exc:
             self._logger.exception("Failed to transcribe imported file")

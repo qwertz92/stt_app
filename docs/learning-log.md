@@ -1,6 +1,17 @@
 # Learning Log
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
+
+## 2026-12-12. Verify the recovery copy before releasing the managed slot
+
+Startup treated an existing recovery ID as proof of a successful copy and
+could delete the managed WAV, even after Import refused the same conflict.
+The next dictation could replace the slot on the same false premise. These
+paths now compare the bytes, retaining conflicting or unreadable WAVs under
+their original IDs and writing the slot bytes under a free ID suffix. A
+failed slot update reuses a previously verified copy. An archive import that
+leaves the shared ID out of History can release its managed slot when its
+saved audio link still matches the imported snapshot.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
 ## 2026-12-12. Share the recovery row when a refused F10 gets a late receipt

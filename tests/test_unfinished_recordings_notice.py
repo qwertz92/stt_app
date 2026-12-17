@@ -146,12 +146,15 @@ def test_the_last_recordings_language_goes_with_it_into_the_list(app, stores, tm
     assert languages == {b"RIFF-german": "de", b"RIFF-older": ""}
 
 
+@pytest.mark.parametrize("conflicting_copy", [False, True])
 def test_a_slot_that_cannot_be_marked_is_not_copied_twice(
-    app, stores, tmp_path, monkeypatch
+    app, stores, tmp_path, monkeypatch, conflicting_copy
 ):
     last, _history, unfinished = stores
-    last.save_recording(b"RIFF-last", keep_after_success=False)
+    state = last.save_recording(b"RIFF-last", keep_after_success=False)
     last.mark_failed("network")
+    if conflicting_copy:
+        _keep(unfinished, state.recording_id, b"RIFF-other")
 
     def _refuse(**_kwargs):
         raise OSError("locked")
@@ -161,7 +164,48 @@ def test_a_slot_that_cannot_be_marked_is_not_copied_twice(
     _offer(stores, tmp_path).close()
     _offer(stores, tmp_path).close()
 
-    assert len(unfinished.list_recordings()) == 1
+    assert sorted(item.path.read_bytes() for item in unfinished.list_recordings()) == (
+        [b"RIFF-last", b"RIFF-other"] if conflicting_copy else [b"RIFF-last"]
+    )
+
+
+@pytest.mark.parametrize("existing_copy", ["matching", "changed", "unreadable"])
+def test_startup_verifies_the_recovery_copy_before_releasing_the_slot(
+    app, stores, tmp_path, monkeypatch, existing_copy
+):
+    last, _history, unfinished = stores
+    audio = b"RIFF-last"
+    existing_audio = audio if existing_copy == "matching" else b"RIFF-other"
+    state = last.save_recording(audio, keep_after_success=False, language_mode="de")
+    existing = _keep(unfinished, state.recording_id, existing_audio)
+    original_open = Path.open
+
+    def open_or_locked(path, *args, **kwargs):
+        if path == existing.path:
+            raise PermissionError("The recording is temporarily locked")
+        return original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as locked:
+        if existing_copy == "unreadable":
+            locked.setattr(Path, "open", open_or_locked)
+        dialog = _offer(stores, tmp_path)
+
+    try:
+        assert dialog is not None
+        assert not last.audio_path.exists()
+        assert existing.path.read_bytes() == existing_audio
+        copies = unfinished.list_recordings()
+        assert dialog.table.rowCount() == len(copies)
+        if existing_copy == "matching":
+            assert [recording.path for recording in copies] == [existing.path]
+        else:
+            [recovered] = [recording for recording in copies if recording != existing]
+            assert recovered.recording_id != existing.recording_id
+            assert recovered.path.read_bytes() == audio
+            assert recovered.language_mode == "de"
+    finally:
+        if dialog is not None:
+            dialog.close()
 
 
 def test_a_recording_already_in_history_is_not_offered(app, stores, tmp_path):
