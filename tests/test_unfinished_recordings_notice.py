@@ -227,6 +227,36 @@ def test_a_recording_already_in_history_is_not_offered(app, stores, tmp_path):
     assert gap.path.exists()
 
 
+def test_history_id_shared_by_two_recordings_leaves_both_rows_independent(
+    app, stores, tmp_path, monkeypatch
+):
+    _last, history, unfinished = stores
+    first = _keep(unfinished, "shared", b"RIFF-first")
+    second_path = unfinished.directory / "unfinished_20261009_211500_shared.wav"
+    second_path.write_bytes(b"RIFF-second")
+    history.save(
+        [_history_entry("The ID alone cannot distinguish the audio", "shared")]
+    )
+    dialog = _offer(stores, tmp_path)
+    assert dialog is not None
+    try:
+        assert dialog.table.rowCount() == 2
+        assert first.path.read_bytes() == b"RIFF-first"
+        assert second_path.read_bytes() == b"RIFF-second"
+
+        monkeypatch.setattr(dialog, "_confirm_delete", lambda *_args: True)
+        dialog.table.selectRow(0)
+        dialog.delete_button.click()
+        assert not first.path.exists()
+        assert second_path.read_bytes() == b"RIFF-second"
+        assert dialog.table.item(0, 3).text() == "Deleted"
+        assert dialog.table.item(1, 3).text() == "Not transcribed"
+        dialog.table.selectRow(1)
+        assert dialog.transcribe_selected_button.isEnabled()
+    finally:
+        dialog.close()
+
+
 def test_a_file_a_history_entry_points_at_is_not_deleted(app, stores, tmp_path):
     """A transcribed recording whose move to the recordings folder failed
     stays in the unfinished folder with its entry pointing at it; the next

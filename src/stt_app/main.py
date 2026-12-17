@@ -1283,7 +1283,7 @@ def _without_transcribed_recordings(
     audio of its entry (review 2026-11-25), and the notice's Delete or
     Transcribe would remove or move it under that entry. Readable links in a
     partial history or a backup of a locked primary still protect their audio.
-    Only a complete history authorizes automated cleanup by recording ID.
+    Only a complete history and an unambiguous ID authorize automated cleanup.
     """
     if history_store is None:
         return recordings
@@ -1307,7 +1307,7 @@ def _without_transcribed_recordings(
             offered.append(recording)
             continue
         texts = texts_by_id.get(recording.recording_id)
-        if texts is None:
+        if texts is None or recording.id_conflict:
             offered.append(recording)
             continue
         if not any(transcript_has_gap(text) for text in texts):

@@ -133,7 +133,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
 
     _row_started = QtCore.Signal(str)
     _row_progress = QtCore.Signal(str, str)
-    # Recording id, ok, transcript or error, language that ran, language not
+    # Recording path, ok, transcript or error, language that ran, language not
     # offered (both "" when the recorded language was used), confirmed History link.
     _row_finished = QtCore.Signal(str, bool, str, str, str, str)
     _run_finished = QtCore.Signal()
@@ -162,7 +162,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._keep_dir = Path(keep_dir)
         self._reveal = reveal
         self._confirm_delete = confirm_delete
-        self._states = {item.recording_id: _PENDING for item in self._recordings}
+        self._states = {str(item.path): _PENDING for item in self._recordings}
         self._running = False
         self.failed_transcriptions = 0
 
@@ -302,16 +302,16 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
 
     # -- rows ---------------------------------------------------------------
 
-    def _row_of(self, recording_id: str) -> int:
+    def _row_of(self, recording_path: str) -> int:
         for row, recording in enumerate(self._recordings):
-            if recording.recording_id == recording_id:
+            if str(recording.path) == recording_path:
                 return row
         return -1
 
     def _set_status_cell(
-        self, recording_id: str, text: str, *, tooltip: str | None = None
+        self, recording_path: str, text: str, *, tooltip: str | None = None
     ) -> None:
-        row = self._row_of(recording_id)
+        row = self._row_of(recording_path)
         if row < 0:
             return
         item = self.table.item(row, len(_COLUMNS) - 1)
@@ -326,9 +326,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self, recordings: Sequence[UnfinishedRecording]
     ) -> list[UnfinishedRecording]:
         return [
-            item
-            for item in recordings
-            if self._states[item.recording_id] in _ACTIONABLE
+            item for item in recordings if self._states[str(item.path)] in _ACTIONABLE
         ]
 
     def _update_buttons(self) -> None:
@@ -374,8 +372,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             return
         self._running = True
         for item in recordings:
-            self._states[item.recording_id] = _QUEUED
-            self._set_status_cell(item.recording_id, "Waiting")
+            self._states[str(item.path)] = _QUEUED
+            self._set_status_cell(str(item.path), "Waiting")
         self._set_status(f"Transcribing {len(recordings)} recording(s)...")
         self._update_buttons()
         transcribe = self._transcribe
@@ -388,10 +386,10 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             emit = _emit_background_signal
             try:
                 for item in recordings:
-                    emit(self, "_row_started", item.recording_id)
+                    emit(self, "_row_started", str(item.path))
 
-                    def _progress(message: str, recording_id=item.recording_id) -> None:
-                        emit(self, "_row_progress", recording_id, str(message))
+                    def _progress(message: str, recording_path=str(item.path)) -> None:
+                        emit(self, "_row_progress", recording_path, str(message))
 
                     # Asked right before the transcription that decides it.
                     ran, not_offered = _language_fallback(language_note, item)
@@ -403,7 +401,10 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     if not ok:
                         try:
                             with guard_recovery_audio(
-                                item.path, recording_id=item.recording_id
+                                item.path,
+                                recording_id=""
+                                if item.id_conflict
+                                else item.recording_id,
                             ):
                                 pass
                         except RecoveryAudioLinkedError:
@@ -415,7 +416,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     emit(
                         self,
                         "_row_finished",
-                        item.recording_id,
+                        str(item.path),
                         bool(ok),
                         str(text),
                         str(ran),
@@ -432,8 +433,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         except _THREAD_START_ERRORS as exc:
             self.failed_transcriptions += len(recordings)
             for item in recordings:
-                self._states[item.recording_id] = _PENDING
-                self._set_status_cell(item.recording_id, "Not transcribed")
+                self._states[str(item.path)] = _PENDING
+                self._set_status_cell(str(item.path), "Not transcribed")
             self._running = False
             self._set_status(
                 f"The transcription could not start: {exception_reason(exc)}",
@@ -441,17 +442,17 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             )
             self._update_buttons()
 
-    def _on_row_started(self, recording_id: str) -> None:
-        self._states[recording_id] = _RUNNING
-        self._set_status_cell(recording_id, "Transcribing...")
+    def _on_row_started(self, recording_path: str) -> None:
+        self._states[recording_path] = _RUNNING
+        self._set_status_cell(recording_path, "Transcribing...")
 
-    def _on_row_progress(self, recording_id: str, message: str) -> None:
-        if self._states.get(recording_id) == _RUNNING and message.strip():
-            self._set_status_cell(recording_id, message.strip())
+    def _on_row_progress(self, recording_path: str, message: str) -> None:
+        if self._states.get(recording_path) == _RUNNING and message.strip():
+            self._set_status_cell(recording_path, message.strip())
 
     def _on_row_finished(
         self,
-        recording_id: str,
+        recording_path: str,
         ok: bool,
         text: str,
         ran: str,
@@ -459,9 +460,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         resolved_status: str,
     ) -> None:
         if resolved_status:
-            self._mark_linked(recording_id, text, status=resolved_status)
+            self._mark_linked(recording_path, text, status=resolved_status)
         elif ok:
-            self._states[recording_id] = _DONE
+            self._states[recording_path] = _DONE
             if ran:
                 # One line: the cell elides on the right, so what says why the
                 # language is another comes last and the whole text is the
@@ -471,7 +472,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     f"({not_offered} is not offered by this model)"
                 )
                 self._set_status_cell(
-                    recording_id,
+                    recording_path,
                     status,
                     tooltip=(
                         f"{status}. The recording is kept: Retranscribe... in "
@@ -479,21 +480,21 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     ),
                 )
             else:
-                self._set_status_cell(recording_id, "Transcribed, in History")
+                self._set_status_cell(recording_path, "Transcribed, in History")
         else:
             self.failed_transcriptions += 1
-            self._states[recording_id] = _FAILED
-            self._set_status_cell(recording_id, f"Failed: {text}")
+            self._states[recording_path] = _FAILED
+            self._set_status_cell(recording_path, f"Failed: {text}")
         self._update_buttons()
 
     def _on_run_finished(self) -> None:
         self._running = False
-        for recording_id, state in self._states.items():
+        for recording_path, state in self._states.items():
             if state in (_QUEUED, _RUNNING):
                 self.failed_transcriptions += 1
-                self._states[recording_id] = _FAILED
+                self._states[recording_path] = _FAILED
                 self._set_status_cell(
-                    recording_id, "Transcription stopped before finishing"
+                    recording_path, "Transcription stopped before finishing"
                 )
         failed = sum(1 for state in self._states.values() if state == _FAILED)
         done = sum(1 for state in self._states.values() if state == _DONE)
@@ -513,10 +514,14 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._update_buttons()
 
     def _mark_linked(
-        self, recording_id: str, detail: str, *, status: str = "Audio linked in History"
+        self,
+        recording_path: str,
+        detail: str,
+        *,
+        status: str = "Audio linked in History",
     ) -> None:
-        self._states[recording_id] = _LINKED
-        self._set_status_cell(recording_id, status, tooltip=detail)
+        self._states[recording_path] = _LINKED
+        self._set_status_cell(recording_path, status, tooltip=detail)
 
     def _reveal_rows(self) -> None:
         chosen = self._selected() or self._recordings
@@ -540,11 +545,11 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     self._store.discard(item)
             except OSError as exc:
                 if isinstance(exc, RecoveryAudioLinkedError):
-                    self._mark_linked(item.recording_id, str(exc))
+                    self._mark_linked(str(item.path), str(exc))
                 errors.append(f"{item.path.name}: {exc}")
                 continue
-            self._states[item.recording_id] = _DELETED
-            self._set_status_cell(item.recording_id, "Deleted")
+            self._states[str(item.path)] = _DELETED
+            self._set_status_cell(str(item.path), "Deleted")
         if errors:
             self._set_status("Not deleted: " + "; ".join(errors), error=True)
         else:
@@ -559,11 +564,11 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                     self._store.move_to(item, self._keep_dir)
             except OSError as exc:
                 if isinstance(exc, RecoveryAudioLinkedError):
-                    self._mark_linked(item.recording_id, str(exc))
+                    self._mark_linked(str(item.path), str(exc))
                 errors.append(f"{item.path.name}: {exc}")
                 continue
-            self._states[item.recording_id] = _MOVED
-            self._set_status_cell(item.recording_id, f"Moved to {self._keep_dir}")
+            self._states[str(item.path)] = _MOVED
+            self._set_status_cell(str(item.path), f"Moved to {self._keep_dir}")
         if errors:
             self._set_status("Not moved: " + "; ".join(errors), error=True)
             self._update_buttons()

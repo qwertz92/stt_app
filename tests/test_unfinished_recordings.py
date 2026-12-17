@@ -90,6 +90,24 @@ def test_a_folder_that_cannot_be_listed_is_not_an_empty_store(tmp_path, monkeypa
         store.list_recordings()
 
 
+def test_an_unavailable_scan_cannot_authorize_overwriting_a_recording(
+    tmp_path, monkeypatch
+):
+    store = UnfinishedRecordingStore(tmp_path)
+    recorded_at = datetime.fromisoformat("2026-01-01T00:00:00")
+    path = store.save(_wav(1), recording_id="r1", recorded_at=recorded_at)
+    assert path is not None
+
+    def refuse_listing():
+        raise PermissionError("The unfinished recordings could not be listed")
+
+    monkeypatch.setattr(store, "list_recordings", refuse_listing)
+    with pytest.raises(PermissionError, match="could not be listed"):
+        store.save(_wav(2), recording_id="r1", recorded_at=recorded_at)
+
+    assert path.read_bytes() == _wav(1)
+
+
 def test_moving_out_never_replaces_a_file_of_the_same_name(tmp_path):
     store = UnfinishedRecordingStore(tmp_path / "unfinished")
     store.save(

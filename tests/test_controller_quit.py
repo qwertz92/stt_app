@@ -1732,7 +1732,7 @@ def _archive_capture(monkeypatch, controller, audio, ending):
     assert controller._last_failed_wav_bytes == audio
 
 
-@pytest.mark.parametrize("unreadable", [False, True])
+@pytest.mark.parametrize("unreadable", [False, True, "directory_scan"])
 def test_managed_import_refuses_unverified_recovery_before_provider(
     monkeypatch, tmp_path, unreadable
 ):
@@ -1750,7 +1750,13 @@ def test_managed_import_refuses_unverified_recovery_before_provider(
         return "Imported transcript"
 
     monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
-    if unreadable:
+    if unreadable == "directory_scan":
+
+        def refuse_listing():
+            raise PermissionError("The unfinished recordings could not be listed")
+
+        monkeypatch.setattr(unfinished, "list_recordings", refuse_listing)
+    elif unreadable:
 
         def read_locked_recovery(*_args):
             raise PermissionError("The recording is temporarily locked")
@@ -1799,6 +1805,60 @@ def test_next_capture_keeps_previous_managed_audio_despite_a_recovery_id_conflic
         assert recovered.recording_id != existing.recording_id
         assert recovered.path.read_bytes() == audio
         assert recovered.language_mode == "de"
+    finally:
+        controller.shutdown()
+
+
+def test_next_capture_keeps_a_canceled_partial_when_its_recovery_copy_failed(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        engine="soniox",
+        mode="streaming",
+        save_all_recordings=False,
+    )
+    monkeypatch.setattr(
+        controller._stream_finalize_executor,
+        "submit",
+        lambda *_args: concurrent.futures.Future(),
+    )
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    next_audio = pcm16_wav_bytes(b"\x00\x60" * 16000, 16000)
+
+    def refuse_recovery_access(*_args, **_kwargs):
+        raise PermissionError("The unfinished recordings are temporarily unavailable")
+
+    try:
+        controller.start_recording()
+        controller._stream_connect_done.result(timeout=5)
+        controller._on_stream_partial_result(
+            controller._stream_session_token, "Known incomplete text"
+        )
+        FakeCapture.instances[-1]._wav_bytes = audio
+        controller.stop_recording()
+        state = last.load()
+        assert state is not None
+        with monkeypatch.context() as during_cancel:
+            during_cancel.setattr(unfinished, "list_recordings", refuse_recovery_access)
+            during_cancel.setattr(unfinished, "save", refuse_recovery_access)
+            controller.cancel_current_action()
+
+        [entry] = history.load()
+        assert entry.text == "Known incomplete text"
+        assert not entry.source_audio_path
+        assert last.audio_path.read_bytes() == audio
+
+        controller._settings = replace(
+            controller.settings, engine="local", mode="batch"
+        )
+        _record(controller, next_audio)
+        assert last.audio_path.read_bytes() == next_audio
+        recovered = unfinished.find(state.recording_id)
+        assert recovered is not None
+        assert recovered.path.read_bytes() == audio
     finally:
         controller.shutdown()
 
@@ -1985,6 +2045,7 @@ def test_archive_import_retires_recovery_after_streaming_failure(
         "gap_with_changed_recovery",
         "complete_with_unreadable_recovery",
         "gap_with_unreadable_recovery",
+        "complete_with_unlisted_recovery",
         "gap_with_late_recovery_conflict",
         "replaced",
         "external",
@@ -2010,10 +2071,12 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
     gap = import_case.startswith("gap")
     late_conflict = import_case == "gap_with_late_recovery_conflict"
     unreadable_recovery = import_case.endswith("with_unreadable_recovery")
+    unlisted_recovery = import_case == "complete_with_unlisted_recovery"
     changed_recovery = (
         import_case.endswith("with_changed_recovery")
         or late_conflict
         or unreadable_recovery
+        or unlisted_recovery
     )
     changed = None
 
@@ -2062,7 +2125,18 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
             archived = archive / "recording_20260101_010000_000000.wav"
             archived.write_bytes(audio)
         selected_audio = archived.read_bytes()
-        _start_archive_import_in_settings(controller, app, history, archived, "picker")
+        with monkeypatch.context() as during_import:
+            if unlisted_recovery:
+
+                def refuse_listing():
+                    raise PermissionError(
+                        "The unfinished recordings could not be listed"
+                    )
+
+                during_import.setattr(unfinished, "list_recordings", refuse_listing)
+            _start_archive_import_in_settings(
+                controller, app, history, archived, "picker"
+            )
     finally:
         controller.shutdown()
         reset_transcription_shutdown_for_tests()
@@ -2120,6 +2194,45 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
         if dialog is not None:
             dialog.close()
         restarted.shutdown()
+
+
+@pytest.mark.parametrize("suffix", ["", "-2"])
+def test_archive_import_preserves_other_audio_using_the_same_original_id(
+    monkeypatch, archived_capture_recovery, suffix
+):
+    controller, _app, _dialog, recovery, archived, history, audio = (
+        archived_capture_recovery
+    )
+    unfinished = controller._unfinished_recording_store
+    recording_id = recovery.recording_id
+    if suffix:
+        renamed = recovery.path.name.replace(recording_id, f"{recording_id}{suffix}")
+        recovery.path.rename(recovery.path.with_name(renamed))
+    other_audio = b"RIFF-unrelated-speech"
+    other = unfinished.directory / f"unfinished_20990101_000000_{recording_id}.wav"
+    other.write_bytes(other_audio)
+    submitted = []
+
+    def transcribe(source, *_args):
+        submitted.append(Path(source).read_bytes())
+        return "Imported transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    assert controller.transcribe_audio_file(str(archived)) == (
+        True,
+        "Imported transcript",
+    )
+    [entry] = history.load()
+    assert entry.source_recording_id == (f"{recording_id}{suffix}" if suffix else "")
+    offered = _without_transcribed_recordings(
+        unfinished.list_recordings(), history, unfinished
+    )
+    assert other in {item.path for item in offered}
+    assert other.read_bytes() == other_audio
+    assert archived.read_bytes() == audio
+    assert submitted == [audio]
+    if suffix:
+        assert [item.path for item in offered] == [other]
 
 
 @pytest.mark.parametrize(

@@ -205,6 +205,10 @@ from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHel
 # empty result as a failure so Retry keeps the audio and the overlay does not
 # look like the recording never happened.
 _EMPTY_MODEL_TRANSCRIPT_MESSAGE = "The model returned no text for this recording."
+_UNVERIFIED_MANAGED_RECOVERY = (
+    "The unfinished copy of the last recording could not be verified. "
+    "Resolve the unfinished recording before importing this file."
+)
 
 # Why a transcribed file (Import, History's Retranscribe, an unfinished
 # recording) is reported as failed when history refused its entry.
@@ -2050,11 +2054,18 @@ class DictationController(QtCore.QObject):
             ):
                 # The notice is modeless. A stale row may already have linked
                 # audio in History, so refuse before submitting provider work.
+                history_id = recording.recording_id
+                if recording.id_conflict or self._recovery_id_conflicts(
+                    history_id, recording.path
+                ):
+                    history_id = ""
                 with self._history_store.guard_recovery_audio(
-                    recording.path, recording_id=recording.recording_id
+                    recording.path, recording_id=history_id
                 ):
                     pass
-                return self._transcribe_reserved_recovery(recording, progress_callback)
+                return self._transcribe_reserved_recovery(
+                    recording, progress_callback, history_id=history_id
+                )
         except OSError as exc:
             return False, str(exc)
 
@@ -2062,6 +2073,8 @@ class DictationController(QtCore.QObject):
         self,
         recording: UnfinishedRecording,
         progress_callback: Callable[[str], None] | None,
+        *,
+        history_id: str,
     ) -> tuple[bool, str]:
         path = str(recording.path)
         settings = replace(self._settings, mode="batch")
@@ -2104,14 +2117,18 @@ class DictationController(QtCore.QObject):
             try:
                 # This row can outlive the startup snapshot and the provider
                 # call. A concurrent import may have linked the original.
+                if history_id and self._recovery_id_conflicts(
+                    history_id, recording.path
+                ):
+                    history_id = ""
                 with self._history_store.guard_recovery_audio(
-                    recording.path, recording_id=recording.recording_id
+                    recording.path, recording_id=history_id
                 ):
                     entry = self._append_transcript_history(
                         text,
                         settings,
                         "import",
-                        source_recording_id=recording.recording_id,
+                        source_recording_id=history_id,
                         source_audio_path=kept_path,
                     )
                     if entry is not None and kept_path != original:
@@ -4725,18 +4742,24 @@ class DictationController(QtCore.QObject):
         if not isinstance(store, LastRecordingStore):
             return
         state = store.load_for_edit()
-        if (
-            state is None
-            or state.status not in {"captured", "transcribing", "failed"}
-            or state.recording_id in self._secured_recordings
+        if state is None or state.recording_id in self._secured_recordings:
+            return
+        needs_copy = {"captured", "transcribing", "failed"}
+        if state.status == "canceled" and any(
+            job.source_recording_id == state.recording_id
+            and job.stashed_partial.strip()
+            and not job.audio_copied
+            for job in self._jobs.values()
         ):
+            needs_copy.add("canceled")
+        if state.status not in needs_copy:
             return
         snapshot = store.snapshot_managed_recording(store.audio_path)
-        if snapshot is None or snapshot.status not in {
-            "captured",
-            "transcribing",
-            "failed",
-        }:
+        if (
+            snapshot is None
+            or snapshot.recording_id != state.recording_id
+            or snapshot.status not in needs_copy
+        ):
             return
         try:
             recorded_at = (
@@ -5902,8 +5925,14 @@ class DictationController(QtCore.QObject):
             # (`_secure_recordings_without_transcript`) is taken over: it is
             # this audio already, and taking it needs no write.
             recording = store.find(recording_id)
-            if recording is None:
-                store.save(
+            try:
+                verified = recording is not None and recording_audio_matches(
+                    recording.path, BytesIO(wav_bytes)
+                )
+            except OSError:
+                verified = False
+            if not verified:
+                saved = store.save(
                     wav_bytes,
                     recording_id=recording_id,
                     recorded_at=recorded_at,
@@ -5911,8 +5940,16 @@ class DictationController(QtCore.QObject):
                         language_mode
                         or self._recorded_language_by_recording_id.get(recording_id, "")
                     ),
+                    verify_existing=True,
                 )
-                recording = store.find(recording_id)
+                recording = next(
+                    (
+                        item
+                        for item in store.find_all(recording_id, include_suffixed=True)
+                        if item.path == saved
+                    ),
+                    None,
+                )
         except Exception:
             self._logger.exception(
                 "Failed to keep the audio of a transcript. recording_id=%s",
@@ -5939,7 +5976,11 @@ class DictationController(QtCore.QObject):
         except FileNotFoundError:
             if not recording.path.is_file():
                 replacement = self._write_unfinished_recording(
-                    wav_bytes, recording_id, recorded_at, recording.language_mode
+                    wav_bytes,
+                    recording_id,
+                    recorded_at,
+                    recording.language_mode,
+                    verify_existing=True,
                 )
                 return os.path.abspath(replacement) if replacement else ""
             self._logger.exception(
@@ -6276,6 +6317,10 @@ class DictationController(QtCore.QObject):
             # does not populate Retry. Use the recovery store so neither
             # Cancel nor Quit needs to open the archive to preserve the WAV.
             self._keep_audio_of_a_delivery(job, archive=False)
+            if not job.audio_copied and job.token in self._request_audio_by_token:
+                error = "The audio of an incomplete transcription could not be copied."
+                if not self._mark_last_recording_failed(job, error):
+                    self._promote_request_audio_for_retry(job.token, job)
         self._logger.info(
             "streaming_partial_rescued token=%s chars=%d",
             job.token,
@@ -13142,20 +13187,54 @@ class DictationController(QtCore.QObject):
         snapshot: ManagedRecordingSnapshot | None,
     ) -> tuple[UnfinishedRecording | None, bool]:
         """Return the matching WAV and whether shared identity is unsafe."""
-        recording = self._unfinished_recording_store.find(recording_id)
-        if recording is None:
-            return None, False
-        if snapshot is not None:
-            if self._recovery_matches_snapshot(recording.path, snapshot):
-                return recording, False
-            return None, True
         try:
-            with recording.path.open("rb") as original:
-                if recording_audio_matches(path, original):
-                    return recording, False
+            recordings = self._unfinished_recording_store.find_all(
+                recording_id, include_suffixed=True
+            )
         except OSError:
-            pass
-        return None, False
+            self._logger.exception(
+                "Failed to check recovery audio for an archive import"
+            )
+            return None, True
+        for recording in recordings:
+            if snapshot is not None:
+                matches_audio = self._recovery_matches_snapshot(
+                    recording.path, snapshot
+                )
+            else:
+                try:
+                    with recording.path.open("rb") as original:
+                        matches_audio = recording_audio_matches(path, original)
+                except OSError:
+                    continue
+            if matches_audio:
+                return recording, any(
+                    other.path != recording.path
+                    and other.recording_id == recording.recording_id
+                    for other in recordings
+                )
+        return None, snapshot is not None and any(
+            item.recording_id == recording_id for item in recordings
+        )
+
+    def _recovery_id_conflicts(
+        self,
+        recording_id: str,
+        recovery_path: Path | None,
+        snapshot: ManagedRecordingSnapshot | None = None,
+    ) -> bool:
+        """Whether identifying this WAV in History by its ID could affect other audio."""
+        try:
+            recordings = self._unfinished_recording_store.find_all(recording_id)
+        except OSError:
+            self._logger.exception("Failed to check the recording's recovery identity")
+            return True
+        if recovery_path is not None:
+            return any(item.path != recovery_path for item in recordings)
+        return any(
+            snapshot is None or not self._recovery_matches_snapshot(item.path, snapshot)
+            for item in recordings
+        )
 
     def _matching_archive_managed_snapshot(
         self, path: Path, recording_id: str
@@ -13254,23 +13333,22 @@ class DictationController(QtCore.QObject):
                     )
                 except OSError as exc:
                     return False, str(exc)
-                store = self._unfinished_recording_store
-                existing = store.find(recording_id)
-                if existing is not None:
-                    if not self._recovery_matches_snapshot(
-                        existing.path, managed_snapshot
+                try:
+                    existing = self._unfinished_recording_store.find_all(recording_id)
+                except OSError as exc:
+                    return False, f"{_UNVERIFIED_MANAGED_RECOVERY} {exc}"
+                if existing:
+                    if len(existing) != 1 or not self._recovery_matches_snapshot(
+                        existing[0].path, managed_snapshot
                     ):
-                        return False, (
-                            "The unfinished copy of the last recording could not be verified. "
-                            "Resolve the unfinished recording before importing this file."
-                        )
-                    recovery_path = existing.path
+                        return False, _UNVERIFIED_MANAGED_RECOVERY
+                    recovery_path = existing[0].path
                 elif (
                     managed_snapshot.status != "completed"
                     and isinstance(audio_source, bytes)
                     and not self._holds_no_signal(audio_source)
                 ):
-                    created_recovery_copy, recovery_path, _ = (
+                    created_recovery_copy, recovery_path, recovery_conflict = (
                         self._save_managed_import_audio(managed_snapshot)
                     )
                     if recovery_path is None:
@@ -13308,6 +13386,12 @@ class DictationController(QtCore.QObject):
                         )
                 if archived_recovery is not None:
                     try:
+                        if archived_recovery.recording_id != archive_id:
+                            recovery_reservation.enter_context(
+                                self._history_store.reserve_recovery_recording(
+                                    archived_recovery.recording_id
+                                )
+                            )
                         recovery_reservation.enter_context(
                             self._history_store.reserve_recording_audio(
                                 archived_recovery.path, recovery=True
@@ -13323,12 +13407,12 @@ class DictationController(QtCore.QObject):
                     else:
                         recovery_path = archived_recovery.path
                 # Submit the verified audio even if the selected archive changes.
-                if archive_snapshot is not None:
-                    recording_id = archive_snapshot.recording_id
-                    audio_source = archive_snapshot.audio_bytes
-                elif recovery_path is not None and archived_recovery is not None:
+                if recovery_path is not None and archived_recovery is not None:
                     recording_id = archived_recovery.recording_id
                     audio_source = str(recovery_path)
+                if archive_snapshot is not None:
+                    recording_id = recording_id or archive_snapshot.recording_id
+                    audio_source = archive_snapshot.audio_bytes
             base_settings = settings_override or self._settings
             settings = replace(
                 _settings_with_displayed_local_language(base_settings), mode="batch"
@@ -13363,11 +13447,12 @@ class DictationController(QtCore.QObject):
                     )
                 else:
                     if recovery_path is None or not recovery_path.is_file():
-                        created_recovery_copy, replacement, recovery_conflict = (
+                        created_recovery_copy, replacement, conflict = (
                             self._save_managed_import_audio(
                                 managed_snapshot, verify_existing=True
                             )
                         )
+                        recovery_conflict |= conflict
                         if replacement is not None and replacement != recovery_path:
                             try:
                                 recovery_reservation.enter_context(
@@ -13415,6 +13500,10 @@ class DictationController(QtCore.QObject):
                         text,
                     )
                 kept_path = os.path.abspath(recovery_path)
+            if recording_id and not recovery_conflict:
+                recovery_conflict = self._recovery_id_conflicts(
+                    recording_id, recovery_path, managed_snapshot or archive_snapshot
+                )
             entry = self._append_transcript_history(
                 text,
                 settings,
@@ -13486,12 +13575,12 @@ class DictationController(QtCore.QObject):
                     self._last_recording_store.mark_completed(**conditional_transition)
             elif (
                 archive_snapshot is not None
-                and recovery_conflict
+                and (recovery_conflict or recording_id != archive_snapshot.recording_id)
                 and self._recovery_matches_snapshot(Path(kept_path), archive_snapshot)
             ):
-                # This entry deliberately has no shared ID. Its linked copy
-                # is verified, so startup needs neither to reoffer this WAV
-                # nor to infer which bytes the other recovery WAV holds.
+                # The History identity differs from the slot's original ID.
+                # A verified link allows releasing the slot without guessing
+                # which bytes other recovery files hold.
                 try:
                     self._last_recording_store.mark_completed(
                         expected_recording_id=archive_snapshot.recording_id
@@ -13546,12 +13635,14 @@ class DictationController(QtCore.QObject):
             )
             if created is not None:
                 return created, created, False
-            existing = store.find(snapshot.recording_id)
-            if (
-                verify_existing
-                and existing is not None
-                and not self._recovery_matches_snapshot(existing.path, snapshot)
+            existing = store.find_all(snapshot.recording_id)
+            if not existing:
+                return None, None, False
+            if len(existing) == 1 and self._recovery_matches_snapshot(
+                existing[0].path, snapshot
             ):
+                return None, existing[0].path, False
+            if verify_existing:
                 kept = self._write_unfinished_recording(
                     snapshot.audio_bytes,
                     uuid4().hex,
@@ -13559,10 +13650,10 @@ class DictationController(QtCore.QObject):
                     snapshot.language_mode,
                 )
                 return kept, kept, True
-            return None, existing.path if existing is not None else None, False
+            return None, None, True
         except Exception:
             self._logger.exception("Failed to secure an imported last recording")
-            return None, None, False
+            return None, None, True
 
     def _copy_managed_import_audio(self, recording_id: str, recovery_path: Path) -> str:
         """Link the archive copy if possible, otherwise the reserved original."""
