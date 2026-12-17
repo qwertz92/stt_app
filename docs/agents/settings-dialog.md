@@ -442,6 +442,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     with stretch 1 (not beside an `addStretch(1)`), right-aligned. Ctrl+C and
     the context-menu Copy go through `copy_message`, yielding the full
     message unless a part is selected.
+  - The History tab uses the free part of the management row after Clear
+    history for its selectable `ElidingLabel` (2026-12-17). No line below
+    the entry buttons is reserved. The splitter keeps the extra space even
+    when a long export path or an error is shown.
   - The Retranscribe dialog's status line is such an `ElidingLabel` **in the
     button row**, between Copy result and Retranscribe, with stretch 1
     (2026-12-07). It used to be a reserved fixed-height line of its own above

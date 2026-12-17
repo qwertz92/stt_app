@@ -105,6 +105,45 @@ def test_vocabulary_hint_explains_parsing_only(dialog: SettingsDialog) -> None:
         assert name not in hint, name
 
 
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("points", [9.0, 11.25, 13.5])
+def test_history_feedback_shares_the_management_row_without_moving_controls(
+    dialog: SettingsDialog, points: float, copied_texts
+) -> None:
+    font = dialog.font()
+    font.setPointSizeF(points)
+    dialog.setFont(font)
+    _switch_to_tab(dialog, "History")
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    clear = dialog.history_clear_button
+    delete = dialog.history_delete_button
+    status = dialog.history_status_label
+    group = delete.parentWidget()
+    assert group is not None
+    gap = group.height() - delete.geometry().bottom() - 1
+    assert (
+        gap
+        <= group.layout().contentsMargins().bottom() + group.contentsMargins().bottom()
+    )
+    assert status.x() > clear.geometry().right()
+    assert status.geometry().center().y() == pytest.approx(
+        clear.geometry().center().y(), abs=1
+    )
+    controls = (dialog.history_splitter, clear, delete)
+    before = [widget.geometry() for widget in controls]
+    message = "Could not import " + "folder/" * 80 + "history.json\nTry again."
+    for text in ("History cleared.", message, ""):
+        dialog._set_history_status(text, error=text == message)
+        QtWidgets.QApplication.processEvents()
+        assert [widget.geometry() for widget in controls] == before
+        assert status.text() == status.toolTip() == text
+        if text == message:
+            assert QtWidgets.QLabel.text(status).endswith("…")
+            status.copy_message()
+            assert copied_texts[-1] == message
+
+
 def test_personal_corrections_validate_and_save_as_a_settings_edit(
     dialog: SettingsDialog, monkeypatch
 ) -> None:

@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-17. Use the existing History toolbar for feedback
+
+The empty two-line status area left 60 px below the last button at 9 pt on
+Windows. Moving feedback into the management row leaves just the 12 px
+margin and frame. Tests at 9, 11.25 and 13.5 pt check that the splitter
+and buttons stay still and Copy preserves the full multiline message.
+
 ## 2026-12-09: Cohere Transcribe 2 and Nano join the local roster
 
 - Both pinned q4 exports use the existing Node.js runner. The 2B inventory
