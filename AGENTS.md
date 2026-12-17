@@ -15,10 +15,12 @@ Always check before changing the pin. Remove items only after verifying and
 adopting a release; remove this section and watch file when empty.
 
 - Keep `onnxruntime-node` at 1.29.0 until a release matches or beats both WebGPU
-  benchmarks. While pinned, **every final report** says in one line whether
-  the pin still holds and why.
+  benchmarks.
 - Keep the vendored Transformers.js build for Cohere Transcribe 2 and Nano
   until its replacement passes the watch checklist.
+
+While the onnxruntime-node pin exists, every final report to Thomas says in one line
+whether it still holds and why (asked for on 2026-12-09).
 
 Last checked: 2026-12-17 (onnxruntime regressions), 2026-12-17 (Cohere Transcribe 2).
 
