@@ -86,7 +86,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     apply, from its parser (`parse_corrections`: a file edited outside the app
     with a line the parser rejects applies none, so the button says 0), and
     the button's hint and the editor dialog say the same scope
-    (`_PERSONAL_CORRECTIONS_SCOPE`: batch results, imports and
+    (`CORRECTIONS_SCOPE`: batch results, imports and
     retranscriptions; not while streaming).
     The Hotkeys & Display tab points to the overlay's header button and
     opacity slider, where always-on-top and opacity are changed.
@@ -228,12 +228,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   `custom_vocabulary`" for every engine and local model. The note is reserved
   (42 px), amber when ignored; the field stays editable.
 - **Personal corrections run after completed batch recognition.** The
-  Transcription tab edits a draft in its own dialog; its button shows the
-  number of rules ("Edit replacements (N)...", counted by non-blank lines,
-  refreshed by `_set_personal_corrections`, the one place that assigns the
-  draft) and the hint says where they run: a finished batch dictation, an
-  imported file, a History retranscription, never a streamed result
-  (`controller._correct_completed_batch`). Rules are applied
+  Transcription tab edits a draft in `PersonalCorrectionsDialog`. One
+  case-sensitive whole phrase per row, Replace requires a target and Remove
+  is explicit. Never infer deletion from a broken legacy rule. Read existing
+  replacements as before and keep the original string on an unchanged edit.
+  The v2 list of pairs can express removal and a literal arrow in the source.
+  The button counts applicable rules through `parse_corrections`. Rules run
   after Settings Save. The vocabulary sent to supporting providers and
   the words delivered during streaming have their own behavior.
 - **`_configure_combo_popups` runs after the root layout is built** (before,

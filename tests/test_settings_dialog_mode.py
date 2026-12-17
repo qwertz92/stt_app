@@ -5596,7 +5596,8 @@ def test_import_only_applies_saved_personal_corrections(
         SimpleNamespace(Thread=_ImmediateThread),
     )
     monkeypatch.setattr(
-        QtWidgets.QInputDialog, "getMultiLineText", lambda *_args: (draft, True)
+        "stt_app.personal_corrections_dialog.PersonalCorrectionsDialog.edit",
+        lambda *_args: draft,
     )
     try:
         dialog.personal_corrections_button.click()

@@ -185,6 +185,7 @@ from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHel
 # empty result as a failure so Retry keeps the audio and the overlay does not
 # look like the recording never happened.
 _EMPTY_MODEL_TRANSCRIPT_MESSAGE = "The model returned no text for this recording."
+_ALL_TEXT_REMOVED_MESSAGE = "Personal Corrections removed all text."
 
 # Why a transcribed file (Import, History's Retranscribe, an unfinished
 # recording) is reported as failed when history refused its entry.
@@ -393,6 +394,7 @@ class _TranscriptionJob:
     # (`_keep_audio_of_a_delivery`). "" for every other job.
     language_fallback_from: str = ""
     stream_incomplete_reason: str = ""
+    corrections_removed_all: bool = False
     # True for the job `retry_last_transcription` submitted: it transcribes an
     # older recording again, so it is not the live session that holds back
     # the delivery of results that finish meanwhile
@@ -1811,8 +1813,9 @@ class DictationController(QtCore.QObject):
         except Exception as exc:
             self._logger.exception("Failed to transcribe an unfinished recording")
             return False, str(exc) or type(exc).__name__
+        text, reason = self._import_result(text, settings)
         if not text:
-            return False, _EMPTY_MODEL_TRANSCRIPT_MESSAGE
+            return False, reason
         original = os.path.abspath(path)
         # Keep the original in the startup notice until History commits. A
         # recovered transcript with a gap always links the original.
@@ -7703,6 +7706,8 @@ class DictationController(QtCore.QObject):
                     if job is None or job.mode != "streaming"
                     else text
                 )
+                if job is not None and job.mode != "streaming":
+                    job.corrections_removed_all = not terminal_payload.strip()
         except TranscriptionCanceled:
             outcome = "canceled"
             terminal_kind = "canceled"
@@ -8330,7 +8335,8 @@ class DictationController(QtCore.QObject):
         if request_token is not None:
             job = self._jobs.get(request_token)
         session_mode = job.mode if job is not None else self._active_session_mode
-        if not text.strip() and session_mode != "streaming":
+        removed_all = job is not None and job.corrections_removed_all
+        if not text.strip() and session_mode != "streaming" and not removed_all:
             self._on_transcription_failed(
                 _EMPTY_MODEL_TRANSCRIPT_MESSAGE,
                 request_token=request_token,
@@ -8362,6 +8368,8 @@ class DictationController(QtCore.QObject):
                 if self._active_request_token == request_token:
                     self._active_request_token = None
                     self._last_transcribe_settings = None
+                if removed_all and job is not None and not job.aborting:
+                    self._mark_last_recording_completed(job, text)
                 should_finish = self._handle_background_transcription_ready(job, text)
                 if should_finish:
                     self._finish_transcription_job(request_token)
@@ -8445,7 +8453,10 @@ class DictationController(QtCore.QObject):
         # target available.
         if not text.strip():
             self._mark_last_recording_completed(job, text)
-            self._overlay.set_state("Done", "No speech detected.")
+            self._overlay.set_state(
+                "Done",
+                _ALL_TEXT_REMOVED_MESSAGE if removed_all else "No speech detected.",
+            )
             self._reveal_overlay_result(is_error=False)
             self._last_transcribe_settings = None
             self._reset_streaming_state()
@@ -11885,14 +11896,13 @@ class DictationController(QtCore.QObject):
                 settings,
                 progress_callback,
             )
-            text = future.result().strip()
+            text, reason = self._import_result(future.result(), settings)
             if not text:
                 if managed_last_recording:
                     self._last_recording_store.mark_failed(
-                        _EMPTY_MODEL_TRANSCRIPT_MESSAGE,
-                        **conditional_transition,
+                        reason, **conditional_transition
                     )
-                return False, _EMPTY_MODEL_TRANSCRIPT_MESSAGE
+                return False, reason
             kept_path = "" if managed_last_recording else os.path.abspath(path)
             gap = transcript_has_gap(text)
             if managed_last_recording and gap:
@@ -12017,6 +12027,14 @@ class DictationController(QtCore.QObject):
             or datetime.now(),  # noqa: DTZ005 (local time on purpose, like the archive's names)
         )
 
+    def _import_result(self, raw: str, settings: AppSettings) -> tuple[str, str]:
+        # A file import must not consume recoverable audio without a History
+        # entry. Explain which setting to change before trying it again.
+        if not raw.strip():
+            return "", _EMPTY_MODEL_TRANSCRIPT_MESSAGE
+        text = self._correct_completed_batch(raw, settings).strip()
+        return text, "" if text else _ALL_TEXT_REMOVED_MESSAGE
+
     def _transcribe_import_worker(
         self,
         audio_source: str | bytes,
@@ -12043,8 +12061,7 @@ class DictationController(QtCore.QObject):
                     transcriber,
                     progress_callback,
                 )
-            text = str(transcriber.transcribe_batch(audio_source) or "")
-            return self._correct_completed_batch(text, settings)
+            return str(transcriber.transcribe_batch(audio_source) or "")
         finally:
             try:
                 if transcriber is not None:

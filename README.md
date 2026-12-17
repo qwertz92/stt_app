@@ -90,10 +90,17 @@ Right-click the **system tray icon** → **Settings**.
 | Paste mode | How text is inserted (Auto, WM_PASTE, SendInput) | Auto |
 | Never download models | Use only models already on disk; cloud engines and the update check still go online | Off |
 
-In **Transcription → Personal Corrections**, add a rule such as
-`Splonk => Splunk` and save Settings. Exact, case-sensitive word or phrase
-replacements run locally after new batch dictations, audio imports and
-History retranscriptions (not while streaming).
+In **Transcription → Personal Corrections → Edit rules**, enter one word or
+phrase per row. For example, enter `Splonk` under **Find**, choose **Replace**
+and type `Splunk` under **Replace with**. Choose **Remove** to omit a phrase.
+**Remove äh and ähm** adds four rules including `Äh` and `Ähm`, keeping any
+existing rules for those words. **Delete rule** stops applying that rule.
+Click **OK**, then **Save** in Settings.
+
+Rules match whole words or phrases with exact capitalization. They run locally
+on new batch dictations, audio imports and History retranscriptions. Streaming
+and previous History entries stay unchanged. If all words are removed, the app
+inserts nothing. File imports explain why no new History entry was created.
 
 Use **Search transcripts** in either History view to find a word or phrase
 anywhere in stored text. Clearing the search restores the normal list.

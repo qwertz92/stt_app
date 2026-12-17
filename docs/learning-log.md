@@ -3,6 +3,13 @@
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 Agents and developers: use this as a knowledge base for past issues and solutions.
 
+## 2026-12-18. Edit corrections as individual rules
+
+A blank replacement was ambiguous in the old multiline editor. A separate
+Remove action makes omissions deliberate. Test consecutive fillers beside
+punctuation and replacements, the empty-result path and Save versus Cancel.
+A new row must scroll into view after Qt updates the scroll range.
+
 ## 2026-12-17. Use the existing History toolbar for feedback
 
 The empty two-line status area left 60 px below the last button at 9 pt on

@@ -25,6 +25,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   Use the job's settings snapshot for dictation, retry, and audio import.
   Store and insert the same resulting text. Preserve gap markers and
   streaming output because they determine recovery and append-only delivery.
+  If explicit rules remove the entire dictation, finish without a paste or an
+  empty History row. A file import must explain why there is no transcript
+  and leave recovery audio available. A blank model response remains an error.
 
 - **Empty model text after the silence gate is a failure, not "no speech"**:
   Error, keep the WAV for Retry, leave `_last_transcript`, log `chars=0
