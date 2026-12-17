@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import gc
+import json
 import threading
 import time
 import weakref
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 from conftest import make_controller
 from PySide6 import QtCore, QtWidgets
 
-from stt_app import clipboard_copy
+from stt_app import clipboard_copy, persistence
 from stt_app import history_dialog as history_dialog_module
 from stt_app.history_dialog import HistoryDialog
 from stt_app.last_recording_store import LastRecordingStore
@@ -80,6 +82,112 @@ def _make_dialog(tmp_path, entries, *, controller=None, recordings_dir=""):
         settings_store=settings_store,
         controller=controller,
     )
+
+
+@pytest.mark.parametrize("failure", ["partial", "unreadable", "during confirmation"])
+def test_history_import_preflights_before_persisting_unlimited(
+    tmp_path, monkeypatch, files_no_read_gets_past, failure
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    history_store.save([_entry(text="existing")])
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=1))
+    dialog = HistoryDialog(history_store, settings_store)
+    import_path = tmp_path / "import.json"
+    import_path.write_text('[{"text": "incoming"}]', encoding="utf-8")
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args: (str(import_path), ""),
+    )
+    warnings = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "warning",
+        lambda _parent, title, text: warnings.append((title, text)),
+    )
+    backup = persistence.backup_path(history_store.path)
+    backup_bytes = backup.read_bytes()
+    primary = history_store.path.read_bytes()
+    partial = json.dumps([*json.loads(primary), {"text": None}]).encode("utf-8")
+    settings_bytes = settings_store.path.read_bytes()
+    prompts = []
+
+    def confirm(**_kwargs):
+        prompts.append(True)
+        if failure == "during confirmation":
+            history_store.path.write_bytes(partial)
+        return "unlimited"
+
+    monkeypatch.setattr(dialog, "_prompt_import_overflow", confirm)
+    if failure == "partial":
+        history_store.path.write_bytes(partial)
+    blocked = (
+        files_no_read_gets_past(history_store.path)
+        if failure == "unreadable"
+        else nullcontext()
+    )
+
+    with blocked:
+        dialog._import_history()
+
+    assert prompts == ([True] if failure == "during confirmation" else [])
+    assert [title for title, _text in warnings] == ["Import failed"]
+    reason = "could not be read" if failure == "unreadable" else "partially damaged"
+    assert reason in warnings[0][1]
+    assert settings_store.path.read_bytes() == settings_bytes
+    assert dialog._max_items_spin.value() == 1
+    assert history_store.path.read_bytes() == (
+        primary if failure == "unreadable" else partial
+    )
+    assert backup.read_bytes() == backup_bytes
+    _ = app
+
+
+def test_history_import_reports_saved_unlimited_limit_when_history_write_fails(
+    tmp_path, monkeypatch
+):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    history_store.save([_entry(text="existing")])
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    settings_store.save(AppSettings(history_max_items=1))
+    dialog = HistoryDialog(history_store, settings_store)
+    import_path = tmp_path / "import.json"
+    import_path.write_text('[{"text": "incoming"}]', encoding="utf-8")
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *_args: (str(import_path), ""),
+    )
+    monkeypatch.setattr(
+        dialog, "_prompt_import_overflow", lambda **_kwargs: "unlimited"
+    )
+    warnings = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "warning",
+        lambda _parent, title, text: warnings.append((title, text)),
+    )
+    write = persistence.atomic_write_text
+
+    def fail_history_write(path, *args, **kwargs):
+        if path == history_store.path:
+            raise PermissionError("history write blocked")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(persistence, "atomic_write_text", fail_history_write)
+
+    dialog._import_history()
+
+    assert settings_store.load().history_max_items == 0
+    assert dialog._max_items_spin.value() == 0
+    assert [entry.text for entry in history_store.load()] == ["existing"]
+    assert [title for title, _text in warnings] == ["Import failed"]
+    assert "history write blocked" in warnings[0][1]
+    assert "The history limit was saved as unlimited." in warnings[0][1]
+    _ = app
 
 
 def test_audio_actions_are_enabled_for_an_entry_with_retained_audio(tmp_path):

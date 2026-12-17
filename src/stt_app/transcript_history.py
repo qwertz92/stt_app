@@ -256,7 +256,7 @@ class TranscriptHistoryStore:
             return entries
 
     def load_for_edit(self) -> list[TranscriptHistoryEntry]:
-        """Require a complete history for a decision that could delete data."""
+        """Load a complete snapshot before a write or a decision that leads to one."""
         with self._lock:
             entries = self.load()
             self._refuse_after_read()
@@ -467,8 +467,7 @@ class TranscriptHistoryStore:
         incoming = [item for item in entries if item.text.strip()]
         limit = _normalize_limit(max_items)
         with self._lock:
-            current = self.load()
-            self._refuse_after_read()
+            current = self.load_for_edit()
             available = min(confirmed_count, len(incoming))
             if limit:
                 available = min(available, limit - len(current))
@@ -492,11 +491,20 @@ class TranscriptHistoryStore:
 
     def clear(self) -> int:
         with self._lock:
-            removed = self.count()
-            self._refuse_after_read()
-            if removed:
+            removed = len(self.load_for_edit())
+            if removed or (
+                self._last_read_source == "primary" and self._backup_has_entries()
+            ):
                 self._write_without_stale_backup([])
             return removed
+
+    def _backup_has_entries(self) -> bool:
+        """Check whether losing an already cleared primary could restore entries."""
+        try:
+            payload = json.loads(backup_path(self._path).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, RecursionError):
+            return False
+        return isinstance(payload, list) and bool(self._entries_from_payload(payload))
 
     def delete_entry(self, entry: TranscriptHistoryEntry) -> int:
         return self.delete_entries([entry])

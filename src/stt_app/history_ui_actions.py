@@ -380,10 +380,12 @@ def run_history_import(
         return
 
     confirmed_count = len(imported_entries)
+    saved_unlimited_limit = False
     try:
         active_limit = load_limit()
         if active_limit > 0:
-            free_slots = max(0, active_limit - history_store.count())
+            current_count = len(history_store.load_for_edit())
+            free_slots = max(0, active_limit - current_count)
             if confirmed_count > free_slots:
                 decision = prompt_overflow(
                     import_count=confirmed_count,
@@ -393,8 +395,11 @@ def run_history_import(
                 if decision == "free":
                     confirmed_count = free_slots
                 elif decision == "unlimited":
+                    # The history could have become unavailable during the prompt.
+                    history_store.load_for_edit()
                     if not persist_limit(0):
                         return
+                    saved_unlimited_limit = True
                     set_limit_widget(0)
                 else:
                     return
@@ -406,7 +411,10 @@ def run_history_import(
             confirmed_count=confirmed_count,
         )
     except Exception as exc:
-        QtWidgets.QMessageBox.warning(parent, "Import failed", str(exc))
+        message = str(exc)
+        if saved_unlimited_limit:
+            message += "\n\nThe history limit was saved as unlimited."
+        QtWidgets.QMessageBox.warning(parent, "Import failed", message)
         return
 
     if imported_count < confirmed_count:

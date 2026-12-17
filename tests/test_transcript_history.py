@@ -790,7 +790,9 @@ def test_a_cleared_history_is_not_mistaken_for_damage(tmp_path):
     assert not [item for item in tmp_path.iterdir() if ".corrupt." in item.name]
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "append", "edit"])
+@pytest.mark.parametrize(
+    "operation", ["clear", "clear empty", "delete", "trim", "append", "edit"]
+)
 @pytest.mark.parametrize("blocked", ["read backup", "remove backup", "replace primary"])
 def test_protected_history_commit_leaves_both_copies_on_failure(
     tmp_path, monkeypatch, operation, blocked
@@ -801,6 +803,8 @@ def test_protected_history_commit_leaves_both_copies_on_failure(
     old = _dated("2026-08-30T09:00:00+00:00", "old transcript")
     new = _dated("2026-08-31T09:00:00+00:00", "new transcript")
     store.save([old, new])
+    if operation == "clear empty":
+        path.write_text("[]", encoding="utf-8")
     primary_bytes = path.read_bytes()
     backup_bytes = backup.read_bytes()
 
@@ -828,7 +832,7 @@ def test_protected_history_commit_leaves_both_copies_on_failure(
         fault.setattr(Path, "unlink", unlink_or_refuse)
         fault.setattr(Path, "replace", replace_or_refuse)
         with pytest.raises(PermissionError, match="blocked"):
-            if operation == "clear":
+            if operation in ("clear", "clear empty"):
                 store.clear()
             elif operation == "delete":
                 store.delete_entry(old)
@@ -842,7 +846,7 @@ def test_protected_history_commit_leaves_both_copies_on_failure(
 
     assert path.read_bytes() == primary_bytes
     assert backup.read_bytes() == backup_bytes
-    assert store.load() == [old, new]
+    assert store.load() == ([] if operation == "clear empty" else [old, new])
 
 
 def test_clear_does_not_delete_only_copy_when_primary_recovery_cannot_write(
@@ -866,7 +870,9 @@ def test_clear_does_not_delete_only_copy_when_primary_recovery_cannot_write(
     assert backup.read_bytes() == backup_bytes
 
 
-@pytest.mark.parametrize("operation", ["clear", "delete", "trim", "edit"])
+@pytest.mark.parametrize(
+    "operation", ["clear", "clear empty", "delete", "trim", "edit"]
+)
 def test_protected_history_commit_cannot_resurrect_text_after_backup_refresh_failure(
     tmp_path, monkeypatch, operation
 ):
@@ -876,6 +882,8 @@ def test_protected_history_commit_cannot_resurrect_text_after_backup_refresh_fai
     old = _dated("2026-08-30T09:00:00+00:00", "deleted transcript")
     new = _dated("2026-08-31T09:00:00+00:00", "later transcript")
     store.save([old, new])
+    if operation == "clear empty":
+        path.write_text("[]", encoding="utf-8")
 
     write = persistence.atomic_write_text
 
@@ -888,6 +896,9 @@ def test_protected_history_commit_cannot_resurrect_text_after_backup_refresh_fai
         fault.setattr(persistence, "atomic_write_text", refuse_backup)
         if operation == "clear":
             assert store.clear() == 2
+            expected = []
+        elif operation == "clear empty":
+            assert store.clear() == 0
             expected = []
         elif operation == "delete":
             assert store.delete_entry(old) == 1
