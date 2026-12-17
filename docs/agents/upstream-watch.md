@@ -9,12 +9,17 @@ and the detail below had pushed its last sections past that limit.
 ## Open upstream bugs -- check them at the start of a session
 
 onnxruntime-node stays pinned at 1.29.0 (`package.json`) because of two regressions on WebGPU,
-reported by Thomas on 2026-11-04. When "Last checked" below is more than 7 days old, check both
-issues and the two pull requests before other work (`gh issue view 33855 --repo microsoft/onnxruntime --comments`,
-the same for 33856, `gh pr view 34074 --repo microsoft/onnxruntime`, the same for 33913), update
-the date and tell Thomas in one or two sentences what changed. When a fix is released: re-measure (method and figures: docs/05_provider_notes.md in the sibling repository meeting-notes-recorder),
-upgrade if it is at least as fast as 1.29.0, and delete that entry. Delete the whole section once
-no entry is left, in this repository and in meeting-notes-recorder (same pin).
+reported by Thomas on 2026-11-04. When the [project trigger](../../AGENTS.md#open-upstream-bugs-and-awaited-support----check-them-at-the-start-of-a-session)
+applies, check both issues (`gh issue view 33855 --repo microsoft/onnxruntime --comments`
+and 33856), their proposed fixes (`gh pr view 34074 --repo microsoft/onnxruntime`
+and 33913), whether the closed PR 32148 was reopened (`gh pr view 32148 --repo microsoft/onnxruntime`),
+and `npm view onnxruntime-node dist-tags`. Record the date in AGENTS.md and
+the findings below. Tell Thomas in one or two sentences what changed.
+
+Before upgrading, remeasure both regressions with a released build. The method and figures
+are in the sibling meeting-notes-recorder repository, `docs/05_provider_notes.md`.
+Upgrade only if both benchmarks match or beat 1.29.0. Remove resolved items after
+verification and update the sibling's watch when working on both projects.
 
 Commented 2026-12-09 (evening, from Thomas's account, with the 2026-11-15 figures and a request
 for the `regression` label: [33855](https://github.com/microsoft/onnxruntime/issues/33855#issuecomment-7564286643),

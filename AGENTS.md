@@ -17,15 +17,15 @@ for upstream, the command that checks each item and the figures measured so far:
 
 - two WebGPU regressions that keep onnxruntime-node pinned at 1.29.0 (`package.json`;
   microsoft/onnxruntime#33855 and #33856, same pin in the sibling repository
-  meeting-notes-recorder);
+  meeting-notes-recorder). Keep the pin until a released build matches or beats
+  1.29.0 in both WebGPU benchmarks;
 - a Transformers.js release that loads Cohere Transcribe 2 and 2 Nano
   (huggingface/transformers.js#1995); until then the app installs its own build (`vendor/`).
 
 When a date below is more than 7 days old, run that file's checks before other work, update
 the date here and the findings there, and tell Thomas in one or two sentences what changed.
-When a fix or the support is released, do what that file says for the item (re-measure,
-upgrade or add the models) and delete its entry; delete this section and that file once no
-entry is left.
+Follow the linked checks before changing the pin. Remove resolved entries only after the
+release has been verified and adopted. Remove this section and that file when none remain.
 
 While the onnxruntime-node pin exists, every final report to Thomas says in one line
 whether it still holds and why (asked for on 2026-12-09).
@@ -82,147 +82,12 @@ Quality has the highest priority. Take as much time as needed.
 **All project content must be in English.** Code, comments, docs, commits, error messages, UI labels, logs.
 Exception: `stt-dictation-spec.md` (legacy bilingual).
 
-## Runtime stack
-
-- Python 3.12, PySide6 UI/tray/overlay
-- Win32 RegisterHotKey + SendInput (Windows 11 only; Linux/WSL for dev tooling)
-- sounddevice for mic capture
-- faster-whisper (CTranslate2) for local transcription
-- ONNX Runtime GenAI for Nemotron 3.5 cache-aware local streaming
-- Node.js and Transformers.js for Cohere Transcribe and Granite Speech 5.0 2B, batch only
-- onnx-asr (pure Python) for NVIDIA Parakeet TDT and FluidVoice's
-  Fluid Speech Pro, CPU only
-- numpy + ONNX Runtime (CPU provider) + `tokenizers` for IBM Granite Speech 5.0
-  470M TurboCTC (INT8, multilingual, batch only)
-- Remote providers: AssemblyAI (SDK batch AssemblyAI-STT-3.7 + STT-3.7-Realtime),
-  OpenAI (REST API), Groq (SDK), Deepgram (REST + WebSocket),
-  ElevenLabs (REST batch + Scribe v3 Live WebSocket streaming), Azure LLM Speech / MAI-Transcribe (REST, batch-only),
-  Fun-ASR / Alibaba (DashScope WebSocket, batch-only),
-  Speechmatics (REST batch jobs, polled; EU/US/AU regions),
-  Mistral Voxtral (REST, batch-only),
-  Meta Muse Voice Transcribe (REST, batch-only),
-  Soniox (REST batch jobs, polled, and a realtime WebSocket; US/EU/JP/IN regions),
-  OpenRouter transcription endpoint (REST, batch-only),
-  Google Gemini 3.5 Transcribe (Interactions REST API, batch-only),
-  Custom endpoint (any OpenAI-compatible REST API, batch-only)
-- keyring for secret storage
-- comtypes for MMDevice audio endpoint change notifications (Windows)
-
 ## Architecture
 
-### Module responsibilities
-
-| Module | Purpose |
-| ------ | ------- |
-| `config.py` | All tunables/constants; `MODEL_REPO_MAP` (single source of truth) |
-| `controller.py` | Main orchestrator/state machine; hotkey, audio, transcriber, overlay, inserter, history, preload |
-| `streaming_text.py` | Pure streaming text normalization, locked-prefix, live-tail, and finalization logic |
-| `audio_capture.py` | sounddevice mic recording + VAD auto-stop + streaming chunk callback; `WarmMicrophoneStream` with deferred restart/close and device-keyed attach; a stall-sized input buffer, the stop's backlog wait and the per-recording `audio_capture_stats` line |
-| `audio_devices.py` | Input-device inventory and name→index resolution (WASAPI-first); the microphone picker choices both pickers offer; PortAudio re-enumeration guarded by a shared open-lock plus live-stream registry |
-| `audio_device_listener.py` | Event-driven MMDevice endpoint notifications (default capture switch, hot-plug) via a comtypes `IMMNotificationClient`; output endpoints, told apart by a data-flow lookup on its own thread, never start a refresh; inert without COM |
-| `local_runtime_support.py` | Which local runtimes this environment can run (`unavailable_reason(model)`): on Windows ARM64 CTranslate2 is absent, so faster-whisper models are marked, never downloaded and refuse to transcribe with the reason; `expected_device(model, target)`, the device a case will run on when known before loading (benchmark case list) |
-| `transcriber/local_faster_whisper.py` | Batch via faster-whisper (Whisper does not stream); `find_cached_models`; `preload_model`; cooperative batch cancel via `set_cancel_check` |
-| `transcriber/local_nemotron.py` | Batch + true cache-aware streaming for Nemotron 3.5 INT4 via ONNX Runtime GenAI |
-| `transcriber/local_onnx_asr.py` | Batch-only NeMo-family models (Parakeet TDT, Fluid Speech Pro) via the pure-Python `onnx-asr` runtime; CPU only, no Node.js; mid-run cancel via ONNX Runtime `RunOptions.terminate`; also home of the WAV reader, the abort handle and `resolve_or_download_onnx_model`, which the Granite CTC runtime shares |
-| `transcriber/local_granite_ctc.py` | Batch-only IBM Granite Speech 5.0 470M TurboCTC: numpy log-mel features, the INT8 CTC graph on ONNX Runtime's CPU provider, greedy CTC and `tokenizers` decode; seven languages detected by the model (Auto only), passes of at most 180 s, mid-run cancel via `RunOptions.terminate` |
-| `transcriber/_pcm_audio.py` | The quiet-point splitter (Granite CTC passes, remote batch parts) and the 16-bit mono WAV encoder |
-| `transcriber/_audio_decode.py` | PyAV decoding and the one resampler: every import format (and a PCM WAV not at 16 kHz for Granite CTC, Nemotron and Meta) is decoded to mono float32 at the target rate with PyAV's filtered `AudioResampler`; also the Node runner's normalized WAV |
-| `transcriber/_audio_parts.py` | Sends a remote batch recording past its engine's limit (`config.remote_batch_part_limit`) as consecutive WAV parts through the provider's own single-request code (OpenAI, Groq, Azure) |
-| `transcriber/local_webgpu_asr.py` | Shared local ONNX inventory/download helpers plus the batch-only Cohere/Granite Node.js runtime (supported daily-use GPU models); cancel kills the child |
-| `transcriber/_node_packages.py` | A source checkout's `node_modules` kept in step with `package-lock.json` before the first runner start: drift check against npm's record, staged `npm ci` and swap, never while a runner child of any process holds its presence lock; a failure of npm waits 24 h for the same lock (`app_paths.node_packages_back_off_path`) |
-| `transcriber/assemblyai_provider.py` | Batch + streaming via AssemblyAI SDK |
-| `transcriber/openai_provider.py` | Batch via OpenAI API |
-| `transcriber/groq_provider.py` | Batch via Groq SDK |
-| `transcriber/deepgram_provider.py` | Batch via REST + streaming via WebSocket |
-| `transcriber/elevenlabs_provider.py` | Batch via ElevenLabs REST API; streaming delegated to `elevenlabs_realtime.py` |
-| `transcriber/elevenlabs_realtime.py` | One Scribe v3 Live WebSocket session per dictation: `session_started` handshake, base64 PCM chunks, VAD commits, bounded stop with a final commit |
-| `transcriber/azure_provider.py` | Batch via Azure LLM Speech fast-transcription REST (enhanced mode / MAI-Transcribe); needs endpoint + key |
-| `transcriber/funasr_provider.py` | Batch via Alibaba Fun-ASR over the DashScope realtime WebSocket (key-only) |
-| `transcriber/speechmatics_provider.py` | Batch via Speechmatics' job API: upload, poll, fetch the text transcript; Melia 1 (default, Auto), Enhanced; region `eu1`/`us1`/`au1` |
-| `transcriber/mistral_provider.py` | Batch via Mistral's `/v1/audio/transcriptions` (Voxtral Transcribe 3); custom vocabulary as `context_bias` |
-| `transcriber/meta_provider.py` | Batch via Meta's `/v1/asr/transcribe` (Muse Voice Transcribe): a JSON `request` part (`languageBias`, `keywords`) and a WAV `audio` part; imports converted to 16 kHz mono |
-| `transcriber/openrouter_provider.py` | Batch via OpenRouter's `/audio/transcriptions`: `CustomEndpointTranscriber` with a fixed base URL, transcription style only, its own key, model list from `/models?output_modalities=transcription`, key check through `GET /key` |
-| `transcriber/soniox_stream.py` | One Soniox realtime session: WebSocket with the key in the handshake header, a start message, a sender thread (audio, keepalive), final tokens kept and the provisional tail replaced, bounded wait for `finished` at stop |
-| `transcriber/soniox_provider.py` | Batch via Soniox's async API: upload a file, create a transcription, poll, fetch the text, then delete both; custom vocabulary as `context.terms`; region `us`/`eu`/`jp`/`in` |
-| `transcriber/gemini_provider.py` | Batch via Google's Interactions API (`gemini-3.5-transcribe`): the WAV inline as base64 in one JSON request, `store: false`, `verbatim` mode, BCP-47 language code, custom vocabulary as `custom_vocabulary` (1,000 terms); key in `x-goog-api-key`, key check through the model list |
-| `transcriber/model_listing.py` | `list_engine_models`: one vendor's speech-to-text model list for Settings' Refresh and the release check (Groq, OpenAI, Deepgram, Mistral, Meta, Soniox), bounded, key redacted, only when asked |
-| `transcriber/_job_poll.py` | Bounded polling of a remote batch job (`poll_job`) and retried result fetch (`fetch_with_retries`): total budget, shutdown flag, job id in every error |
-| `transcriber/custom_endpoint_provider.py` | Batch via a bring-your-own OpenAI-compatible endpoint: `/audio/transcriptions` or chat completions with audio input, static key or a key command, `/models` listing |
-| `process_tree.py` | `run_bounded` (a subprocess with a hard timeout that kills the whole process tree -- a job object on Windows -- and returns once the child exited even if a grandchild holds its pipes) and `kill_process_tree`, shared by the custom endpoint's key command and the benchmark worker |
-| `transcriber/factory.py` | Creates transcriber from settings; routes engine to provider |
-| `text_inserter.py` | Clipboard-safe paste: save > set > paste > restore with contention guard; reports each restoring paste's read receipt once |
-| `clipboard_owner.py` | Message-only clipboard owner window on its own thread: the transcript is announced (delayed rendering) and the request for it is the paste's read receipt (`read` / `unread` / `unknown`); refuses clipboard sync programs that are not the target |
-| `clipboard_copy.py` | `copy_text`: the one way the app copies text outside a paste (Copy buttons, tray, copy-on-error); written through the clipboard backend, never through `QClipboard` from Python (a test scans the package for it) |
-| `own_window_focus.py` | Whether a window of this app would take a pasted transcript (only an editable text widget), asked before the clipboard is touched |
-| `overlay_ui.py` | Always-on-top frameless overlay with state colors, controls, microphone menu and opacity slider in the footer, transcription queue panel |
-| `settings_dialog.py` | Facade: composes the `SettingsDialog` from tab mixins and keeps dialog lifecycle/shared-UI code; re-exports the module API |
-| `settings_dialog_helpers.py` | Shared settings-dialog widgets, constants, and pure helpers (hotkey conversion, benchmark labels) |
-| `settings_dialog_general.py` | Transcription tab: engine/model/language/mode selection and text-insertion mixin (owns `model_combo` for local models and `remote_model_combo` for remote models, unified in one stacked "Model" row) |
-| `settings_dialog_hotkeys.py` | Hotkeys & Display tab: the four global hotkeys, overlay corner, and tray middle-click toggle mixin (split from the Transcription tab) |
-| `settings_dialog_audio.py` | Audio tab: microphone picker, warm stream, VAD, silence gate, start/completion tones, and recordings retention mixin (split from the Transcription tab) |
-| `settings_dialog_local.py` | Models tab: local-model management mixin (inventory, scan, download queue, delete; model selection lives on the Transcription tab) plus the "Local runtime" group (ONNX Device, Keep ONNX model loaded) |
-| `settings_dialog_benchmark.py` | Benchmark tab (history + results + live status) plus the pop-out Run Benchmark window (model selection, options, run controls) mixin |
-| `settings_dialog_remote.py` | Providers tab: one compact row per cloud provider (key, Test, Remove, last-test mark, key-source badge) with region and Azure endpoint sub-rows, the custom endpoint group, the shared connection-test line, key storage |
-| `settings_dialog_history.py` | History tab: transcript list, edit, copy, delete, retained-audio reveal/retranscription mixin |
-| `settings_dialog_import.py` | Import Audio tab and recordings-directory helpers mixin |
-| `settings_dialog_persistence.py` | Settings load/populate/build/save and key persistence mixin |
-| `settings_dialog_unsaved.py` | Unsaved-changes tracking: a fingerprint of the settings inputs, the Save button's enabled state and the Save / Discard / Cancel prompt on close |
-| `settings_store.py` | JSON settings persistence (`%APPDATA%\stt_app\settings.json`) |
-| `persistence.py` | Atomic file writes, strict JSON booleans, recovery helpers, and shared path-scoped locks |
-| `csv_safety.py` | Spreadsheet-formula neutralization for user-controlled CSV cells |
-| `benchmark_history.py` | Persistent benchmark run history (JSON) with export |
-| `benchmark_ui_state.py` | Independent benchmark window sizes, maximization and result-column arrangement |
-| `transcript_diff.py` | Pure (no Qt) word comparison of two transcripts: words ignoring case and punctuation (or exact), `SequenceMatcher(autojunk=False)` alignment, the character ranges to mark and the differing-word count |
-| `benchmark_transcript_compare.py` | The Compare transcripts window: the Transcripts tab's ticked runs side by side with baseline, highlight and exact-comparison controls; a copy leaves the `[−N]` markers out |
-| `ui_feedback.py` | Shared Qt button feedback styles, stable feedback widths, scroll restoration helpers |
-| `dialog_style.py` | Shared message-box/dialog colours plus the app-wide filter that makes error text selectable |
-| `local_model_inventory_store.py` | Persistent cache of last-known local model inventories keyed by `model_dir` |
-| `local_model_download.py` | Cancellable source/packaged worker-process launcher for local model downloads |
-| `model_download_coordinator.py` | The single download slot; serializes every download path — in-process and, via `file_lock`, across processes |
-| `file_lock.py` | OS-level cross-process advisory lock (`msvcrt.locking` / `fcntl.flock`) that makes the download slot hold across every process of one Windows user; `is_lock_held` tells whether a lock's owner is alive (Node runner presence) |
-| `model_download_progress.py` | Shared approximate model download percent and transfer-rate calculation |
-| `local_model_download_worker.py` | Subprocess entry point that downloads one model |
-| `local_model_scan.py` | Local model inventory scan shared by the app and its worker |
-| `local_model_scan_worker.py` | Subprocess entry point for the inventory scan |
-| `secret_store.py` | keyring wrapper for API keys with optional insecure plain-text fallback for restricted environments |
-| `provider_connection_test_store.py` | Persistent last-known remote-provider connection test status keyed by provider |
-| `update_checker.py` | GitHub Releases update check and version comparison helpers |
-| `update_ui.py` | Shared Qt dialogs/actions for presenting update-check results |
-| `update_installer.py` | Verified download and launch of a release installer |
-| `dependency_check.py` | A source checkout's installed packages against `requirements-win.txt` at start: one WARNING and one tray notice naming `uv sync` or `pip install -r`; installs nothing |
-| `transcript_history.py` | Persistent transcript history store (JSON) with import/export |
-| `history_dialog.py` | History dialog with table view, copy, export/import, clear, limit control, per-entry audio reveal and retranscription, recordings-folder shortcut |
-| `transcript_edit_dialog.py` | Edit one history entry's transcript |
-| `history_ui_actions.py` | Shared export/import/clear flows and stored-count label formatting for the History dialog and Settings History tab |
-| `history_audio.py` | Shared history-entry-to-audio resolution plus file-manager reveal/open helpers for both history views |
-| `retranscribe_dialog.py` | Compact language-only retranscription of one history entry's retained audio |
-| `app_paths.py` | Centralized app data/config path helpers |
-| `last_recording_store.py` | Managed last-recording state (path, status, recovery, the language it was made in) for Retry and Import |
-| `unfinished_recordings.py` | Recordings a quit left untranscribed: a directory of WAV files named by time, recording id and language, no index |
-| `unfinished_recordings_dialog.py` | Startup notice listing those recordings: transcribe all/selected into history, show in folder, delete, keep files |
-| `quit_dialog.py` | The tray's Quit: quits at once, or asks (wait and insert / quit now / don't quit) while work is pending |
-| `app_icon.py` | Shared app icon path/loader for the app, tray, and dialog window icons |
-| `gui_thread.py` | `GuiThreadReporter`: a worker thread's reports run on the GUI thread through one app-owned dispatcher, only while the receiver still exists; a worker must never hold a widget |
-| `logger.py` | Application logging setup and diagnostics text; `crash.log` (faulthandler for the process lifetime, quit and end marks, previous-session report at start), the uncaught-exception hooks and Qt's message handler |
-| `ssl_utils.py` | System trust store injection and CA bundle resolution |
-| `vad.py` | Energy-based voice activity detection with configurable threshold |
-| `silero_vad.py` | Silero VAD v6 speech check (the graph faster-whisper ships, ONNX Runtime CPU, one thread, built on a background thread with a 60 s retry after a failed load): `check_speech_*` for the batch silence gate (one scan each: `measure_speech_pcm16`); `None` = unmeasured, never gates |
-| `window_focus.py` | Win32 foreground/focus/caret window tracking for text insertion |
-| `paste_target_check.py` | Report-only check after a paste whether the focus showed a caret (Win32 caret, MSAA `OBJID_CARET` in Chromium windows) on one MTA worker thread; "not a text field" makes the controller report the paste as doubtful |
-| `raw_mouse_input.py` | Mouse raw input (`RIDEV_INPUTSINK`) delivered as `WM_INPUT` to one window: registration, removal and the button-press test; the floating overlay's watch for a click into the active window |
-| `win_tray_icon.py` | Hand-registered Windows notification icon (`Shell_NotifyIcon` + native menu) with a `QSystemTrayIcon` fallback |
-| `hotkey.py` | Global hotkey registration via Win32 RegisterHotKey |
-| `benchmark_environment.py` | Best-effort benchmark system metadata, Windows power settings, and `CpuClockMonitor` (effective CPU clock per case from the PDH counter) |
-| `benchmark_windows_hardware.py` | Native Windows processor core topology and DXGI graphics adapter inventory for benchmark metadata |
-| `local_benchmark.py` | Pure benchmark runner (`run_benchmark_cases`) + result models; used by the CLI and the out-of-process worker |
-| `benchmark_worker.py` | Subprocess entry point: runs `run_benchmark_cases` and streams progress/case/done events as prefixed JSON lines |
-| `benchmark_process.py` | Launches/streams the benchmark worker; re-exports `run_benchmark_cases` (same signature) for the settings dialog so the UI never freezes |
-| `transcriber/_http_utils.py` | Safe multipart construction, audio MIME inference, HTTP error detail and the JSON transcript reader (`transcript_from_json`, `is_markup_page`) shared by REST providers |
-| `scripts/import_model.py` | Import manually downloaded models; validates for Git LFS pointers |
-| `scripts/download_model.py` | Automated model download for offline/corporate use |
-| `transcriber/pinned_model_download.py` | Shared local model download: stage and verify Hugging Face files, fall back to verified ModelScope copies, and report pinned file bytes and network bytes |
-| `scripts/pinned_model_files.py` | Prints `config.PINNED_MODEL_FILES` from the Hub (size, SHA-256 per file at the pinned commit); `--check` against the table, `--mirrors` against every ModelScope copy |
-
+Windows 11 dictation app using Python, PySide6, Win32 and local or remote speech
+engines. For the runtime inventory or to locate a module, consult the
+[runtime and module map](docs/agents/architecture.md). Read the applicable design
+rules below before changing behavior.
 
 ## Design decisions by area
 
@@ -304,8 +169,10 @@ Short forms of rules that recur across areas; the area files hold the detail.
   "No longer offered" rows with Delete only (`config.RETIRED_LOCAL_MODEL_REPOS`,
   `docs/models.md`, "Reclaiming disk from retired models").
 - **Typed cloud model ids**: every roster engine also takes a hand-typed id,
-  kept and sent as typed with the default model's request shape and never
-  moved; Refresh lists the vendor's models where one is documented
+  sent with the default model's request shape. Preserve unknown IDs as typed
+  after trimming. For case variants of known IDs and retired IDs, use
+  `remote_model_choice` as described in [remote providers](docs/agents/remote-providers.md).
+  Refresh lists the vendor's models where one is documented
   (`config.REMOTE_MODEL_LIST_ENGINES`, saved as `discovered_models`) and
   never selects one (`docs/agents/remote-providers.md`).
 - All engine/model constants defined in `config.py`
@@ -325,10 +192,8 @@ Short forms of rules that recur across areas; the area files hold the detail.
   log (it is not killed); pass `-o faulthandler_timeout=<secs>` for a shorter
   one.
 - Do **not** substitute `QT_QPA_PLATFORM=offscreen` for the commands above. It
-  shifts widget metrics by 1-4 px and makes the two pixel-exact layout tests
-  (`test_overlay_record_button_indicator_stays_centered_in_both_states`,
-  `test_bottom_status_does_not_move_the_save_and_close_buttons`) fail. Failures
-  from an offscreen run are artifacts, not repository problems.
+  shifts widget metrics. The test fixtures skip pixel-exact and platform-dependent
+  cases on that platform, so a green offscreen run cannot validate the Windows layout.
 - Detailed test rules (autouse fixtures, CI-runner assumptions, release
   workflow and the `scripts/release_check_*.py` contract) are in
   `docs/agents/testing.md`; read it before adding a fixture, a layout test or a
