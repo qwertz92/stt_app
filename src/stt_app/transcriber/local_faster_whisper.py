@@ -532,7 +532,7 @@ def resolve_cached_whisper_snapshot(
     return _valid_model_snapshot(destination, model_name)
 
 
-def find_cached_models(model_dir: str = "") -> list[str]:
+def find_cached_models(model_dir: str = "", *, strict: bool = False) -> list[str]:
     """Scan HF cache (and optional custom model_dir) for cached models.
 
     Returns short model names (e.g. ``["large-v3", "parakeet-tdt-0.6b-v3"]``) in
@@ -569,7 +569,10 @@ def find_cached_models(model_dir: str = "") -> list[str]:
         # and the docstring explains why the two families differ.
         found.update(find_cached_webgpu_models(model_dir))
     except Exception:
-        pass
+        # The inventory worker must distinguish a broken scanner from a
+        # genuinely empty cache. Interactive callers can still use Whisper.
+        if strict:
+            raise
 
     # Return in the canonical order from VALID_MODEL_SIZES.
     return [m for m in VALID_MODEL_SIZES if m in found]
