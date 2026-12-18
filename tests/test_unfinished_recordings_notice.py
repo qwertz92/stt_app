@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from conftest import create_directory_alias
 from PySide6 import QtCore, QtWidgets
 
 import stt_app.main as main_module
@@ -360,10 +361,7 @@ def aliased_recordings(stores, tmp_path):
     last, history, unfinished = stores
     recording = _keep(unfinished, "pending")
     alias = tmp_path / "aliased"
-    try:
-        alias.symlink_to(unfinished.directory, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"Directory links are unavailable: {exc}")
+    create_directory_alias(alias, unfinished.directory)
     return (last, history, UnfinishedRecordingStore(alias)), recording
 
 

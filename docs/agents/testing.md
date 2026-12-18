@@ -9,6 +9,10 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Exercise directory aliases without administrator rights on Windows.**
+  Use `create_directory_alias` on sibling test directories with literal
+  names. If Windows refuses symbolic links with error 1314, create a
+  junction instead and verify that it identifies the same directory.
 - **Exercise endpoint routing with real settings.** Azure and custom
   factory tests need the saved destination policy on `AppSettings`. Simulate
   the key store at its API boundary and keep the legacy-key check active.

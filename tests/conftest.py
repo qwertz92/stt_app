@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -29,6 +30,27 @@ from stt_app.config import (
 from stt_app.controller import DictationController
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError
+
+
+def create_directory_alias(alias: Path, target: Path) -> None:
+    """Exercise directory identity even without Windows symlink privileges."""
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        if os.name != "nt" or exc.winerror != 1314:
+            raise
+    # The test creates both directories under one tmp_path. Only fixed
+    # filenames reach cmd, even when the parent path has shell metacharacters.
+    assert alias.parent == target.parent
+    subprocess.run(
+        ["cmd", "/d", "/c", "mklink", "/J", alias.name, target.name],
+        cwd=target.parent,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert alias.is_junction() and alias.samefile(target)
 
 
 @pytest.fixture(autouse=True)

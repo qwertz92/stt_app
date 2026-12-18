@@ -9,7 +9,6 @@ import io
 import json
 import logging
 import os
-import subprocess
 import threading
 import time
 import wave
@@ -27,6 +26,7 @@ from conftest import (
     FakeStreamingTranscriber,
     FakeTextInserter,
     FakeWindowFocusHelper,
+    create_directory_alias,
     make_controller,
 )
 
@@ -1300,11 +1300,7 @@ def test_recovery_leaves_the_audio_of_an_active_import(
         import_path = recording.path
         if source == "alias":
             alias = tmp_path / "aliased"
-            try:
-                alias.symlink_to(unfinished.directory, target_is_directory=True)
-            except OSError as exc:
-                controller.shutdown()
-                pytest.skip(f"Directory links are unavailable: {exc}")
+            create_directory_alias(alias, unfinished.directory)
             import_path = alias / recording.path.name
     import_read = threading.Event()
     release_import = threading.Event()
@@ -2365,17 +2361,7 @@ def test_archive_import_holds_audio_through_a_concurrent_prune(
     archive = physical_archive
     if alias:
         archive = tmp_path / "archive"
-        if os.name == "nt":
-            result = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(archive), str(physical_archive)],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-            if result.returncode or not archive.is_junction():
-                pytest.skip("mklink /J is not available here")
-        else:
-            archive.symlink_to(physical_archive, target_is_directory=True)
+        create_directory_alias(archive, physical_archive)
     controller, _app, _overlay, _unfinished, history = _controller(
         monkeypatch,
         tmp_path,
