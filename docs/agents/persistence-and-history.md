@@ -81,8 +81,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   limit cannot be recovered, check the history in that same profile.
   Use unlimited retention if history already has at least 500 entries or
   its current contents cannot be read. Below that count, use the default.
-  A usable settings snapshot without a limit still uses its schema
-  default. The check reads primary and backup without repairing either
+  A recovered finite backup limit or a legacy schema default also needs
+  room for the first append. At or above that limit, recover as unlimited.
+  If History cannot be inspected, leave the original settings on disk and
+  refuse edits until the count is available (2026-12-18).
+  The check reads primary and backup without repairing either
   file or acquiring the history lock, since history appends already hold
   that lock when reading the committed setting. A later finite limit
   selected in History or Settings uses the usual deletion confirmation.

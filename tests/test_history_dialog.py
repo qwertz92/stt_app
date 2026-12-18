@@ -1180,6 +1180,31 @@ def test_an_import_is_refused_when_the_history_cannot_be_read(
     _ = app
 
 
+@pytest.mark.parametrize("confirm", [False, True])
+def test_clear_requests_consent_for_stale_backup_only(monkeypatch, tmp_path, confirm):
+    history = TranscriptHistoryStore(path=tmp_path / "history.json")
+    history.save([_entry("obsolete")])
+    history.path.write_text("[]", encoding="utf-8")
+    dialog = HistoryDialog(
+        history_store=history, settings_store=SettingsStore(tmp_path / "settings.json")
+    )
+    prompts = []
+
+    def answer(_parent, _title, text, *_args):
+        prompts.append(text)
+        return QtWidgets.QMessageBox.Yes if confirm else QtWidgets.QMessageBox.No
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", answer)
+    _record_message_boxes(monkeypatch, kind="information")
+    dialog._clear_button.click()
+    assert len(prompts) == 1 and "backup" in prompts[0]
+    assert history.load() == []
+    assert (
+        bool(json.loads(backup_path(history.path).read_text(encoding="utf-8")))
+        is not confirm
+    )
+
+
 def test_a_clear_is_refused_while_only_the_primary_cannot_be_read(
     monkeypatch, tmp_path, files_no_read_gets_past
 ):
@@ -1463,3 +1488,21 @@ def test_another_entry_with_the_same_text_starts_at_the_top(tmp_path):
 
     assert dialog._detail.toPlainText() == text
     assert bar.value() == 0
+
+
+def test_clear_rechecks_the_contents_even_at_a_full_limit(monkeypatch, tmp_path):
+    history = TranscriptHistoryStore(path=tmp_path / "history.json")
+    history.save([_entry("old")])
+    dialog = HistoryDialog(
+        history_store=history, settings_store=SettingsStore(tmp_path / "settings.json")
+    )
+    shown = _record_message_boxes(monkeypatch)
+
+    def answer(*_args):
+        history.add_entry(_entry("new"), max_items=1)
+        return QtWidgets.QMessageBox.Yes
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", answer)
+    dialog._clear_button.click()
+    assert [entry.text for entry in history.load()] == ["new"]
+    assert "History changed" in shown[0][1]

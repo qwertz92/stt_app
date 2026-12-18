@@ -227,6 +227,11 @@ def _chronological_sort_key(
     return (1, parsed)
 
 
+_ClearSnapshot = tuple[
+    tuple[TranscriptHistoryEntry, ...], tuple[TranscriptHistoryEntry, ...]
+]
+
+
 class TranscriptHistoryStore:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or transcript_history_path()
@@ -489,22 +494,38 @@ class TranscriptHistoryStore:
                 self._write_without_stale_backup(trimmed)
             return removed
 
-    def clear(self) -> int:
+    def snapshot_for_clear(self) -> _ClearSnapshot:
+        """Capture exactly the entries covered by a clear confirmation."""
         with self._lock:
-            removed = len(self.load_for_edit())
-            if removed or (
-                self._last_read_source == "primary" and self._backup_has_entries()
-            ):
-                self._write_without_stale_backup([])
-            return removed
+            rows = tuple(self.load_for_edit())
+            backup = (
+                self._backup_rows()
+                if not rows and self._last_read_source == "primary"
+                else ()
+            )
+            return rows, backup
 
-    def _backup_has_entries(self) -> bool:
+    def clear(self, *, expected_snapshot: _ClearSnapshot | None = None) -> int:
+        with self._lock:
+            current = self.snapshot_for_clear()
+            if expected_snapshot is not None and current != expected_snapshot:
+                raise StoreUnavailableError("History changed. Review it and try again.")
+            rows, backup = current
+            if rows or backup:
+                self._write_without_stale_backup([])
+            return len(rows)
+
+    def _backup_rows(self) -> tuple[TranscriptHistoryEntry, ...]:
         """Check whether losing an already cleared primary could restore entries."""
         try:
             payload = json.loads(backup_path(self._path).read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError, RecursionError):
-            return False
-        return isinstance(payload, list) and bool(self._entries_from_payload(payload))
+            return ()
+        return (
+            tuple(self._entries_from_payload(payload))
+            if isinstance(payload, list)
+            else ()
+        )
 
     def delete_entry(self, entry: TranscriptHistoryEntry) -> int:
         return self.delete_entries([entry])

@@ -437,8 +437,13 @@ def run_history_clear(
     on_cleared: Callable[[], None],
 ) -> None:
     """Confirm and clear the entire transcript history."""
-    count = history_store.count()
-    if count <= 0:
+    try:
+        snapshot = history_store.snapshot_for_clear()
+        count, backup = map(len, snapshot)
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, "Clear failed", str(exc))
+        return
+    if not count and not backup:
         QtWidgets.QMessageBox.information(
             parent,
             "History is empty",
@@ -449,6 +454,12 @@ def run_history_clear(
         parent,
         "Clear history",
         (
+            "The history is empty, but its backup still contains "
+            f"{backup} recoverable entr{'y' if backup == 1 else 'ies'}. "
+            "Permanently clear the backup?"
+        )
+        if backup
+        else (
             "This will permanently clear your entire transcript history "
             f"({count} entr{'y' if count == 1 else 'ies'}).\n\nContinue?"
         ),
@@ -459,12 +470,8 @@ def run_history_clear(
         return
 
     try:
-        history_store.clear()
+        history_store.clear(expected_snapshot=snapshot)
     except Exception as exc:
-        # `count()` above answers 0 for a history with no readable copy, so
-        # this used to be out of reach -- but a locked primary beside a
-        # readable backup answers the backup's count, and the clear is then
-        # reached and refused.
         QtWidgets.QMessageBox.warning(parent, "Clear failed", str(exc))
         return
     on_cleared()

@@ -247,7 +247,7 @@ def test_recovering_a_backup_history_limit_waits_for_a_readable_count(
         startup = store.load()
         assert startup.language_mode == "de"
         assert startup.history_max_items == 0
-        with pytest.raises(StoreUnavailableError, match="transcript_history.json"):
+        with pytest.raises(StoreUnavailableError, match=r"transcript_history\.json"):
             store.load_for_edit()
 
     assert path.read_bytes() == primary_bytes
