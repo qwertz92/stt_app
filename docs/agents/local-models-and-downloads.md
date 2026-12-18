@@ -24,6 +24,14 @@ and git history. Entry order is kept ("above/below" refers to this file);
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-downloads.md` (original AGENTS.md: `df2642a`).
 
+- **The model scan worker distinguishes a broken scan from an empty cache**
+  (2026-12-18). A failure to enumerate a Whisper snapshot or to run the ONNX
+  scanner fails the worker. An incomplete snapshot is still skipped. The
+  interactive loader can continue trying other snapshots.
+- **A native WAV is reopened on each device attempt** (2026-12-18).
+  Check its file identity, size and timestamps before each send and after a
+  successful answer. A changed input cannot supply a fallback transcript.
+
 - **Windows ARM64 drops CTranslate2 and nothing else**
   (2026-10-09). CTranslate2 has no `win_arm64` wheel, so `pyproject.toml`'s
   `[tool.uv] override-dependencies` re-states faster-whisper's own

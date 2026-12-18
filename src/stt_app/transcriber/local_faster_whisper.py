@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fnmatch
 import logging
 import os
@@ -459,21 +460,55 @@ PREPROCESSOR_CONFIG_MODELS = frozenset({"large-v3", "large-v3-turbo"})
 IMPORT_STAGING_PREFIX = ".import-incomplete-"
 
 
-def _snapshot_is_complete(directory: Path, model_name: str) -> bool:
+def _snapshot_path_is_absent(error: OSError) -> bool:
+    # A missing target or a symlink loop is an unusable cache entry. On
+    # Windows a symlink loop can report ERROR_CANT_RESOLVE_FILENAME (1921).
+    return (
+        isinstance(error, (FileNotFoundError, NotADirectoryError))
+        or error.errno == errno.ELOOP
+        or getattr(error, "winerror", None) == 1921
+    )
+
+
+def _snapshot_entry_is_file(path: Path, *, strict: bool) -> bool:
+    if not strict:
+        return path.is_file()
+    try:
+        # Follow the links into blobs/ and preserve errors Path.is_file()
+        # can suppress, including a failure to stat the link target.
+        return stat.S_ISREG(path.stat().st_mode)
+    except OSError as exc:
+        if _snapshot_path_is_absent(exc):
+            return False
+        raise
+
+
+def _snapshot_is_complete(
+    directory: Path, model_name: str, *, strict: bool = False
+) -> bool:
     return not directory.name.startswith(
         IMPORT_STAGING_PREFIX
-    ) and not _snapshot_missing(directory, model_name)
+    ) and not _snapshot_missing(directory, model_name, strict=strict)
 
 
-def _snapshot_missing(directory: Path, model_name: str) -> list[str]:
-    """The files `WhisperModel` needs that `directory` lacks, sorted; a
-    folder that cannot be listed lacks all of them."""
+def _snapshot_missing(
+    directory: Path, model_name: str, *, strict: bool = False
+) -> list[str]:
+    """The files `WhisperModel` needs that `directory` lacks, sorted."""
     required = set(_SNAPSHOT_REQUIRED_FILES)
     if model_name in PREPROCESSOR_CONFIG_MODELS:
         required.add("preprocessor_config.json")
     try:
-        files = {entry.name for entry in directory.iterdir() if entry.is_file()}
-    except OSError:
+        files = {
+            entry.name
+            for entry in directory.iterdir()
+            if entry.name in required
+            or entry.name.startswith(_SNAPSHOT_VOCABULARY_PREFIX)
+            if _snapshot_entry_is_file(entry, strict=strict)
+        }
+    except OSError as exc:
+        if strict and not _snapshot_path_is_absent(exc):
+            raise
         files = set()
     missing = sorted(required - files)
     if not any(name.startswith(_SNAPSHOT_VOCABULARY_PREFIX) for name in files):
@@ -481,7 +516,9 @@ def _snapshot_missing(directory: Path, model_name: str) -> list[str]:
     return missing
 
 
-def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
+def _valid_model_snapshot(
+    cache_dir: Path, model_name: str, *, strict: bool = False
+) -> Path | None:
     """Find a loadable app snapshot or a complete legacy snapshot.
 
     An interrupted update can leave the ref pointing at an incomplete snapshot.
@@ -490,7 +527,7 @@ def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
     snapshots_dir = cache_dir / "snapshots"
     if model_name in PINNED_MODEL_FILES:
         current = _pinned_snapshot_path(cache_dir, model_name)
-        if _snapshot_is_complete(current, model_name):
+        if _snapshot_is_complete(current, model_name, strict=strict):
             return current
     ref = cache_dir / "refs" / "main"
     revision = ""
@@ -507,20 +544,23 @@ def _valid_model_snapshot(cache_dir: Path, model_name: str) -> Path | None:
         and not any(char in revision for char in ("/", "\\", ":", "\x00"))
     ):
         current = snapshots_dir / revision
-        if _snapshot_is_complete(current, model_name):
+        if _snapshot_is_complete(current, model_name, strict=strict):
             return current
 
     try:
         for snapshot in sorted(snapshots_dir.iterdir()):
-            if _snapshot_is_complete(snapshot, model_name):
+            if _snapshot_is_complete(snapshot, model_name, strict=strict):
                 return snapshot
-    except OSError:
-        pass
+    except OSError as exc:
+        if strict and not _snapshot_path_is_absent(exc):
+            raise
     return None
 
 
-def _has_valid_model_snapshot(cache_dir: Path, model_name: str) -> bool:
-    return _valid_model_snapshot(cache_dir, model_name) is not None
+def _has_valid_model_snapshot(
+    cache_dir: Path, model_name: str, *, strict: bool = False
+) -> bool:
+    return _valid_model_snapshot(cache_dir, model_name, strict=strict) is not None
 
 
 def resolve_cached_whisper_snapshot(
@@ -542,6 +582,7 @@ def find_cached_models(model_dir: str = "", *, strict: bool = False) -> list[str
     differently. The faster-whisper loader takes a complete snapshot from the
     `models--<repo>` layout under its one configured cache root, the default
     when Model Dir is empty. The inventory looks in the same directory.
+    Strict scans propagate failures to list snapshots or stat their files.
 
     The ONNX models are delegated to `find_cached_webgpu_models`, which
     validates each model's own required file list and deliberately does accept
@@ -553,7 +594,7 @@ def find_cached_models(model_dir: str = "", *, strict: bool = False) -> list[str
     for short_name in FASTER_WHISPER_MODEL_SIZES:
         destination = download_destination_dir(short_name, model_dir)
         if destination is not None and _has_valid_model_snapshot(
-            destination, short_name
+            destination, short_name, strict=strict
         ):
             found.add(short_name)
 

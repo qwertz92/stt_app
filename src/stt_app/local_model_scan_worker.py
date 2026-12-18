@@ -15,7 +15,10 @@ def scan_cached_models(model_dir: str = "") -> list[str]:
     """The models that can run, then the retired ones whose folder is still
     there; the Models tab tells them apart by `RETIRED_LOCAL_MODEL_REPOS`."""
     directory = str(model_dir or "").strip()
-    return [*find_cached_models(directory, strict=True), *find_retired_models_on_disk(directory)]
+    return [
+        *find_cached_models(directory, strict=True),
+        *find_retired_models_on_disk(directory),
+    ]
 
 
 def build_parser() -> argparse.ArgumentParser:
