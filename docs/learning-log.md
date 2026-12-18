@@ -2,6 +2,14 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-18. Count whole sentences separately from word errors
+
+The [local model comparison](agents/local-models-and-downloads.md#german-repetition-comparison)
+found both missing copies and extra words. Check a single copy and two
+gap lengths against the same source. Count ordered reference matches
+before drawing conclusions from transcript length or generalizing a
+decoder diagnosis from one model to another.
+
 ## 2026-12-18. Check the decoder before blaming transcript assembly
 
 The [Cohere 2B reproduction](agents/local-models-and-downloads.md#cohere-2b-repetition-check)

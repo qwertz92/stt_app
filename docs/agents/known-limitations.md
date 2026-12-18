@@ -875,6 +875,8 @@ Additional limits from the December 18 continuation, tracked against the same re
   reproduced early end-of-text with the original PyTorch weights as well.
   Recheck on a new model revision. Low effort to retest. Forcing a
   continuation invented a fourth copy on a control clip.
+- **Repeated German speech can collapse to one or two sentences** (2026-12-18, P3, reproduced on synthetic input, low effort to retest). Cohere 03-2026, Parakeet v3 and Whisper large-v3-turbo each missed at least one of three copies at both tested pause lengths. The [comparison](local-models-and-downloads.md#german-repetition-comparison) measures output only. No cause was isolated for these three.
+- **Granite Speech 5.0 2B can append an extra sentence ending** (2026-12-18, P3, reproduced on synthetic input, medium effort to investigate). Its [two split recordings](local-models-and-downloads.md#german-repetition-comparison) both ended with seven extra words after two or three copies. Dropping every repeated ending would remove genuine speech.
 - **Cohere Transcribe 2 (2B) can return read literature without punctuation**
   (2026-12-09, P3). On WebGPU, 60 seconds of a public-domain German
   audiobook came back as 111 words without one punctuation mark, in Auto

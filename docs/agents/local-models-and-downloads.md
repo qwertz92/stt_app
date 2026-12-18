@@ -1528,3 +1528,39 @@ only the first end-of-text choice on f8caabee recovered the missing copy
 in the short-gap case but returned **104** words on the long-gap control.
 This tests one artificially repeated sentence. It does not establish a
 general pause threshold or a failure rate on natural dictation.
+
+## German repetition comparison
+
+On 2026-12-18 we ran the [two clips above](#cohere-2b-repetition-check)
+and the single sentence through every installed model offered by the app
+at 08e05e64. The ten offline Windows batch transcribers used the normal
+factory, no custom vocabulary, speech detection off and no personal
+corrections. Language was Auto (German for Cohere 03-2026, which requires
+a language). The Node models used WebGPU on the Arc A750. Results cover
+the whole transcriber, including its own splits and decoding defaults.
+
+| Model | 0.4 s gaps | 1.0 s gaps |
+|---|---|---|
+| Cohere 03-2026 | 1 exact copy | 1 exact copy |
+| Cohere 2B | 2 exact copies | 3 exact copies |
+| Cohere 2 Nano, Fluid Speech Pro, Whisper large-v3 | 3 exact copies | 3 exact copies |
+| Whisper large-v3-turbo | 2 exact copies | 2 exact copies |
+| Parakeet TDT 0.6B v3 | 1 approximate copy | 1 approximate copy |
+| Granite 5.0 TurboCTC multilingual, Nemotron 3.5 | 3 with word errors | 3 with word errors |
+| Granite Speech 5.0 2B | 2 copies plus the final 7 words | 3 copies plus the final 7 words |
+
+Exact means the normalized words matched in sequence. Check the beginning,
+middle and end of each copy as well as word counts. All ten models recognized
+one sentence on the single control. The Granite 2B runner split the clips at
+28.5 s and 29.7 s respectively, leaving 2.4 s in each final part. The
+additional ending is a different symptom from stopping early. This test
+isolated the end-token decision only for Cohere 2B. It does not show that
+other models failed for the same reason or justify removing repeated text.
+
+Seven retired German-capable models still cached on the same machine
+were checked separately, outside the active model list. Both gaps yielded
+two copies on Canary v2 and Whisper medium. Whisper base and small gave
+three with word errors. Whisper tiny was too inaccurate for a reliable
+count. Using the old Granite 4.x prompts and splits from 9d284203, Granite
+4.0 gave one copy and 4.1 gave two, each with the final seven words
+appended. These isolated checks did not change the offered models.
