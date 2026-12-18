@@ -449,7 +449,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   the not-inserted count includes (`docs/agents/text-insertion.md`). Its
   row says "From earlier session", not "Not inserted" (owner's decision
   2026-10-17: no insert was ever attempted), and the notice's text and
-  final status say so. "Keep files and close"
+  final status say so. "Keep without asking again"
   moves files to the recordings folder under their own name, which the
   recordings count (`recording_*` only,
   `app_paths.ARCHIVED_RECORDING_NAME_RE`) never deletes -- they are
@@ -457,7 +457,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   `app_paths.ARCHIVED_RECORDING_NAME_RE`,
   `LastRecordingStore.selectable_path`; 2026-10-23: a newer `unfinished_*` file
   was answered instead of the newest dictation's archive file); a move never
-  replaces an existing file. The notice is 680x500 at 96 dpi in every state.
+  replaces an existing file.
+- **Ask about unresolved audio without implying that the app crashed**
+  (2026-12-18). The silence gate can also leave a very quiet WAV for
+  recovery. For one file, Transcribe and Discard recording need no selection.
+  With several, Discard selected acts only on actionable rows. Require a
+  default-No confirmation before deleting recovery files. Ask again next
+  start changes nothing. A failed History write offers Copy transcript and
+  warns at Quit while the notice is open. Size the table for one to six
+  rows at open and keep geometry stable during the run. At 9 pt on Windows
+  the single-file dialog was 680 by 288 px and six rows used 680 by 438 px.
+  Size the data columns for full timestamps and units in the final font.
+  A live stream partial needs a persistent WAV even if ordinary archiving
+  is disabled or fails. A rotating archive alone is insufficient. Use
+  a distinct ID for its History link, so a failed stream remains actionable
+  on restart and discarding the retry cannot break the partial's audio.
 - **A recording carries the language it was made in** (owner decision
   2026-10-17; Retry transcribes in that language, `docs/agents/controller-and-jobs.md`).
   `LastRecordingState.language_mode` is written by

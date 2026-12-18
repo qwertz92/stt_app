@@ -102,6 +102,19 @@ on new batch dictations, audio imports and History retranscriptions. Streaming
 and previous History entries stay unchanged. If all words are removed, the app
 inserts nothing. File imports explain why no new History entry was created.
 
+At startup, **Unfinished recordings** can include interrupted dictations,
+failed transcriptions and recordings skipped because they were very quiet.
+Use **Show in folder** to listen first. With one recording, **Discard recording...**
+works immediately and asks for confirmation. With several, select the rows
+to discard. Only the recovery copies are deleted. **Keep without asking again**
+moves all remaining files to the displayed recordings folder. **Ask again next
+start** leaves them where they are. Transcribing sends the text to History
+and leaves insertion to you.
+
+If a background result cannot be saved to History and was never meant to
+be inserted, an **Unsaved transcript** window lets you copy it. Save the
+text elsewhere before closing this window.
+
 Use **Search transcripts** in either History view to find a word or phrase
 anywhere in stored text. Clearing the search restores the normal list.
 

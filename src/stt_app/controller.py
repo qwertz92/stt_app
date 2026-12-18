@@ -2270,8 +2270,8 @@ class DictationController(QtCore.QObject):
         `recording` runs in, when it is not the one the recording was made in:
         ("English", "Auto") -- the language that runs, and the recorded one the
         engine and model selected now do not offer, as the pickers spell them
-        (the row words them: "Transcribed in English, in History (Auto is not
-        offered by this model)"). None when the recorded language is used or
+        (the row reads "English in History (Auto unavailable for this model)").
+        None when the recorded language is used or
         none is known. The decision is `_pin_recorded_language`'s, through
         `_language_a_retry_runs_in`; this asks it without logging a second line.
         """

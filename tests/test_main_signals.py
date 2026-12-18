@@ -27,8 +27,13 @@ from stt_app.main import (
 )
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import local_webgpu_asr
-from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
+from stt_app.transcript_history import (
+    TranscriptHistoryEntry,
+    TranscriptHistoryStore,
+    unsaved_transcript_failure,
+)
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
+from stt_app.unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from stt_app.update_checker import UpdateCheckResult
 
 
@@ -316,7 +321,9 @@ def test_tray_quit_waits_between_recovered_recordings(monkeypatch):
         last_recording_store=FakeLastRecordingStore(),
         open_history_dialog=lambda: None,
     )
-    recovery = SimpleNamespace(pending_transcriptions=2, failed_transcriptions=0)
+    recovery = SimpleNamespace(
+        pending_transcriptions=2, failed_transcriptions=0, has_unsaved_transcripts=False
+    )
     tray._unfinished_recordings_dialog = recovery
     coordinator = tray._quit_coordinator
     try:
@@ -341,6 +348,79 @@ def test_tray_quit_waits_between_recovered_recordings(monkeypatch):
     finally:
         if coordinator.dialog is not None:
             coordinator.dialog.reject()
+        tray.hide()
+
+
+def test_tray_quit_warns_about_unsaved_text_in_open_recovery(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    quits = []
+    monkeypatch.setattr(
+        QtWidgets.QApplication, "quit", staticmethod(lambda: quits.append(True))
+    )
+    store = UnfinishedRecordingStore(tmp_path / "unfinished")
+    path = store.save(b"RIFF", recording_id="recovery", recorded_at=datetime.now(UTC))
+    recovery = UnfinishedRecordingsDialog(
+        recordings=store.list_recordings(),
+        store=store,
+        transcribe=lambda _recording, _progress: (False, ""),
+        keep_dir=tmp_path / "recordings",
+    )
+    tray = _create_tray_icon(
+        app=app,
+        controller=FakeController(),
+        overlay=FakeOverlay(),
+        settings_store=FakeSettingsStore(),
+        secret_store=FakeSecretStore(),
+        app_logger=FakeAppLogger(),
+        last_recording_store=FakeLastRecordingStore(),
+        open_history_dialog=lambda: None,
+    )
+    tray._unfinished_recordings_dialog = recovery
+    coordinator = tray._quit_coordinator
+    text = "Recovered words that never reached History."
+    try:
+        recovery.show()
+        recovery._on_row_finished(
+            str(path),
+            False,
+            unsaved_transcript_failure("History is read-only.", text),
+            "",
+            "",
+            "",
+        )
+        coordinator.request()
+        dialog = coordinator.dialog
+        assert quits == []
+        assert dialog is not None
+        assert "missing from History" in dialog.status_label.text()
+        assert not dialog.wait_button.isEnabled()
+
+        def cancel(_parent, _title, message, _buttons, default):
+            assert "Unfinished recordings" in message
+            assert default == QtWidgets.QMessageBox.Cancel
+            return QtWidgets.QMessageBox.Cancel
+
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", cancel)
+        dialog.quit_now_button.click()
+        assert quits == []
+        assert recovery.isVisible()
+        copied = []
+        monkeypatch.setattr(
+            "stt_app.unfinished_recordings_dialog.copy_text",
+            lambda value: copied.append(value) or True,
+        )
+        recovery.table.clearSelection()
+        assert recovery.copy_transcript_button.isEnabled()
+        recovery.copy_transcript_button.click()
+        assert copied == [text]
+
+        recovery.close()
+        coordinator.request()
+        assert quits == [True]
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+        recovery.close()
         tray.hide()
 
 

@@ -612,11 +612,15 @@ def _create_tray_icon(
 
     quit_action = menu.addAction("Quit")
 
-    def recovery_work() -> tuple[int, int]:
+    def recovery_work() -> tuple[int, int, bool]:
         recovery = getattr(tray_icon, "_unfinished_recordings_dialog", None)
         if recovery is None:
-            return 0, 0
-        return recovery.pending_transcriptions, recovery.failed_transcriptions
+            return 0, 0, False
+        return (
+            recovery.pending_transcriptions,
+            recovery.failed_transcriptions,
+            recovery.has_unsaved_transcripts and recovery.isVisible(),
+        )
 
     # The watchdog on `aboutToQuit` starts once the user confirms or the
     # requested wait finishes.
@@ -1219,7 +1223,7 @@ def _offer_unfinished_recordings(
     if adoption_problem:
         problems.append(adoption_problem)
     try:
-        listed = unfinished_store.list_recordings()
+        listed = unfinished_store.list_recordings(problems=problems)
     except OSError as exc:
         problems.append(
             f"The folder {unfinished_store.directory} could not be read: {exc}"

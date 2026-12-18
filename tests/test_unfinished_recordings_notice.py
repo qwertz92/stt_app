@@ -628,7 +628,7 @@ def test_a_row_says_which_language_ran_when_the_recorded_one_was_not_offered(
 
     cells = [dialog.table.item(row, 3) for row in range(2)]
     assert [cell.text() for cell in cells] == [
-        "Transcribed in English, in History (Auto is not offered by this model)",
+        "English in History (Auto unavailable for this model)",
         "Transcribed, in History",
     ]
     assert cells[0].toolTip().startswith(cells[0].text())
@@ -639,7 +639,7 @@ def test_a_row_says_which_language_ran_when_the_recorded_one_was_not_offered(
 
 def test_the_longest_row_text_fits_the_status_column(app, stores, tmp_path):
     """The row is one line, elided on the right: a language label long enough
-    to push "is not offered by this model" out of the column would hide the
+    to push "unavailable for this model" out of the column would hide the
     very words that tell why the language is another."""
     _last, _history, unfinished = stores
     _keep(unfinished, "a1")
@@ -704,7 +704,7 @@ def test_the_startup_offer_hands_the_language_note_to_its_notice(app, stores, tm
     _wait_until(app, lambda: "into History and listed" in dialog.status_label.text())
 
     assert dialog.table.item(0, 3).text() == (
-        "Transcribed in German, in History (Auto is not offered by this model)"
+        "German in History (Auto unavailable for this model)"
     )
     dialog.close()
 
@@ -876,3 +876,93 @@ def test_the_destination_of_keep_files_is_on_screen_before_the_click(
     assert label.textInteractionFlags() & QtCore.Qt.TextSelectableByMouse
     assert label.height() > 0
     dialog.close()
+
+
+@pytest.mark.parametrize("blocked", ["slot", "recovery"])
+def test_one_unreadable_audio_file_leaves_other_recovery_actions_available(
+    app, stores, tmp_path, monkeypatch, blocked
+):
+    last, _history, unfinished = stores
+    _keep(unfinished, "readable")
+    if blocked == "slot":
+        last.save_recording(b"RIFF-locked", keep_after_success=False)
+        path = last.audio_path
+    else:
+        path = _keep(unfinished, "blocked", audio=b"RIFF-locked").path
+    is_file = Path.is_file
+
+    def inaccessible(file):
+        if file == path:
+            raise PermissionError("access denied")
+        return is_file(file)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_file", inaccessible)
+        dialog = _offer(stores, tmp_path)
+        assert dialog is not None
+        assert dialog.table.rowCount() == 1
+        assert "access denied" in dialog.status_label.text()
+        dialog.close()
+    assert path.read_bytes() == b"RIFF-locked"
+
+
+@pytest.mark.pixel_exact
+@pytest.mark.parametrize("size", [9.0, 11.25, 13.5])
+def test_one_unfinished_recording_can_be_discarded_without_selecting_it(
+    app, stores, tmp_path, size
+):
+    font = app.font()
+    font.setPointSizeF(size)
+    original_font = app.font()
+    dialog = None
+    try:
+        app.setFont(font)
+        _last, _history, unfinished = stores
+        recording = _keep(unfinished, "only")
+        decisions = iter((False, True))
+        dialog = _dialog(
+            tmp_path, unfinished, confirm=lambda _parent, _n: next(decisions)
+        )
+        dialog.show()
+        app.processEvents()
+        dialog.table.clearSelection()
+        assert dialog.delete_button.isEnabled()
+        assert dialog.delete_button.text() == "Discard recording..."
+        assert not dialog.transcribe_selected_button.isVisible()
+        assert dialog.keep_button.text() == "Keep without asking again"
+        assert dialog.table.viewport().height() <= dialog.table.rowHeight(0) + 2
+        table = dialog.table
+        # The Windows item delegate needs padding in addition to the value.
+        for column in range(3):
+            text = table.item(0, column).text()
+            # Windows 11 indents the first painted glyph by 9 px. Match
+            # that on both sides and allow a pixel for the grid line.
+            needed = table.fontMetrics().horizontalAdvance(text) + 19
+            assert table.columnWidth(column) >= needed, (column, text, needed)
+
+        for button in dialog.findChildren(QtWidgets.QPushButton):
+            if button.isVisible():
+                assert button.width() >= button.minimumSizeHint().width()
+                assert dialog.rect().contains(button.geometry())
+        dialog.delete_button.click()
+        assert recording.path.exists()
+        dialog.delete_button.click()
+        assert not recording.path.exists()
+        assert dialog.later_button.text() == "Close"
+        assert not dialog.delete_button.isEnabled()
+    finally:
+        if dialog is not None:
+            dialog.close()
+        app.setFont(original_font)
+
+
+def test_startup_asking_later_and_keeping_are_distinct(app, stores, tmp_path):
+    _last, _history, unfinished = stores
+    recording = _keep(unfinished, "only")
+    dialog = _dialog(tmp_path, unfinished)
+    dialog.later_button.click()
+    assert recording.path.exists()
+    dialog = _dialog(tmp_path, unfinished)
+    dialog.keep_button.click()
+    assert not unfinished.list_recordings()
+    assert (tmp_path / "recordings" / recording.path.name).read_bytes() == b"RIFF"

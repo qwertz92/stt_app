@@ -18,6 +18,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtWidgets
 
 from .app_icon import load_app_icon
+from .clipboard_copy import copy_text
 from .config import TRAY_REPASTE_ACTION_LABEL
 from .dialog_style import apply_dialog_style, make_label_selectable, styled_message_box
 from .history_audio import reveal_paths_in_file_manager
@@ -30,6 +31,7 @@ from .settings_dialog_helpers import (
 from .transcript_history import (
     RecoveryAlreadyTranscribedError,
     RecoveryAudioLinkedError,
+    split_unsaved_transcript,
 )
 from .ui_feedback import reserve_button_width_for_texts
 from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
@@ -47,7 +49,6 @@ LanguageNote = Callable[[UnfinishedRecording], "tuple[str, str] | None"]
 
 _DIALOG_WIDTH = 680
 _VISIBLE_ROWS = 6
-_STATUS_LINES = 3
 
 _PENDING = "pending"
 _QUEUED = "queued"
@@ -108,8 +109,11 @@ def _confirm_delete(parent: QtWidgets.QWidget, count: int) -> bool:
     noun = "this recording" if count == 1 else f"these {count} recordings"
     box = styled_message_box(
         icon=QtWidgets.QMessageBox.Warning,
-        title="Delete recordings",
-        text=f"Delete {noun}? Deleted audio cannot be restored.",
+        title="Discard recovery audio",
+        text=(
+            f"Discard {noun}? This permanently deletes the recovery audio. "
+            "Any separate copies in your recordings folder are unchanged."
+        ),
         buttons=QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
         default_button=QtWidgets.QMessageBox.No,
         parent=parent,
@@ -163,6 +167,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self._reveal = reveal
         self._confirm_delete = confirm_delete
         self._states = {str(item.path): _PENDING for item in self._recordings}
+        self._unsaved_transcripts: dict[str, str] = {}
         self._running = False
         self.failed_transcriptions = 0
 
@@ -188,8 +193,6 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self.table.setWordWrap(False)
         self.table.setTextElideMode(QtCore.Qt.ElideRight)
         header = self.table.horizontalHeader()
-        for column in range(len(_COLUMNS) - 1):
-            header.setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeToContents)
         header.setStretchLastSection(True)
         for row, recording in enumerate(self._recordings):
             recorded = (
@@ -210,36 +213,43 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self.table.itemSelectionChanged.connect(self._update_buttons)
 
         note = QtWidgets.QLabel(
-            "The app closed before it could transcribe them. The audio is safe.\n"
-            "Transcribed text goes into History and waits for you to paste it "
-            f'with the re-paste hotkey or the tray\'s "{TRAY_REPASTE_ACTION_LABEL}".\n'
-            "Show in folder lets you listen first; this window stays open.\n"
-            "Keep files and close moves the audio into your recordings folder "
-            "(set on the Audio tab; History's Recordings folder button opens it) "
-            f'and stops these questions. "{_LATER_TEXT}" leaves the audio where '
-            "it is and asks again at the next start."
+            "An interruption, a transcription error or very quiet audio can leave "
+            "a recording here. Use Show in folder to listen first.\n"
+            "Transcribe saves the text in History. To paste it, use the re-paste "
+            f'hotkey or choose "{TRAY_REPASTE_ACTION_LABEL}" in the tray.\n'
+            "Keep without asking again moves all remaining files to the folder below. "
+            "Ask again next start leaves them here."
         )
         note.setWordWrap(True)
         note.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
         make_label_selectable(note)
 
-        # The destination of "Keep files and close", shown before the click.
+        # The destination of "Keep without asking again", shown before the click.
         self.keep_folder_label = _PathLabel(f"Recordings folder: {self._keep_dir}")
         make_label_selectable(self.keep_folder_label)
 
-        self.status_label = QtWidgets.QLabel()
-        self.status_label.setWordWrap(True)
-        self.status_label.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        self.status_label = ElidingLabel(
+            "Discard removes the recovery file after confirmation."
+            if count == 1
+            else "Select rows to transcribe or discard individual recordings."
+        )
         make_label_selectable(self.status_label)
 
         self.transcribe_selected_button = QtWidgets.QPushButton(
             "Transcribe selected", self
         )
-        self.transcribe_all_button = QtWidgets.QPushButton("Transcribe all", self)
+        self.transcribe_selected_button.setVisible(count != 1)
+        self.transcribe_all_button = QtWidgets.QPushButton(
+            "Transcribe" if count == 1 else "Transcribe all", self
+        )
         self.transcribe_all_button.setProperty("primary", True)
         self.reveal_button = QtWidgets.QPushButton("Show in folder", self)
-        self.delete_button = QtWidgets.QPushButton("Delete selected...", self)
-        self.keep_button = QtWidgets.QPushButton("Keep files and close", self)
+        self.copy_transcript_button = QtWidgets.QPushButton("Copy transcript", self)
+        self.delete_button = QtWidgets.QPushButton(
+            "Discard recording..." if count == 1 else "Discard selected...", self
+        )
+        self.delete_button.setAutoDefault(False)
+        self.keep_button = QtWidgets.QPushButton("Keep without asking again", self)
         self.later_button = QtWidgets.QPushButton(_LATER_TEXT, self)
         # "Close" once nothing is left to ask about; the width stays that of
         # the wider label.
@@ -247,6 +257,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self.transcribe_selected_button.clicked.connect(self._transcribe_selected)
         self.transcribe_all_button.clicked.connect(self._transcribe_all)
         self.reveal_button.clicked.connect(self._reveal_rows)
+        self.copy_transcript_button.clicked.connect(self._copy_selected_transcripts)
         self.delete_button.clicked.connect(self._delete_selected)
         self.keep_button.clicked.connect(self._keep_and_close)
         self.later_button.clicked.connect(self.reject)
@@ -262,6 +273,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         row_actions.addStretch(1)
         row_actions.addWidget(self.delete_button)
         closing = QtWidgets.QHBoxLayout()
+        closing.addWidget(self.copy_transcript_button)
         closing.addStretch(1)
         closing.addWidget(self.keep_button)
         closing.addWidget(self.later_button)
@@ -286,19 +298,38 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
     def _fix_size(self, layout: QtWidgets.QVBoxLayout, note: QtWidgets.QLabel) -> None:
         self.ensurePolished()
         margins = layout.contentsMargins()
-        text_width = _DIALOG_WIDTH - margins.left() - margins.right()
+        width = max(_DIALOG_WIDTH, layout.minimumSize().width())
+        text_width = width - margins.left() - margins.right()
         note.setFixedHeight(note.heightForWidth(text_width))
-        lines = self.status_label.fontMetrics().lineSpacing() * _STATUS_LINES
-        self.status_label.setFixedHeight(lines + 4)
+        # Under Windows, ResizeToContents can elide the timestamp and the
+        # unit of a file size. Measure the final table font and reserve the
+        # delegate's item padding before giving Status the remaining space.
+        header = self.table.horizontalHeader()
+        metrics = self.table.fontMetrics()
+        # Windows 11 indents each side by 9 px even when the focus
+        # margin is just 2 px. Leave room for the grid and rounding too.
+        margin = self.table.style().pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin)
+        padding = 2 * max(9, margin + 1) + 2
+        for column in range(len(_COLUMNS) - 1):
+            value_width = max(
+                (
+                    metrics.horizontalAdvance(self.table.item(row, column).text())
+                    for row in range(self.table.rowCount())
+                ),
+                default=0,
+            )
+            header.resizeSection(
+                column, max(header.sectionSizeHint(column), value_width + padding)
+            )
         row_height = self.table.verticalHeader().defaultSectionSize()
         frame = self.table.frameWidth() * 2
         self.table.setFixedHeight(
             self.table.horizontalHeader().sizeHint().height()
-            + row_height * _VISIBLE_ROWS
+            + row_height * min(self.table.rowCount(), _VISIBLE_ROWS)
             + frame
         )
         layout.activate()
-        self.setFixedSize(_DIALOG_WIDTH, layout.sizeHint().height())
+        self.setFixedSize(width, layout.sizeHint().height())
 
     # -- rows ---------------------------------------------------------------
 
@@ -322,6 +353,16 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         rows = sorted({index.row() for index in self.table.selectedIndexes()})
         return [self._recordings[row] for row in rows]
 
+    def _selected_unsaved_transcripts(self) -> list[str]:
+        transcripts = self._unsaved_transcripts
+        return [
+            transcripts[str(item.path)]
+            for item in (
+                self._recordings if len(self._recordings) == 1 else self._selected()
+            )
+            if str(item.path) in transcripts
+        ]
+
     def _actionable(
         self, recordings: Sequence[UnfinishedRecording]
     ) -> list[UnfinishedRecording]:
@@ -329,18 +370,26 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             item for item in recordings if self._states[str(item.path)] in _ACTIONABLE
         ]
 
+    def _discard_candidates(self) -> list[UnfinishedRecording]:
+        items = self._recordings if len(self._recordings) == 1 else self._selected()
+        return self._actionable(items)
+
     def _update_buttons(self) -> None:
         remaining = self._actionable(self._recordings)
         selected = self._actionable(self._selected())
         idle = not self._running
         self.transcribe_all_button.setEnabled(idle and bool(remaining))
         self.transcribe_selected_button.setEnabled(idle and bool(selected))
-        self.delete_button.setEnabled(idle and bool(selected))
+        self.delete_button.setEnabled(idle and bool(self._discard_candidates()))
         self.keep_button.setEnabled(idle and bool(remaining))
         unresolved = any(state not in _RESOLVED for state in self._states.values())
         self.later_button.setText(_LATER_TEXT if unresolved else _CLOSE_TEXT)
         self.reveal_button.setEnabled(
             any(item.path.is_file() for item in self._selected() or self._recordings)
+        )
+        self.copy_transcript_button.setVisible(bool(self._unsaved_transcripts))
+        self.copy_transcript_button.setEnabled(
+            bool(self._selected_unsaved_transcripts())
         )
 
     def show_problem(self, text: str) -> None:
@@ -359,6 +408,20 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
 
     def _transcribe_selected(self) -> None:
         self._start_run(self._actionable(self._selected()))
+
+    def _copy_selected_transcripts(self) -> None:
+        transcripts = self._selected_unsaved_transcripts()
+        if not transcripts:
+            return
+        if copy_text("\n\n".join(transcripts)):
+            self._set_status("Selected transcript text copied.")
+        else:
+            self._set_status("Could not copy the selected text. Try again.", error=True)
+
+    @property
+    def has_unsaved_transcripts(self) -> bool:
+        """Whether the notice still has text that did not reach History."""
+        return bool(self._unsaved_transcripts)
 
     @property
     def pending_transcriptions(self) -> int:
@@ -459,6 +522,12 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         not_offered: str,
         resolved_status: str,
     ) -> None:
+        if ok:
+            self._unsaved_transcripts.pop(recording_path, None)
+        else:
+            text, unsaved = split_unsaved_transcript(text)
+            if unsaved:
+                self._unsaved_transcripts[recording_path] = unsaved
         if resolved_status:
             self._mark_linked(recording_path, text, status=resolved_status)
         elif ok:
@@ -467,10 +536,7 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                 # One line: the cell elides on the right, so what says why the
                 # language is another comes last and the whole text is the
                 # tooltip, with where the audio stays.
-                status = (
-                    f"Transcribed in {ran}, in History "
-                    f"({not_offered} is not offered by this model)"
-                )
+                status = f"{ran} in History ({not_offered} unavailable for this model)"
                 self._set_status_cell(
                     recording_path,
                     status,
@@ -485,6 +551,12 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             self.failed_transcriptions += 1
             self._states[recording_path] = _FAILED
             self._set_status_cell(recording_path, f"Failed: {text}")
+        if recording_path in self._unsaved_transcripts:
+            self._set_status_cell(
+                recording_path,
+                "Transcript not saved. Select this row and choose Copy transcript.",
+                tooltip=text,
+            )
         self._update_buttons()
 
     def _on_run_finished(self) -> None:
@@ -535,7 +607,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             )
 
     def _delete_selected(self) -> None:
-        chosen = self._actionable(self._selected())
+        if self._running:
+            return
+        chosen = self._discard_candidates()
         if not chosen or not self._confirm_delete(self, len(chosen)):
             return
         errors = []

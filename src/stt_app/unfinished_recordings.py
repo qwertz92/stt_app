@@ -189,7 +189,9 @@ class UnfinishedRecordingStore:
             )
         ]
 
-    def list_recordings(self) -> list[UnfinishedRecording]:
+    def list_recordings(
+        self, *, problems: list[str] | None = None
+    ) -> list[UnfinishedRecording]:
         """Every kept recording, oldest first.
 
         An absent directory is an empty store; one that exists and cannot be
@@ -201,13 +203,25 @@ class UnfinishedRecordingStore:
         except FileNotFoundError:
             return []
         recordings = []
+        counts: Counter[str] = Counter()
         for path in paths:
             match = _NAME_RE.fullmatch(path.name)
-            if match is None or not path.is_file():
+            if match is None:
+                continue
+            try:
+                if not path.is_file():
+                    continue
+            except OSError as exc:
+                if problems is None:
+                    raise
+                # A notice can show the other files, but a hidden namesake
+                # still blocks ID-based cleanup. Writes always scan strictly.
+                problems.append(f"Could not inspect {path.name} ({exc}).")
+                counts[match.group("id")] += 1
                 continue
             recordings.append(_describe(path, match))
+            counts[match.group("id")] += 1
         recordings.sort(key=lambda item: item.path.name.lower())
-        counts = Counter(item.recording_id for item in recordings)
         return [
             replace(item, id_conflict=True) if counts[item.recording_id] > 1 else item
             for item in recordings
