@@ -208,12 +208,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     on a mixed fleet; the blockwise test uses 1e-6 (a real bug moves >1.4).
     Bit equality is for copies.
 
+## Starting a suite
+
+- A linked checkout created by WSL can have a Linux-only `gitdir` path.
+  Run `git ls-files` in the same shell as pytest. If Windows Git rejects
+  the pointer (exit 128 on 2026-12-18), use the Windows path of this
+  worktree's own Git directory as `GIT_DIR` and its checkout as `GIT_WORK_TREE`
+  for that test process only. Compare the tracked paths with WSL first.
+  The writing-system test must scan the same index as the change.
+- Preferred on Windows: `.venv\Scripts\pytest.exe` -- **without `-q`**.
+- Alternate when the environment supports it: `uv run python -m pytest` or `python -m pytest`
+- Note: the project uses a uv-managed Windows `.venv`; `pytest.exe` may be available even when `python -m pytest` or `python -m pip` is not.
+- Always bound a run with a hard wall-clock limit (`timeout <secs> ...`), and
+  never start a second suite while one is running: Qt suites open real windows
+  on one desktop. `pyproject.toml` sets `faulthandler_timeout = 600`, so a test
+  still running after ten minutes gets every thread's traceback written to the
+  log (it is not killed); pass `-o faulthandler_timeout=<secs>` for a shorter
+  one.
+- Do **not** substitute `QT_QPA_PLATFORM=offscreen` for the commands above. It
+  shifts widget metrics. The test fixtures skip pixel-exact and platform-dependent
+  cases on that platform, so a green offscreen run cannot validate the Windows layout.
+
 ## Why a run is never started with `-q`
 
-Moved here from `AGENTS.md` on 2026-12-09 (it keeps the rule):
-
-- Preferred on Windows: `.venv\Scripts\pytest.exe` -- **without `-q`**.
-  `pyproject.toml` already sets `addopts = "-q"`, so passing it again is
+- `pyproject.toml` already sets `addopts = "-q"`, so passing it again is
   `-qq`, and `-qq` suppresses the final `N passed in Xs` line entirely. That
   is what every run in this repository did until 2026-08-28: a green run
   printed dots and `[100%]` and no count, so a run that collected three tests

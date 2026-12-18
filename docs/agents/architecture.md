@@ -143,3 +143,64 @@ links the binding design rules. Check the source before relying on an inventory 
 | `scripts/download_model.py` | Automated model download for offline/corporate use |
 | `transcriber/pinned_model_download.py` | Shared local model download: stage and verify Hugging Face files, fall back to verified ModelScope copies, and report pinned file bytes and network bytes |
 | `scripts/pinned_model_files.py` | Prints `config.PINNED_MODEL_FILES` from the Hub (size, SHA-256 per file at the pinned commit); `--check` against the table, `--mirrors` against every ModelScope copy |
+
+## Core flow
+
+1. Global hotkey toggles recording.
+2. Overlay: `Idle → Listening → Processing → Done/Error`.
+3. Batch mode: recorded WAV transcribed on stop.
+4. Streaming mode (local Nemotron, AssemblyAI, Deepgram, ElevenLabs, Soniox): live chunks with
+   partial text and append-only stable insertion. Nemotron local streaming is cache-aware;
+   every other local model, Whisper included since 2026-12-07, is batch-only.
+5. Text inserted at caret via clipboard-safe paste; clipboard restored.
+
+## Engines
+
+- **VALID_ENGINES**: local, assemblyai, openai, groq, deepgram, elevenlabs,
+  azure, funasr, speechmatics, mistral, meta, openrouter, soniox, gemini, custom
+- **STREAMING_ENGINES**: local (Nemotron only), assemblyai, deepgram, elevenlabs, soniox
+  (others are batch-only); sentences naming them use `config.streaming_engines_phrase()`
+- Per-engine facts (models, keys, endpoints, part limits) are in
+  `docs/agents/remote-providers.md`, "Engine quick reference".
+- **Regions**: `assemblyai_region` (`auto` default, `us`, `eu`),
+  `deepgram_region` (`global` default, `eu`), `speechmatics_region` and
+  `soniox_region` are picked on the Providers tab; a label claims only what the vendor
+  guarantees (`docs/agents/remote-providers.md`); the field map is
+  `settings_store._REMOTE_REGION_FIELDS`.
+- **Local roster changes** follow one pattern: a retired model is listed in
+  `config.RETIRED_LOCAL_MODEL_SUCCESSORS`, a saved choice moves once to its
+  successor (`AppSettings.from_dict`) with the shared "Speech model updated"
+  notice (`retired_model_moves`, cleared once shown), and the retired
+  model's files are never deleted by the app; the Models tab lists them as
+  "No longer offered" rows with Delete only (`config.RETIRED_LOCAL_MODEL_REPOS`,
+  `docs/models.md`, "Reclaiming disk from retired models").
+- **Typed cloud model ids**: every roster engine also takes a hand-typed id,
+  sent with the default model's request shape. Preserve unknown IDs as typed
+  after trimming. For case variants of known IDs and retired IDs, use
+  `remote_model_choice` as described in [remote providers](remote-providers.md).
+  Refresh lists the vendor's models where one is documented
+  (`config.REMOTE_MODEL_LIST_ENGINES`, saved as `discovered_models`) and
+  never selects one (`docs/agents/remote-providers.md`).
+- All engine/model constants defined in `config.py`
+
+## File-to-guide index
+
+Use this detailed index when a change spans modules. The corresponding
+[session rules](../../AGENTS.md#design-decisions-by-area) apply to all of them.
+
+| Area file | Read before changing |
+| --------- | -------------------- |
+| [`docs/agents/settings-dialog.md`](settings-dialog.md) | any `settings_dialog*.py` module: tabs, sizing and minimum width, status lines, save/merge baseline, unsaved-changes prompt |
+| [`docs/agents/overlay.md`](overlay.md) | `overlay_ui.py`, overlay sizing/centering/reveal, any controller code that paints the overlay |
+| [`docs/agents/text-insertion.md`](text-insertion.md) | `text_inserter.py`, `window_focus.py`, clipboard capture/restore, deferred/queued inserts, the Insert offer, re-paste |
+| [`docs/agents/audio-capture.md`](audio-capture.md) | `audio_capture.py`, `audio_devices.py`, `audio_device_listener.py`, the warm stream, the watchdog, the silence gate |
+| [`docs/agents/streaming.md`](streaming.md) | `streaming_text.py`, which models stream, stream handshake, finalize and runtime failures |
+| [`docs/agents/controller-and-jobs.md`](controller-and-jobs.md) | `controller.py` job delivery, cancel, retry slot, last-recording marks, preload, runtime lease and cache identity, `quit_dialog.py` |
+| [`docs/agents/persistence-and-history.md`](persistence-and-history.md) | `persistence.py`, any JSON store, `secret_store.py`, transcript history and its audio linkage, `unfinished_recordings*.py` |
+| [`docs/agents/local-models-and-downloads.md`](local-models-and-downloads.md) | local runtimes (faster-whisper, onnx-asr, Granite CTC, Nemotron, Node/ONNX), ONNX device policy, model inventory, download slot and progress, dependency versions, a checkout's `node_modules` update |
+| [`docs/agents/remote-providers.md`](remote-providers.md) | `transcriber/*_provider.py`, remote model rosters, batch splitting, provider error text |
+| [`docs/agents/benchmark.md`](benchmark.md) | `local_benchmark.py`, `benchmark_*.py`, the Benchmark tab and windows, benchmark claims in docs |
+| [`docs/agents/windows-platform.md`](windows-platform.md) | `hotkey.py`, `win_tray_icon.py`, update checks/installer, taskbar identity, Win32 `WinDLL` handles |
+| [`docs/agents/build-release-and-testing.md`](build-release-and-testing.md) | packaging, release scripts, CI, ruff config, diagnostic scripts, script output |
+| [`docs/agents/testing.md`](testing.md) | `tests/conftest.py` fixtures, layout/pixel tests, subprocess tests, `scripts/release_check_*.py` |
+| [`docs/agents/known-limitations.md`](known-limitations.md) | recording or fixing an accepted defect |
