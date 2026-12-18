@@ -56,6 +56,7 @@ from .config import (
 )
 from .gui_thread import GuiThreadReporter
 from .personal_corrections import parse_corrections
+from .personal_corrections_dialog import CORRECTIONS_SCOPE, PersonalCorrectionsDialog
 from .settings_dialog_helpers import (
     _CONCURRENT_MODE_DEFAULT_UI_VALUE,
     _CONCURRENT_MODE_UI_CHOICES,
@@ -201,11 +202,6 @@ def _list_models_in_background(
 
 # The one line a cloud engine without a vendor model list gets instead of a
 # Refresh button that could not work.
-# Which dictations the personal corrections reach, said the same way by the
-# button's hint and the editor (`controller._correct_completed_batch`).
-_PERSONAL_CORRECTIONS_SCOPE = (
-    "Applied to batch results, imports and retranscriptions; not while streaming."
-)
 _NO_MODEL_LIST_NOTE = "{name} publishes no model list; a new model id can be typed."
 # Google does list its models, but no field says which of them transcribe, so
 # a Refresh would offer chat models (docs/agents/remote-providers.md). Shorter
@@ -454,7 +450,7 @@ class _GeneralTabMixin:
         )
         self.personal_corrections_button = QtWidgets.QPushButton()
         self.personal_corrections_button.setToolTip(
-            "Apply exact word or phrase replacements after a batch transcription. "
+            "Replace or remove whole words and phrases after a batch transcription. "
             "Works with any model."
         )
         self.personal_corrections_button.clicked.connect(
@@ -463,9 +459,7 @@ class _GeneralTabMixin:
         # Which dictations are corrected is decided by the controller
         # (`_correct_completed_batch`): a finished batch result, an imported
         # file, a History retranscription -- never a streamed one.
-        self.personal_corrections_hint_label = QtWidgets.QLabel(
-            _PERSONAL_CORRECTIONS_SCOPE
-        )
+        self.personal_corrections_hint_label = QtWidgets.QLabel(CORRECTIONS_SCOPE)
         self.personal_corrections_hint_label.setWordWrap(True)
         self._style_field_hint_label(self.personal_corrections_hint_label)
         self._set_personal_corrections("")
@@ -617,29 +611,13 @@ class _GeneralTabMixin:
             count = len(parse_corrections(text))
         except ValueError:
             count = 0
-        self.personal_corrections_button.setText(f"Edit replacements ({count})…")
+        self.personal_corrections_button.setText(f"Edit rules ({count})…")
 
     def _edit_personal_corrections(self) -> None:
-        draft = self._personal_corrections
-        while True:
-            draft, accepted = QtWidgets.QInputDialog.getMultiLineText(
-                self,
-                "Personal Corrections",
-                "Enter one case-sensitive replacement per line, such as Splonk => Splunk.\n"
-                f"{_PERSONAL_CORRECTIONS_SCOPE}\n"
-                "Clear the list to turn it off. Use Save in Settings to apply changes.",
-                draft,
-            )
-            if not accepted:
-                return
-            try:
-                parse_corrections(draft)
-            except ValueError as exc:
-                QtWidgets.QMessageBox.warning(self, "Invalid replacement", str(exc))
-                continue
+        draft = PersonalCorrectionsDialog.edit(self, self._personal_corrections)
+        if draft is not None:
             self._set_personal_corrections(draft)
             self._refresh_unsaved_changes_ui()
-            return
 
     def _import_model_choices(
         self,
@@ -1686,10 +1664,13 @@ class _GeneralTabMixin:
         self._update_remote_model_note()
         self._schedule_unsaved_changes_refresh()
 
-    def _models_fetch_snapshot(self, engine: str) -> dict[str, str]:
+    def _models_fetch_snapshot(
+        self, engine: str, *, api_key: str | None = None
+    ) -> dict[str, str]:
         """What a model fetch needs, read on the GUI thread."""
-        key_field = self._provider_key_edits.get(engine)
-        api_key = self._resolve_api_key(engine, key_field) if key_field else ""
+        if api_key is None:
+            key_field = self._provider_key_edits.get(engine)
+            api_key = self._resolve_api_key(engine, key_field) if key_field else ""
         if engine in REMOTE_MODEL_LIST_ENGINES:
             region = (
                 self._region_shown(engine)
@@ -1718,11 +1699,15 @@ class _GeneralTabMixin:
             snapshot.get("key_command", ""),
         )
 
-    def _invalidate_model_list_if_auth_changed(self, engine: str) -> None:
+    def _invalidate_model_list_if_auth_changed(
+        self, engine: str, *, api_key: str | None = None
+    ) -> None:
         previous = self._model_list_auth.get(engine)
         if previous is None:
             return
-        current = self._model_list_auth_from(self._models_fetch_snapshot(engine))
+        current = self._model_list_auth_from(
+            self._models_fetch_snapshot(engine, api_key=api_key)
+        )
         if current == previous:
             return
         self._model_list_auth.pop(engine)
@@ -1747,6 +1732,9 @@ class _GeneralTabMixin:
             return
         engine = str(self.engine_combo.currentData() or "")
         if engine not in LISTED_MODEL_ENGINES + REMOTE_MODEL_LIST_ENGINES:
+            return
+        if engine == "custom" and (issue := self._custom_key_command_route_issue()):
+            self._set_model_list_note(engine, issue, error=True)
             return
         self._invalidate_model_list_if_auth_changed(engine)
         snapshot = self._models_fetch_snapshot(engine)

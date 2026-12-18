@@ -8,6 +8,7 @@ error formatting.
 from __future__ import annotations
 
 import contextlib
+import copy
 import html
 import http.client
 import io
@@ -882,6 +883,28 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
         )
 
 
+def _checked_upload(request: urllib.request.Request, check: Callable[[], None]):
+    """Defer the last cancellation poll until http.client needs the audio.
+
+    The connection, TLS handshake and request headers may all take time.
+    Yield the original bytes in one block with the same Content-Length.
+    Leave the caller's request reusable and keep polling, cleanup and
+    response handling independent of a later cancellation.
+    """
+    data = request.data
+
+    def body():
+        check()
+        yield data
+
+    checked = copy.copy(request)
+    checked.headers = request.headers.copy()
+    checked.unredirected_hdrs = request.unredirected_hdrs.copy()
+    checked.data = body()
+    checked.add_unredirected_header("Content-Length", str(len(data)))
+    return checked
+
+
 def open_request(
     request: urllib.request.Request,
     *,
@@ -889,6 +912,7 @@ def open_request(
     provider_name: str,
     redirect_hint: str = DEFAULT_REDIRECT_HINT,
     max_response_bytes: int | None = None,
+    check_upload: Callable[[], None] | None = None,
 ):
     """Return a fully read REST response with one budget for headers and body.
 
@@ -911,6 +935,8 @@ def open_request(
                 "non-breaking space or a typographic quote). Remove it and "
                 "paste the key again."
             )
+    if check_upload is not None and request.data is not None:
+        request = _checked_upload(request, check_upload)
     timeout_message = f"{provider_name} request timed out after {timeout:g} seconds."
     with SocketDeadline(timeout, timeout_message) as deadline:
         opener = urllib.request.build_opener(

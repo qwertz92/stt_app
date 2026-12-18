@@ -125,7 +125,26 @@ def test_a_held_re_paste_stays_held_while_the_stream_runs():
     assert controller._pending_repaste is not None
     assert len(tray) == 1, tray
     _end_stream(controller, app)
+    _wait_for_timer(app, controller)
+    assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
     controller.shutdown()
+
+
+def test_an_immediate_f10_replaces_the_one_held_for_the_stream():
+    controller, app, inserter, focus, _tray = _streaming_controller()
+    try:
+        controller.repaste_last_transcript()
+        assert inserter.calls == []
+        _focus_another_window(focus)
+
+        controller.repaste_last_transcript()
+        assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
+
+        _end_stream(controller, app)
+        _wait_for_timer(app, controller)
+        assert [call[:2] for call in inserter.calls] == [("hello again", 557)]
+    finally:
+        controller.shutdown()
 
 
 def test_held_waiting_rows_are_pasted_as_they_are_after_the_stream():
@@ -194,7 +213,7 @@ def test_a_batch_recording_still_lets_the_re_paste_through():
 
 def test_a_stream_failure_with_its_finalize_pending_keeps_the_re_paste_held():
     """A runtime failure tears the stream down while its finalize is still
-    in flight (`_reset_streaming_state(keep_session_text=True)`); that
+    in flight (`_reset_streaming_state(keep_finalize_token=...)`); that
     finalize still pastes its tail into the window. The held re-paste goes
     only after it -- released earlier, it landed in front of the tail."""
     controller, app, inserter, _focus, _tray = _streaming_controller(capture_open=False)
@@ -205,7 +224,7 @@ def test_a_stream_failure_with_its_finalize_pending_keeps_the_re_paste_held():
     controller.repaste_last_transcript()
 
     controller._streaming_recording = False
-    controller._reset_streaming_state(keep_session_text=True)
+    controller._reset_streaming_state(keep_finalize_token=token)
     _wait_for_timer(app, controller)
     controller._on_paste_pace_timeout()
 

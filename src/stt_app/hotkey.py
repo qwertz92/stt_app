@@ -281,8 +281,16 @@ class HotkeyManager:
         self._registered_modifiers = 0
         self._registered_vk = 0
 
-    def matches_message(self, message_id: int, wparam: int) -> bool:
+    def matches_message(self, message_id: int, wparam: int, lparam: int) -> bool:
         if message_id != WM_HOTKEY or int(wparam) != self._hotkey_id:
+            return False
+        # A queued press can outlive the registration that posted it. IDs
+        # are reused after a settings save. MOD_NOREPEAT is a registration
+        # option, absent from WM_HOTKEY's low word.
+        if not self._is_registered or (lparam >> 16) & 0xFFFF != self._registered_vk:
+            return False
+        modifiers = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN
+        if (lparam & modifiers) != (self._registered_modifiers & modifiers):
             return False
         return not self._is_altgr_alias_active()
 
@@ -383,7 +391,9 @@ if QtCore is not None:
             except Exception:
                 return False, 0
 
-            if self._hotkey_manager.matches_message(msg.message, msg.wParam):
+            if self._hotkey_manager.matches_message(
+                msg.message, msg.wParam, msg.lParam
+            ):
                 if self._with_message_time:
                     self._callback(int(msg.time))
                 else:

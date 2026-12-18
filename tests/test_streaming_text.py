@@ -5,7 +5,6 @@ from stt_app.streaming_text import (
     StreamingTextState,
     append_only_stream_extension_tail,
     append_only_stream_finalize_tail,
-    append_only_stream_partial_candidate,
     normalize_stream_text,
     retarget_tail,
     stream_insertion_text,
@@ -27,29 +26,6 @@ def test_append_only_extension_never_rewrites_committed_prefix():
     assert append_only_stream_extension_tail("hello", "hello world") == "world"
     assert append_only_stream_extension_tail("hello world", "hello there") == ""
     assert append_only_stream_extension_tail("hello world", "world again") == ""
-
-
-def test_append_only_partial_candidate_extends_past_an_overlap():
-    assert (
-        append_only_stream_partial_candidate(
-            "hello world this is",
-            "world this is working",
-        )
-        == "hello world this is working"
-    )
-
-
-def test_append_only_partial_candidate_keeps_revisions_revisable():
-    assert (
-        append_only_stream_partial_candidate(
-            "hello word",
-            "hello world this",
-        )
-        == "hello world this"
-    )
-    assert append_only_stream_partial_candidate("hello world", "world again") == (
-        "world again"
-    )
 
 
 def test_append_only_finalize_uses_only_safe_extensions():
@@ -102,25 +78,21 @@ def test_streaming_text_state_append_only_inserts_stable_prefix_only():
     assert final_insertion == " this is final"
 
 
-def test_streaming_text_state_accumulates_overlapping_partials_append_only():
+def test_a_retracted_partial_with_a_repeated_phrase_does_not_insert_stale_words():
     state = StreamingTextState(
         stable_word_guard=STREAMING_STABLE_WORD_GUARD,
         revision_word_window=STREAMING_REVISION_WORD_WINDOW,
     )
+    first = state.apply_partial_append_only("we should not ship this we should")
+    revised = state.apply_partial_append_only("we should")
 
-    first = state.apply_partial_append_only("hello world this is")
-    assert first.insertion == ""
-    assert state.live_text == "hello world this is"
-
-    second = state.apply_partial_append_only("world this is working now")
-    assert second.insertion == "hello world"
-    assert state.committed_text == "hello world"
-    assert state.live_text == "hello world this is working now"
-
-    third = state.apply_partial_append_only("this is working now today")
-    assert third.insertion == " this is"
-    assert state.committed_text == "hello world this is"
-    assert state.live_text == "hello world this is working now today"
+    assert first.insertion == revised.insertion == ""
+    assert revised.display_text == "we should"
+    assert state.committed_text == ""
+    assert state.finalize_append_only("we should proceed today") == (
+        "we should proceed today",
+        "we should proceed today",
+    )
 
 
 def test_rollback_commit_lets_failed_insertion_text_be_offered_again():
@@ -148,19 +120,7 @@ def _remote_state() -> StreamingTextState:
 
 
 def test_a_revised_punctuation_mark_does_not_freeze_remote_live_insertion():
-    """A suffix/prefix overlap of whole-session text needs two real words.
-
-    `StreamingTextState` passes the provider's whole-session text, whose head
-    is the start of the dictation -- so an overlap there is a coincidence, and
-    `min_overlap_words` is all that stands in its way (the removed Whisper
-    rolling window, whose overlaps were seams of the same audio, accepted one). Relaxing that to "two tokens, one of them real" let a revised
-    sentence-final mark through: every mark keys to the empty string and
-    matches every other, the revised-away mark was welded in verbatim, and
-    `committed_text` then stopped being a prefix of anything the provider would
-    send again. Live insertion froze for the rest of the session, the stop-time
-    recovery returned nothing, and the overlay still showed the right
-    transcript, so nothing reported it. Measured: three words never pasted.
-    """
+    """A revised punctuation mark stays revisable until it is stable."""
     partials = [
         "Ja",
         "Ja ...",
@@ -248,8 +208,7 @@ def test_a_punctuation_or_case_revision_does_not_freeze_live_insertion():
     for partial in (
         "eins zwei drei vier. fünf sechs",
         "eins zwei drei vier. fünf sechs",
-        # Shorter than the text before it, so no overlap can carry the old
-        # punctuation forward: the candidate is this text as it stands.
+        # The provider retracts its provisional tail and changes the spelling.
         "eins zwei drei Vier fünf",
         "eins zwei drei Vier fünf sechs sieben",
         "eins zwei drei Vier fünf sechs sieben",

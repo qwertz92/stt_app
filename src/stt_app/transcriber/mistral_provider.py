@@ -40,6 +40,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -110,7 +111,7 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("mistral", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -140,8 +141,12 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
             request.add_header("Authorization", f"Bearer {self._api_key}")
             request.add_header("Content-Type", content_type)
             self._emit_progress(progress_text)
+            self._raise_if_batch_upload_canceled()
             with open_request(
-                request, timeout=self._request_timeout_s, provider_name="Mistral"
+                request,
+                timeout=self._request_timeout_s,
+                provider_name="Mistral",
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
@@ -158,7 +163,7 @@ class MistralTranscriber(ProgressReporter, ITranscriber):
             raise TranscriptionError(
                 f"Mistral transcription failed (HTTP {exc.code}){http_error_suffix(exc, self._scrub)}"
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

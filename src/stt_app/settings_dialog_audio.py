@@ -14,7 +14,7 @@ from __future__ import annotations
 from PySide6 import QtCore, QtWidgets
 
 from . import audio_devices
-from .app_paths import debug_audio_path, recordings_dir
+from .app_paths import debug_audio_path, default_recordings_dir
 from .config import (
     DEFAULT_COMPLETION_BEEP_TONE,
     DEFAULT_RECORDINGS_MAX_COUNT,
@@ -358,7 +358,7 @@ class _AudioTabMixin:
 
         self.recordings_dir_edit = QtWidgets.QLineEdit()
         self.recordings_dir_edit.setPlaceholderText(
-            f"Leave empty for default ({recordings_dir()})"
+            f"Leave empty for default ({default_recordings_dir()})"
         )
         self.recordings_dir_browse = QtWidgets.QPushButton("Browse...")
         # A minimum, not a fixed width: the caption needs 91 px at 13.5 pt.

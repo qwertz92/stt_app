@@ -563,6 +563,54 @@ def test_an_icon_whose_version_could_not_be_set_is_kept_not_retried():
     assert len(api.added) == 1
 
 
+def test_legacy_callbacks_work_until_explorer_accepts_version_four():
+    class LegacyApi(FakeWin32TrayApi):
+        def add_icon(self, hwnd, icon, tooltip):
+            super().add_icon(hwnd, icon, tooltip)
+            if len(self.added) == 1:
+                raise win_tray_icon.SetIconVersionError()
+
+        def cursor_position(self):
+            return -150, 320
+
+    api = LegacyApi()
+    icon = _make_icon(api)
+    menu = QtWidgets.QMenu()
+    menu.addAction("Settings")
+    icon.setContextMenu(menu)
+    reasons = []
+    icon.activated.connect(reasons.append)
+    icon.show()
+
+    def mouse_up():
+        # Legacy wParam is the icon id. Version 4 may send mouse events
+        # alongside its notifications, which must act only once.
+        _send(icon, 0x0202, x=1)
+        _send(icon, 0x0205, x=1)
+
+    mouse_up()
+    assert reasons == [
+        QtWidgets.QSystemTrayIcon.Trigger,
+        QtWidgets.QSystemTrayIcon.Context,
+    ]
+    assert api.menus[0][1:] == (-150, 320)
+
+    icon._handle_message(_TASKBAR_CREATED, 0, 0)
+    reasons.clear()
+    mouse_up()
+    assert not reasons
+    _send(icon, win_tray_icon.NIN_SELECT)
+    _send(icon, win_tray_icon.WM_CONTEXTMENU, x=50, y=700)
+    assert reasons == [
+        QtWidgets.QSystemTrayIcon.Trigger,
+        QtWidgets.QSystemTrayIcon.Context,
+    ]
+    assert [entry[1:] for entry in api.menus] == [(-150, 320), (50, 700)]
+    icon.close()
+    menu.deleteLater()
+    QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
 def test_a_retry_from_a_retired_attempt_cannot_add_a_second_icon(
     instant_retries, qapp_events
 ):

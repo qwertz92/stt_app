@@ -53,6 +53,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     model_refusal_marked,
     names_a_typed_model,
@@ -160,7 +161,12 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
         if content_type:
             request.add_header("Content-Type", content_type)
         return open_request(
-            request, timeout=self._request_timeout_s, provider_name=_PROVIDER
+            request,
+            timeout=self._request_timeout_s,
+            provider_name=_PROVIDER,
+            check_upload=self._raise_if_batch_upload_canceled
+            if data is not None
+            else None,
         )
 
     def _job_request(self, url: str, job_id: str):
@@ -187,7 +193,7 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             self._transcribe_request,
             limit=remote_batch_part_limit("speechmatics", self._model),
             progress_text=_UPLOAD_PROGRESS,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -211,6 +217,7 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
                 ),
             )
             self._emit_progress(progress_text)
+            self._raise_if_batch_upload_canceled()
             with self._request(
                 f"{self._base_url}/jobs/", data=body, content_type=content_type
             ) as resp:
@@ -220,7 +227,7 @@ class SpeechmaticsTranscriber(ProgressReporter, ITranscriber):
             # below do not, so only this refusal can be about it.
             with model_refusal_marked():
                 raise TranscriptionError(self._submit_error(exc)) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(

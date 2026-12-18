@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .config import RETIRED_LOCAL_MODEL_REPOS, VALID_MODEL_SIZES
 from .process_tree import no_window_flags
 
 LOCAL_MODEL_SCAN_WORKER_ARG = "--local-model-scan-worker"
@@ -78,6 +79,7 @@ def scan_cached_models_command(
 
 
 def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
+    """Read the worker's inventory. An invalid result returns None."""
     try:
         payload = json.loads(output_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -85,10 +87,19 @@ def load_scan_cached_models_payload(output_path: Path) -> list[str] | None:
         # any other unreadable one; `UnicodeDecodeError` would otherwise
         # propagate into the settings dialog's scan.
         return None
-    values = payload.get("cached_models", [])
+    if not isinstance(payload, dict):
+        return None
+    values = payload.get("cached_models")
     if not isinstance(values, list):
-        return []
-    return [value for value in values if isinstance(value, str)]
+        return None
+    models = [
+        value
+        for value in values
+        if isinstance(value, str)
+        and (value in VALID_MODEL_SIZES or value in RETIRED_LOCAL_MODEL_REPOS)
+    ]
+    # A malformed nonempty list cannot verify that the cache is empty.
+    return models if models or not values else None
 
 
 def _package_source_dir() -> Path:

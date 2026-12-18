@@ -205,15 +205,38 @@ def publish_new_file(staged: Path, path: Path) -> None:
         os.link(staged, path)
 
 
+def publish_after_retiring_backup(staged: Path, path: Path) -> None:
+    """Replace a usable primary only after removing a stale backup."""
+    backup = backup_path(path)
+    try:
+        previous_backup = backup.read_bytes()
+    except FileNotFoundError:
+        previous_backup = None
+    backup.unlink(missing_ok=True)
+    try:
+        staged.replace(path)
+    except OSError:
+        if previous_backup is not None:
+            try:
+                atomic_write_bytes(backup, previous_backup, publish=publish_new_file)
+            except OSError:
+                _LOGGER.exception("Could not restore the backup %s", backup)
+        raise
+
+
 def atomic_write_json(
     path: Path,
     payload: Any,
     *,
     ensure_ascii: bool = True,
     keep_backup: bool = False,
+    publish: Callable[[Path, Path], None] | None = None,
 ) -> None:
     text = json.dumps(payload, indent=2, ensure_ascii=ensure_ascii)
-    atomic_write_text(path, text)
+    if publish is None:
+        atomic_write_text(path, text)
+    else:
+        atomic_write_bytes(path, text.encode("utf-8"), publish=publish)
     if keep_backup:
         # The backup is redundancy only; a failed backup write must not turn
         # an already successful primary write into an error.
@@ -228,8 +251,12 @@ def load_json_with_backup(
     *,
     expected_type: type[Any],
     is_usable: Callable[[Any], bool] | None = None,
+    candidate_exists: Callable[[Path], bool] | None = None,
 ) -> tuple[Any | None, str]:
     """The primary if it is readable and usable, else the backup.
+
+    A caller that must distinguish an unavailable link from a missing file
+    can supply ``candidate_exists``. Its errors propagate before fallback.
 
     ``is_usable`` exists because ``expected_type`` alone is too weak a test for
     "the primary survived". A store's payload can parse, be the right container,
@@ -274,7 +301,12 @@ def load_json_with_backup(
         (path, "primary"),
         (backup_path(path), "backup"),
     ):
-        if not candidate.exists():
+        exists = (
+            candidate.exists()
+            if candidate_exists is None
+            else candidate_exists(candidate)
+        )
+        if not exists:
             continue
         try:
             text = candidate.read_text(encoding="utf-8")
@@ -299,7 +331,7 @@ def load_json_with_backup(
             continue
         try:
             payload = json.loads(text)
-        except ValueError:
+        except (RecursionError, ValueError):
             continue
         if not isinstance(payload, expected_type):
             continue

@@ -443,7 +443,7 @@ def _refuse_settings_write(_settings):
 
 
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
-def test_combining_edits_to_the_endpoint_and_command_drops_the_old_list(
+def test_a_concurrent_route_edit_requires_reentry_before_the_old_list_is_dropped(
     tmp_path, save_method
 ):
     from stt_app.settings_store import SettingsStore
@@ -469,6 +469,16 @@ def test_combining_edits_to_the_endpoint_and_command_drops_the_old_list(
         )
         dialog.custom_key_command_edit.setText("command-c")
 
+        getattr(dialog, save_method)()
+
+        saved = store.load()
+        assert saved.custom_endpoint == url_b
+        assert saved.custom_key_command == "command-a"
+        assert saved.custom_models == ("list-b",)
+
+        dialog.custom_endpoint_edit.setText(url_b)
+        dialog.custom_key_command_edit.clear()
+        dialog.custom_key_command_edit.setText("command-c")
         getattr(dialog, save_method)()
 
         saved = store.load()

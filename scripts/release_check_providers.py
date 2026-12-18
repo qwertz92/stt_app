@@ -30,9 +30,9 @@ and then, once and always last unless `--no-shutdown-probe` is given:
     would measure the flag rather than the service -- which is why it is the
     last case and why the script ends after it.
 
-An engine with no key in the Windows credential manager is SKIPPED, not
-failed; so is Azure without an endpoint and the custom endpoint without a base
-URL. `--engine NAME` (repeatable) limits a run to the named engines.
+An engine with no usable key in the Windows credential manager is SKIPPED.
+Azure and custom checks also require a saved endpoint and a key available for
+that endpoint. `--engine NAME` (repeatable) limits a run to the named engines.
 
 A model not offered as a default (Mistral Small, AssemblyAI Universal-2, the
 Enhanced Speechmatics model, ...) is not called; pick it in Settings and add
@@ -56,14 +56,16 @@ WHAT IT TOUCHES
 * The API keys: read by the app's own `KeyringSecretStore` from the Windows
   credential manager and handed straight to `create_transcriber`. They are
   never printed, never logged and never written to the report.
-* The user's real `settings.json`, READ-ONLY and only for the non-secret
+* The user's saved settings, READ-ONLY and only for the non-secret
   routing fields in `_release_check_provider_plan.REAL_SETTINGS_FIELDS`: the
   AssemblyAI, Deepgram, Speechmatics and Soniox regions, the Azure endpoint and the
   custom endpoint with its model and API style. A check against another host
-  than the one the user's keys work on would prove nothing, and the Azure
-  endpoint and the custom base URL exist nowhere else. The file is read
-  before the redirect below, nothing is written to it, and the custom key
-  command is not read (it would run a command).
+  than the one the user's keys work on would prove nothing. The saved
+  settings are read from the active profile without changing any files. A
+  missing or damaged primary can use its backup. An inaccessible profile or
+  primary, a profile change during lookup, or saved settings without a usable
+  snapshot stops the check before it reads keys or makes requests. The custom
+  key command is not used.
 * Nothing else. `APPDATA` and `LOCALAPPDATA` point at a throwaway folder
   under %TEMP% before the first `stt_app` import, so the real history and
   recordings are unreachable.
@@ -110,27 +112,30 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _release_check_common as common
-import _release_check_provider_plan as plan
 
 # The real APPDATA, before the redirect below replaces it: the saved routing
 # settings are read from there (read-only).
-REAL_APPDATA = os.environ.get("APPDATA")
+REAL_APPDATA = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
 SANDBOX = common.make_sandbox("stt_release_providers_")
 common.redirect_this_process_to(SANDBOX)
 common.add_src_to_sys_path()
 
+import _release_check_provider_plan as plan  # noqa: E402
+
 from stt_app.config import (  # noqa: E402
-    APP_NAME,
     DEFAULT_ENGINE,
     DEFAULT_REMOTE_MODELS,
-    LEGACY_APP_NAME,
     REMOTE_MODEL_LIST_ENGINES,
     REMOTE_MODEL_ROSTERS,
     STREAMING_ENGINES,
     VALID_ENGINES,
     offered_listed_model,
 )
-from stt_app.secret_store import KeyringSecretStore  # noqa: E402
+from stt_app.secret_store import (  # noqa: E402
+    ENDPOINT_KEY_PROVIDERS,
+    KeyringSecretStore,
+    provider_api_key,
+)
 from stt_app.settings_store import LISTED_MODEL_ENGINES, AppSettings  # noqa: E402
 from stt_app.transcriber import base as transcriber_base  # noqa: E402
 from stt_app.transcriber.factory import create_transcriber  # noqa: E402
@@ -550,12 +555,32 @@ def main() -> int:
     except ValueError as exc:
         raise common.MissingPrerequisite(str(exc)) from exc
 
-    routing = plan.real_settings_fields(REAL_APPDATA, (APP_NAME, LEGACY_APP_NAME))
+    try:
+        routing = plan.real_settings_fields(REAL_APPDATA)
+    except (OSError, ValueError) as exc:
+        raise common.MissingPrerequisite(
+            "Cannot verify the saved provider routes. "
+            "Check the active profile's routes in Settings before retrying."
+        ) from exc
     # Which fields were found, never their values: an endpoint can name a
     # private resource.
     checks.details["saved_routing_fields_used"] = sorted(routing)
     store = KeyringSecretStore(migrate_legacy_keys=False)
-    available = {engine: store.has_api_key(engine) for engine in engines}
+    available = {}
+    for engine in engines:
+        if engine in ENDPOINT_KEY_PROVIDERS:
+            settings = settings_for(engine, "auto", routing)
+            endpoint = getattr(settings, f"{engine}_endpoint")
+            available[engine] = bool(
+                provider_api_key(
+                    store,
+                    engine,
+                    endpoint=endpoint,
+                    allow_legacy=settings.allows_legacy_endpoint_key(engine, endpoint),
+                )
+            )
+        else:
+            available[engine] = store.has_api_key(engine)
     checks.details["providers_with_a_key"] = available
     cases: list[dict[str, object]] = []
     checks.details["cases"] = cases

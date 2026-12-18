@@ -310,7 +310,7 @@ def test_changed_connection_configuration_rejects_a_running_test(
     provider = "azure" if change == "endpoint" else "deepgram"
     connection_store = ProviderConnectionTestStore(tmp_path / "test-results.json")
     dialog, app, _secrets = _make_dialog(
-        AppSettings(azure_endpoint="https://azure.example"),
+        AppSettings(azure_endpoint="https://old.cognitiveservices.azure.com"),
         {provider: "original-key"},
         connection_store,
     )
@@ -332,7 +332,7 @@ def test_changed_connection_configuration_rejects_a_running_test(
     elif change == "remove":
         dialog._provider_remove_buttons[provider].click()
     elif change == "endpoint":
-        dialog.azure_endpoint_edit.setText("https://another.example")
+        dialog.azure_endpoint_edit.setText("https://new.cognitiveservices.azure.com")
     else:
         combo = dialog._provider_region_combos[provider]
         combo.setCurrentIndex(combo.findData("eu"))
@@ -390,7 +390,7 @@ def test_clearing_azure_endpoint_prevents_using_the_saved_endpoint(
             return True, "Previous endpoint worked"
 
     dialog, app, _secrets = _make_dialog(
-        AppSettings(azure_endpoint="https://azure.example"),
+        AppSettings(azure_endpoint="https://old.cognitiveservices.azure.com"),
         {"azure": "stored-key"},
         ProviderConnectionTestStore(tmp_path / "results.json"),
     )
@@ -399,6 +399,7 @@ def test_clearing_azure_endpoint_prevents_using_the_saved_endpoint(
         azure_provider, "AzureLlmSpeechTranscriber", UnexpectedAzureTranscriber
     )
     dialog.azure_endpoint_edit.clear()
+    dialog._provider_key_edits["azure"].setText("typed-key")
     dialog._provider_test_buttons["azure"].click()
 
     assert calls == []

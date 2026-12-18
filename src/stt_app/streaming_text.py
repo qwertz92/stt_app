@@ -25,15 +25,9 @@ class StreamingTextState:
         self.last_partial_text = ""
 
     def apply_partial_append_only(self, partial_text: str) -> StreamingTextAppend:
-        text = normalize_stream_text(partial_text)
-        candidate_text = append_only_stream_partial_candidate(
-            self.last_partial_text,
-            text,
-            min_overlap_words=max(
-                2,
-                self.stable_word_guard + self.revision_word_window,
-            ),
-        )
+        # Each partial contains the entire session. Keep only a prefix the
+        # two provider hypotheses actually share, even when a phrase repeats.
+        candidate_text = normalize_stream_text(partial_text)
         previous_partial = self.last_partial_text
         previous_committed = self.committed_text
         # Deliberately NOT joining a candidate that has lost the committed
@@ -138,6 +132,39 @@ def retarget_tail(old_whole: str, new_whole: str, tail: str) -> str | None:
         return None
     if not prefix:
         return new_whole.strip()
+    return tail_after_prefix(prefix, new_whole)
+
+
+def edited_append_tail(
+    prefix: str, old_whole: str, old_tail: str, new_whole: str
+) -> str | None:
+    """Follow an edit after the actual or unchanged displayed prefix.
+
+    A provider may revise case or punctuation between a live paste and its
+    final text. An edit of just the visible ending preserves that boundary.
+    Require the same committed words, and never add revised punctuation
+    from a different spelling behind the already pasted prefix.
+    """
+    tail = tail_after_prefix(prefix, new_whole)
+    if tail is not None:
+        return tail
+    visible = tail_prefix(old_whole, old_tail)
+    if not visible or visible == prefix:
+        return None
+    words = split_stream_words(prefix)
+    shown = split_stream_words(visible)
+    if len(words) != len(shown) or _same_words_prefix_len(words, shown) != len(words):
+        return None
+    edited = normalize_stream_text(new_whole)
+    if edited == visible:
+        return ""
+    if not edited.startswith(visible + " "):
+        return None
+    return stream_insertion_text(prefix, edited[len(visible) :])
+
+
+def tail_after_prefix(prefix: str, new_whole: str) -> str | None:
+    """An edit's exact suffix after the words actually sent to the window."""
     folded_new = normalize_stream_text(new_whole)
     if folded_new == prefix:
         return ""
@@ -169,60 +196,6 @@ def common_prefix_len(left: list[str], right: list[str]) -> int:
         if left[idx].lower() != right[idx].lower():
             return idx
     return size
-
-
-def append_only_stream_partial_candidate(
-    previous_text: str,
-    current_text: str,
-    *,
-    min_overlap_words: int = 2,
-) -> str:
-    """Extend ``previous`` with whatever ``current`` adds past their overlap.
-
-    ``current`` is the provider's **whole-session text**, whose head is the
-    start of the dictation. An overlap between the end of what is accumulated
-    and the start of the session can only be a coincidence, and
-    ``min_overlap_words``, counted in real words, is the only thing standing in
-    its way.
-
-    A version that accepted one real word (the threshold the removed Whisper
-    rolling window needed for its seams) let marks supply the corroboration:
-    `_stream_word_key` strips punctuation so every mark matches every other
-    mark. A provider revising a guessed sentence-final mark then produced a
-    2-token overlap with one real word: accepted, the revised-away mark welded in verbatim, and
-    `committed_text` stopped being a prefix of anything the provider would send
-    again -- so live insertion froze for the rest of the session, the
-    stop-time recovery returned nothing, and the overlay still showed the
-    correct transcript, so nothing reported the loss. Measured on an eleven-
-    partial session: three words never reached the document.
-    """
-    previous = normalize_stream_text(previous_text)
-    current = normalize_stream_text(current_text)
-    if not previous or not current:
-        return current
-
-    previous_words = split_stream_words(previous)
-    current_words = split_stream_words(current)
-    if common_prefix_len(previous_words, current_words) == len(previous_words):
-        return current
-    if _same_words_prefix_len(previous_words, current_words) == len(previous_words):
-        # The same words, only with marks or casing added: a model that
-        # attaches a comma or period to the previous word one chunk later
-        # (Nemotron), or a formatted turn (AssemblyAI). The overlap branch
-        # below kept the previous text, so the mark was dropped before the
-        # word was even inserted. No word changes here, so nothing already
-        # in the document is retyped (`committed_text` is compared as words
-        # and keeps its own spelling).
-        return current
-
-    overlap = _suffix_prefix_overlap_len(previous_words, current_words)
-    threshold = max(1, int(min_overlap_words))
-    # The threshold counts real words, because marks match each other and
-    # would otherwise supply the corroboration.
-    if _substantive_word_count(current_words[:overlap]) >= threshold:
-        merged = previous_words + current_words[overlap:]
-        return " ".join(merged).strip()
-    return current
 
 
 def compute_stream_locked_prefix(
@@ -304,40 +277,8 @@ def append_only_stream_finalize_tail(
     return append_only_stream_extension_tail(committed, last_partial_text)
 
 
-def _suffix_prefix_overlap_len(left: list[str], right: list[str]) -> int:
-    max_size = min(len(left), len(right))
-    for size in range(max_size, 0, -1):
-        left_tail = left[-size:]
-        right_head = right[:size]
-        # Equal length by construction: both are `size`-long slices.
-        if all(
-            _stream_words_match(a, b)
-            for a, b in zip(left_tail, right_head, strict=True)
-        ):
-            return size
-    return 0
-
-
 def _stream_words_match(left: str, right: str) -> bool:
     return _stream_word_key(left) == _stream_word_key(right)
-
-
-def _substantive_word_count(words: list[str]) -> int:
-    """How many of `words` carry a word, rather than only punctuation.
-
-    `_stream_word_key` strips `_WORD_EDGE_MARKS` from both ends, so "...", "!", "?!"
-    and ":" all key to the empty string and therefore match each other. Two
-    such tokens cleared a two-word overlap threshold with no lexical
-    agreement at all, and the merge treats a cleared threshold as "two
-    overlapping windows agreed on the seam" -- the corroboration it is
-    allowed to advance the floor on.
-
-    Counted rather than refused in `_stream_words_match`: a genuine seam may
-    contain a standalone mark ("hallo ... welt"), and making the mark itself
-    non-matching would break the whole three-word overlap down to nothing
-    instead of scoring it as the two real words it is.
-    """
-    return sum(1 for word in words if _stream_word_key(word))
 
 
 # Marks that can stand at a word's edge without making it another word:

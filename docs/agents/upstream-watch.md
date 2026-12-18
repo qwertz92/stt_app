@@ -6,6 +6,18 @@ more than 7 days old) and the two dates; this file holds everything else. Moved 
 `AGENTS.md` on 2026-12-09, because Codex loads only the first 32,768 bytes of that file
 and the detail below had pushed its last sections past that limit.
 
+## Upstream decoder check on 2026-12-18
+
+The public [PR head f8caabee](https://github.com/huggingface/transformers.js/commit/f8caabee5bb3d7093c1fb88f7c656ebae72b5028)
+passed all 13 Cohere Transcribe 2 tests on Linux with Node 24.22.3 and
+ONNX Runtime 1.31.1. The ten fixture files matched the public
+[fixture revision](https://huggingface.co/nico-martin/tiny-cohere-ast-v2-test/tree/668dbaad3fe9868b99d3022c1d6b455b940add75).
+The ownership test failed on 2e8e114b and passed on a1b5a3de and f8caabee.
+The retained cache stays alive and unused encoder outputs are released once.
+This tests lifetime with synthetic buffers. It cannot measure GPU memory or
+latency. Keep the vendor package and the ONNX Runtime pin pending the
+separate release and hardware checks below.
+
 ## Check on 2026-12-17
 
 Both ONNX Runtime issues remain open (no new replies since 2026-12-09).

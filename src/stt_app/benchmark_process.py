@@ -1,8 +1,8 @@
 """Launch and stream the out-of-process local benchmark.
 
 ``run_benchmark_cases`` here is a drop-in replacement for the pure function in
-``local_benchmark`` with the *same* signature and return type, but it runs the
-benchmark in a child process (see ``benchmark_worker``) and translates the
+``local_benchmark`` for installed models, but it runs the benchmark in a child
+process (see ``benchmark_worker``) and translates the
 streamed JSON events back into the same ``progress_callback`` / ``case_callback``
 calls. This keeps the Qt UI responsive during a benchmark (the heavy model
 loading/inference never runs in the GUI process) while leaving the settings
@@ -132,6 +132,7 @@ def _stream_benchmark_process(
     cases: list[BenchmarkCase] = []
     error_message: str | None = None
     canceled = False
+    completed = False
 
     stream_finished = False
     try:
@@ -176,6 +177,8 @@ def _stream_benchmark_process(
                 canceled = True
             elif event == "error":
                 error_message = _error_message_to_keep(item, error_message)
+            elif event == "done":
+                completed = True
     finally:
         if stream_finished:
             try:
@@ -194,11 +197,18 @@ def _stream_benchmark_process(
     if canceled:
         raise BenchmarkCancelled("Benchmark canceled.")
     return_code = process.poll()
-    if return_code not in (0, None):
+    if return_code is None:
+        raise RuntimeError("Benchmark worker did not exit after closing its output.")
+    if return_code != 0:
         tail = "\n".join(stderr_tail).strip()
         raise RuntimeError(
             tail
             or f"Benchmark worker exited with code {return_code} after "
+            f"streaming {len(cases)} completed case(s)."
+        )
+    if not completed:
+        raise RuntimeError(
+            "Benchmark worker exited without reporting completion after "
             f"streaming {len(cases)} completed case(s)."
         )
     return cases
@@ -321,6 +331,10 @@ def start_benchmark_process(options_path: Path) -> subprocess.Popen[str]:
     # own events survive that (json.dumps escapes to ASCII), so it is
     # exactly the "library noise on stdout" the worker documents as ignored.
     env["PYTHONIOENCODING"] = "utf-8"
+    # Faster-whisper can look up a tokenizer independently of its model's
+    # local_files_only flag if the cached tokenizer disappears during load.
+    # Set this before either Hugging Face library is imported in the worker.
+    env["HF_HUB_OFFLINE"] = "1"
     command = benchmark_command(options_path, env)
     cwd = None if getattr(sys, "frozen", False) else str(_repo_root())
     return subprocess.Popen(

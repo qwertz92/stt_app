@@ -4,12 +4,16 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from conftest import FakeSettingsStore, FakeWindowFocusHelper, make_controller
 
 import stt_app.text_inserter as text_inserter
+from stt_app import clipboard_copy
+from stt_app.clipboard_owner import RECEIPT_READ, RECEIPT_UNREAD, PasteReceipt
 from stt_app.config import (
     CLIPBOARD_RESTORE_RETRY_ATTEMPTS,
     CLIPBOARD_RESTORE_RETRY_DELAY_S,
 )
+from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import (
     INPUT,
     ClipboardContentionError,
@@ -728,12 +732,12 @@ def test_a_failure_after_the_paste_keystroke_is_never_retryable():
 
     The road is WM_PASTE, because that is where a post-keystroke verification
     still happens inside the call. After a SendInput paste the same read
-    failure now falls to the deferred restore, which leaves the clipboard
-    alone and logs `outcome=skipped_changed` -- nothing to report to a caller
-    that was told, correctly, that the paste succeeded.
+    failure falls to the deferred restore, which retries the clipboard check.
     """
     inserter = TextInserter(
-        backend=_ClipboardBusyAfterPaste(), sleep_fn=lambda seconds: None
+        backend=_ClipboardBusyAfterPaste(),
+        sleep_fn=lambda seconds: None,
+        schedule_fn=RecordingScheduler(),
     )
 
     with pytest.raises(TextInsertionError) as excinfo:
@@ -1016,7 +1020,7 @@ def test_auto_mode_does_not_paste_again_after_a_partial_sendinput(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda target_hwnd=None: wm_paste_calls.append(target_hwnd) or True,
+        lambda target_hwnd=None, **_kwargs: wm_paste_calls.append(target_hwnd) or True,
     )
 
     with pytest.raises(TextMayHaveBeenPastedError):
@@ -1039,7 +1043,7 @@ def test_auto_mode_still_falls_back_when_nothing_was_delivered(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda target_hwnd=None: wm_paste_calls.append(target_hwnd) or True,
+        lambda target_hwnd=None, **_kwargs: wm_paste_calls.append(target_hwnd) or True,
     )
 
     assert backend.send_paste_with_mode("auto", target_hwnd=4321) == "wm_paste"
@@ -1622,6 +1626,26 @@ def test_a_foreground_change_before_the_keystroke_aborts_the_paste():
     assert backend.state["text"] == "old"
 
 
+@pytest.mark.parametrize("mode", ["auto", "send_input"])
+@pytest.mark.parametrize("foreground", [9999, None])
+def test_the_initial_foreground_must_match_the_selected_top_level_window(
+    mode, foreground
+):
+    backend = ForegroundAwareBackend(foreground=foreground)
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+
+    with pytest.raises(TextInsertionError, match="foreground window changed"):
+        inserter.insert_text_with_options(
+            "hello",
+            target_hwnd=123,
+            paste_mode=mode,
+            expected_foreground_hwnd=4242,
+        )
+
+    assert backend.calls == []
+    assert backend.state["text"] == "old"
+
+
 def test_an_unchanged_foreground_still_pastes():
     """The other side of the cut: the same transaction with nobody switching."""
     backend = ForegroundAwareBackend(foreground=4242)
@@ -1631,7 +1655,10 @@ def test_an_unchanged_foreground_still_pastes():
     )
 
     assert inserter.insert_text_with_options(
-        "hello", target_hwnd=123, paste_mode="send_input"
+        "hello",
+        target_hwnd=123,
+        paste_mode="send_input",
+        expected_foreground_hwnd=4242,
     )
 
     assert "paste:123" in backend.calls
@@ -1640,21 +1667,30 @@ def test_an_unchanged_foreground_still_pastes():
     )
 
 
-def test_the_wm_paste_road_does_not_re_read_the_foreground():
-    """WM_PASTE addresses a window handle, so the focus is irrelevant to it."""
-    backend = ForegroundAwareBackend(foreground=4242)
-    backend.paste_mode = "wm_paste"
-
-    def sleep(_seconds):
-        backend.foreground = 9999
-
-    inserter = TextInserter(backend=backend, sleep_fn=sleep)
+def test_a_deliberate_background_wm_paste_does_not_re_read_the_foreground(monkeypatch):
+    """A direct background send already has the control it should address."""
+    clipboard = _NotOpenClipboard()
+    backend = _backend_on(clipboard, monkeypatch)
+    foreground_reads = []
+    sent = []
+    monkeypatch.setattr(
+        backend, "get_foreground_window", lambda: foreground_reads.append(4242) or 4242
+    )
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
 
     assert inserter.insert_text_with_options(
-        "hello", target_hwnd=123, paste_mode="wm_paste"
+        "hello",
+        target_hwnd=123,
+        paste_mode="wm_paste",
     )
 
-    assert "paste:123" in backend.calls
+    assert sent == [(123, text_inserter.WM_PASTE)]
+    assert foreground_reads == [4242]
 
 
 class ModifierAwareBackend(ForegroundAwareBackend):
@@ -2955,6 +2991,516 @@ def _not_open_backend(clipboard, monkeypatch):
     return backend, pasted
 
 
+def _streaming_clipboard_controller(monkeypatch, *, keep):
+    clipboard = _NotOpenClipboard()
+    backend, _pasted = _not_open_backend(clipboard, monkeypatch)
+    focus = FakeWindowFocusHelper()
+    monkeypatch.setattr(backend, "get_foreground_window", focus.get_foreground_window)
+    scheduler = RecordingScheduler()
+    clock = FakeClock()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler, clock=clock
+    )
+    monkeypatch.setattr(clipboard_copy, "_writer", inserter.copy_text)
+    settings = AppSettings(keep_transcript_in_clipboard=keep)
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(settings),
+        text_inserter=inserter,
+        window_focus_helper=focus,
+    )
+    controller._streaming_recording = True
+    controller._active_session_mode = "streaming"
+    controller._audio_capture = object()
+    controller._target_window_handle = focus.current
+    controller._target_focus_signature = focus.get_focus_signature()
+    controller._stream_text_state.stable_word_guard = 0
+    controller._stream_text_state.revision_word_window = 0
+    return controller, clipboard, backend, scheduler, clock
+
+
+@pytest.mark.parametrize("has_tail", [True, False])
+@pytest.mark.parametrize("new_copy", [None, "other text", "same text"])
+def test_keeping_full_stream_transcript_waits_for_the_last_paste(
+    monkeypatch, has_tail, new_copy
+):
+    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._on_transcription_partial("first words")
+    controller._on_transcription_partial("first words")
+    assert clipboard.text == "first words"
+    controller._audio_capture = None
+    transcript = "First words again." if has_tail else "First words."
+    controller._on_transcription_ready(transcript)
+    pending_text = " again." if has_tail else "first words"
+
+    # Ctrl+V reaches the target on a later event-loop turn.
+    assert clipboard.text == pending_text
+    assert len(scheduler.pending) == 1
+    if new_copy == "same text":
+        opens = _count_opens_from_now(clipboard)
+
+        def copy_on_open():
+            opens["hook"] = None
+            clipboard.EmptyClipboard()
+            clipboard.SetClipboardText(pending_text, CF_UNICODETEXT)
+
+        opens["hook"] = copy_on_open
+    elif new_copy:
+        clipboard.EmptyClipboard()
+        clipboard.SetClipboardText(new_copy, CF_UNICODETEXT)
+    clock.advance(scheduler.pending[0].delay_s)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == (
+        pending_text if new_copy == "same text" else new_copy or transcript
+    )
+    assert scheduler.pending == []
+    controller.shutdown()
+
+
+def _batch_clipboard_controller(monkeypatch, tmp_path):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    controller._active_session_mode = "batch"
+    controller._streaming_recording = False
+    controller._audio_capture = None
+    return controller, clipboard, backend, scheduler, clock
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("explicit_copy", [True, False])
+def test_overlay_batch_edit_updates_kept_clipboard_after_sendinput(
+    monkeypatch, tmp_path, queued, explicit_copy
+):
+    controller, clipboard, _backend, scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+    if queued:
+        controller._on_transcription_ready("earlier")
+        controller._target_window_handle, controller._target_focus_signature = (
+            controller._current_insert_target()
+        )
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "batch", source_recording_id=""
+        )
+        controller._on_transcription_ready("batch original", request_token=1)
+        assert clipboard.text == "earlier"
+        clock.advance(3)
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_ready("batch original")
+
+    _edit_stream(controller, monkeypatch, True, "batch edited")
+    assert clipboard.text == "batch original"
+    if explicit_copy:
+        assert clipboard_copy.copy_text("batch original")
+    clock.advance(3)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == ("batch original" if explicit_copy else "batch edited")
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("explicit_copy", [True, False])
+def test_history_edit_follows_a_retention_write_that_just_finished(
+    monkeypatch, tmp_path, explicit_copy
+):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, _backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    controller._audio_capture = None
+    controller._on_transcription_ready("first second")
+    assert clipboard.text == " second"
+    clock.advance(3)
+
+    original_pending = controller._text_inserter.kept_paste_pending
+
+    def finish_after_reading_pending(paste):
+        pending = original_pending(paste)
+        assert scheduler.fire_pending() == 1
+        assert clipboard.text == "first second"
+        if explicit_copy:
+            assert clipboard_copy.copy_text("first second")
+        return pending
+
+    monkeypatch.setattr(
+        controller._text_inserter, "kept_paste_pending", finish_after_reading_pending
+    )
+    _edit_stream(controller, monkeypatch, False, "first corrected")
+    scheduler.fire_pending()
+    assert clipboard.text == ("first second" if explicit_copy else "first corrected")
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("retry", ["f10_again", "f10_failed", "insert_failed"])
+@pytest.mark.parametrize("copy_at", [None, "during_read", "after_read"])
+def test_overlay_edit_follows_a_kept_manual_batch_paste(
+    monkeypatch, tmp_path, retry, copy_at
+):
+    controller, clipboard, backend, scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        if retry == "f10_again":
+            controller._on_transcription_ready("batch original")
+            clock.advance(3)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(backend, "send_paste_with_mode", refuse_send)
+                controller._on_transcription_ready("batch original")
+            assert len(controller._insertable_undelivered()) == 1
+
+        if retry == "insert_failed":
+            controller.insert_failed_text()
+        else:
+            controller.repaste_last_transcript()
+        assert not controller._insertable_undelivered()
+        assert clipboard.text == "batch original"
+
+        if copy_at == "after_read":
+            clock.advance(3)
+            assert clipboard_copy.copy_text("new user copy")
+        _edit_stream(controller, monkeypatch, True, "batch edited")
+        assert controller._last_history_entry.text == "batch edited"
+        if copy_at == "after_read":
+            assert clipboard.text == "new user copy"
+        else:
+            assert clipboard.text == "batch original"
+            assert len(scheduler.pending) == 1
+            if copy_at == "during_read":
+                assert clipboard_copy.copy_text("batch original")
+            clock.advance(3)
+            assert scheduler.fire_pending() == 1
+            assert clipboard.text == (
+                "batch original" if copy_at == "during_read" else "batch edited"
+            )
+    finally:
+        controller.shutdown()
+
+
+def test_an_overlay_edit_cannot_replace_a_joined_manual_paste(monkeypatch, tmp_path):
+    controller, clipboard, backend, _scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "send_paste_with_mode", refuse_send)
+            for text in ("batch one", "batch two"):
+                controller._target_window_handle, controller._target_focus_signature = (
+                    controller._current_insert_target()
+                )
+                controller._on_transcription_ready(text)
+        assert len(controller._insertable_undelivered()) == 2
+
+        # An active batch capture lets the retry paste but keeps its joined
+        # text from taking over the overlay's separately editable entry.
+        controller._audio_capture = object()
+        controller.repaste_last_transcript()
+        controller._audio_capture = None
+        assert not controller._insertable_undelivered()
+        assert controller._last_history_entry.text == "batch two"
+        assert clipboard.text == "batch one batch two"
+
+        clock.advance(3)
+        _edit_stream(controller, monkeypatch, True, "batch two edited")
+        assert controller._last_history_entry.text == "batch two edited"
+        assert clipboard.text == "batch one batch two"
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("background", ["same text", "other text", "joined result"])
+def test_kept_manual_batch_paste_and_edit_follow_the_successful_offer(
+    monkeypatch, tmp_path, background
+):
+    controller, clipboard, backend, scheduler, clock = _batch_clipboard_controller(
+        monkeypatch, tmp_path
+    )
+    text = "same text"
+    shown = controller._append_transcript_history(
+        text, controller.settings, "batch", source_recording_id="shown"
+    )
+    other = (
+        None
+        if background == "joined result"
+        else controller._append_transcript_history(
+            background, controller.settings, "batch", source_recording_id="other"
+        )
+    )
+    assert shown is not None
+    assert (other is None) == (background == "joined result")
+    controller._set_last_transcript(text, shown)
+    controller._delivered_after_shown = (background, other)
+
+    def refuse_send(*_args, **_kwargs):
+        raise TextInsertionError("Paste was not sent")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(backend, "send_paste_with_mode", refuse_send)
+            controller.repaste_last_transcript()
+        assert controller._insert_action_entry == other
+        assert not controller._insert_action_rows
+        controller.insert_failed_text()
+        assert clipboard.text == background
+        assert (controller._last_transcript, controller._last_history_entry) == (
+            background,
+            other,
+        )
+
+        if other is None:
+            assert not controller.edit_last_transcript()
+            assert clipboard.text == background
+        else:
+            _edit_stream(controller, monkeypatch, True, "other edit")
+            assert controller._last_history_entry.text == "other edit"
+            assert (
+                controller._last_history_entry.source_recording_id
+                == other.source_recording_id
+            )
+            assert clipboard.text == background
+            clock.advance(3)
+            assert scheduler.fire_pending() == 1
+            assert clipboard.text == "other edit"
+        assert shown in controller._history_store.load()
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("updated", ["first", "changed prefix"])
+def test_retiring_a_queued_tail_keeps_the_edited_full_transcript(
+    monkeypatch, tmp_path, updated
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    _edit_stream(controller, monkeypatch, False, updated)
+    assert clipboard.text == "first"
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    scheduler.fire_pending()
+    assert delivered == ["first"]
+    assert clipboard.text == updated
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_stream_waits_for_its_own_ambiguous_live_paste(monkeypatch, final):
+    controller, clipboard, backend, _scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    delivered = []
+
+    def send(_mode, **_kwargs):
+        delivered.append(clipboard.text)
+        if len(delivered) == 1:
+            raise TextMayHaveBeenPastedError("slow target")
+        return "send_input"
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", send)
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    assert clipboard.text == "first"
+    if final:
+        controller._audio_capture = None
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "streaming", source_recording_id=""
+        )
+        controller._on_transcription_ready("first second", request_token=1)
+    else:
+        controller._on_transcription_partial("first second")
+        controller._on_transcription_partial("first second")
+
+    assert clipboard.text == "first"
+    assert delivered == ["first"]
+    clock.advance(2)
+    if final:
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_partial("first second")
+    assert delivered == ["first"]
+    clock.advance(1)
+    if final:
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_partial("first second")
+        controller._audio_capture = None
+
+    assert delivered == ["first", " second"]
+    controller.shutdown()
+
+
+def _paced_tail(monkeypatch, tmp_path, *, refuse=False):
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    controller, clipboard, backend, scheduler, clock = _streaming_clipboard_controller(
+        monkeypatch, keep=True
+    )
+    controller._history_store = TranscriptHistoryStore(tmp_path / "history.json")
+    delivered = []
+
+    def send(_mode, **_kwargs):
+        delivered.append(clipboard.text)
+        if len(delivered) == 1:
+            raise TextMayHaveBeenPastedError("slow target")
+        if refuse and len(delivered) == 2:
+            raise TextInsertionError("target refused")
+        return "send_input"
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", send)
+    controller._on_transcription_partial("first")
+    controller._on_transcription_partial("first")
+    controller._audio_capture = None
+    controller._active_request_token = 1
+    controller._register_transcription_job(
+        1, controller.settings, "streaming", source_recording_id=""
+    )
+    controller._on_transcription_ready("first second", request_token=1)
+    return controller, clipboard, scheduler, clock, delivered
+
+
+def _edit_stream(controller, monkeypatch, via_overlay, text):
+    from stt_app.transcript_edit_dialog import TranscriptEditDialog
+    from stt_app.transcript_history import edited_entry
+
+    if via_overlay:
+        monkeypatch.setattr(TranscriptEditDialog, "get_text", lambda *_: text)
+        assert controller.edit_last_transcript()
+    else:
+        entry = controller._last_history_entry
+        assert controller._history_store.update_entry_text(entry, text) == 1
+        controller.on_history_entry_edited(entry, edited_entry(entry, text))
+
+
+@pytest.mark.parametrize("overlay", [True, False])
+@pytest.mark.parametrize("before_dispatch", [True, False])
+def test_edits_never_replace_an_in_flight_append_with_the_whole_transcript(
+    monkeypatch, tmp_path, overlay, before_dispatch
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    if before_dispatch:
+        _edit_stream(controller, monkeypatch, overlay, "first corrected")
+        assert clipboard.text == "first"
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    if not before_dispatch:
+        _edit_stream(controller, monkeypatch, overlay, "first corrected")
+    tail = " corrected" if before_dispatch else " second"
+    assert delivered == ["first", tail]
+    assert clipboard.text == tail
+    clock.advance(3)
+    scheduler.fire_pending()
+    assert clipboard.text == "first corrected"
+    assert controller._last_transcript == "first corrected"
+    controller.shutdown()
+
+
+def test_repasting_after_the_paced_tail_inserts_the_whole_dictation(
+    monkeypatch, tmp_path
+):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    clock.advance(3)
+    controller.repaste_last_transcript()
+    assert delivered == ["first", " second", "first second"]
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("text", ["first", "different start second"])
+def test_an_edit_without_a_safe_tail_retires_the_automatic_append(
+    monkeypatch, tmp_path, text
+):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    _edit_stream(controller, monkeypatch, False, text)
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first"]
+    assert controller._last_transcript == text
+    assert not controller._deferred_background_results
+    assert not controller._jobs
+    controller.shutdown()
+
+
+def test_refused_paced_tail_offers_only_the_spaced_edit(monkeypatch, tmp_path):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path, refuse=True
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert controller._insert_action_text == " second"
+    _edit_stream(controller, monkeypatch, False, "first corrected")
+    controller.insert_failed_text()
+    assert delivered == ["first", " second", " corrected"]
+    controller.shutdown()
+
+
+def test_the_paced_tail_is_not_coalesced_with_a_later_batch(monkeypatch, tmp_path):
+    controller, _clipboard, _scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    controller._target_window_handle, controller._target_focus_signature = (
+        controller._current_insert_target()
+    )
+    controller._register_transcription_job(
+        2, controller.settings, "batch", source_recording_id=""
+    )
+    controller._on_transcription_ready("later", request_token=2)
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first", " second"]
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    assert delivered == ["first", " second", "later"]
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("external_copy", [True, False])
+def test_only_the_latest_edit_can_replace_the_append(
+    monkeypatch, tmp_path, external_copy
+):
+    controller, clipboard, scheduler, clock, delivered = _paced_tail(
+        monkeypatch, tmp_path
+    )
+    clock.advance(3)
+    controller._on_paste_pace_timeout()
+    _edit_stream(controller, monkeypatch, True, "first edit")
+    if external_copy:
+        clipboard.EmptyClipboard()
+        clipboard.SetClipboardText(" second", CF_UNICODETEXT)
+    _edit_stream(controller, monkeypatch, False, "first latest")
+    assert len(scheduler.pending) == 1
+    assert delivered == ["first", " second"]
+    clock.advance(3)
+    scheduler.fire_pending()
+    assert clipboard.text == (" second" if external_copy else "first latest")
+    controller.shutdown()
+
+
 def _copy_after_next_close(clipboard):
     close = clipboard.CloseClipboard
 
@@ -2964,6 +3510,38 @@ def _copy_after_next_close(clipboard):
         clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
 
     clipboard.CloseClipboard = close_and_copy
+
+
+@pytest.mark.parametrize("opens_before_contention", [0, 1], ids=["capture", "write"])
+def test_an_initial_open_failure_forbids_automatic_copy(
+    monkeypatch, opens_before_contention
+):
+    original_formats = {CF_UNICODETEXT: _GUTEN_TAG, CF_DIB: b"screenshot"}
+    clipboard = _NotOpenClipboard(contents=original_formats.items(), text="Guten Tag")
+    backend, pasted = _not_open_backend(clipboard, monkeypatch)
+    backend._retry_sleep_s = 0
+    open_clipboard = clipboard.OpenClipboard
+    opens = 0
+
+    def open_around_contention():
+        nonlocal opens
+        opens += 1
+        if 0 < opens - opens_before_contention <= backend._retry_count:
+            raise clipboard.Win32Error("Another process has the clipboard open")
+        return open_clipboard()
+
+    clipboard.OpenClipboard = open_around_contention
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+
+    with pytest.raises(TextInsertionError, match="Failed to open clipboard") as raised:
+        inserter.insert_text_with_options("transcript")
+
+    assert not raised.value.allow_clipboard_fallback
+    assert not pasted
+    assert clipboard.payloads == original_formats
+
+    inserter.copy_text("explicitly copied transcript")
+    assert clipboard.text == "explicitly copied transcript"
 
 
 @pytest.mark.parametrize("restore_clipboard", [True, False])
@@ -3108,6 +3686,257 @@ def test_a_copy_while_failed_write_recovery_cannot_open_is_left_untouched(monkey
     assert not raised.value.allow_clipboard_fallback
 
 
+@pytest.mark.parametrize("after_paste", [False, True])
+@pytest.mark.parametrize("foreign_copy", [False, True])
+def test_a_busy_verification_after_writing_a_transcript_retries_restore(
+    monkeypatch, after_paste, foreign_copy
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG), (CF_DIB, b"the screenshot")],
+        text="Guten Tag",
+    )
+    inserter, backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    pasted = []
+
+    def paste(mode, **_kwargs):
+        pasted.append(clipboard.text)
+        held["on"] = True
+        return mode
+
+    monkeypatch.setattr(backend, "send_paste_with_mode", paste)
+    if not after_paste:
+        inserter._sleep_fn = lambda _seconds: held.update(on=True)
+
+    expected_error = (
+        TextMayHaveBeenPastedError if after_paste else ClipboardContentionError
+    )
+    with pytest.raises(expected_error) as raised:
+        inserter.insert_text_with_options("transcript", paste_mode="wm_paste")
+
+    assert not raised.value.allow_clipboard_fallback
+    assert pasted == (["transcript"] if after_paste else [])
+    assert clipboard.text == "transcript"
+    assert len(scheduler.pending) == 1
+
+    held["on"] = False
+    if foreign_copy:
+        clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == ("new copy" if foreign_copy else "Guten Tag")
+    if not foreign_copy:
+        assert clipboard.payloads[CF_DIB] == b"the screenshot"
+    assert scheduler.pending == []
+    assert reports == []
+
+
+@pytest.mark.parametrize("pending", ["none", "ours", "foreign"])
+@pytest.mark.parametrize("foreign_after_failure", [False, True])
+def test_a_failed_app_copy_restores_the_contents_it_actually_replaced(
+    monkeypatch, pending, foreign_after_failure
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG), (CF_DIB, b"the screenshot")],
+        text="Guten Tag",
+    )
+    inserter, _backend, scheduler, reports, _held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    if pending != "none":
+        inserter.insert_text_with_options("transcript")
+    write_text = clipboard.SetClipboardText
+    if pending == "foreign":
+        write_text("new copy", CF_UNICODETEXT)
+
+    def fail_copy(text, format_id):
+        if text == "copy from app":
+            raise OSError("the new contents could not be written")
+        return write_text(text, format_id)
+
+    clipboard.SetClipboardText = fail_copy
+    clipboard.calls.clear()
+    with pytest.raises(ClipboardEmptiedError):
+        inserter.copy_text("copy from app")
+
+    assert clipboard.payloads == {}
+    assert clipboard.calls.count("open") == 1, "capture and write used separate opens"
+    assert len(scheduler.pending) == 1
+    if foreign_after_failure:
+        write_text("latest copy", CF_UNICODETEXT)
+    assert scheduler.fire_pending() == 1
+
+    if foreign_after_failure:
+        assert clipboard.text == "latest copy"
+    elif pending == "foreign":
+        assert clipboard.text == "new copy"
+    else:
+        assert clipboard.text == "Guten Tag"
+        assert clipboard.payloads[CF_DIB] == b"the screenshot"
+    assert scheduler.pending == []
+    assert reports == []
+
+
+def test_a_failed_app_copy_does_not_inherit_a_foreign_post_close_marker(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write = clipboard.SetClipboardText
+    close = clipboard.CloseClipboard
+
+    def foreign_copy_after_close():
+        close()
+        clipboard.CloseClipboard = close
+        write("new copy", CF_UNICODETEXT)
+        held["on"] = True
+
+    def write_or_fail(text, format_id):
+        if text == "copy from app":
+            raise OSError("the new contents could not be written")
+        write(text, format_id)
+        if text == "transcript":
+            clipboard.CloseClipboard = foreign_copy_after_close
+
+    clipboard.SetClipboardText = write_or_fail
+    with pytest.raises(ClipboardContentionError):
+        inserter.insert_text_with_options("transcript")
+    assert len(scheduler.pending) == 1
+    assert clipboard.text == "new copy"
+
+    held["on"] = False
+    with pytest.raises(ClipboardEmptiedError):
+        inserter.copy_text("copy from app")
+    assert clipboard.text is None
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "new copy"
+    assert reports == []
+
+
+def test_an_unconfirmed_app_copy_restores_the_contents_it_replaced(monkeypatch):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+
+    def lose_close(text, format_id):
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+
+    clipboard.SetClipboardText = lose_close
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text("copy from app")
+
+    assert clipboard.text == "copy from app"
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "copy from app"
+    assert len(scheduler.pending) == 1
+    held["on"] = False
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "Guten Tag"
+    assert reports == []
+
+
+@pytest.mark.parametrize("foreign_on_close", [False, True])
+@pytest.mark.parametrize("paste_again", [False, True])
+def test_an_unconfirmed_app_copy_leaves_a_newer_formatted_copy_alone(
+    monkeypatch, foreign_on_close, paste_again
+):
+    copied_text = "copy from app"
+    html = b"<b>copy from app</b>"
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+    close = clipboard.CloseClipboard
+
+    def foreign_copy():
+        clipboard.EmptyClipboard()
+        write_text(copied_text, CF_UNICODETEXT)
+        clipboard.order.append(HTML_FORMAT)
+        clipboard.payloads[HTML_FORMAT] = html
+
+    def close_with_foreign_copy():
+        clipboard.CloseClipboard = close
+        try:
+            close()
+        finally:
+            foreign_copy()
+
+    def lose_close(text, format_id):
+        clipboard.SetClipboardText = write_text
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+        if foreign_on_close:
+            clipboard.CloseClipboard = close_with_foreign_copy
+
+    clipboard.SetClipboardText = lose_close
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text(copied_text)
+
+    held["on"] = False
+    if not foreign_on_close:
+        foreign_copy()
+
+    (old_restore,) = scheduler.pending
+    if paste_again:
+        assert inserter.insert_text_with_options("next transcript")
+        old_restore.run()
+        assert clipboard.text == "next transcript"
+
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == copied_text
+    assert clipboard.payloads[HTML_FORMAT] == html
+    assert scheduler.pending == []
+    assert reports == []
+
+
+def test_an_unconfirmed_app_copy_does_not_use_a_counter_sampled_after_losing_the_open(
+    monkeypatch,
+):
+    copied_text = "copy from app"
+    html = b"<b>copy from app</b>"
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    inserter, _backend, scheduler, reports, held = _inserter_on_a_holdable_clipboard(
+        clipboard, monkeypatch
+    )
+    write_text = clipboard.SetClipboardText
+
+    def lost_open(_format_id):
+        raise _PywintypesError(ERROR_CLIPBOARD_NOT_OPEN, "EnumClipboardFormats", "")
+
+    def lose_open_during_write(text, format_id):
+        write_text(text, format_id)
+        clipboard.close_not_open = 1
+        held["on"] = True
+        clipboard.EmptyClipboard()
+        write_text(copied_text, CF_UNICODETEXT)
+        clipboard.order.append(HTML_FORMAT)
+        clipboard.payloads[HTML_FORMAT] = html
+        clipboard.EnumClipboardFormats = lost_open
+
+    clipboard.SetClipboardText = lose_open_during_write
+    with pytest.raises(ClipboardContentionError):
+        inserter.copy_text(copied_text)
+
+    assert clipboard.text == copied_text
+    assert clipboard.payloads[HTML_FORMAT] == html
+    assert scheduler.pending == []
+    assert len(reports) == 1
+
+
 @pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
 def test_a_copy_after_a_failed_restore_is_left_untouched(monkeypatch, mode):
     clipboard = _NotOpenClipboard(contents=[(CF_DIB, b"the screenshot")])
@@ -3182,7 +4011,7 @@ def test_a_failed_clipboard_mutation_without_a_sequence_is_not_replayed(
     assert len(reports) == 1
 
 
-@pytest.mark.parametrize("changed", ["foreground", "clipboard", "modifier"])
+@pytest.mark.parametrize("changed", ["foreground", "control", "clipboard", "modifier"])
 @pytest.mark.parametrize("zeroes", [1, text_inserter.SENDINPUT_RETRY_ATTEMPTS])
 def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, zeroes):
     clipboard = _NotOpenClipboard(
@@ -3190,16 +4019,19 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
     )
     backend = _backend_on(clipboard, monkeypatch)
     foreground = 100
+    same_control = True
     modifiers_released = True
     wm_paste_calls = []
     attempts = 0
 
     def deliver(count):
-        nonlocal attempts, foreground, modifiers_released
+        nonlocal attempts, foreground, same_control, modifiers_released
         attempts += 1
         if attempts == zeroes:
             if changed == "foreground":
                 foreground = 101
+            elif changed == "control":
+                same_control = False
             elif changed == "clipboard":
                 clipboard.SetClipboardText("new copy", CF_UNICODETEXT)
             else:
@@ -3215,7 +4047,7 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+        lambda hwnd, **_kwargs: wm_paste_calls.append(hwnd) or True,
     )
     inserter = TextInserter(
         backend=backend, sleep_fn=lambda _s: None, schedule_fn=RecordingScheduler()
@@ -3223,12 +4055,227 @@ def test_auto_rechecks_the_paste_guards_after_zero_events(monkeypatch, changed, 
 
     with pytest.raises(TextInsertionError):
         inserter.insert_text_with_options(
-            "transcript", target_hwnd=100, paste_mode="auto"
+            "transcript",
+            target_hwnd=100,
+            paste_mode="auto",
+            focus_guard=lambda: same_control,
         )
 
     assert send_input.batches == [4] * zeroes
     assert wm_paste_calls == []
     assert clipboard.text == ("new copy" if changed == "clipboard" else "Guten Tag")
+
+
+@pytest.mark.parametrize("mode", ["wm_paste", "auto"])
+@pytest.mark.parametrize(
+    ("target", "root", "can_paste"),
+    [(100, 100, True), (101, 100, True), (201, 200, False), (301, 0, False)],
+)
+def test_native_wm_paste_keeps_the_control_in_the_selected_window(
+    monkeypatch, mode, target, root, can_paste
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    monkeypatch.setattr(backend, "get_foreground_window", lambda: 100)
+    monkeypatch.setattr(backend, "_get_focused_hwnd", lambda **_options: target)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+
+    def get_ancestor(hwnd, flag):
+        assert hwnd == target and flag == 2  # GA_ROOT, which follows parents
+        return root
+
+    clipboard.user32.GetAncestor = _Win32Stub(get_ancestor)
+    sent = []
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+    send_input_attempts = []
+
+    def refuse_send_input(**_kwargs):
+        send_input_attempts.append(True)
+        raise text_inserter._SendInputNoEventsError("SendInput sent no events.")
+
+    monkeypatch.setattr(backend, "send_ctrl_v", refuse_send_input)
+    inserter = TextInserter(backend=backend, sleep_fn=lambda _s: None)
+    options = {
+        "target_hwnd": target,
+        "paste_mode": mode,
+        "expected_foreground_hwnd": 100,
+    }
+
+    if can_paste:
+        assert inserter.insert_text_with_options("transcript", **options)
+        assert sent == [(target, text_inserter.WM_PASTE)]
+    else:
+        with pytest.raises(TextInsertionError, match="selected window") as raised:
+            inserter.insert_text_with_options("transcript", **options)
+        assert not isinstance(raised.value, TextMayHaveBeenPastedError)
+        assert sent == []
+
+    assert clipboard.text == "Guten Tag"
+    assert send_input_attempts == ([True] if mode == "auto" else [])
+
+
+@pytest.mark.parametrize("mode", ["wm_paste", "auto"])
+@pytest.mark.parametrize("change", ["field", "window", "before_entry"])
+def test_a_native_wm_paste_refuses_focus_changed_since_selection(
+    monkeypatch, mode, change
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    foreground = 200 if change == "before_entry" else 100
+    focused = 101
+    clipboard.user32.GetForegroundWindow = _Win32Stub(lambda: foreground)
+    clipboard.user32.GetWindowThreadProcessId = _Win32Stub(lambda *_args: 1)
+    clipboard.user32.GetAncestor = _Win32Stub(lambda *_args: 100)
+
+    def read_gui_thread(_thread_id, info):
+        info._obj.hwndFocus = focused
+        return True
+
+    clipboard.user32.GetGUIThreadInfo = _Win32Stub(read_gui_thread)
+    sent = []
+    monkeypatch.setattr(
+        backend,
+        "_send_message_timeout_result",
+        lambda hwnd, message, _timeout: sent.append((hwnd, message)) or (True, 0),
+    )
+
+    def change_focus():
+        nonlocal focused, foreground
+        if change == "field":
+            focused = 102
+        else:
+            foreground = 200
+
+    def send_no_input(**_kwargs):
+        change_focus()
+        raise text_inserter._SendInputNoEventsError("SendInput sent no events.")
+
+    monkeypatch.setattr(backend, "send_ctrl_v", send_no_input)
+
+    def settle(_seconds):
+        if mode == "wm_paste":
+            change_focus()
+
+    inserter = TextInserter(backend=backend, sleep_fn=settle)
+
+    with pytest.raises(TextInsertionError, match="changed") as raised:
+        inserter.insert_text_with_options(
+            "transcript", target_hwnd=101, paste_mode=mode, expected_foreground_hwnd=100
+        )
+
+    assert not isinstance(raised.value, TextMayHaveBeenPastedError)
+    if change == "field":
+        assert not raised.value.allow_clipboard_fallback
+    assert sent == []
+    assert clipboard.text == "Guten Tag"
+
+
+@pytest.mark.parametrize("mode", ["send_input", "auto"])
+def test_native_sendinput_uses_foreground_without_sending_to_the_child(
+    monkeypatch, mode
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    monkeypatch.setattr(backend, "get_foreground_window", lambda: 100)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+    monkeypatch.setattr(backend, "wait_for_paste_target_ready", lambda *_a: True)
+    delivered = []
+    monkeypatch.setattr(
+        backend, "send_ctrl_v", lambda **_kwargs: delivered.append(clipboard.text)
+    )
+    scheduler = RecordingScheduler()
+    inserter = TextInserter(
+        backend=backend, sleep_fn=lambda _s: None, schedule_fn=scheduler
+    )
+
+    assert inserter.insert_text_with_options(
+        "transcript", target_hwnd=201, paste_mode=mode, expected_foreground_hwnd=100
+    )
+    assert delivered == ["transcript"]
+    assert scheduler.fire_pending() == 1
+    assert clipboard.text == "Guten Tag"
+
+
+@pytest.mark.parametrize("mode", ["auto", "send_input"])
+@pytest.mark.parametrize("change", ["before_send", "before_retry", None])
+def test_controller_binds_non_live_paste_to_the_newly_selected_native_field(
+    monkeypatch, mode, change
+):
+    clipboard = _NotOpenClipboard(
+        contents=[(CF_UNICODETEXT, _GUTEN_TAG)], text="Guten Tag"
+    )
+    backend = _backend_on(clipboard, monkeypatch)
+    focus = FakeWindowFocusHelper()
+    # The field on the recording snapshot no longer has focus when the
+    # result is ready. The field currently selected in that window is valid.
+    focus.current_focus = focus.current_caret = 102
+    monkeypatch.setattr(backend, "get_foreground_window", focus.get_foreground_window)
+    monkeypatch.setattr(backend, "wait_for_modifier_release", lambda: True)
+    monkeypatch.setattr(backend, "modifiers_released", lambda: True)
+    monkeypatch.setattr(backend, "wait_for_paste_target_ready", lambda *_args: True)
+    monkeypatch.setattr(text_inserter, "SENDINPUT_RETRY_SLEEP_S", 0)
+
+    def change_focus():
+        focus.current_focus = focus.current_caret = 103
+
+    def settle(_seconds):
+        if change == "before_send":
+            change_focus()
+
+    delivered = []
+
+    def deliver(count):
+        if change == "before_retry" and focus.current_focus == 102:
+            change_focus()
+            return 0
+        delivered.append((focus.current_focus, clipboard.text))
+        return count
+
+    send_input = _FakeSendInput(deliver)
+    monkeypatch.setattr(text_inserter.ctypes, "WinDLL", _fake_user32(send_input))
+    copied = []
+    monkeypatch.setattr("stt_app.controller.copy_text", copied.append)
+    scheduler = RecordingScheduler()
+    controller, _ = make_controller(
+        text_inserter=TextInserter(
+            backend=backend, sleep_fn=settle, schedule_fn=scheduler
+        ),
+        window_focus_helper=focus,
+        settings_store=FakeSettingsStore(AppSettings(paste_mode=mode)),
+    )
+    captured = focus.capture_target_signature()
+
+    inserted = controller._insert_text_at_target(
+        "transcript",
+        restore_focus=True,
+        target_handle=captured[0],
+        target_signature=captured,
+    )
+
+    if change is None:
+        assert inserted
+        assert delivered == [(102, "transcript")]
+        assert scheduler.fire_pending() == 1
+    else:
+        assert delivered == []
+        assert not inserted
+        assert not controller._last_insert_may_have_pasted
+        assert controller._insert_action_text == "transcript"
+        assert send_input.batches == ([4] if change == "before_retry" else [])
+    assert copied == []
+    assert clipboard.text == "Guten Tag"
 
 
 def test_auto_does_not_fall_back_after_only_ctrl_down_was_sent(monkeypatch):
@@ -3239,7 +4286,7 @@ def test_auto_does_not_fall_back_after_only_ctrl_down_was_sent(monkeypatch):
     monkeypatch.setattr(
         backend,
         "_send_wm_paste",
-        lambda hwnd: wm_paste_calls.append(hwnd) or True,
+        lambda hwnd, **_kwargs: wm_paste_calls.append(hwnd) or True,
     )
 
     with pytest.raises(TextInsertionError) as raised:
@@ -4437,7 +5484,7 @@ def test_paste_pace_is_zero_after_a_wm_paste():
     assert inserter.paste_pace_remaining_s() == 0.0
 
 
-def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
+def test_paste_pace_gives_an_ambiguous_plain_send_the_full_read_window():
     clock = FakeClock(100.0)
     backend = SequencedGatedBackend()
 
@@ -4451,6 +5498,7 @@ def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
         schedule_fn=RecordingScheduler(),
         clock=clock,
         restore_delay_s=1.5,
+        receipt_wait_s=3,
     )
 
     with pytest.raises(TextMayHaveBeenPastedError):
@@ -4458,7 +5506,66 @@ def test_paste_pace_counts_a_keystroke_that_may_have_gone_out():
             "transcript A", target_hwnd=321, paste_mode="send_input"
         )
 
-    assert inserter.paste_pace_remaining_s() == pytest.approx(1.5)
+    assert inserter.paste_pace_remaining_s() == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("mode", ["send_input", "wm_paste"])
+@pytest.mark.parametrize("ends_with", ["read", "copy", "deadline"])
+def test_a_possibly_sent_unread_offer_keeps_the_receipt_pace(mode, ends_with):
+    clock = FakeClock(100.0)
+    backend = SequencedGatedBackend()
+    scheduler = RecordingScheduler()
+    released = []
+    offered_sequence = None
+    verdict = RECEIPT_UNREAD
+
+    def offer(text, target_hwnd):
+        nonlocal offered_sequence
+        backend.set_clipboard_text(text)
+        offered_sequence = backend.get_clipboard_sequence_number()
+        return text_inserter.ClipboardMarker(sequence=offered_sequence, offer=1)
+
+    def ambiguous_send(mode, target_hwnd=None):
+        raise TextMayHaveBeenPastedError("the target may still paste the transcript")
+
+    backend.offer_clipboard_text = offer
+    backend.note_paste_keystroke = lambda _offer: None
+    backend.offer_intact = lambda _offer: (
+        backend.get_clipboard_sequence_number() == offered_sequence
+    )
+    backend.paste_receipt = lambda _offer: PasteReceipt(verdict, "test")
+    backend.release_offer = released.append
+    backend.send_paste_with_mode = ambiguous_send
+    inserter = TextInserter(
+        backend=backend,
+        sleep_fn=lambda _s: None,
+        schedule_fn=scheduler,
+        clock=clock,
+        restore_delay_s=1.5,
+        receipt_wait_s=3.0,
+    )
+
+    with pytest.raises(TextMayHaveBeenPastedError):
+        inserter.insert_text_with_options(
+            "transcript A", target_hwnd=321, paste_mode=mode
+        )
+
+    assert released == [1]
+    assert scheduler.calls == []
+    assert inserter.pending_receipt_id() is None
+    clock.advance(2.0)
+    assert inserter.paste_pace_remaining_s() == pytest.approx(1.0)
+
+    if ends_with == "read":
+        assert backend.get_clipboard_text() == "transcript A"
+        verdict = RECEIPT_READ
+    elif ends_with == "copy":
+        inserter.copy_text("explicit copy")
+        assert backend.get_clipboard_text() == "explicit copy"
+    else:
+        clock.advance(1.0)
+    assert inserter.paste_pace_remaining_s() == 0.0
+    assert scheduler.calls == []
 
 
 def test_paste_pace_ignores_a_transaction_that_never_sent_a_keystroke():

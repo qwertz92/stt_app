@@ -38,8 +38,10 @@ from .base import (
     AudioInput,
     ITranscriber,
     ProgressReporter,
+    RemoteStreamAudio,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -170,7 +172,7 @@ _ELEVENLABS_LANGUAGE_CODES = {
 }
 
 
-class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
+class ElevenLabsTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
     def __init__(
         self,
         api_key: str,
@@ -265,8 +267,12 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to ElevenLabs and waiting for transcription..."
             )
+            self._raise_if_batch_upload_canceled()
             with open_request(
-                req, timeout=self._request_timeout_s, provider_name="ElevenLabs"
+                req,
+                timeout=self._request_timeout_s,
+                provider_name="ElevenLabs",
+                check_upload=self._raise_if_batch_upload_canceled,
             ) as resp:
                 payload = resp.read()
 
@@ -297,7 +303,7 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
                 f"ElevenLabs transcription failed (HTTP {exc.code})"
                 f"{http_error_suffix(exc, self._scrub)}"
             ) from exc
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except Exception as exc:
             raise TranscriptionError(
@@ -374,6 +380,7 @@ class ElevenLabsTranscriber(ProgressReporter, ITranscriber):
                 websocket_module=websocket,
                 on_partial=on_partial,
                 on_error=on_error,
+                audio_cancellation=self._take_stream_audio_cancellation(),
             )
             self._stream_session = session
         try:

@@ -61,6 +61,9 @@ def run_from_options(options: dict) -> int:
             threads=int(options.get("threads", 0)),
             model_dir=str(options.get("model_dir", "")),
             webgpu_devices=webgpu_devices,
+            # The benchmark only measures installed models. A model can go
+            # missing between inventory and load, including in a frozen probe.
+            offline_mode=True,
             progress_callback=progress_callback,
             case_callback=case_callback,
             # Cancellation is driven by the parent terminating this process;

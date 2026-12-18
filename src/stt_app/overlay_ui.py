@@ -1325,6 +1325,19 @@ class OverlayUI(QtWidgets.QWidget):
         self._insert_button.setVisible(show_insert)
         self._cancel_button.setVisible(not (show_retry or show_insert))
 
+    def retire_retry_offer(self) -> None:
+        """A successful import resolved the recording this Retry represented."""
+        if self._state != "Error" or not self._retry_button.isEnabled():
+            return
+        self._sync_action_slot("Error", OVERLAY_ERROR_ACTION_NONE)
+        if not self.detail_is_being_read:
+            self.set_state(
+                "Error",
+                "The failed recording was transcribed and saved in History.",
+                copy_text=self._copy_text,
+                error_action=OVERLAY_ERROR_ACTION_NONE,
+            )
+
     def _on_retry_clicked(self) -> None:
         # Armed before the request goes out: the controller answers it within
         # this call, and that is what puts Cancel under the cursor. A refused

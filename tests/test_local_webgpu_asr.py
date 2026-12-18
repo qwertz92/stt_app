@@ -1871,8 +1871,7 @@ def test_a_machine_without_a_gpu_stops_restarting_the_child(monkeypatch, tmp_pat
 
 
 def test_a_gpu_that_comes_back_re_arms_the_retry(monkeypatch, tmp_path):
-    """The cap is per fallback event, not per process: once a GPU load has
-    succeeded, the next fallback is a new event and gets its own retry."""
+    """A successful GPU transcription lets the next fallback get a fresh retry."""
     runner = tmp_path / "runner.mjs"
     runner.write_text("", encoding="utf-8")
     processes: list[_FakeProcess] = []
@@ -2348,3 +2347,178 @@ def test_the_granite_runner_sends_ibms_instruction_and_loads_the_published_dtype
     assert 'decoder_model_merged: "q4f16"' in source
     assert "audio_encoder: dtype" in source
     assert 'new Set(["granite-speech-5.0-2b"])' in source
+
+
+def test_exited_runner_still_delivers_its_final_stdout_line():
+    transcriber = LocalOnnxWebGpuTranscriber(model_size="cohere-transcribe-2.0")
+    process = _FakeProcess()
+
+    class ExitAtPoll(queue.Queue):
+        def get(self, *args, **kwargs):
+            if process.returncode is None:
+                process.returncode = 1
+                self.put('{"retryLoad":true}')
+                state.stdout_done.set()
+                raise queue.Empty
+            return super().get(*args, **kwargs)
+
+    state = local_webgpu_asr._NodeProcessState(process, ExitAtPoll(), deque())
+    assert transcriber._read_json_message(state, time.monotonic() + 1) == {
+        "retryLoad": True
+    }
+
+
+@pytest.mark.parametrize("failure", ["inference_error", "crash"])
+@pytest.mark.parametrize("source_change", ["unchanged", "replaced", "replaced_at_open"])
+def test_native_wav_device_fallback_never_uses_replacement(
+    monkeypatch, tmp_path, failure, source_change
+):
+    audio_path = tmp_path / "input.wav"
+    replacement_path = tmp_path / "replacement.wav"
+    fmt = _wav_fmt_base(1, 16)
+    original = _wav_bytes(fmt, struct.pack("<h", 1000))
+    replacement = _wav_bytes(fmt, struct.pack("<h", 2000))
+    audio_path.write_bytes(original)
+    replacement_path.write_bytes(replacement)
+    # A same-size replacement can carry the original modified timestamp.
+    original_stat = audio_path.stat()
+    os.utime(
+        replacement_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns)
+    )
+    runner = tmp_path / "runner.mjs"
+    runner.touch()
+    transcriber = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", node_path="node", runner_path=runner
+    )
+    reads = []
+
+    def connect_runner(state):
+        first = not state.prior_device_errors
+        if first:
+            state.stdout_queue.put(
+                '{"type":"device-attempt","device":"webgpu","retryLoad":true}'
+            )
+        state.stdout_queue.put(
+            json.dumps({"ok": True, "device": "webgpu" if first else "dml"})
+        )
+
+        class RequestPipe(io.StringIO):
+            def write(self, line):
+                count = super().write(line)
+                request = json.loads(line)
+                if request["command"] != "transcribe":
+                    return count
+                path = Path(request["audioPath"])
+                if not first and source_change == "replaced_at_open":
+                    replacement_path.replace(path)
+                reads.append((path, path.read_bytes()))
+                response = {"id": request["id"], "ok": True, "text": "transcript"}
+                if first:
+                    if source_change == "replaced":
+                        replacement_path.replace(audio_path)
+                    if failure == "crash":
+                        state.process.returncode = 1
+                        state.process.wait = lambda timeout=None: 1
+                        state.stdout_done.set()
+                        return count
+                    response.update(
+                        ok=False,
+                        runtimeFailed=True,
+                        retryLoad=True,
+                        fallbackErrors=["webgpu: inference failed"],
+                    )
+                state.stdout_queue.put(json.dumps(response))
+                return count
+
+        state.process.stdin = RequestPipe()
+
+    monkeypatch.setattr(transcriber, "_ensure_snapshot", lambda: tmp_path)
+    monkeypatch.setattr(
+        local_webgpu_asr, "_ensure_js_runtime_available", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        transcriber, "_spawn_runner", lambda *_args, **_kwargs: _FakeProcess()
+    )
+    monkeypatch.setattr(transcriber, "_start_reader_threads", connect_runner)
+
+    try:
+        if source_change != "unchanged":
+            with pytest.raises(TranscriptionError, match="WAV file changed"):
+                transcriber.transcribe_batch(audio_path)
+            expected_reads = [(audio_path, original)]
+            if source_change == "replaced_at_open":
+                expected_reads.append((audio_path, replacement))
+            assert reads == expected_reads
+        else:
+            assert transcriber.transcribe_batch(audio_path) == "transcript"
+            assert reads == [(audio_path, original), (audio_path, original)]
+    finally:
+        transcriber.close()
+
+
+@pytest.mark.parametrize("end", ["ready", "cancel", "timeout", "spawn"])
+def test_fallback_holds_the_same_package_lease_until_the_last_runner_exits(
+    monkeypatch, tmp_path, end
+):
+    runner = tmp_path / "runner.mjs"
+    runner.touch()
+    model = LocalOnnxWebGpuTranscriber(
+        "cohere-transcribe-2.0-nano", node_path="node", runner_path=runner
+    )
+    clock = [0.0]
+    leases = []
+    starts = []
+    releases = []
+
+    def preflight(*args, **kwargs):
+        lease = SimpleNamespace(release=lambda: releases.append(len(starts)))
+        leases.append(lease)
+        return lease
+
+    def spawn(*_args, start_at):
+        assert start_at == len(starts)
+        if start_at and end == "spawn":
+            raise OSError("child start refused")
+        process = _FakeProcess()
+        starts.append(process)
+        return process
+
+    def reply(_state, deadline):
+        clock[0] += 2
+        if len(starts) == 1:
+            if end == "timeout":
+                clock[0] = deadline + 1
+            return {
+                "ok": False,
+                "fallbackErrors": ["webgpu: failed"],
+                "retryLoad": True,
+            }
+        return {"ok": True, "device": "cpu"}
+
+    monkeypatch.setattr(
+        local_webgpu_asr, "time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr(local_webgpu_asr, "_ensure_js_runtime_available", preflight)
+    monkeypatch.setattr(model, "_ensure_snapshot", lambda: tmp_path)
+    monkeypatch.setattr(model, "_spawn_runner", spawn)
+    monkeypatch.setattr(model, "_start_reader_threads", lambda _state: None)
+    monkeypatch.setattr(model, "_read_json_message", reply)
+    model.set_cancel_check(lambda: end == "cancel" and bool(starts))
+    try:
+        if end == "ready":
+            model.preload_model()
+            assert model.runtime_start_ms_total == 4_000
+            assert not releases
+        else:
+            error = {
+                "cancel": TranscriptionCanceled,
+                "timeout": TranscriptionError,
+                "spawn": OSError,
+            }[end]
+            with pytest.raises(error):
+                model.preload_model()
+    finally:
+        model.close()
+    assert len(leases) == 1
+    assert all(process.poll() is not None for process in starts)
+    assert releases == [len(starts)]

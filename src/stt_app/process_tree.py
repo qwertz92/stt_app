@@ -145,16 +145,21 @@ class _WindowsJob:
         call for its whole timeout.
         """
         process_handle = int(process._handle)  # type: ignore[attr-defined]
-        adopted = bool(
-            self._kernel32.AssignProcessToJobObject(self._handle, process_handle)
-        )
+        adopted = self.adopt_handle(process_handle)
         if self._ntdll.NtResumeProcess(process_handle) < 0:
             process.kill()
             raise OSError("the key command's process could not be resumed")
         return adopted
 
+    def adopt_handle(self, process_handle: int) -> bool:
+        """Register a child whose owner already holds its process handle."""
+        return bool(
+            self._kernel32.AssignProcessToJobObject(self._handle, process_handle)
+        )
+
     def terminate(self) -> None:
-        self._kernel32.TerminateJobObject(self._handle, 1)
+        if not self._kernel32.TerminateJobObject(self._handle, 1):
+            raise OSError(self._get_last_error(), "TerminateJobObject failed")
 
     def close(self) -> None:
         if self._handle:

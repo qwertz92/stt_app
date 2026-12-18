@@ -23,18 +23,39 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   `uv sync --locked`, `npm ci`, Ruff, tests, audit; any worktree change is
   rejected; version bumping prepares all edits and rolls back on a failed
   write.
-- **`create_release.py` runs the workflow's `npm audit` before it changes
-  anything** (2026-10-17). On 2026-10-10 `--version 0.12.1` pushed `main` and
+- **Prepare releases in a temporary detached Git worktree.** Audit the
+  checked-out lockfile, bump the version, lock dependencies, and run the
+  local gates there. Use the caller's Python interpreter and put only the
+  candidate's source directory on `PYTHONPATH` for pytest and its children.
+  Recheck the operator's `main` and clean tree before publishing. Compare
+  the candidate commit with the exact base and verified metadata, including
+  Git blob IDs and file modes. Push the verified commit by ID, sign an
+  annotated tag for it, verify the tag, and push the tag object by ID.
+  Remove the temporary worktree on success or failure. Once a bump reaches
+  remote `main`, the operator uses `git fetch` and `git merge --ff-only`
+  from a clean `main` to update the checkout, including before `--resume-tag`.
+  A retry verifies release metadata and audits a missing tag from a detached
+  worktree at the signed tag's commit. Decode Git's checkout path as UTF-8
+  so a Windows temporary directory with non-ASCII characters works.
+- **Keep release tags immutable on the server.** The publishing workflow
+  checks that the tag identifies the built commit, that the commit is on the
+  fetched `main`, and that the remote tag still names the same object. GitHub's
+  release operations use the tag name after those checks. Prevent tag updates
+  and deletions through the server-side rules for release tags to close that
+  interval. A tag push runs the workflow from the tag's commit, so a commit
+  predating the guards cannot apply them. Compare the tag and intended commit
+  before a manual push.
+- **`create_release.py` runs the workflow's `npm audit` before the
+  version bump** (2026-10-17). On 2026-10-10 `--version 0.12.1` pushed `main` and
   the tag, then "Windows Release" failed at `npm audit --omit=dev
   --package-lock-only --audit-level=moderate` on a sharp advisory
   (GHSA-wq5f-xc86-pv6w, fixed by `dc998a9`), leaving a tag with no release.
   The audit asks npm's live advisory database, so its verdict moves with no
   change to the repository: a green push-time run, or a pytest run a minute
   ago, says nothing about it.
-  - **Where**: `_ensure_javascript_audit_passes`, right after the branch and
-    clean-tree checks and before the version bump, so a failure has nothing to
-    restore. It runs **whatever `--skip-tests` says** (seconds, and no other
-    check can stand in for it).
+  - `_ensure_javascript_audit_passes` checks the candidate worktree before
+    the version bump and also runs before retrying a missing tag. It runs
+    even with `--skip-tests`.
   - **It fails closed**: a non-zero exit (an advisory, or an unreachable
     advisory database -- npm's output is printed above the message) and an
     `npm` that is not on PATH both stop the release with a message that says
@@ -78,9 +99,25 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     and reach a deliberately malformed local model config after importing
     the bundled runtime. This probe uses neither a cloud key nor a model
     download. GPU inference is outside the probe's scope.
-  - If pushing a signed tag failed, `create_release.py --resume-tag --version`
-    verifies its identity and signature and compares it to the actual push
-    destination. An installer built with `-SkipBundleBuild` requires the
+  - The local frozen-bundle check requires the benchmark worker's `done`
+    event and a clean exit. Its main pass selects one cached model per
+    runtime, using an installed alternative when the preferred model is
+    unavailable. An empty, valid inventory covers the scan only and leaves
+    inference cases skipped. Its `--node-models` pass counts a device only
+    when a case transcribes on that exact requested device. A CPU transcript
+    from a WebGPU request does not establish WebGPU coverage. Every uncached
+    Node model gets separate `SKIP` rows for WebGPU and CPU.
+  - If pushing a signed tag failed, first fast-forward the clean local `main`
+    to match the actual push destination. `create_release.py --resume-tag --version`
+    verifies the tag's identity and signature. During recovery only, a
+    signed target may be an ancestor of the synchronized main commit.
+    A failure to establish reachability stops recovery. When the remote is
+    missing the tag, reject superseded versions and audit that target before
+    pushing. Read the push destination again after the audit and stop if
+    `main` or the release refs changed. An identical remote tag can be
+    confirmed even after a newer tag lands, after the signature, ancestry and
+    metadata checks pass.
+    An installer built with `-SkipBundleBuild` requires the
     bundle's manifest with the current version and executable SHA-256.
   - **What it does not cover**: the dry run builds the commit it is started
     on, and `create_release.py` then adds the bump commit (`pyproject.toml`,
@@ -109,10 +146,23 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
     services** (the provider tests run against fakes), so run it before a
     release after any roster, request-shape or SDK change: one batch
     request per clip for every remote engine that has a key, realtime for
-    every remote streaming engine, `SKIPPED` for an engine without a key (Azure
-    without an endpoint, custom without a base URL), `--engine NAME` to limit
-    it. It uses paid quota and the user's regions and endpoints, read
-    read-only from the real `settings.json`; the owner decides when to run it.
+    every remote streaming engine, and `SKIPPED` for an engine without a key.
+    Azure and custom checks distinguish a missing endpoint from an unavailable
+    key for the saved endpoint. `--engine NAME` limits the run. It uses paid
+    quota and reads the user's regions and endpoints from the active profile.
+    A missing or damaged primary can use the settings backup. If the primary
+    cannot be opened, it may have newer routes, so the check stops before
+    reading keys or making requests. Require confirmed absence both in the
+    initial check and when selecting a JSON candidate. A newly unavailable
+    settings link cannot authorize an old backup. Stop if neither saved
+    snapshot is usable, if a profile path cannot be resolved, or if the active
+    profile changes during lookup. Read through the resolved directory and
+    check its filesystem identity again before using the routes. A junction
+    retarget or directory replacement can leave the selected path unchanged.
+    A missing `APPDATA` base must have a reachable directory above it. An
+    unresolved junction or symlink can make its children appear missing.
+    Check for a first save again before using defaults for an unsaved profile.
+    No settings file is changed. The owner decides when to run the check.
     `--no-shutdown-probe` skips the separate AssemblyAI upload used to
     check quitting during a batch poll. The diagnostic reads existing
     keyring credentials without migrating them.

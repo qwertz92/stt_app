@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import threading
@@ -26,8 +27,13 @@ from stt_app.main import (
 )
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber import local_webgpu_asr
-from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
+from stt_app.transcript_history import (
+    TranscriptHistoryEntry,
+    TranscriptHistoryStore,
+    unsaved_transcript_failure,
+)
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
+from stt_app.unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from stt_app.update_checker import UpdateCheckResult
 
 
@@ -315,7 +321,9 @@ def test_tray_quit_waits_between_recovered_recordings(monkeypatch):
         last_recording_store=FakeLastRecordingStore(),
         open_history_dialog=lambda: None,
     )
-    recovery = SimpleNamespace(pending_transcriptions=2, failed_transcriptions=0)
+    recovery = SimpleNamespace(
+        pending_transcriptions=2, failed_transcriptions=0, has_unsaved_transcripts=False
+    )
     tray._unfinished_recordings_dialog = recovery
     coordinator = tray._quit_coordinator
     try:
@@ -340,6 +348,79 @@ def test_tray_quit_waits_between_recovered_recordings(monkeypatch):
     finally:
         if coordinator.dialog is not None:
             coordinator.dialog.reject()
+        tray.hide()
+
+
+def test_tray_quit_warns_about_unsaved_text_in_open_recovery(monkeypatch, tmp_path):
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    quits = []
+    monkeypatch.setattr(
+        QtWidgets.QApplication, "quit", staticmethod(lambda: quits.append(True))
+    )
+    store = UnfinishedRecordingStore(tmp_path / "unfinished")
+    path = store.save(b"RIFF", recording_id="recovery", recorded_at=datetime.now(UTC))
+    recovery = UnfinishedRecordingsDialog(
+        recordings=store.list_recordings(),
+        store=store,
+        transcribe=lambda _recording, _progress: (False, ""),
+        keep_dir=tmp_path / "recordings",
+    )
+    tray = _create_tray_icon(
+        app=app,
+        controller=FakeController(),
+        overlay=FakeOverlay(),
+        settings_store=FakeSettingsStore(),
+        secret_store=FakeSecretStore(),
+        app_logger=FakeAppLogger(),
+        last_recording_store=FakeLastRecordingStore(),
+        open_history_dialog=lambda: None,
+    )
+    tray._unfinished_recordings_dialog = recovery
+    coordinator = tray._quit_coordinator
+    text = "Recovered words that never reached History."
+    try:
+        recovery.show()
+        recovery._on_row_finished(
+            str(path),
+            False,
+            unsaved_transcript_failure("History is read-only.", text),
+            "",
+            "",
+            "",
+        )
+        coordinator.request()
+        dialog = coordinator.dialog
+        assert quits == []
+        assert dialog is not None
+        assert "missing from History" in dialog.status_label.text()
+        assert not dialog.wait_button.isEnabled()
+
+        def cancel(_parent, _title, message, _buttons, default):
+            assert "Unfinished recordings" in message
+            assert default == QtWidgets.QMessageBox.Cancel
+            return QtWidgets.QMessageBox.Cancel
+
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", cancel)
+        dialog.quit_now_button.click()
+        assert quits == []
+        assert recovery.isVisible()
+        copied = []
+        monkeypatch.setattr(
+            "stt_app.unfinished_recordings_dialog.copy_text",
+            lambda value: copied.append(value) or True,
+        )
+        recovery.table.clearSelection()
+        assert recovery.copy_transcript_button.isEnabled()
+        recovery.copy_transcript_button.click()
+        assert copied == [text]
+
+        recovery.close()
+        coordinator.request()
+        assert quits == [True]
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+        recovery.close()
         tray.hide()
 
 
@@ -1022,6 +1103,17 @@ def test_restore_overlay_after_settings_save_applies_corner_and_compacts():
     assert overlay.compact_calls == 0, "the save path compacts unconditionally again"
 
 
+def test_restore_overlay_after_settings_save_keeps_readable_running_settings():
+    class _LockedSettings(FakeSettingsStore):
+        def load_for_edit(self):
+            raise PermissionError("primary settings are locked")
+
+    overlay = FakeOverlay()
+    _restore_overlay_after_settings_save(overlay, _LockedSettings())
+    assert overlay.always_on_top_values == []
+    assert overlay.compact_policy_calls == 0
+
+
 def test_restore_after_system_resume_refreshes_hotkeys_and_overlay():
     controller = FakeController()
     overlay = FakeOverlay()
@@ -1354,6 +1446,7 @@ class _NotificationSignals(QtCore.QObject):
     """The controller's out-of-band report signals and nothing else."""
 
     background_transcription_failed = QtCore.Signal(str)
+    unsaved_background_result = QtCore.Signal(int, str)
     background_insertion_failed = QtCore.Signal(str)
     busy_overlay_error = QtCore.Signal(str)
     clipboard_restore_failed = QtCore.Signal(str)
@@ -1451,8 +1544,9 @@ def test_an_error_the_overlay_cannot_show_reaches_the_tray(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("partial_history", [False, True])
 def test_a_transcript_with_a_gap_does_not_complete_its_recording_at_startup(
-    tmp_path,
+    tmp_path, partial_history
 ):
     """The controller keeps the recording of a transcript with a gap marker
     (marked failed), and the startup check must not undo that: it finds the
@@ -1476,6 +1570,11 @@ def test_a_transcript_with_a_gap_does_not_complete_its_recording_at_startup(
         ),
         max_items=20,
     )
+    if partial_history:
+        entries = json.loads(history.path.read_text(encoding="utf-8"))
+        history.path.write_text(
+            json.dumps([*entries, {"text": None}]), encoding="utf-8"
+        )
 
     assert _last_recording_already_transcribed(store, history) is True
     assert store.audio_path.is_file()
@@ -2042,3 +2141,122 @@ def test_a_mode_only_notice_is_titled_for_the_mode(monkeypatch):
         )
 
     assert titles == ["Dictation mode changed", "Speech model updated"]
+
+
+@pytest.fixture
+def startup_messages(monkeypatch):
+    app = SimpleNamespace(
+        setApplicationName=lambda _: None,
+        setWindowIcon=lambda _: None,
+        setQuitOnLastWindowClosed=lambda _: None,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "QtWidgets",
+        SimpleNamespace(QApplication=lambda _: app, QMessageBox=QtWidgets.QMessageBox),
+    )
+    monkeypatch.setattr(main_module, "load_app_icon", lambda: None)
+    for name in (
+        "inject_system_trust_store",
+        "sync_ca_bundle_env_vars",
+        "_set_windows_app_user_model_id",
+        "install_selectable_message_text",
+    ):
+        monkeypatch.setattr(main_module, name, lambda *_: None)
+    messages = []
+
+    def show(**options):
+        messages.append(options)
+        return SimpleNamespace(exec=lambda: None)
+
+    monkeypatch.setattr(main_module, "styled_message_box", show)
+    return messages
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["LockFailedError", "PermissionError", "UnknownError", "profile", "logs"],
+)
+def test_startup_distinguishes_instance_from_profile_failure(
+    monkeypatch, tmp_path, failure, startup_messages
+):
+    def profile():
+        if failure == "profile":
+            raise PermissionError(13, "Access denied", str(tmp_path))
+        return tmp_path
+
+    def logger():
+        raise PermissionError(13, "Access denied", str(tmp_path / "logs"))
+
+    class RefusedLock(QtCore.QLockFile):
+        def tryLock(self, timeout):
+            return failure == "logs"
+
+        def error(self):
+            return getattr(self.LockError, failure)
+
+    monkeypatch.setattr(main_module, "appdata_root", profile)
+    monkeypatch.setattr(main_module, "AppLogger", logger)
+    monkeypatch.setattr(QtCore, "QLockFile", RefusedLock)
+    result = main_module.run()
+    assert len(startup_messages) == 1
+    message = startup_messages[0]
+    if failure == "LockFailedError":
+        assert result == 0
+        assert "already running" in message["text"]
+    else:
+        assert result != 0
+        assert "already running" not in message["text"]
+        assert str(tmp_path) in message["text"]
+        assert message["icon"] == QtWidgets.QMessageBox.Critical
+    if failure == "logs":
+        assert str(tmp_path / "logs") in message["text"]
+
+
+@pytest.mark.parametrize("locked_legacy", [False, True])
+def test_startup_follows_the_migrated_profile_before_starting_services(
+    monkeypatch, tmp_path, locked_legacy, startup_messages
+):
+    legacy = tmp_path / "tts_app"
+    canonical = tmp_path / "stt_app"
+    legacy.mkdir()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(main_module, "appdata_root", lambda: legacy)
+    events = []
+
+    def unexpected_logger():
+        pytest.fail("only the process locking the canonical profile may start")
+
+    class RaceLock(QtCore.QLockFile):
+        def __init__(self, name):
+            super().__init__(name)
+            self.profile = Path(name).parent
+
+        def tryLock(self, timeout):
+            events.append(("lock", self.profile))
+            if self.profile == legacy:
+                legacy.replace(canonical)
+                return locked_legacy
+            return False
+
+        def unlock(self):
+            events.append(("unlock", self.profile))
+
+        def error(self):
+            # The original lock attempt may be refused because the containing
+            # directory just moved. The other process now holds the new lock.
+            if self.profile == legacy:
+                return self.LockError.PermissionError
+            return self.LockError.LockFailedError
+
+    monkeypatch.setattr(main_module, "AppLogger", unexpected_logger)
+    monkeypatch.setattr(QtCore, "QLockFile", RaceLock)
+
+    assert main_module.run() == 0
+    expected = [("lock", legacy)]
+    if locked_legacy:
+        expected.append(("unlock", legacy))
+    expected.append(("lock", canonical))
+    assert events == expected
+    assert len(startup_messages) == 1
+    assert "already running" in startup_messages[0]["text"]

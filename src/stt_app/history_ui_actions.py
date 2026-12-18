@@ -18,6 +18,7 @@ from unicodedata import normalize
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .config import ENGINE_LABELS
+from .persistence import StoreUnavailableError
 from .settings_dialog_helpers import local_model_short_label
 from .transcript_history import (
     TranscriptHistoryEntry,
@@ -198,6 +199,47 @@ def format_history_count_label(
     return f"{count} {noun} stored (limit {limit}); showing only the latest"
 
 
+def history_limit_is_reduced(current: int, requested: int) -> bool:
+    return requested > 0 and (current == 0 or requested < current)
+
+
+def confirm_history_limit_reduction(
+    parent: QtWidgets.QWidget, history_store: TranscriptHistoryStore, limit: int
+) -> int | None:
+    """Count the full history for a retention change, or return None on Cancel."""
+    count = len(history_store.load_for_edit())
+    to_delete = count - limit
+    if to_delete <= 0:
+        return count
+    answer = QtWidgets.QMessageBox.question(
+        parent,
+        "Reduce history size",
+        (
+            f"Reducing the history limit to {limit} will delete "
+            f"{to_delete} oldest entr{'y' if to_delete == 1 else 'ies'}.\n\n"
+            "Do you want to continue?"
+        ),
+        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+        QtWidgets.QMessageBox.No,
+    )
+    return count if answer == QtWidgets.QMessageBox.Yes else None
+
+
+def require_confirmed_history_reduction(
+    history_store: TranscriptHistoryStore,
+    current_limit: int,
+    requested_limit: int,
+    confirmed_count: int | None,
+) -> None:
+    """Reject a reduction that would remove more rows than the user approved."""
+    if not history_limit_is_reduced(current_limit, requested_limit):
+        return
+    if len(history_store.load_for_edit()) > max(requested_limit, confirmed_count or 0):
+        raise StoreUnavailableError(
+            "History changed before the new limit could be saved. Please try again."
+        )
+
+
 def history_import_dialog_dir(history_store: TranscriptHistoryStore) -> str:
     """Default directory for the import file picker: the history store's own folder."""
     path = history_store.path.parent
@@ -338,10 +380,12 @@ def run_history_import(
         return
 
     confirmed_count = len(imported_entries)
+    saved_unlimited_limit = False
     try:
         active_limit = load_limit()
         if active_limit > 0:
-            free_slots = max(0, active_limit - history_store.count())
+            current_count = len(history_store.load_for_edit())
+            free_slots = max(0, active_limit - current_count)
             if confirmed_count > free_slots:
                 decision = prompt_overflow(
                     import_count=confirmed_count,
@@ -351,8 +395,11 @@ def run_history_import(
                 if decision == "free":
                     confirmed_count = free_slots
                 elif decision == "unlimited":
+                    # The history could have become unavailable during the prompt.
+                    history_store.load_for_edit()
                     if not persist_limit(0):
                         return
+                    saved_unlimited_limit = True
                     set_limit_widget(0)
                 else:
                     return
@@ -364,7 +411,10 @@ def run_history_import(
             confirmed_count=confirmed_count,
         )
     except Exception as exc:
-        QtWidgets.QMessageBox.warning(parent, "Import failed", str(exc))
+        message = str(exc)
+        if saved_unlimited_limit:
+            message += "\n\nThe history limit was saved as unlimited."
+        QtWidgets.QMessageBox.warning(parent, "Import failed", message)
         return
 
     if imported_count < confirmed_count:
@@ -387,8 +437,13 @@ def run_history_clear(
     on_cleared: Callable[[], None],
 ) -> None:
     """Confirm and clear the entire transcript history."""
-    count = history_store.count()
-    if count <= 0:
+    try:
+        snapshot = history_store.snapshot_for_clear()
+        count, backup = map(len, snapshot)
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, "Clear failed", str(exc))
+        return
+    if not count and not backup:
         QtWidgets.QMessageBox.information(
             parent,
             "History is empty",
@@ -399,6 +454,12 @@ def run_history_clear(
         parent,
         "Clear history",
         (
+            "The history is empty, but its backup still contains "
+            f"{backup} recoverable entr{'y' if backup == 1 else 'ies'}. "
+            "Permanently clear the backup?"
+        )
+        if backup
+        else (
             "This will permanently clear your entire transcript history "
             f"({count} entr{'y' if count == 1 else 'ies'}).\n\nContinue?"
         ),
@@ -409,12 +470,8 @@ def run_history_clear(
         return
 
     try:
-        history_store.clear()
+        history_store.clear(expected_snapshot=snapshot)
     except Exception as exc:
-        # `count()` above answers 0 for a history with no readable copy, so
-        # this used to be out of reach -- but a locked primary beside a
-        # readable backup answers the backup's count, and the clear is then
-        # reached and refused.
         QtWidgets.QMessageBox.warning(parent, "Clear failed", str(exc))
         return
     on_cleared()

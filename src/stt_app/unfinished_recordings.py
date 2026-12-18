@@ -17,17 +17,23 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
 import wave
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
+from io import BytesIO
 from pathlib import Path
+from typing import BinaryIO
+from uuid import uuid4
 
 from .app_paths import (
     KEPT_RECORDING_NAME_RE,
     KEPT_RECORDING_PREFIX,
     unfinished_recordings_dir,
 )
-from .persistence import atomic_write_bytes
+from .persistence import atomic_write_bytes, publish_new_file
 
 _STAMP_FORMAT = "%Y%m%d_%H%M%S"
 # `unfinished_<stamp>_<id>[.<language>].wav`: neither the id nor the language can
@@ -51,11 +57,28 @@ class UnfinishedRecording:
     size_bytes: int | None
     # The language selection the recording was made under; "" when unknown.
     language_mode: str = ""
+    # When listed beside another WAV with the same ID, only the path identifies it.
+    id_conflict: bool = False
 
 
 def safe_recording_id(recording_id: str) -> str:
     """The id as it can stand in a file name ("" when nothing is left)."""
     return _ID_UNSAFE_RE.sub("-", str(recording_id or "").strip()).strip("-")
+
+
+def recording_audio_matches(path: Path, original: BinaryIO) -> bool:
+    """Compare a file and an audio stream byte for byte without another full copy."""
+    with path.open("rb") as selected:
+        for chunk in iter(partial(selected.read, 1024 * 1024), b""):
+            if original.read(len(chunk)) != chunk:
+                return False
+    return not original.read(1)
+
+
+def recording_files_match(path: Path, original: Path) -> bool:
+    """Compare two audio files without loading either into memory."""
+    with original.open("rb") as audio:
+        return recording_audio_matches(path, audio)
 
 
 def wav_duration_seconds(path: Path) -> float | None:
@@ -75,6 +98,7 @@ class UnfinishedRecordingStore:
     def __init__(self, directory: Path | None = None) -> None:
         # Resolved lazily: building a controller must not create folders.
         self._directory = directory
+        self._save_lock = threading.Lock()
 
     @property
     def directory(self) -> Path:
@@ -89,11 +113,16 @@ class UnfinishedRecordingStore:
         recording_id: str,
         recorded_at: datetime,
         language_mode: str = "",
+        verify_existing: bool = False,
+        allow_new_id_on_scan_error: bool = False,
     ) -> Path | None:
         """Keep one recording; None when the same recording is already kept.
 
         `language_mode` is the language selection it was made under, kept in
         the file name so that its transcription can use it; "" when unknown.
+        When `verify_existing` is set, return an existing path only after its
+        bytes match. A conflicting WAV stays under its ID and the verified save
+        uses the next free suffix. Use this before releasing any other source.
         Raises `OSError` when the file cannot be written.
         """
         if not wav_bytes:
@@ -101,45 +130,118 @@ class UnfinishedRecordingStore:
         safe_id = safe_recording_id(recording_id)
         if not safe_id:
             raise ValueError("a recording id is required")
-        if self.find(safe_id) is not None:
-            return None
         stamp = recorded_at.strftime(_STAMP_FORMAT)
         language = safe_recording_id(language_mode).lower()
         suffix = f".{language}" if language else ""
-        path = self.directory / f"unfinished_{stamp}_{safe_id}{suffix}.wav"
-        atomic_write_bytes(path, bytes(wav_bytes))
-        return path
+        with self._save_lock:
+            if verify_existing:
+                try:
+                    candidate_id, verified = self._verified_save_destination(
+                        safe_id, wav_bytes
+                    )
+                except OSError:
+                    if not allow_new_id_on_scan_error:
+                        raise
+                    # At Quit there is no later write. A folder may still
+                    # allow exclusive creation even when it cannot be listed.
+                    candidate_id = uuid4().hex
+                else:
+                    if verified is not None:
+                        return verified
+            elif self.find(safe_id) is not None:
+                return None
+            else:
+                candidate_id = safe_id
+            path = self.directory / f"unfinished_{stamp}_{candidate_id}{suffix}.wav"
+            atomic_write_bytes(path, bytes(wav_bytes), publish=publish_new_file)
+            return path
+
+    def _verified_save_destination(
+        self, recording_id: str, wav_bytes: bytes
+    ) -> tuple[str, Path | None]:
+        recordings: dict[str, list[Path]] = {}
+        for recording in self.find_all(recording_id, include_suffixed=True):
+            recordings.setdefault(recording.recording_id, []).append(recording.path)
+        for candidate_id in sorted(recordings, key=lambda value: value != recording_id):
+            paths = recordings[candidate_id]
+            for path in paths:
+                try:
+                    if recording_audio_matches(path, BytesIO(wav_bytes)):
+                        return candidate_id, path
+                except OSError:
+                    # A locked file still occupies its ID, but cannot stand in
+                    # for this recording.
+                    pass
+        counter = 1
+        candidate_id = recording_id
+        while candidate_id in recordings:
+            counter += 1
+            candidate_id = f"{recording_id}-{counter}"
+        return candidate_id, None
 
     def find(self, recording_id: str) -> UnfinishedRecording | None:
+        """The oldest recording with this ID. Raises if the scan fails."""
+        return next(iter(self.find_all(recording_id)), None)
+
+    def find_all(
+        self, recording_id: str, *, include_suffixed: bool = False
+    ) -> list[UnfinishedRecording]:
+        """List all matches; optionally include IDs assigned during a conflicting save."""
         safe_id = safe_recording_id(recording_id)
         if not safe_id:
-            return None
-        try:
-            recordings = self.list_recordings()
-        except OSError:
-            return None
-        for recording in recordings:
-            if recording.recording_id == safe_id:
-                return recording
-        return None
+            return []
+        suffix_pattern = (
+            re.compile(rf"{re.escape(safe_id)}-(?:[2-9]|[1-9][0-9]+)")
+            if include_suffixed
+            else None
+        )
+        return [
+            recording
+            for recording in self.list_recordings()
+            if recording.recording_id == safe_id
+            or (
+                suffix_pattern is not None
+                and suffix_pattern.fullmatch(recording.recording_id) is not None
+            )
+        ]
 
-    def list_recordings(self) -> list[UnfinishedRecording]:
+    def list_recordings(
+        self, *, problems: list[str] | None = None
+    ) -> list[UnfinishedRecording]:
         """Every kept recording, oldest first.
 
         An absent directory is an empty store; one that exists and cannot be
         listed raises `OSError`, because "nothing kept" would be a wrong answer.
         """
         directory = self.directory
-        if not directory.exists():
+        try:
+            paths = list(directory.iterdir())
+        except FileNotFoundError:
             return []
         recordings = []
-        for path in directory.iterdir():
+        counts: Counter[str] = Counter()
+        for path in paths:
             match = _NAME_RE.fullmatch(path.name)
-            if match is None or not path.is_file():
+            if match is None:
+                continue
+            try:
+                if not path.is_file():
+                    continue
+            except OSError as exc:
+                if problems is None:
+                    raise
+                # A notice can show the other files, but a hidden namesake
+                # still blocks ID-based cleanup. Writes always scan strictly.
+                problems.append(f"Could not inspect {path.name} ({exc}).")
+                counts[match.group("id")] += 1
                 continue
             recordings.append(_describe(path, match))
+            counts[match.group("id")] += 1
         recordings.sort(key=lambda item: item.path.name.lower())
-        return recordings
+        return [
+            replace(item, id_conflict=True) if counts[item.recording_id] > 1 else item
+            for item in recordings
+        ]
 
     def discard(self, recording: UnfinishedRecording) -> None:
         """Delete one kept recording. Raises `OSError` when that fails."""

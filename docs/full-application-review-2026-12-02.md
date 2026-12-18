@@ -98,10 +98,9 @@ transcripts, clipboard content, settings, or an existing file.
 - **P3, environment and maintenance.** Running external model consumers
   can still hold a cache the app does not own. Native ONNX runtime calls
   that never return cannot be safely interrupted from Python.
-- **P4, SDK diagnostic.** The pinned AssemblyAI SDK reads the deprecated
-  WebSockets `ConnectionClosed.code` property when logging an abnormal
-  close. The application still receives the failure. The upstream warning
-  remains visible in the integration test.
+- **P4, SDK diagnostic, resolved on 2026-12-18.** The AssemblyAI adapter
+  now obtains the code and reason from the WebSocket close frame. The
+  pinned SDK still receives both values for its diagnostics.
 
 ## Product opportunities
 

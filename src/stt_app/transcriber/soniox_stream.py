@@ -38,6 +38,8 @@ from ._http_utils import Redactor, format_ssl_error_message
 from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
+    StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -122,6 +124,7 @@ class SonioxStreamSession:
         start_message: str,
         on_partial: StreamingCallback | None,
         on_error: StreamingErrorCallback | None,
+        audio_cancellation: StreamAudioCancellation,
     ) -> None:
         self._websocket = websocket
         self._url = url
@@ -131,6 +134,7 @@ class SonioxStreamSession:
         self._start_message = start_message
         self._on_partial = on_partial
         self._on_error = on_error
+        self._audio_cancellation = audio_cancellation
         self._lock = threading.Lock()
         # new -> connecting -> active -> ending -> closed
         self._state = "new"
@@ -198,12 +202,23 @@ class SonioxStreamSession:
 
     # -- errors -------------------------------------------------------------
 
-    def _record_error(self, error: Exception, *, notify: bool) -> None:
+    def _keep_error_locked(
+        self, error: Exception, *, socket_write: bool = False
+    ) -> None:
+        if self._own_close:
+            return
+        if self._error is None or socket_write:
+            self._audio_cancellation.record_provider_failure(socket_write=socket_write)
+        if self._error is None:
+            self._error = error
+
+    def _record_error(
+        self, error: Exception, *, notify: bool, socket_write: bool = False
+    ) -> None:
         with self._lock:
-            if self._state in ("closed", "new"):
+            if self._state in ("closed", "new") or self._own_close:
                 return
-            if self._error is None:
-                self._error = error
+            self._keep_error_locked(error, socket_write=socket_write)
         if notify:
             self._notify(error)
 
@@ -295,7 +310,7 @@ class SonioxStreamSession:
                     or (self._state == "ending" and not normal)
                 ):
                     unexpected = self._closed_by_service(status, str(reason or ""))
-                    self._error = unexpected
+                    self._keep_error_locked(unexpected)
         if unexpected is not None:
             self._notify(unexpected)
 
@@ -346,8 +361,8 @@ class SonioxStreamSession:
                         "the service ended the stream before it was stopped"
                     )
                 self._finished.set()
-            if error is not None and self._error is None:
-                self._error = error
+            if error is not None:
+                self._keep_error_locked(error)
         if emit and callback is not None:
             try:
                 callback(combined)
@@ -415,7 +430,7 @@ class SonioxStreamSession:
                         sender.start()
                     except Exception as exc:
                         failure = exc
-                        self._error = exc
+                        self._keep_error_locked(exc)
                     else:
                         self._state = "active"
                         return
@@ -468,14 +483,16 @@ class SonioxStreamSession:
                 self._queue.put(piece, timeout=max(0.0, float(block_timeout_s)))
             except queue.Full as exc:
                 with self._lock:
+                    prior_error = self._error
                     self._queue_full_locked()
+                if prior_error is not None:
+                    raise TranscriptionError(self._format_error(prior_error)) from None
                 raise self._queue_full_error() from exc
 
     def _queue_full_locked(self) -> None:
-        if self._error is None:
-            self._error = RuntimeError(
-                "audio queue is full because the WebSocket sender fell behind"
-            )
+        self._keep_error_locked(
+            RuntimeError("audio queue is full because the WebSocket sender fell behind")
+        )
 
     @staticmethod
     def _queue_full_error() -> TranscriptionError:
@@ -499,6 +516,8 @@ class SonioxStreamSession:
                 idle_s += _KEEPALIVE_INTERVAL_S
             if item is _SENDER_STOP:
                 self._sender_drained.set()
+                return
+            if self._audio_cancellation.requested():
                 return
             with self._lock:
                 if self._state not in ("active", "ending"):
@@ -529,10 +548,12 @@ class SonioxStreamSession:
                         )
                     ws.send(_KEEPALIVE_MESSAGE)
                 else:
+                    if self._audio_cancellation.requested():
+                        return
                     ws.send(item, opcode=self._websocket.ABNF.OPCODE_BINARY)
                     idle_s = 0.0
             except Exception as exc:
-                self._record_error(exc, notify=True)
+                self._record_error(exc, notify=True, socket_write=True)
                 return
 
     def _drain_sender(self) -> bool:
@@ -591,9 +612,9 @@ class SonioxStreamSession:
         return True
 
     def _close_socket(self, ws) -> None:
-        # Before the close starts, so no callback of it can be taken for a
-        # failure of the service.
-        self._own_close = True
+        with self._lock:
+            # Order the cutoff with a sender that can still fail independently.
+            self._own_close = True
 
         def close() -> None:
             try:
@@ -640,12 +661,17 @@ class SonioxStreamSession:
             # A normal server close is not a runtime failure any more.
             self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+        drain_interrupted = False
         try:
             if self._error is None and not self._drain_sender():
-                self._record_error(
-                    RuntimeError("timed out while draining queued streaming audio"),
-                    notify=False,
-                )
+                with self._lock:
+                    drain_interrupted = self._audio_cancellation.requested()
+                    if not drain_interrupted:
+                        self._keep_error_locked(
+                            RuntimeError(
+                                "timed out while draining queued streaming audio"
+                            )
+                        )
             elif self._error is None:
                 error = self._send_end_of_stream(ws)
                 if error is not None:
@@ -673,6 +699,8 @@ class SonioxStreamSession:
             if text:
                 raise IncompleteStreamError(message, text)
             raise TranscriptionError(message)
+        if drain_interrupted:
+            StreamDrainCanceled().raise_with_partial(text)
         return text
 
     def abort(self) -> None:

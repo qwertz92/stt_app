@@ -25,6 +25,8 @@ from conftest import (
     make_controller,
 )
 from test_controller import FakeClipboard
+from test_controller_paste_receipt import _make_with_receipts
+from test_controller_paste_target_check import _dictate
 from test_controller_queue import (
     PacedTextInserter,
     _make_queue_controller,
@@ -32,6 +34,7 @@ from test_controller_queue import (
 )
 
 from stt_app import clipboard_copy
+from stt_app.clipboard_owner import RECEIPT_READ, RECEIPT_UNREAD
 from stt_app.config import (
     CLIPBOARD_RESTORE_DELAY_S,
     FALLBACK_HOTKEY,
@@ -83,7 +86,12 @@ class _PostPasteFailingInserter(FakeTextInserter):
     """The keystroke goes out, then the clipboard cleanup fails."""
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         raise TextMayHaveBeenPastedError(
@@ -97,7 +105,12 @@ class _SwitchableInserter(FakeTextInserter):
     post_paste = False
 
     def insert_text_with_options(
-        self, text, target_hwnd=None, paste_mode="auto", restore_clipboard=True
+        self,
+        text,
+        target_hwnd=None,
+        paste_mode="auto",
+        restore_clipboard=True,
+        **_kwargs,
     ):
         if self.post_paste:
             self.calls.append((text, target_hwnd, paste_mode))
@@ -120,6 +133,159 @@ def _assert_offer(overlay, text, *, editable=True):
     # A coalesced paste has no single history entry, so the overlay's Edit
     # has nothing to write to; the history editor still reaches its parts.
     assert bool(kwargs.get("editable")) is editable
+
+
+@pytest.mark.parametrize("newer_text", ["newer words", "earlier words"])
+def test_held_f10_shows_and_edits_the_dictation_it_pasted(
+    monkeypatch, tmp_path, newer_text
+):
+    controller, app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    monkeypatch.setattr(
+        inserter,
+        "paste_pace_remaining_s",
+        lambda: 2.0 if inserter.pending is not None else 0.0,
+        raising=False,
+    )
+    try:
+        _dictate(controller, "earlier words")
+        earlier = controller._last_history_entry
+        controller.repaste_last_transcript()
+        assert controller._pending_repaste is not None
+
+        _dictate(controller, newer_text)
+        newer = controller._last_history_entry
+        assert newer != earlier
+        inserter.settle(app, 101, RECEIPT_READ)
+        controller._on_paste_pace_timeout()
+        assert [call[0] for call in inserter.calls] == ["earlier words", newer_text]
+        inserter.settle(app, 102, RECEIPT_READ)
+        controller._on_paste_pace_timeout()
+        assert [call[0] for call in inserter.calls] == [
+            "earlier words",
+            newer_text,
+            "earlier words",
+        ]
+        assert overlay.states[-1] == ("Done", "earlier words")
+        assert controller._last_history_entry == earlier
+
+        inserter.settle(app, 103, RECEIPT_UNREAD)
+        _assert_offer(overlay, "earlier words")
+
+        def edit(_parent, current_text):
+            assert current_text == "earlier words"
+            return "corrected earlier words"
+
+        _patch_edit_dialog(monkeypatch, edit)
+        assert controller.edit_last_transcript()
+        assert {
+            entry.source_recording_id: entry
+            for entry in controller._history_store.load()
+        } == {
+            earlier.source_recording_id: edited_entry(
+                earlier, "corrected earlier words"
+            ),
+            newer.source_recording_id: newer,
+        }
+    finally:
+        controller.shutdown()
+
+
+def test_background_read_failure_cannot_take_an_identical_foreground_result(
+    monkeypatch, tmp_path
+):
+    controller, app, overlay, inserter, _beeps, tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    monkeypatch.setattr(
+        inserter,
+        "paste_pace_remaining_s",
+        lambda: 2.0 if inserter.pending is not None else 0.0,
+        raising=False,
+    )
+    try:
+        _dictate(controller, "previous words")
+        background_token = _record_and_stop(controller)
+        focus = controller._window_focus_helper
+        focus.captured = focus.current = 432
+        focus.captured_focus = focus.current_focus = 433
+        focus.captured_caret = focus.current_caret = 434
+        foreground_token = _record_and_stop(controller)
+        controller._on_transcription_ready("same words", request_token=background_token)
+        controller._on_transcription_ready("same words", request_token=foreground_token)
+        foreground = controller._last_history_entry
+        assert overlay.states[-1] == ("Done", "same words")
+        assert [call[0] for call in inserter.calls] == ["previous words"]
+
+        inserter.settle(app, 101, RECEIPT_READ)
+        controller._on_paste_pace_timeout()
+        assert [(text, hwnd) for text, hwnd, _ in inserter.calls] == [
+            ("previous words", 321),
+            ("same words", 321),
+        ]
+        inserter.settle(app, 102, RECEIPT_UNREAD)
+
+        assert tray and "no window took the text" in tray[-1]
+        assert overlay.states[-1] == ("Done", "same words")
+        assert controller._last_history_entry == foreground
+        (row,) = controller._undelivered_inserts
+        assert row.history_entry is not None and row.history_entry != foreground
+
+        controller._on_paste_pace_timeout()
+        assert inserter.calls[-1][:2] == ("same words", 434)
+        inserter.settle(app, 103, RECEIPT_UNREAD)
+        _assert_offer(overlay, "same words")
+        assert controller._last_history_entry == foreground
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("intervening_recording", [False, True])
+def test_background_read_failure_keeps_or_claims_idle_by_session(
+    monkeypatch, tmp_path, intervening_recording
+):
+    controller, app, overlay, inserter, _beeps, tray = _make_with_receipts(
+        monkeypatch, tmp_path
+    )
+    idle = (overlay.state, overlay.detail)
+
+    def clear_detail():
+        cleared_copy_text = overlay.copy_text or ""
+        overlay.set_state(*idle)
+        controller.on_overlay_detail_cleared(cleared_copy_text)
+
+    try:
+        _dictate(controller, "previous words")
+        previous = controller._last_history_entry
+        inserter.settle(app, 101, RECEIPT_READ)
+
+        background_token = _record_and_stop(controller)
+        _record_and_stop(controller)
+        controller.cancel_current_action()
+        clear_detail()
+        controller._on_transcription_ready(
+            "queued words", request_token=background_token
+        )
+        assert inserter.calls[-1][0] == "queued words"
+        assert overlay.states[-1] == idle
+
+        if intervening_recording:
+            controller.start_recording()
+            controller.cancel_current_action()
+            clear_detail()
+            assert overlay.states[-1] == idle
+
+        inserter.settle(app, 102, RECEIPT_UNREAD)
+        assert tray and "no window took the text" in tray[-1]
+        if intervening_recording:
+            assert overlay.states[-1] == idle
+            assert controller._last_history_entry == previous
+        else:
+            _assert_offer(overlay, "queued words")
+            assert controller._last_history_entry.text == "queued words"
+    finally:
+        controller.shutdown()
 
 
 def test_edit_on_a_failed_paste_is_what_insert_and_f10_paste(monkeypatch, tmp_path):
@@ -401,7 +567,7 @@ def test_a_history_edit_reaches_a_result_still_waiting_to_be_pasted(
     _ = app
 
 
-def _streaming_tail_offer(tmp_path, inserter):
+def _streaming_tail_offer(tmp_path, inserter, *, paced=False):
     controller, app, overlay, history = _controller(
         tmp_path, inserter=inserter, mode="streaming"
     )
@@ -412,7 +578,19 @@ def _streaming_tail_offer(tmp_path, inserter):
     controller._target_window_handle = 123
     controller._target_focus_signature = None
     inserter.should_fail = True
-    controller._on_transcription_ready("erster teil zweiter teil")
+    if paced:
+        controller._stream_insert_ambiguous = True
+        controller._active_request_token = 1
+        controller._register_transcription_job(
+            1, controller.settings, "streaming", source_recording_id=""
+        )
+        inserter.last_keystroke_at = inserter.now
+        controller._on_transcription_ready("erster teil zweiter teil", request_token=1)
+        assert not inserter.calls
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+    else:
+        controller._on_transcription_ready("erster teil zweiter teil")
     inserter.should_fail = False
     assert controller._insert_action_text == " zweiter teil"
     _assert_offer(overlay, " zweiter teil")
@@ -433,6 +611,75 @@ def test_an_edit_of_a_streaming_tail_offer_moves_the_tail(monkeypatch, tmp_path)
         controller.insert_failed_text()
         assert inserter.calls[-1][0] == " dritter teil"
         assert controller._insert_action_text == ""
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("new_text", "expected"),
+    [("erster teil dritter teil", [" dritter teil"]), ("erster teil", [])],
+)
+def test_a_paced_manual_insert_tracks_a_streaming_tail_edit(
+    tmp_path, new_text, expected
+):
+    inserter = PacedTextInserter()
+    controller, _app, _overlay, history = _streaming_tail_offer(
+        tmp_path, inserter, paced=True
+    )
+    try:
+        # A different paste has just gone out. Insert has to wait before
+        # retrying the tail, and the History edit completes during that wait.
+        inserter.last_keystroke_at = inserter.now
+        controller.insert_failed_text()
+        assert controller._pending_repaste is not None
+
+        [entry] = history.load()
+        assert history.update_entry_text(entry, new_text) == 1
+        controller.on_history_entry_edited(entry, edited_entry(entry, new_text))
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+
+        assert [call[0] for call in inserter.calls[1:]] == expected
+        assert controller._insert_action_text == ""
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_paced_manual_insert_is_bound_to_its_original_offer(tmp_path, replaced):
+    inserter = PacedTextInserter()
+    controller, _app, _overlay, _history = _streaming_tail_offer(
+        tmp_path, inserter, paced=True
+    )
+    try:
+        inserter.last_keystroke_at = inserter.now
+        controller.insert_failed_text()
+        assert controller._pending_repaste is not None
+
+        if replaced:
+            # Another refusal leaves a new offer with the same words.
+            inserter.should_fail = True
+            assert not controller._insert_text_at_target(
+                " zweiter teil",
+                restore_focus=True,
+                copy_on_error=False,
+                target_handle=123,
+            )
+            inserter.should_fail = False
+        else:
+            controller.on_overlay_detail_cleared(" zweiter teil")
+
+        previous_calls = len(inserter.calls)
+        inserter.now += CLIPBOARD_RESTORE_DELAY_S
+        controller._on_paste_pace_timeout()
+
+        assert len(inserter.calls) == previous_calls
+        if replaced:
+            assert controller._insert_action_text == " zweiter teil"
+            controller.insert_failed_text()
+            assert len(inserter.calls) == previous_calls + 1
+        else:
+            assert controller._insert_action_text == ""
     finally:
         controller.shutdown()
 

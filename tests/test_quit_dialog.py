@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
+from conftest import make_controller
 from PySide6 import QtCore, QtWidgets
 
-from stt_app.controller import PendingQuitWork
+from stt_app.controller import PendingQuitWork, _StreamAppend
 from stt_app.quit_dialog import QuitCoordinator, QuitDialog
+from stt_app.transcript_history import TranscriptHistoryEntry
 
 
 @pytest.fixture
@@ -212,6 +215,113 @@ def test_only_rows_that_were_not_inserted_offer_no_wait(app):
     dialog.close_for_quit()
 
 
+@pytest.mark.parametrize("source", ["queue row", "stream tail", "deferred result"])
+def test_unsaved_text_requires_an_explicit_quit_confirmation(app, monkeypatch, source):
+    controller, _app = make_controller()
+    if source == "queue row":
+        controller._record_undelivered_insert(
+            "unsaved text",
+            may_have_pasted=False,
+            created_at=datetime.now(UTC),
+            history_entry=None,
+        )
+    elif source == "stream tail":
+        controller._insert_action_text = "unsaved tail"
+        controller._insert_action_append = _StreamAppend(
+            "prefix", "prefix unsaved tail"
+        )
+    else:
+        job = controller._register_transcription_job(
+            1, controller._settings, "batch", source_recording_id=""
+        )
+        job.insertion_deferred = True
+        job.history_refused = True
+    work = controller.quit_pending_work()
+    coordinator, _controller, quits = _coordinator(work)
+    answers = iter((QtWidgets.QMessageBox.Cancel, QtWidgets.QMessageBox.Yes))
+    default_buttons = []
+
+    def confirm(_parent, _title, text, _buttons, default):
+        assert "History" in text
+        assert "Copy" in text
+        default_buttons.append(default)
+        return next(answers)
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", confirm)
+    try:
+        coordinator.request()
+        dialog = coordinator.dialog
+        assert dialog is not None
+        assert "missing from History" in dialog.status_label.text()
+        assert "Don't quit" in dialog.status_label.text()
+        dialog.quit_now_button.click()
+        assert quits == []
+        assert coordinator.dialog is None
+
+        coordinator.request()
+        coordinator.dialog.quit_now_button.click()
+        assert quits == [True]
+        assert default_buttons == [QtWidgets.QMessageBox.Cancel] * 2
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+        controller.shutdown()
+
+
+def test_wait_stops_on_unsaved_text_and_only_calls_saved_rows_in_history(app):
+    controller, _app = make_controller()
+    coordinator, waiting, quits = _coordinator(PendingQuitWork(transcribing=1))
+    entry = TranscriptHistoryEntry.new(
+        text="saved text", engine="local", model="small", mode="batch"
+    )
+    try:
+        coordinator.request()
+        dialog = coordinator.dialog
+        dialog.wait_button.click()
+        for text, history_entry in ((entry.text, entry), ("unsaved text", None)):
+            controller._record_undelivered_insert(
+                text,
+                may_have_pasted=False,
+                created_at=datetime.now(UTC),
+                history_entry=history_entry,
+            )
+        waiting.work = controller.quit_pending_work()
+
+        coordinator._poll()
+
+        assert quits == []
+        status = dialog.status_label.text()
+        assert "missing from History" in status
+        assert "1 transcript could not be inserted; it is in History." in status
+        assert "2 transcripts could not be inserted" not in status
+        dialog.dont_quit_button.click()
+        assert coordinator.dialog is None
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+        controller.shutdown()
+
+
+def test_wait_stops_even_when_the_unsaved_text_predates_the_wait(app):
+    unsaved = PendingQuitWork(not_inserted=1, unsaved_not_inserted=1)
+    coordinator, controller, quits = _coordinator(replace(unsaved, transcribing=1))
+    try:
+        coordinator.request()
+        dialog = coordinator.dialog
+        dialog.wait_button.click()
+        assert "missing from History" in dialog.status_label.text()
+        controller.work = unsaved
+
+        coordinator._poll()
+
+        assert quits == []
+        assert dialog.wait_button.text() == "Quit"
+        assert "missing from History" in dialog.status_label.text()
+    finally:
+        if coordinator.dialog is not None:
+            coordinator.dialog.reject()
+
+
 def test_the_window_keeps_one_size_and_its_buttons_stay_put(app):
     """Nothing may jump: the counts, the status line and the button labels
     change with the state, the window and its buttons must not."""
@@ -226,11 +336,23 @@ def test_the_window_keeps_one_size_and_its_buttons_stay_put(app):
         "Done waiting. 12 transcripts could not be inserted; they are in History. "
         "3 transcriptions failed; their recordings are offered at the next start."
     )
+    unsaved = PendingQuitWork(
+        not_inserted=100,
+        unsaved_not_inserted=1,
+        failed=99,
+        failed_file_transcriptions=99,
+    )
+    coordinator, _, _ = _coordinator(PendingQuitWork())
 
     states = [
         lambda: dialog.show_waiting(replace(_BUSY, transcribing=12), 1234),
         lambda: dialog.show_problems(PendingQuitWork(not_inserted=12), long_problem),
         lambda: dialog.show_question(PendingQuitWork(not_inserted=3)),
+        lambda: dialog.show_question(unsaved),
+        lambda: dialog.show_waiting(replace(unsaved, transcribing=12), 1234),
+        lambda: dialog.show_problems(
+            unsaved, coordinator._problems_since_wait_started(unsaved)
+        ),
         lambda: dialog.show_question(_BUSY),
     ]
     for show in states:

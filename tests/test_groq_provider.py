@@ -787,3 +787,17 @@ class TestGroqTransport:
             assert kwargs["follow_redirects"] is False
             assert kwargs["verify"] is (ssl_context or True)
             assert isinstance(kwargs["transport"], SDKDeadlineTransport)
+
+
+def test_cancel_during_request_preparation_stops_groq_upload():
+    transcriber = GroqTranscriber(api_key="synthetic", groq_client_class=FakeGroqClient)
+    progress = []
+    transcriber.set_progress_callback(progress.append)
+    transcriber.set_cancel_check(lambda: bool(progress))
+    with (
+        patch.object(FakeTranscriptions, "create") as send,
+        pytest.raises(TranscriptionCanceled),
+    ):
+        transcriber.transcribe_batch(b"RIFF fake")
+    assert progress
+    send.assert_not_called()

@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -29,6 +30,27 @@ from stt_app.config import (
 from stt_app.controller import DictationController
 from stt_app.settings_store import AppSettings
 from stt_app.text_inserter import TextInsertionError
+
+
+def create_directory_alias(alias: Path, target: Path) -> None:
+    """Exercise directory identity even without Windows symlink privileges."""
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        if os.name != "nt" or exc.winerror != 1314:
+            raise
+    # The test creates both directories under one tmp_path. Only fixed
+    # filenames reach cmd, even when the parent path has shell metacharacters.
+    assert alias.parent == target.parent
+    subprocess.run(
+        ["cmd", "/d", "/c", "mklink", "/J", alias.name, target.name],
+        cwd=target.parent,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert alias.is_junction() and alias.samefile(target)
 
 
 @pytest.fixture(autouse=True)
@@ -200,6 +222,11 @@ class FakeCancelHotkeyManager(FakeHotkeyManager):
 
 
 class FakeOverlay:
+    retry_retired = False
+
+    def retire_retry_offer(self):
+        self.retry_retired = True
+
     def __init__(self):
         self.states = []
         self.state_kwargs = []
@@ -303,6 +330,7 @@ class FakeTextInserter:
         self.should_fail = should_fail
         self.calls = []
         self.restore_flags = []
+        self.expected_foregrounds = []
 
     def insert_text(self, text, target_hwnd=None):
         self.calls.append((text, target_hwnd))
@@ -316,9 +344,13 @@ class FakeTextInserter:
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        *,
+        expected_foreground_hwnd=None,
+        focus_guard=None,
     ):
         self.calls.append((text, target_hwnd, paste_mode))
         self.restore_flags.append(restore_clipboard)
+        self.expected_foregrounds.append(expected_foreground_hwnd)
         if self.should_fail:
             raise TextInsertionError("failed insert")
         return True
@@ -485,6 +517,13 @@ class FakeCapture:
         self.stop_calls.append({"drain": drain})
         return self._wav_bytes
 
+    def seal_for_shutdown(self):
+        pass
+
+    def take_buffered_wav(self):
+        wav_bytes, self._wav_bytes = self._wav_bytes, b""
+        return wav_bytes
+
     def save_wav(self, path, wav_bytes):
         self.last_saved_path = path
         self.last_saved_bytes = wav_bytes
@@ -506,6 +545,7 @@ class FakeLastRecordingStore:
 
     def __init__(self, path: str = "/tmp/last_recording.wav"):
         self.path = Path(path)
+        self.state_path = self.path.with_suffix(".json")
         self.recording_id = ""
         self.saved: list[tuple[bytes, bool]] = []
         # The language selection each saved recording was made under.

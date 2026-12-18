@@ -56,6 +56,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     mark_model_refusal,
     names_a_typed_model,
@@ -581,6 +582,7 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
         self._emit_progress(
             "Uploading audio to Fun-ASR (DashScope) and waiting for transcription..."
         )
+        self._raise_if_batch_upload_canceled()
         try:
             ws = self._connect(self._request_timeout_s)
         except Exception as exc:
@@ -599,8 +601,10 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 _request_remaining(deadline)
                 if transport := getattr(ws, "sock", None):
                     deadline.track(transport)
+                self._raise_if_batch_upload_canceled()
                 ws.send(self._run_task_message(task_id, sample_rate))
                 started = self._recv_event(ws, deadline, _UnusableFrameBudget())
+                self._raise_if_batch_upload_canceled()
                 event = self._event_name(started)
                 if event == "task-failed":
                     # The refusal of `run-task`, the message carrying the
@@ -619,12 +623,14 @@ class FunAsrTranscriber(ProgressReporter, ITranscriber):
                 # thread, as Deepgram does).
                 for offset in range(0, len(pcm), _AUDIO_CHUNK_BYTES):
                     _request_remaining(deadline)
+                    self._raise_if_canceled()
                     ws.send_binary(pcm[offset : offset + _AUDIO_CHUNK_BYTES])
 
                 _request_remaining(deadline)
+                self._raise_if_canceled()
                 ws.send(self._finish_task_message(task_id))
                 return self._collect_transcript(ws, deadline)
-            except TranscriptionError:
+            except (TranscriptionCanceled, TranscriptionError):
                 raise
             except (_FunAsrInterrupted, TimeoutError) as exc:
                 raise TranscriptionError(str(exc)) from exc

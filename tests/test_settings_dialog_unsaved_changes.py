@@ -425,6 +425,8 @@ def test_saving_another_custom_url_drops_a_list_for_a_replaced_key_command(
     dialog_with_custom_model_list,
 ):
     dialog = dialog_with_custom_model_list
+    store = dialog._settings_store
+    original = store.load()
     dialog.custom_key_command_edit.setText("replacement-helper")
     assert dialog.remote_model_combo.findData("model-from-a") == -1
     dialog._models_fetch_endpoint = "https://a.example/v1"
@@ -433,10 +435,19 @@ def test_saving_another_custom_url_drops_a_list_for_a_replaced_key_command(
     _settle(dialog)
     dialog._save_button.click()
 
-    saved = dialog._settings_store.load()
+    assert store.load() == original
+    assert dialog.has_unsaved_changes()
+    assert "Re-enter or clear Key Command" in dialog._save_status_label.text()
+
+    dialog.custom_key_command_edit.selectAll()
+    QtTest.QTest.keyClicks(dialog.custom_key_command_edit, "replacement-helper")
+    dialog._save_button.click()
+
+    saved = store.load()
     assert saved.custom_key_command == "replacement-helper"
     assert saved.custom_endpoint == "https://b.example/v1"
-    assert "model-from-a" not in saved.custom_models
+    assert saved.custom_models == ()
+    assert not dialog.has_unsaved_changes()
     dialog.reload_from_store()
     dialog.custom_endpoint_edit.setText("https://a.example/v1")
     assert dialog.remote_model_combo.findData("model-from-a") == -1

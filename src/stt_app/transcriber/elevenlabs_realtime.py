@@ -38,6 +38,8 @@ from ._http_utils import format_ssl_error_message, key_redactor
 from ._websocket_client import fixed_host_websocket_app, scrub_websocket_error
 from .base import (
     IncompleteStreamError,
+    StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
     TranscriptionError,
@@ -147,6 +149,7 @@ class ElevenLabsRealtimeSession:
         websocket_module,
         on_partial: StreamingCallback | None,
         on_error: StreamingErrorCallback | None,
+        audio_cancellation: StreamAudioCancellation,
     ) -> None:
         self._api_key = api_key
         self._scrub = key_redactor(api_key)
@@ -154,6 +157,7 @@ class ElevenLabsRealtimeSession:
         self._websocket = websocket_module
         self._on_partial = on_partial
         self._on_error = on_error
+        self._audio_cancellation = audio_cancellation
         self._lock = threading.Lock()
         self._state = "starting"  # starting -> active -> retiring
         self._ws = None
@@ -265,11 +269,18 @@ class ElevenLabsRealtimeSession:
 
     # -- socket callbacks ---------------------------------------------------------
 
-    def _fail(self, message: str) -> None:
+    def _keep_error_locked(self, message: str, *, socket_write: bool = False) -> None:
+        if self._error is None or socket_write:
+            self._audio_cancellation.record_provider_failure(socket_write=socket_write)
+        if self._error is None:
+            self._error = message
+
+    def _fail(self, message: str, *, socket_write: bool = False) -> None:
         """Keep the first reason the session failed; tell the user once if it ran."""
         with self._lock:
-            if self._error is None:
-                self._error = message
+            if self._closing.is_set():
+                return
+            self._keep_error_locked(message, socket_write=socket_write)
             notify = (
                 self._state == "active"
                 and self._on_error is not None
@@ -406,7 +417,7 @@ class ElevenLabsRealtimeSession:
                     self._answered = True
             if awaiting_answer and kind == "commit_throttled":
                 self._keep_error(
-                    f"{_PROVIDER} failed: the service throttled the final commit."
+                    f"{_PROVIDER} failed: the service throttled the final commit.",
                 )
         elif kind == "warning":
             logger.warning(
@@ -482,12 +493,16 @@ class ElevenLabsRealtimeSession:
             self._queue.put(payload, timeout=max(0.0, float(block_timeout_s)))
         except queue.Full as exc:
             with self._lock:
+                prior_error = self._error
                 self._record_queue_full_locked()
+            if prior_error is not None:
+                raise TranscriptionError(prior_error) from None
             raise self._queue_full_error() from exc
 
     def _record_queue_full_locked(self) -> None:
-        if self._error is None:
-            self._error = f"{_PROVIDER} failed: the connection cannot keep up with microphone audio."
+        self._keep_error_locked(
+            f"{_PROVIDER} failed: the connection cannot keep up with microphone audio."
+        )
 
     @staticmethod
     def _queue_full_error() -> TranscriptionError:
@@ -507,6 +522,8 @@ class ElevenLabsRealtimeSession:
                 idle_s += _KEEPALIVE_S
             if item is _SENTINEL:
                 self._sender_drained.set()
+                return
+            if self._audio_cancellation.requested():
                 return
             # Not the state: a stop retires the session first and still needs
             # every queued chunk written before its final commit.
@@ -528,10 +545,12 @@ class ElevenLabsRealtimeSession:
                 message, idle_s_next = _chunk_message(_SILENCE, commit=False), idle_s
             else:
                 message, idle_s_next = _chunk_message(item, commit=False), 0.0
+            if self._audio_cancellation.requested():
+                return
             try:
                 ws.send(message)
             except Exception as exc:
-                self._fail(self._describe_socket_error(exc))
+                self._fail(self._describe_socket_error(exc), socket_write=True)
                 return
             idle_s = idle_s_next
 
@@ -551,6 +570,7 @@ class ElevenLabsRealtimeSession:
             # A normal close after the commit is not a runtime failure.
             self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+        drain_interrupted = False
         try:
             if self._failed_or_closed():
                 self._keep_error(
@@ -578,13 +598,18 @@ class ElevenLabsRealtimeSession:
                         "the last words may be missing from the text."
                     )
             else:
-                self._keep_error(
-                    f"{_PROVIDER} failed: queued audio could not be sent in time."
-                )
-                logger.warning(
-                    "ElevenLabs streaming: queued audio could not be sent before the "
-                    "stop; the last words may be missing from the text."
-                )
+                with self._lock:
+                    drain_interrupted = (
+                        self._error is None and self._audio_cancellation.requested()
+                    )
+                if not drain_interrupted:
+                    self._keep_error(
+                        f"{_PROVIDER} failed: queued audio could not be sent in time."
+                    )
+                    logger.warning(
+                        "ElevenLabs streaming: queued audio could not be sent before "
+                        "the stop; the last words may be missing from the text."
+                    )
         finally:
             self._close_socket()
             if sender is not None and sender.is_alive():
@@ -599,6 +624,8 @@ class ElevenLabsRealtimeSession:
             if text:
                 raise IncompleteStreamError(error, text)
             raise TranscriptionError(error)
+        if drain_interrupted:
+            StreamDrainCanceled().raise_with_partial(text)
         return text
 
     def _await_final_answer(self) -> bool:
@@ -624,8 +651,7 @@ class ElevenLabsRealtimeSession:
 
     def _keep_error(self, message: str) -> None:
         with self._lock:
-            if self._error is None:
-                self._error = message
+            self._keep_error_locked(message)
 
     def _drain_sender(self, sender: threading.Thread | None) -> bool:
         """Put the sentinel behind every queued chunk; true once the sender is done."""
@@ -640,10 +666,8 @@ class ElevenLabsRealtimeSession:
                 if not sender.is_alive() or time.monotonic() >= deadline:
                     return False
                 time.sleep(0.01)
-        if not self._sender_drained.wait(timeout=max(0.0, deadline - time.monotonic())):
-            return False
-        sender.join(timeout=0.5)
-        return not sender.is_alive()
+        sender.join(timeout=max(0.0, deadline - time.monotonic()))
+        return self._sender_drained.is_set() and not sender.is_alive()
 
     def abort(self) -> None:
         """Drop the session without waiting for text."""
@@ -651,9 +675,9 @@ class ElevenLabsRealtimeSession:
             self._state = "retiring"
             self._on_partial = self._on_error = None
             ws, thread, sender = self._ws, self._thread, self._sender
+            self._closing.set()
         self._halted.set()
         self._ready.set()
-        self._closing.set()
         if ws is not None:
             self._close_socket()
         try:
@@ -665,10 +689,13 @@ class ElevenLabsRealtimeSession:
                 worker.join(timeout=0.2)
 
     def _close_socket(self) -> None:
-        ws = self._ws
+        with self._lock:
+            ws = self._ws
+            # Order this with _fail: a write can still fail independently
+            # after the drain deadline but before we close the connection.
+            self._closing.set()
         if ws is None:
             return
-        self._closing.set()
         error = _bounded(ws.close, timeout_s=_CLOSE_TIMEOUT_S, name="close")
         if error is not None:
             logger.warning(

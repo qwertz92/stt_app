@@ -4219,3 +4219,17 @@ def test_the_warning_words_move_nothing_in_the_header_at_9_11_and_13_5_pt(point_
             overlay.deleteLater()
     finally:
         app.setFont(original_font)
+
+
+def test_import_retires_retry_without_disturbing_other_overlay_actions(monkeypatch):
+    overlay, _clock = _overlay_with_a_controlled_clock(monkeypatch)
+    overlay.set_state("Error", "Failed. Use Retry.", copy_text="partial")
+    overlay.retire_retry_offer()
+    assert not overlay._retry_button.isEnabled()
+    assert "History" in overlay.detail and overlay.copy_text == "partial"
+    overlay.set_state("Error", "Insert this", error_action=OVERLAY_ERROR_ACTION_INSERT)
+    overlay.retire_retry_offer()
+    assert overlay._insert_button.isEnabled() and overlay.detail == "Insert this"
+    overlay.set_state("Listening", "Current microphone")
+    overlay.retire_retry_offer()
+    assert overlay.state == "Listening" and overlay.detail == "Current microphone"

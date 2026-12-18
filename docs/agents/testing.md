@@ -9,6 +9,24 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Exercise directory aliases without administrator rights on Windows.**
+  Use `create_directory_alias` on sibling test directories with literal
+  names. If Windows refuses symbolic links with error 1314, create a
+  junction instead and verify that it identifies the same directory.
+- **Exercise endpoint routing with real settings.** Azure and custom
+  factory tests need the saved destination policy on `AppSettings`. Simulate
+  the key store at its API boundary and keep the legacy-key check active.
+- **Exercise both the shutdown phase and the transport event.** Fun-ASR
+  cancels before the first audio frame. When receiving after upload, it
+  reports an interrupted response with any text already available. For the
+  Node parent test, signal the reader's EOF with a live process on all
+  platforms. Also close the actual descriptor on POSIX. On Windows a Node
+  `closeSync(1)` left the pipe open for the full request timeout.
+- **Keep transport doubles at the I/O boundary.** Use the real
+  `_NodeProcessState` around a simulated Node pipe so its fallback and
+  reader state exist. For a simulated HTTP host, set both `NO_PROXY` and
+  `no_proxy`. Otherwise urllib can select a proxy and send an absolute URL.
+  Check the connection address and reject unknown paths on the socket pair.
 - **Wait for the result the test asserts.** Prepare unrelated prerequisites
   directly. When delivery matters, poll or wait for its observable completion
   with a generous deadline that costs a passing test only the time it needed.
@@ -47,14 +65,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   Azure/custom endpoints are read from the real `settings.json` read-only;
   selection and skip logic in `scripts/_release_check_provider_plan.py`,
   tested by `tests/test_release_check_provider_plan.py`), `release_check_frozen_bundle.py` (scan
-  worker, one model per runtime, GUI 40 s; a `SKIP ... is not on this PC` check
-  per preferred model the scan did not list, so a missing default model is
-  visible; `--model-dir PATH` scans and loads a Model Folder, read-only, instead
+  worker, one model per runtime, GUI 40 s). If a preferred model is missing,
+  the check uses a cached model of the same runtime and names it. A runtime
+  with no cached model gets a SKIP. A failed scan fails the check (2026-12-18).
+  `--model-dir PATH` scans and loads a Model Folder, read-only, instead
   of only the Hugging Face cache; with it the faster-whisper sizes are looked
   for in that folder alone, so on a PC that has the default model only in a
   folder a release runs the check twice, with and without the option, and
   each run's SKIP is covered by the other (v0.15.0: `small` skipped with the
-  option, the TurboCTC without it); `tests/test_release_check_frozen_bundle.py`); plumbing in
+  option, the TurboCTC without it). See `tests/test_release_check_frozen_bundle.py` and
   `scripts/_release_check_common.py`. Contract: one `OK`/`FAIL`/`SKIP` line
   per check; exit 0/1/2, 2 = nothing measured, never a code failure; an
   uncaught exception or Ctrl+C becomes a failed check via `run_main`, so the
@@ -65,7 +84,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   keys only via `KeyringSecretStore`, never printed; the user's clipboard
   captured first, restored in a `finally`, reported as format ids and sizes
   only. All passed 2026-09-18; commands in `docs/windows-distribution.md`.
-  Not covered: running the installer or an upgrade.
+  The manual Windows release workflow separately exercises a fresh install on
+  ARM64. An upgrade over an older installation requires a manual check.
 - **Autouse fixtures in `tests/conftest.py`**, each raising a named
   `AssertionError` or resetting state:
   - `_forbid_handing_paths_to_the_desktop_shell` (`QProcess.startDetached`,

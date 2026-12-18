@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,19 +26,23 @@ from .history_ui_actions import (
     HISTORY_NO_MATCH_TEXT,
     HistoryDetailPane,
     add_history_search,
+    confirm_history_limit_reduction,
     format_history_count_label,
     history_engine_label,
     history_entry_key,
     history_entry_tooltip,
     history_import_dialog_dir,
+    history_limit_is_reduced,
     history_model_column_label,
     notify_history_edit,
     prompt_import_overflow,
+    require_confirmed_history_reduction,
     run_history_clear,
     run_history_export,
     run_history_import,
     visible_history_entries,
 )
+from .persistence import lock_for_path
 from .retranscribe_dialog import RetranscribeDialog
 from .settings_dialog_helpers import exception_reason
 from .settings_store import AppSettings, SettingsStore
@@ -539,19 +544,34 @@ class HistoryDialog(QtWidgets.QDialog):
         return resolve_history_audio_path(entry, self._last_recording_store)
 
     def _open_recordings_folder(self) -> None:
-        # Re-read the setting: it can change while this dialog stays open.
-        settings = self._settings_store.load()
-        directory = resolve_recordings_dir(
-            str(getattr(settings, "recordings_dir", "") or "")
-        )
-        if not directory.is_dir():
-            QtWidgets.QMessageBox.information(
-                self,
-                "No recordings folder",
-                f"The recordings folder does not exist yet:\n{directory}",
+        directory = None
+        try:
+            # Re-read the setting: it can change while this dialog stays open.
+            settings = self._settings_store.load()
+            directory = resolve_recordings_dir(
+                str(getattr(settings, "recordings_dir", "") or "")
             )
-            return
-        open_directory(directory)
+            if not directory.is_dir():
+                QtWidgets.QMessageBox.information(
+                    self,
+                    "No recordings folder",
+                    f"The recordings folder does not exist yet:\n{directory}",
+                )
+                return
+            if open_directory(directory):
+                return
+            detail = "The file manager could not open this folder."
+        except (OSError, ValueError) as exc:
+            detail = exception_reason(exc)
+            if isinstance(exc, OSError) and exc.filename:
+                directory = directory or Path(exc.filename)
+                detail = exc.strerror or detail
+        location = f"\n{directory}" if directory is not None else ""
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Recordings folder",
+            f"{detail}{location}\n\nCheck the folder in Settings > Audio.",
+        )
 
     def _show_selected_audio_file(self) -> None:
         entries = self._selected_entries()
@@ -821,35 +841,33 @@ class HistoryDialog(QtWidgets.QDialog):
         if next_limit == self._history_limit:
             return
 
-        current_count = self._history_store.count()
-        current_visible = _visible_history_count(current_count, self._history_limit)
-        next_visible = _visible_history_count(current_count, next_limit)
-        if next_limit > 0 and current_count > next_limit:
-            to_delete = current_count - next_limit
-            answer = QtWidgets.QMessageBox.question(
-                self,
-                "Reduce history size",
-                (
-                    f"Reducing the history limit to {next_limit} will delete "
-                    f"{to_delete} oldest entr{'y' if to_delete == 1 else 'ies'}.\n\n"
-                    "Do you want to continue?"
-                ),
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                QtWidgets.QMessageBox.No,
-            )
-            if answer != QtWidgets.QMessageBox.Yes:
-                blocker = QtCore.QSignalBlocker(self._max_items_spin)
-                self._max_items_spin.setValue(self._history_limit)
-                del blocker
+        current_count = self._last_total_entries
+        confirmed_count = None
+        if next_limit > 0:
+            try:
+                committed_limit = self._load_settings_for_edit().history_max_items
+                if history_limit_is_reduced(committed_limit, next_limit):
+                    confirmed_count = confirm_history_limit_reduction(
+                        self, self._history_store, next_limit
+                    )
+                    if confirmed_count is None:
+                        self._set_max_items_spin_value(self._history_limit)
+                        return
+                    current_count = confirmed_count
+            except OSError as exc:
+                self._set_max_items_spin_value(self._history_limit)
+                QtWidgets.QMessageBox.warning(self, "History limit unchanged", str(exc))
                 return
 
-        if not self._persist_limit(next_limit):
-            blocker = QtCore.QSignalBlocker(self._max_items_spin)
-            self._max_items_spin.setValue(self._history_limit)
-            del blocker
+        current_visible = _visible_history_count(current_count, self._history_limit)
+        previous_limit = self._persist_limit(
+            next_limit, confirmed_count=confirmed_count
+        )
+        if previous_limit is None:
+            self._set_max_items_spin_value(self._history_limit)
             return
 
-        if next_limit > 0:
+        if history_limit_is_reduced(previous_limit, next_limit):
             try:
                 self._history_store.apply_max_items(next_limit)
             except Exception as exc:
@@ -861,33 +879,43 @@ class HistoryDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.warning(self, "History not trimmed", str(exc))
                 return
             current_count = min(current_count, next_limit)
-            next_visible = _visible_history_count(current_count, next_limit)
 
         self._last_total_entries = current_count
         self._update_history_count_label(current_count)
-        if next_visible != current_visible:
+        if _visible_history_count(current_count, next_limit) != current_visible:
             self.reload(force=True)
 
     def _load_settings_for_edit(self) -> AppSettings:
         load = getattr(self._settings_store, "load_for_edit", self._settings_store.load)
         return load()
 
-    def _persist_limit(self, limit: int) -> bool:
+    def _persist_limit(
+        self, limit: int, *, confirmed_count: int | None = None
+    ) -> int | None:
+        """Save the limit and return the prior committed limit on success."""
         try:
-            self._settings_store.save(
-                replace(self._load_settings_for_edit(), history_max_items=limit)
+            # Appends use the history lock before reading the committed limit.
+            history_lock = (
+                lock_for_path(self._history_store.path) if limit else nullcontext()
             )
+            with history_lock, lock_for_path(self._settings_store.path):
+                settings = self._load_settings_for_edit()
+                previous_limit = settings.history_max_items
+                require_confirmed_history_reduction(
+                    self._history_store, previous_limit, limit, confirmed_count
+                )
+                self._settings_store.save(replace(settings, history_max_items=limit))
         except Exception as exc:
             QtWidgets.QMessageBox.warning(
                 self,
                 "Save failed",
                 f"Failed to persist history setting: {exc}",
             )
-            return False
+            return None
         self._history_limit = limit
         if callable(self._on_history_limit_changed):
             self._on_history_limit_changed(limit)
-        return True
+        return previous_limit
 
     def _export_history(self) -> None:
         def _on_exported(count: int, path: str) -> None:
@@ -915,7 +943,7 @@ class HistoryDialog(QtWidgets.QDialog):
                 self._load_settings_for_edit().history_max_items
             ),
             prompt_overflow=self._prompt_import_overflow,
-            persist_limit=self._persist_limit,
+            persist_limit=lambda limit: self._persist_limit(limit) is not None,
             set_limit_widget=self._set_max_items_spin_value,
             on_imported=_on_imported,
         )

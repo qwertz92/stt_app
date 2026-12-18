@@ -12,6 +12,7 @@ from PySide6 import QtWidgets
 
 from stt_app import config
 from stt_app.overlay_ui import PIN_BUTTON_FLOATING_TEXT, PIN_BUTTON_PINNED_TEXT
+from stt_app.personal_corrections_dialog import PersonalCorrectionsDialog
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import local_model_short_label
 from stt_app.settings_store import AppSettings
@@ -148,21 +149,18 @@ def test_the_corrections_button_shows_how_many_rules_there_are(
         AppSettings(personal_corrections="Splonk => Splunk\n\nAcme => ACME\n")
     )
     button = dialog.personal_corrections_button
-    assert button.text() == "Edit replacements (2)…"
+    assert button.text() == "Edit rules (2)…"
 
-    monkeypatch.setattr(
-        QtWidgets.QInputDialog,
-        "getMultiLineText",
-        lambda *_args: ("Splonk => Splunk", True),
-    )
-    button.click()
-    assert button.text() == "Edit replacements (1)…"
+    def delete_last(editor):
+        editor.rows[-1].delete.click()
+        editor.accept()
+        return editor.result()
 
-    monkeypatch.setattr(
-        QtWidgets.QInputDialog, "getMultiLineText", lambda *_args: ("", True)
-    )
+    monkeypatch.setattr(PersonalCorrectionsDialog, "exec", delete_last)
     button.click()
-    assert button.text() == "Edit replacements (0)…"
+    assert button.text() == "Edit rules (1)…"
+    button.click()
+    assert button.text() == "Edit rules (0)…"
 
 
 @pytest.mark.parametrize(
@@ -179,7 +177,7 @@ def test_the_corrections_count_is_what_the_app_would_apply(
 
     assert apply_personal_corrections("Splonk", rules) == "Splonk"
     dialog = make_dialog(AppSettings(personal_corrections=rules))
-    assert dialog.personal_corrections_button.text() == "Edit replacements (0)…"
+    assert dialog.personal_corrections_button.text() == "Edit rules (0)…"
 
 
 def test_the_corrections_editor_says_the_same_scope_as_the_hint(
@@ -188,11 +186,11 @@ def test_the_corrections_editor_says_the_same_scope_as_the_hint(
     dialog = make_dialog()
     shown: list[str] = []
 
-    def fake(_parent, _title, label, text=""):
-        shown.append(label)
-        return text, False
+    def fake(editor):
+        shown.append(editor.instructions.text())
+        return QtWidgets.QDialog.Rejected
 
-    monkeypatch.setattr(QtWidgets.QInputDialog, "getMultiLineText", fake)
+    monkeypatch.setattr(PersonalCorrectionsDialog, "exec", fake)
     dialog.personal_corrections_button.click()
     assert len(shown) == 1
     assert dialog.personal_corrections_hint_label.text() in shown[0]
@@ -200,13 +198,16 @@ def test_the_corrections_editor_says_the_same_scope_as_the_hint(
 
 def test_a_cancelled_corrections_edit_keeps_the_count(make_dialog, monkeypatch) -> None:
     dialog = make_dialog(AppSettings(personal_corrections="a => b"))
-    monkeypatch.setattr(
-        QtWidgets.QInputDialog,
-        "getMultiLineText",
-        lambda *_args: ("x => y\nz => w", False),
-    )
+
+    def cancel(editor):
+        editor.fillers.click()
+        editor.rows[0].delete.click()
+        editor.reject()
+        return editor.result()
+
+    monkeypatch.setattr(PersonalCorrectionsDialog, "exec", cancel)
     dialog.personal_corrections_button.click()
-    assert dialog.personal_corrections_button.text() == "Edit replacements (1)…"
+    assert dialog.personal_corrections_button.text() == "Edit rules (1)…"
 
 
 def test_the_corrections_hint_says_where_they_are_applied(make_dialog) -> None:

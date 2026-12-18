@@ -77,6 +77,7 @@ from .base import (
     ITranscriber,
     ProgressReporter,
     StreamingCallback,
+    TranscriptionCanceled,
     TranscriptionError,
 )
 
@@ -554,6 +555,9 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             provider_name=self._name,
             redirect_hint=self._redirect_hint,
             max_response_bytes=max_bytes + 1,
+            check_upload=self._raise_if_batch_upload_canceled
+            if request.data is not None
+            else None,
         ) as resp:
             payload = resp.read(max_bytes + 1)
         if len(payload) > max_bytes:
@@ -578,15 +582,22 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
         timeout: float,
         max_bytes: int,
         request_tokens: list[str] | None = None,
+        check_canceled: Callable[[], None] | None = None,
     ) -> bytes:
         """Send one request, retrying once with a fresh token after a 401.
 
         Only a key command can produce a fresh token; a stored key that is
-        refused is refused again, so it fails at once.
+        refused is refused again, so it fails at once. A transcription checks
+        for cancellation before and after each token acquisition, which can
+        take up to the key-command timeout before any audio is sent.
         """
 
         def send_attempt(*, refresh: bool = False) -> bytes:
+            if check_canceled is not None:
+                check_canceled()
             token = self._token(*(request_tokens or ()), refresh=refresh)
+            if check_canceled is not None:
+                check_canceled()
             if request_tokens is not None and token not in request_tokens:
                 request_tokens.append(token)
             return self._read(build(token), timeout, max_bytes)
@@ -819,7 +830,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             partial(self._transcribe_request, request_tokens=[]),
             limit=remote_batch_part_limit(self._engine, self._model, self._api_mode),
             progress_text=self._upload_progress,
-            raise_if_canceled=self._raise_if_canceled,
+            raise_if_canceled=self._raise_if_batch_upload_canceled,
             silence_threshold=self._silence_gate_threshold,
         )
 
@@ -845,7 +856,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             except urllib.error.HTTPError as exc:
                 # The gateway may put the token in the HTTP error's status text too.
                 raise self._http_error(exc, "transcription", redact=redact) from None
-            except TranscriptionError:
+            except (TranscriptionCanceled, TranscriptionError):
                 raise
             except Exception as exc:
                 raise self._other_error(exc, "transcription") from None
@@ -873,6 +884,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
             request_tokens=request_tokens,
+            check_canceled=self._raise_if_batch_upload_canceled,
         )
         # The request asks for `response_format=json`, so a body that is not
         # JSON -- "Internal Server Error" from a proxy -- is an error, not a
@@ -955,6 +967,7 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
             timeout=self._request_timeout_s,
             max_bytes=_MAX_TRANSCRIPT_RESPONSE_BYTES,
             request_tokens=request_tokens,
+            check_canceled=self._raise_if_batch_upload_canceled,
         )
 
     def _chat_transcribe(
@@ -1012,6 +1025,11 @@ class CustomEndpointTranscriber(ProgressReporter, ITranscriber):
                 f"{self._name}: the model's output limit cut the transcript "
                 f"off (finish reason '{reason[:40]}'). Use the OpenAI "
                 "transcription API style, or dictate in shorter pieces."
+            )
+        if reason.lower() == "content_filter":
+            raise TranscriptionError(
+                f"{self._name}: the service's content filter stopped the "
+                "transcription (finish reason 'content_filter')."
             )
         if content is None:
             # A refusal or a missing text, not "nothing said": read as

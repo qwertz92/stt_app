@@ -101,7 +101,9 @@ def test_deleting_a_retired_model_removes_exactly_its_folder(cache, retired, fol
 
 def test_the_scan_lists_the_runnable_models_and_then_the_retired_ones(monkeypatch):
     monkeypatch.setattr(
-        local_model_scan_worker, "find_cached_models", lambda _dir: ["large-v3"]
+        local_model_scan_worker,
+        "find_cached_models",
+        lambda _dir, *, strict: ["large-v3"],
     )
     monkeypatch.setattr(
         local_model_scan_worker, "find_retired_models_on_disk", lambda _dir: ["tiny"]

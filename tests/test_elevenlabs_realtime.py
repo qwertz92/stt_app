@@ -623,3 +623,251 @@ def test_abort_ignores_everything_after_it():
     ws.on_error(ws, ConnectionResetError("after abort"))
     ws.on_close(ws, 1011, "after abort")
     assert errors == [] and session._error is None
+
+
+def test_quit_drops_queued_audio_and_cannot_report_it_as_drained():
+    from stt_app.transcriber.base import request_transcription_shutdown
+
+    transcriber = _transcriber()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block_first_send(_socket):
+        entered.set()
+        assert release.wait(2)
+
+    _FakeSocket.on_chunk = staticmethod(block_first_send)
+    transcriber.start_stream()
+    socket = _FakeSocket.instances[-1]
+    sender = transcriber._stream_session._sender
+    socket.say(message_type="committed_transcript", text="first text")
+    _FakeSocket.on_commit = lambda ws: ws.say(
+        message_type="committed_transcript", text="clean stop"
+    )
+    try:
+        transcriber.push_audio_chunk(b"first frame")
+        assert entered.wait(2)
+        transcriber.push_audio_chunk(b"second frame")
+        request_transcription_shutdown()
+        release.set()
+        sender.join(timeout=1)
+        assert [base64.b64decode(item["audio_base_64"]) for item in socket.sent] == [
+            b"first frame"
+        ]
+        assert not sender.is_alive()
+        with pytest.raises(IncompleteStreamError) as stopped:
+            transcriber.stop_stream()
+        assert stopped.value.partial_text == "first text"
+        assert not any(item["commit"] for item in socket.sent)
+    finally:
+        release.set()
+        transcriber.abort_stream()
+
+
+@pytest.mark.parametrize("quit_during_drain", [False, True])
+def test_quit_saves_already_ready_stream_text_and_keeps_a_cut_short_recording(
+    monkeypatch, tmp_path, quit_during_drain
+):
+    from pathlib import Path
+
+    from conftest import FakeCapture, FakeSettingsStore, make_controller
+
+    from stt_app.settings_store import AppSettings
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    transcriber = _transcriber()
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    settings = AppSettings(
+        engine="elevenlabs",
+        mode="streaming",
+        has_elevenlabs_key=True,
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    draining = threading.Event()
+
+    def block_audio(_socket):
+        entered.set()
+        assert release.wait(3)
+
+    _FakeSocket.on_chunk = staticmethod(block_audio)
+    _FakeSocket.on_commit = lambda ws: ws.say(
+        message_type="committed_transcript", text="clean stop"
+    )
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: transcriber
+    )
+    controller, _app = make_controller(
+        settings_store=FakeSettingsStore(settings), history_store=history
+    )
+    wav = b"RIFF captured synthetic audio"
+
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        capture = controller._audio_capture
+        capture._wav_bytes = wav
+        socket = _FakeSocket.instances[-1]
+        socket.say(message_type="committed_transcript", text="first text")
+        session = transcriber._stream_session
+        original_drain = session._drain_sender
+
+        def record_drain(sender):
+            draining.set()
+            return original_drain(sender)
+
+        monkeypatch.setattr(session, "_drain_sender", record_drain)
+        capture.chunk_callback(b"first frame")
+        assert entered.wait(3)
+        capture.chunk_callback(b"second frame")
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert draining.wait(3)
+
+        if quit_during_drain:
+            controller.begin_transcription_shutdown()
+        release.set()
+        job.future.result(timeout=3)
+        assert history.load() == []
+
+        controller.shutdown()
+        [entry] = history.load()
+        assert entry.text == (
+            "first text" if quit_during_drain else "first text clean stop"
+        )
+        if quit_during_drain:
+            assert Path(entry.source_audio_path).read_bytes() == wav
+        else:
+            assert entry.source_audio_path == ""
+        assert controller._text_inserter.calls == []
+    finally:
+        release.set()
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "empty",
+        "partial",
+        "send-error",
+        "before-close-send-error",
+        "own-close-send-error",
+    ],
+)
+def test_cancel_while_stop_drains_separates_a_user_stop_from_a_failure(
+    monkeypatch, tmp_path, outcome
+):
+    from pathlib import Path
+
+    from conftest import FakeCapture, FakeSettingsStore, make_controller
+
+    from stt_app.settings_store import AppSettings
+    from stt_app.transcript_history import TranscriptHistoryStore
+
+    transcriber = _transcriber()
+    history = TranscriptHistoryStore(tmp_path / "history.json")
+    settings = AppSettings(
+        engine="elevenlabs",
+        mode="streaming",
+        has_elevenlabs_key=True,
+        recordings_dir=str(tmp_path / "recordings"),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    draining = threading.Event()
+    allow_drain = threading.Event()
+    late_send_error = outcome in {"before-close-send-error", "own-close-send-error"}
+
+    def send_audio(_socket):
+        entered.set()
+        assert release.wait(3)
+        if outcome == "send-error" or late_send_error:
+            raise OSError("connection disconnected during send")
+
+    _FakeSocket.on_chunk = staticmethod(send_audio)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: transcriber
+    )
+    controller, app = make_controller(
+        settings_store=FakeSettingsStore(settings), history_store=history
+    )
+    failures = []
+    controller.background_transcription_failed.connect(failures.append)
+    wav = b"RIFF captured synthetic audio"
+    previous_retry = b"RIFF separate failed recording"
+
+    try:
+        controller.start_recording()
+        controller._stream_connect_thread.join(timeout=3)
+        capture = controller._audio_capture
+        capture._wav_bytes = wav
+        socket = _FakeSocket.instances[-1]
+        if outcome == "partial":
+            socket.say(message_type="committed_transcript", text="first text")
+        session = transcriber._stream_session
+        original_drain = session._drain_sender
+
+        def record_drain(sender):
+            draining.set()
+            if late_send_error:
+                assert allow_drain.wait(3)
+            return original_drain(sender)
+
+        monkeypatch.setattr(session, "_drain_sender", record_drain)
+        if late_send_error:
+            monkeypatch.setattr(elevenlabs_realtime, "_DRAIN_TIMEOUT_S", 0.05)
+            if outcome == "before-close-send-error":
+                close_owner, close_name = session, "_close_socket"
+            else:
+                close_owner, close_name = socket, "close"
+            close = getattr(close_owner, close_name)
+
+            def close_after_failing_write():
+                assert session._closing.is_set() == (outcome == "own-close-send-error")
+                release.set()
+                session._sender.join(timeout=2)
+                assert not session._sender.is_alive()
+                close()
+
+            monkeypatch.setattr(close_owner, close_name, close_after_failing_write)
+        controller._hold_failed_audio_for_retry(previous_retry, "")
+        capture.chunk_callback(b"first frame")
+        assert entered.wait(3)
+        capture.chunk_callback(b"second frame")
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert draining.wait(3)
+        controller.cancel_current_action()
+        allow_drain.set()
+        if not late_send_error:
+            release.set()
+        job.future.result(timeout=3)
+        app.processEvents()
+
+        assert job.token not in controller._jobs
+        assert socket.closed
+        assert [base64.b64decode(item["audio_base_64"]) for item in socket.sent] == [
+            b"first frame"
+        ]
+        assert controller._text_inserter.calls == []
+        if outcome in {"send-error", "before-close-send-error"}:
+            assert len(failures) == 1
+            assert "connection disconnected during send" in failures[0]
+            assert controller._last_failed_wav_bytes == wav
+        else:
+            assert failures == []
+            assert controller._last_failed_wav_bytes == previous_retry
+        if outcome == "partial":
+            [entry] = history.load()
+            assert entry.text == "first text"
+            assert Path(entry.source_audio_path).read_bytes() == wav
+        else:
+            assert history.load() == []
+    finally:
+        allow_drain.set()
+        release.set()
+        controller.shutdown()

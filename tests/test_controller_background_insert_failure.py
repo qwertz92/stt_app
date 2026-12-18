@@ -61,6 +61,7 @@ def _fail_inserting(inserter, *failing_texts):
         target_hwnd=None,
         paste_mode="auto",
         restore_clipboard=True,
+        **_kwargs,
     ):
         inserter.calls.append((text, target_hwnd, paste_mode))
         if not failing or text in failing:

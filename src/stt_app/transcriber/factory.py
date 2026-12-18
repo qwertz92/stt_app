@@ -15,6 +15,7 @@ from ..config import (
     nemotron_provider_order,
     supports_custom_vocabulary,
 )
+from ..secret_store import provider_api_key
 from ..settings_store import AppSettings, preferred_onnx_device
 from .assemblyai_provider import AssemblyAITranscriber
 from .azure_provider import AzureLlmSpeechTranscriber
@@ -111,12 +112,6 @@ def _part_silence_threshold(settings: AppSettings) -> float:
     )
 
 
-def _api_key(secret_store, provider: str) -> str:
-    if secret_store is None:
-        return ""
-    return secret_store.get_api_key(provider) or ""
-
-
 def create_transcriber(
     settings: AppSettings,
     secret_store=None,
@@ -125,7 +120,7 @@ def create_transcriber(
         return _create_local_transcriber(settings)
     if settings.engine == "assemblyai":
         return AssemblyAITranscriber(
-            api_key=_api_key(secret_store, "assemblyai"),
+            api_key=provider_api_key(secret_store, "assemblyai"),
             language_mode=settings.language_mode,
             model=settings.assemblyai_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -133,7 +128,7 @@ def create_transcriber(
         )
     if settings.engine == "groq":
         return GroqTranscriber(
-            api_key=_api_key(secret_store, "groq"),
+            api_key=provider_api_key(secret_store, "groq"),
             language_mode=settings.language_mode,
             model=settings.groq_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -141,7 +136,7 @@ def create_transcriber(
         )
     if settings.engine == "openai":
         return OpenAITranscriber(
-            api_key=_api_key(secret_store, "openai"),
+            api_key=provider_api_key(secret_store, "openai"),
             language_mode=settings.language_mode,
             model=settings.openai_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -149,7 +144,7 @@ def create_transcriber(
         )
     if settings.engine == "deepgram":
         return DeepgramTranscriber(
-            api_key=_api_key(secret_store, "deepgram"),
+            api_key=provider_api_key(secret_store, "deepgram"),
             language_mode=settings.language_mode,
             model=settings.deepgram_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -157,27 +152,40 @@ def create_transcriber(
         )
     if settings.engine == "elevenlabs":
         return ElevenLabsTranscriber(
-            api_key=_api_key(secret_store, "elevenlabs"),
+            api_key=provider_api_key(secret_store, "elevenlabs"),
             language_mode=settings.language_mode,
             model=getattr(settings, "elevenlabs_model", DEFAULT_ELEVENLABS_MODEL),
         )
     if settings.engine == "azure":
+        endpoint = getattr(settings, "azure_endpoint", DEFAULT_AZURE_ENDPOINT)
         return AzureLlmSpeechTranscriber(
-            api_key=_api_key(secret_store, "azure"),
-            endpoint=getattr(settings, "azure_endpoint", DEFAULT_AZURE_ENDPOINT),
+            api_key=provider_api_key(
+                secret_store,
+                "azure",
+                endpoint=endpoint,
+                allow_legacy=settings.allows_legacy_endpoint_key("azure", endpoint),
+            ),
+            endpoint=endpoint,
             language_mode=settings.language_mode,
             model=getattr(settings, "azure_speech_model", DEFAULT_AZURE_SPEECH_MODEL),
             silence_gate_threshold=_part_silence_threshold(settings),
         )
     if settings.engine == "funasr":
         return FunAsrTranscriber(
-            api_key=_api_key(secret_store, "funasr"),
+            api_key=provider_api_key(secret_store, "funasr"),
             language_mode=settings.language_mode,
             model=getattr(settings, "funasr_model", DEFAULT_FUNASR_MODEL),
         )
     if settings.engine == "custom":
         return CustomEndpointTranscriber(
-            api_key=_api_key(secret_store, "custom"),
+            api_key=provider_api_key(
+                secret_store,
+                "custom",
+                endpoint=settings.custom_endpoint,
+                allow_legacy=settings.allows_legacy_endpoint_key(
+                    "custom", settings.custom_endpoint
+                ),
+            ),
             endpoint=settings.custom_endpoint,
             model=settings.custom_model,
             api_mode=settings.custom_api_mode,
@@ -196,7 +204,7 @@ def create_transcriber(
             else {}
         )
         return SpeechmaticsTranscriber(
-            api_key=_api_key(secret_store, "speechmatics"),
+            api_key=provider_api_key(secret_store, "speechmatics"),
             language_mode=settings.language_mode,
             model=settings.speechmatics_model,
             region=settings.speechmatics_region,
@@ -205,7 +213,7 @@ def create_transcriber(
         )
     if settings.engine == "mistral":
         return MistralTranscriber(
-            api_key=_api_key(secret_store, "mistral"),
+            api_key=provider_api_key(secret_store, "mistral"),
             language_mode=settings.language_mode,
             model=settings.mistral_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -213,7 +221,7 @@ def create_transcriber(
         )
     if settings.engine == "openrouter":
         return OpenRouterTranscriber(
-            api_key=_api_key(secret_store, "openrouter"),
+            api_key=provider_api_key(secret_store, "openrouter"),
             model=settings.openrouter_model,
             language_mode=settings.language_mode,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -221,7 +229,7 @@ def create_transcriber(
         )
     if settings.engine == "meta":
         return MetaTranscriber(
-            api_key=_api_key(secret_store, "meta"),
+            api_key=provider_api_key(secret_store, "meta"),
             language_mode=settings.language_mode,
             model=settings.meta_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -229,7 +237,7 @@ def create_transcriber(
         )
     if settings.engine == "gemini":
         return GeminiTranscriber(
-            api_key=_api_key(secret_store, "gemini"),
+            api_key=provider_api_key(secret_store, "gemini"),
             language_mode=settings.language_mode,
             model=settings.gemini_model,
             custom_vocabulary=getattr(settings, "custom_vocabulary", ""),
@@ -237,7 +245,7 @@ def create_transcriber(
         )
     if settings.engine == "soniox":
         return SonioxTranscriber(
-            api_key=_api_key(secret_store, "soniox"),
+            api_key=provider_api_key(secret_store, "soniox"),
             language_mode=settings.language_mode,
             model=settings.soniox_model,
             region=settings.soniox_region,

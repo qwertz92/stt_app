@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .app_paths import recordings_dir
+from .app_paths import default_recordings_dir, recordings_dir
 from .clipboard_copy import copy_text
 from .config import (
     DEFAULT_ENGINE,
@@ -187,7 +187,7 @@ class _ImportTabMixin:
         path = QtWidgets.QFileDialog.getExistingDirectory(
             self,
             "Select recordings directory",
-            self.recordings_dir_edit.text() or str(recordings_dir()),
+            self._effective_recordings_dir(),
         )
         if path:
             self.recordings_dir_edit.setText(path)
@@ -218,10 +218,7 @@ class _ImportTabMixin:
             QtCore.QTimer.singleShot(500, refresher)
 
     def _effective_recordings_dir(self) -> str:
-        text = self.recordings_dir_edit.text().strip()
-        if text:
-            return text
-        return str(recordings_dir())
+        return self._recordings_dir_compare_value(self.recordings_dir_edit.text())
 
     def _stored_recordings_dir(self) -> str:
         """What the *setting* holds: the field text, empty included.
@@ -238,14 +235,17 @@ class _ImportTabMixin:
     @staticmethod
     def _recordings_dir_compare_value(value: str) -> str:
         text = str(value or "").strip()
-        return text or str(recordings_dir())
+        return text or str(default_recordings_dir())
 
     def _recordings_file_dialog_dir(self) -> str:
         target = self._effective_recordings_dir()
         try:
             Path(target).mkdir(parents=True, exist_ok=True)
         except OSError:
-            return str(recordings_dir())
+            try:
+                return str(recordings_dir())
+            except OSError:
+                return str(default_recordings_dir().parent)
         return target
 
     def _import_file_dialog_dir(self) -> str:
@@ -330,10 +330,28 @@ class _ImportTabMixin:
         )
         dialog.setMinimumSize(720, 500)
         dialog.resize(target)
-        dialog.fileSelected.connect(self._set_selected_import_file)
+        dialog.fileSelected.connect(self._on_import_file_selected)
         dialog.finished.connect(self._on_import_file_dialog_finished)
         self._import_file_dialog = dialog
         dialog.show()
+
+    def _on_import_file_selected(self, path: str) -> None:
+        if self._import_progress_started_at is not None:
+            return
+        error = SELECTED_RECORDING_UNAVAILABLE
+        try:
+            selection = self._last_recording_store.select_audio_file(path)
+        except OSError as exc:
+            selection = None
+            error = f"The last recording could not be read: {exc}"
+        if selection is None:
+            self._set_selected_import_file("")
+            self.import_result_label.setText(error)
+            self.import_result_label.setStyleSheet("color: #b71c1c;")
+            return
+        self._set_selected_import_file(
+            path, expected_recording_id=selection.recording_id
+        )
 
     def _on_import_file_dialog_finished(self, _result: int) -> None:
         if self._import_file_dialog is not None:

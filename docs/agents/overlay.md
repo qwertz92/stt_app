@@ -347,6 +347,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/overlay.md` (origi
   78x24). It runs after the first `set_state` (stylesheet padding counts only
   then), and `_balance_header_flanks` runs after it. Each entry lists every
   caption its button shows; the Cancel/Retry/Insert slot fits the widest.
+- **Retire the visible Retry when an import resolves its recording.** A
+  promoted older failure belongs to the tray. A stale overlay click must
+  never submit it. Preserve partial text for Copy and leave active
+  sessions, Insert offers and text currently being read alone (2026-12-18).
 - **A Cancel click right after a click on Retry is ignored** (review
   2026-10-17, narrowed in round 2). Retry, Cancel and Insert share one slot at
   one geometry (`_sync_action_slot`), so a double click on Retry started the

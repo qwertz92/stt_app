@@ -52,8 +52,12 @@ from .base import (
     IncompleteStreamError,
     ITranscriber,
     ProgressReporter,
+    RemoteStreamAudio,
+    StreamAudioCancellation,
+    StreamDrainCanceled,
     StreamingCallback,
     StreamingErrorCallback,
+    TranscriptionCanceled,
     TranscriptionError,
     marks_model_refusal,
     names_a_typed_model,
@@ -217,7 +221,7 @@ def _audio_queue_full_error() -> TranscriptionError:
     )
 
 
-class DeepgramTranscriber(ProgressReporter, ITranscriber):
+class DeepgramTranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
     """Batch transcription using Deepgram's pre-recorded audio REST API.
 
     Parameters
@@ -274,11 +278,13 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         self._stream_thread: threading.Thread | None = None
         self._stream_send_queue: queue.Queue | None = None
         self._stream_send_thread: threading.Thread | None = None
+        self._stream_audio_cancellation: StreamAudioCancellation | None = None
         self._stream_sender_drained = threading.Event()
         self._stream_ws_module = None
         self._stream_connected = threading.Event()
         self._stream_closed = threading.Event()
         self._stream_finalize_received = threading.Event()
+        self._stream_own_close = False
         self._stream_close_metadata_pending = False
         self._stream_error: Exception | None = None
         self._stream_on_partial: StreamingCallback | None = None
@@ -403,7 +409,13 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             self._emit_progress(
                 "Uploading audio to Deepgram and waiting for transcription..."
             )
-            with open_request(req, timeout=120, provider_name="Deepgram") as resp:
+            self._raise_if_batch_upload_canceled()
+            with open_request(
+                req,
+                timeout=120,
+                provider_name="Deepgram",
+                check_upload=self._raise_if_batch_upload_canceled,
+            ) as resp:
                 payload = resp.read()
 
             prefix = "Deepgram transcription failed"
@@ -420,7 +432,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             text = self._extract_transcript(body)
             return text.strip()
 
-        except TranscriptionError:
+        except (TranscriptionCanceled, TranscriptionError):
             raise
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
@@ -538,16 +550,29 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         self._stream_thread = None
         self._stream_send_queue = None
         self._stream_send_thread = None
+        self._stream_audio_cancellation = None
         self._stream_on_partial = None
         self._stream_on_error = None
         self._stream_finals = []
         self._stream_partial_text = ""
+        self._stream_own_close = False
         self._stream_close_metadata_pending = False
         self._stream_error = None
         self._stream_error_reported = False
         self._stream_partial_callback_failed = False
         self._stream_message_parse_failed = False
         self._stream_last_message_at = 0.0
+
+    def _keep_stream_error_locked(
+        self, error: Exception, *, socket_write: bool = False
+    ) -> None:
+        if self._stream_own_close:
+            return
+        cancellation = self._stream_audio_cancellation
+        if cancellation is not None and (self._stream_error is None or socket_write):
+            cancellation.record_provider_failure(socket_write=socket_write)
+        if self._stream_error is None:
+            self._stream_error = error
 
     def _record_stream_error(
         self,
@@ -556,12 +581,12 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         error: Exception,
         *,
         notify: bool,
+        socket_write: bool = False,
     ) -> None:
         with self._stream_lock:
             if not self._stream_session_matches_locked(generation, ws):
                 return
-            if self._stream_error is None:
-                self._stream_error = error
+            self._keep_stream_error_locked(error, socket_write=socket_write)
         if notify:
             self._notify_stream_error(
                 error,
@@ -655,8 +680,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                     # after an abort): the session asked for it, so it is
                     # neither stored nor reported.
                     return
-                if self._stream_error is None:
-                    self._stream_error = error
+                self._keep_stream_error_locked(error)
                 if self._stream_state == "starting":
                     connected.set()
             self._notify_stream_error(
@@ -679,7 +703,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                         unexpected_error = RuntimeError(
                             "WebSocket connection closed unexpectedly."
                         )
-                        self._stream_error = unexpected_error
+                        self._keep_stream_error_locked(unexpected_error)
                     if self._stream_state == "starting":
                         connected.set()
             if unexpected_error is not None:
@@ -716,6 +740,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             daemon=True,
         )
         send_queue: queue.Queue = queue.Queue(maxsize=_STREAM_AUDIO_QUEUE_MAX_CHUNKS)
+        audio_cancellation = self._take_stream_audio_cancellation()
         send_thread = threading.Thread(
             target=self._stream_send_worker,
             args=(
@@ -724,6 +749,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 send_queue,
                 sender_drained,
                 websocket,
+                audio_cancellation,
             ),
             name="stt_app_deepgram_send",
             daemon=True,
@@ -738,6 +764,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 self._stream_thread = thread
                 self._stream_send_queue = send_queue
                 self._stream_send_thread = send_thread
+                self._stream_audio_cancellation = audio_cancellation
         if session_was_stopped:
             self._close_streaming_socket(ws)
             raise TranscriptionError(
@@ -776,7 +803,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                     send_thread.start()
                 except Exception as exc:
                     error = exc
-                    self._stream_error = exc
+                    self._keep_stream_error_locked(exc)
                     self._stream_state = "retiring"
                     self._stream_on_partial = None
                     self._stream_on_error = None
@@ -863,15 +890,19 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             send_queue.put(payload, timeout=max(0.0, float(block_timeout_s)))
         except queue.Full as exc:
             with self._stream_lock:
+                prior_error = self._stream_error
                 self._record_audio_queue_full_locked()
+            if prior_error is not None:
+                raise TranscriptionError(
+                    self._format_stream_error(prior_error)
+                ) from None
             raise _audio_queue_full_error() from exc
 
     def _record_audio_queue_full_locked(self) -> None:
         """Keep the first reason this stream failed. The caller holds the lock."""
-        if self._stream_error is None:
-            self._stream_error = RuntimeError(
-                "audio queue is full because the WebSocket sender fell behind"
-            )
+        self._keep_stream_error_locked(
+            RuntimeError("audio queue is full because the WebSocket sender fell behind")
+        )
 
     def _stream_send_worker(
         self,
@@ -880,6 +911,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         send_queue: queue.Queue,
         sender_drained: threading.Event,
         websocket,
+        audio_cancellation: StreamAudioCancellation | None = None,
     ) -> None:
         """The one thread that writes audio to the socket.
 
@@ -894,6 +926,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         `_STREAM_KEEPALIVE_MAX_GAP_S`: the first wait past it ends the stream
         through the same failure path as a failed send, and the sender returns.
         """
+        if audio_cancellation is None:
+            audio_cancellation = StreamAudioCancellation()
         audio_sent = False
         idle_announced = False
         idle_s = 0.0  # whole waits since the last real audio frame
@@ -906,9 +940,12 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             if item is _STREAM_SEND_SENTINEL:
                 sender_drained.set()
                 return
+            if audio_cancellation.requested():
+                return
             with self._stream_lock:
                 if (
                     not self._stream_session_matches_locked(generation, ws)
+                    or self._stream_own_close
                     or self._stream_send_queue is not send_queue
                 ):
                     return
@@ -956,6 +993,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                         )
                     ws.send(_control_message("KeepAlive"))
                 else:
+                    if audio_cancellation.requested():
+                        return
                     ws.send(item, opcode=websocket.ABNF.OPCODE_BINARY)
                     audio_sent = True
                     idle_s = 0.0
@@ -965,6 +1004,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                     ws,
                     exc,
                     notify=True,
+                    socket_write=True,
                 )
                 return
 
@@ -1157,6 +1197,8 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             if not retired:
                 self._retire_stream_state_if_ours(generation, ws)
 
+        if isinstance(error, StreamDrainCanceled):
+            error.raise_with_partial(text)
         if error is not None:
             message = self._format_stream_error(error)
             if text:
@@ -1176,7 +1218,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         closed,
     ) -> tuple[str, Exception | None]:
         try:
-            text, error = self._finalize_stream_control(
+            drain_interrupted = self._finalize_stream_control(
                 generation,
                 ws,
                 send_queue,
@@ -1190,11 +1232,26 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             # point of this teardown is that the socket does not stay
             # open, and every statement in it can raise.
             if not closed.is_set():
-                self._close_streaming_socket(ws)
+                self._close_finalizing_stream_socket(generation, ws)
             if send_thread is not None and send_thread.is_alive():
                 send_thread.join(timeout=0.2)
             thread.join(timeout=2.0)
+        with self._stream_lock:
+            if not self._stream_session_matches_locked(generation, ws):
+                raise TranscriptionError("Streaming session is not active.")
+            text = self._stream_combined_text_locked()
+            error = self._stream_error
+            if error is None and drain_interrupted:
+                error = StreamDrainCanceled()
+            self._reset_stream_state_locked()
         return text, error
+
+    def _close_finalizing_stream_socket(self, generation: int, ws) -> None:
+        with self._stream_lock:
+            if self._stream_session_matches_locked(generation, ws):
+                # Order the cutoff with the sender's last independent error.
+                self._stream_own_close = True
+        self._close_streaming_socket(ws)
 
     def _finalize_stream_control(
         self,
@@ -1205,7 +1262,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         sender_drained,
         finalize_received,
         closed,
-    ) -> tuple[str, Exception | None]:
+    ) -> bool:
         # Flush queued audio before finalizing; the sender exits on the
         # sentinel after sending everything queued ahead of it. Finalize and
         # CloseStream must never overtake audio frames.
@@ -1215,14 +1272,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             sender_drained,
             timeout_s=_STREAM_SENDER_DRAIN_TIMEOUT_S,
         )
-        if not drained:
-            self._record_stream_error(
-                generation,
-                ws,
-                RuntimeError("timed out while draining queued streaming audio"),
-                notify=False,
-            )
-        else:
+        if drained:
             control_error = self._send_stream_control(ws, "Finalize")
             if control_error is not None:
                 self._record_stream_error(
@@ -1269,14 +1319,23 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
         with self._stream_lock:
             if not self._stream_session_matches_locked(generation, ws):
                 raise TranscriptionError("Streaming session is not active.")
-            text = self._stream_combined_text_locked()
-            error = self._stream_error
-            if error is None and self._stream_close_metadata_pending:
-                error = RuntimeError(
-                    "the service closed the stream without sending its final Metadata message"
+            if self._stream_error is not None:
+                return False
+            if not drained:
+                cancellation = self._stream_audio_cancellation
+                if cancellation is not None and cancellation.requested():
+                    # Check real errors again after the socket's close boundary.
+                    return True
+                self._keep_stream_error_locked(
+                    RuntimeError("timed out while draining queued streaming audio")
                 )
-            self._reset_stream_state_locked()
-        return text, error
+            elif self._stream_close_metadata_pending:
+                self._keep_stream_error_locked(
+                    RuntimeError(
+                        "the service closed the stream without sending its final Metadata message"
+                    )
+                )
+        return False
 
     def abort_stream(self) -> None:
         with self._stream_lock:
@@ -1289,6 +1348,7 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
             if self._stream_state == "idle":
                 return
             self._stream_state = "retiring"
+            self._stream_own_close = True
             self._stream_send_queue = None
             self._stream_send_thread = None
             self._stream_on_partial = None
@@ -1321,7 +1381,10 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
                 # socket delivering one bad frame after a replacement
                 # started would otherwise latch the *new* session's flag
                 # and silence its own protocol failures.
-                if not self._stream_session_matches_locked(generation, ws):
+                if (
+                    not self._stream_session_matches_locked(generation, ws)
+                    or self._stream_own_close
+                ):
                     return
                 already_logged = self._stream_message_parse_failed
                 self._stream_message_parse_failed = True
@@ -1350,7 +1413,10 @@ class DeepgramTranscriber(ProgressReporter, ITranscriber):
 
         is_final = bool(payload.get("is_final", False))
         with self._stream_lock:
-            if not self._stream_session_matches_locked(generation, ws):
+            if (
+                not self._stream_session_matches_locked(generation, ws)
+                or self._stream_own_close
+            ):
                 return
             self._stream_last_message_at = time.monotonic()
             if payload.get("type") == "Metadata":

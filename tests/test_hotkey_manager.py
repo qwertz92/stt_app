@@ -6,6 +6,7 @@ from stt_app.hotkey import (
     MOD_ALT,
     MOD_CONTROL,
     MOD_NOREPEAT,
+    MOD_SHIFT,
     PBT_APMRESUMEAUTOMATIC,
     VK_RMENU,
     WM_HOTKEY,
@@ -137,7 +138,10 @@ def test_ctrl_alt_hotkey_ignores_altgr_alias():
     manager = HotkeyManager(api=api, hotkey_id=42)
     manager.register("Ctrl+Alt+Space")
 
-    assert manager.matches_message(WM_HOTKEY, 42) is False
+    assert (
+        manager.matches_message(WM_HOTKEY, 42, (0x20 << 16) | MOD_CONTROL | MOD_ALT)
+        is False
+    )
 
 
 def test_ctrl_alt_hotkey_matches_without_altgr():
@@ -145,7 +149,10 @@ def test_ctrl_alt_hotkey_matches_without_altgr():
     manager = HotkeyManager(api=api, hotkey_id=42)
     manager.register("Ctrl+Alt+Space")
 
-    assert manager.matches_message(WM_HOTKEY, 42) is True
+    assert (
+        manager.matches_message(WM_HOTKEY, 42, (0x20 << 16) | MOD_CONTROL | MOD_ALT)
+        is True
+    )
 
 
 def test_non_ctrl_alt_hotkey_does_not_check_altgr():
@@ -154,7 +161,39 @@ def test_non_ctrl_alt_hotkey_does_not_check_altgr():
     manager = HotkeyManager(api=api, hotkey_id=42)
     manager.register("Ctrl+Shift+Space")
 
-    assert manager.matches_message(WM_HOTKEY, 42) is True
+    assert (
+        manager.matches_message(WM_HOTKEY, 42, (0x20 << 16) | MOD_CONTROL | MOD_SHIFT)
+        is True
+    )
+
+
+@pytest.mark.parametrize("replacement", ["", "Ctrl+Alt+A", "Ctrl+Shift+Space"])
+def test_a_press_queued_before_rebinding_cannot_fire_the_new_action(replacement):
+    manager = HotkeyManager(api=FakeWin32HotkeyApi(), hotkey_id=42)
+    manager.register("Ctrl+Alt+Space")
+    calls = []
+    event_filter = QtHotkeyEventFilter(manager, lambda: calls.append(True))
+    message = ctypes.wintypes.MSG()
+    message.message = WM_HOTKEY
+    message.wParam = manager.hotkey_id
+    message.lParam = (0x20 << 16) | MOD_CONTROL | MOD_ALT
+
+    def dispatch():
+        return event_filter.nativeEventFilter(
+            b"windows_generic_MSG", ctypes.addressof(message)
+        )[0]
+
+    manager.unregister()
+    if replacement:
+        manager.register(replacement)
+    assert not dispatch()
+    assert not calls
+
+    if replacement:
+        modifiers, vk = parse_hotkey(replacement)
+        message.lParam = (vk << 16) | (modifiers & ~MOD_NOREPEAT)
+        assert dispatch()
+        assert calls == [True]
 
 
 def test_power_resume_event_filter_calls_callback():
@@ -185,6 +224,7 @@ def test_the_record_hotkey_filter_hands_over_the_presss_message_time():
     message = ctypes.wintypes.MSG()
     message.message = WM_HOTKEY
     message.wParam = 42
+    message.lParam = (0x20 << 16) | MOD_CONTROL | MOD_SHIFT
     message.time = 123_456
 
     handled, _result = event_filter.nativeEventFilter(
