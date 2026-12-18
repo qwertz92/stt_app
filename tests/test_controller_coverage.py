@@ -2509,9 +2509,13 @@ def test_a_push_failure_during_stop_keeps_the_collected_recording(
         (entry,) = history.recent_entries(10)
         assert entry.text == "words before the failure"
         assert entry.source_recording_id == recording_id
-        assert entry.source_audio_path == (
-            str(capture.last_saved_path) if archived else ""
-        )
+        # A partial needs its own durable copy even when the archive
+        # rotates or the next capture replaces the managed slot.
+        kept = Path(entry.source_audio_path)
+        assert kept.read_bytes() == wav
+        assert kept.name.startswith(("unfinished_", "kept_"))
+        if archived:
+            assert kept != capture.last_saved_path
         submit = MagicMock()
         monkeypatch.setattr(controller, "_submit_batch_transcription", submit)
         assert controller.retry_last_transcription()

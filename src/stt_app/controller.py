@@ -11217,6 +11217,7 @@ class DictationController(QtCore.QObject):
             partial_source_audio_path = job.source_audio_path
             partial_settings = job.settings
         pending_finalize = None
+        kept_live_audio = ""
         if runtime_stream_failed:
             # Only the *history write* is conditional. The teardown must always
             # run: gating it too abandoned a live capture, its transcriber and
@@ -11260,8 +11261,20 @@ class DictationController(QtCore.QObject):
                         capture, wav_bytes, partial_settings.language_mode
                     )
                 )
-                if live_source_audio_path:
-                    partial_source_audio_path = live_source_audio_path
+                if partial_transcript.strip():
+                    # Neither the rotating archive nor the last-recording slot
+                    # can keep the only audio link for an incomplete result.
+                    kept_live_audio = self._keep_audio_with_transcript(
+                        wav_bytes,
+                        # Keep a partial's link independent from the failed
+                        # recording offered on restart. Discard must never
+                        # delete a WAV that a History entry still owns.
+                        recording_id=uuid4().hex,
+                        recorded_at=datetime.now().astimezone(),
+                        language_mode=partial_settings.language_mode,
+                        archive=bool(live_source_audio_path),
+                    )
+                partial_source_audio_path = kept_live_audio or live_source_audio_path
                 self._hold_failed_audio_for_retry(
                     wav_bytes, self._last_persisted_recording_id
                 )
@@ -11289,6 +11302,10 @@ class DictationController(QtCore.QObject):
                 source_recording_id=session_recording_id,
                 source_audio_path=partial_source_audio_path,
             )
+            if entry is None and kept_live_audio:
+                self._drop_unlinked_audio_copy(
+                    kept_live_audio, slot_keeps_audio=owns_last_recording
+                )
             self._set_last_transcript(
                 partial_transcript,
                 entry,

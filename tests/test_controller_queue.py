@@ -3395,7 +3395,11 @@ def test_quit_after_cancel_keeps_one_stream_transcript(
         controller._jobs[token].future = None  # The worker has already started.
         controller.cancel_current_action()
         assert [entry.text for entry in history.load()] == []
-        assert not controller.quit_pending_work().asks_before_quit
+        # The captured words still need a history write. Cancel does not
+        # authorize discarding them if Quit wins the final callback.
+        pending = controller.quit_pending_work()
+        assert pending.asks_before_quit and pending.has_unsaved_transcripts
+        assert pending.can_wait
 
         if result_before_quit:
             controller._on_transcription_ready_result(token, final)
@@ -5309,8 +5313,8 @@ def test_the_no_copy_notice_does_not_promise_a_recording_a_newer_dictation_repla
 def test_a_saved_copy_that_cannot_be_found_again_is_logged(
     monkeypatch, tmp_path, caplog
 ):
-    """`find` answers nothing although the file was just written (the folder
-    cannot be listed): nothing is linked, and the log says a file may sit in
+    """The scan returns no rows although the file was just written.
+    Nothing is linked, and the log says a file may sit in
     the unfinished folder."""
     caplog.set_level(logging.WARNING)
     recordings = tmp_path / "recordings"
@@ -5318,7 +5322,9 @@ def test_a_saved_copy_that_cannot_be_found_again_is_logged(
         monkeypatch, tmp_path, mode="insert", recordings_dir=str(recordings)
     )
     monkeypatch.setattr(
-        controller._unfinished_recording_store, "find", lambda _recording_id: None
+        controller._unfinished_recording_store,
+        "find_all",
+        lambda _recording_id, **_kwargs: [],
     )
     token = _record_and_stop(controller)
 
@@ -6800,5 +6806,39 @@ def test_canceled_stream_ready_result_wins_without_touching_the_next_stream(
         assert controller._current_streaming_partial_text() == "second preview"
         assert [entry.text for entry in history.load()] == ["first final"]
         assert not inserter.calls
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("archive", ["enabled", "disabled", "blocked"])
+def test_failed_live_stream_partial_survives_archive_rotation(
+    monkeypatch, tmp_path, archive
+):
+    recordings = tmp_path / "recordings"
+    controller, _app, _overlay, _inserter, _focus, history = _make_queue_controller(
+        monkeypatch,
+        tmp_path,
+        mode="insert",
+        save_all_recordings=archive != "disabled",
+        recordings_dir=str(recordings),
+        recordings_max_count=1,
+    )
+    if archive == "blocked":
+        recordings.write_bytes(b"not a directory")
+    monkeypatch.setattr(
+        FakeCapture, "save_wav", lambda _self, path, audio: path.write_bytes(audio)
+    )
+    try:
+        controller._settings = replace(controller._settings, mode="streaming")
+        controller.start_recording()
+        controller._audio_capture._wav_bytes = b"RIFF-first"
+        controller._stream_text_state.live_text = "partial"
+        controller._on_stream_runtime_failed(
+            controller._stream_session_token, "stream died"
+        )
+        [entry] = history.load()
+        controller._settings = replace(controller._settings, mode="batch")
+        _record_and_stop(controller)
+        assert Path(entry.source_audio_path).read_bytes() == b"RIFF-first"
     finally:
         controller.shutdown()
