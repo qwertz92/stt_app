@@ -724,15 +724,47 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         return disconnect
 
     def _create_streaming_client(self, client_type, options, generation: int):
-        """Surface the SDK's otherwise silent code-1000 close on this client."""
+        """Surface streaming closes that the SDK can leave unreported."""
         if not hasattr(client_type, "_report_connection_closed"):
             return client_type(options)
 
-        from websockets.exceptions import ConnectionClosed
+        from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
         on_error = self._on_stream_error_event
 
+        class _SdkClose(ConnectionClosed):
+            """SDK 1.10.15 reads the two legacy fields in its error mapper and logger."""
+
+            @property
+            def code(self) -> int:
+                return self.rcvd.code if self.rcvd is not None else 1006
+
+            @property
+            def reason(self) -> str:
+                return self.rcvd.reason if self.rcvd is not None else ""
+
         class _StreamingClient(client_type):
+            @property
+            def _pending_close_error(self) -> Exception | None:
+                return self._sdk_pending_close
+
+            @_pending_close_error.setter
+            def _pending_close_error(self, error: Exception | None) -> None:
+                # The SDK 1.10.15 writer parks its send failure here. Record
+                # it before handing it to the reader, which may have stopped
+                # already or may consume the exception and lose its origin.
+                if isinstance(error, ConnectionClosedError) and (
+                    error.rcvd is None or error.rcvd.code not in (1000, 1001)
+                ):
+                    on_error(
+                        generation,
+                        self,
+                        self,
+                        RuntimeError(str(error)),
+                        socket_write=True,
+                    )
+                self._sdk_pending_close = error
+
             def _report_connection_closed(self, error):
                 if (
                     isinstance(error, ConnectionClosed)
@@ -746,8 +778,10 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         RuntimeError(
                             "the service closed the connection before acknowledging termination"
                         ),
-                        ignore_after_termination=True,
+                        normal_close=True,
                     )
+                if isinstance(error, ConnectionClosed):
+                    error = _SdkClose(error.rcvd, error.sent, error.rcvd_then_sent)
                 super()._report_connection_closed(error)
 
         return _StreamingClient(options)
@@ -828,6 +862,7 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                     client,
                     callback_client,
                     error,
+                    normal_close=getattr(error, "code", None) in (1000, 1001),
                 ),
             )
             client.on(
@@ -1135,12 +1170,18 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                         "per session."
                     )
 
-    def _keep_stream_error_locked(self, error: Exception) -> None:
+    def _keep_stream_error_locked(
+        self, error: Exception, *, socket_write: bool = False
+    ) -> None:
+        cancellation = self._stream_audio_cancellation
+        if (
+            cancellation is not None
+            and (self._stream_error is None or socket_write)
+            and not isinstance(error, StreamDrainCanceled)
+        ):
+            cancellation.record_provider_failure(socket_write=socket_write)
         if self._stream_error is None:
             self._stream_error = error
-            cancellation = self._stream_audio_cancellation
-            if cancellation is not None and not isinstance(error, StreamDrainCanceled):
-                cancellation.record_provider_failure()
 
     def _on_stream_termination(
         self, generation: int, expected_client, callback_client
@@ -1167,14 +1208,17 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
         callback_client,
         error,
         *,
-        ignore_after_termination: bool = False,
+        normal_close: bool = False,
+        socket_write: bool = False,
     ) -> None:
         """Handle errors from the streaming session."""
         if not isinstance(error, Exception):
             error = RuntimeError(str(error))
         with self._stream_lock:
+            # Termination is the final acknowledgement. The SDK may still
+            # dispatch an already deferred writer close while its reader exits.
             if (
-                (ignore_after_termination and self._stream_terminated)
+                self._stream_terminated
                 or callback_client is not expected_client
                 or not self._stream_session_matches_locked(
                     generation,
@@ -1182,9 +1226,14 @@ class AssemblyAITranscriber(ProgressReporter, RemoteStreamAudio, ITranscriber):
                 )
             ):
                 return
-            self._keep_stream_error_locked(error)
-        self._notify_stream_error(
-            error,
-            generation=generation,
-            client=expected_client,
-        )
+            cancellation = self._stream_audio_cancellation
+            if normal_close and cancellation is not None and cancellation.requested():
+                return
+            self._keep_stream_error_locked(error, socket_write=socket_write)
+        # The SDK's reader retains ownership of runtime error callbacks.
+        if not socket_write:
+            self._notify_stream_error(
+                error,
+                generation=generation,
+                client=expected_client,
+            )

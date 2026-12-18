@@ -206,6 +206,7 @@ from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHel
 # look like the recording never happened.
 _EMPTY_MODEL_TRANSCRIPT_MESSAGE = "The model returned no text for this recording."
 _ALL_TEXT_REMOVED_MESSAGE = "Personal Corrections removed all text."
+_STREAM_WRITE_FAILURE_MESSAGE = "The speech service failed while sending audio."
 _UNVERIFIED_MANAGED_RECOVERY = (
     "The unfinished copy of the last recording could not be verified. "
     "Resolve the unfinished recording before importing this file."
@@ -3214,9 +3215,12 @@ class DictationController(QtCore.QObject):
         if failure is not None:
             return failure.text
         cancellation = job.stream_audio_cancellation if job is not None else None
-        if cancellation is not None and cancellation.provider_failed_before_cancel():
-            # The provider records its failure before notifying the controller.
-            return "The speech service failed before the stream was canceled."
+        if cancellation is not None:
+            if cancellation.provider_failed_before_cancel():
+                # The provider records its failure before notifying the controller.
+                return "The speech service failed before the stream was canceled."
+            if cancellation.socket_write_failed():
+                return _STREAM_WRITE_FAILURE_MESSAGE
         return None
 
     def _on_stream_connect_finished(
@@ -8691,6 +8695,13 @@ class DictationController(QtCore.QObject):
 
         if self._shutdown_started:
             return
+        if terminal_kind == "canceled" and job is not None:
+            # A write can still fail independently before the abort starts
+            # closing the socket, after the worker decided to stop.
+            cancellation = job.stream_audio_cancellation
+            if cancellation is not None and cancellation.socket_write_failed():
+                terminal_kind = "failed"
+                terminal_payload = _STREAM_WRITE_FAILURE_MESSAGE
         if terminal_kind == "ready":
             self.transcription_ready.emit(request_token, terminal_payload)
         elif terminal_kind == "canceled":

@@ -202,7 +202,9 @@ class SonioxStreamSession:
 
     # -- errors -------------------------------------------------------------
 
-    def _keep_error_locked(self, error: Exception, *, socket_write: bool = False) -> None:
+    def _keep_error_locked(
+        self, error: Exception, *, socket_write: bool = False
+    ) -> None:
         if self._own_close:
             return
         if self._error is None or socket_write:
@@ -666,7 +668,9 @@ class SonioxStreamSession:
                     drain_interrupted = self._audio_cancellation.requested()
                     if not drain_interrupted:
                         self._keep_error_locked(
-                            RuntimeError("timed out while draining queued streaming audio")
+                            RuntimeError(
+                                "timed out while draining queued streaming audio"
+                            )
                         )
             elif self._error is None:
                 error = self._send_end_of_stream(ws)

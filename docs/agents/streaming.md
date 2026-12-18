@@ -315,9 +315,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/streaming.md` (ori
   transcript. If it has no text, the interrupted drain completes as a
   cancellation and leaves Retry alone. An actual socket write failure still
   follows the failure path, even when the write began before Cancel and
-  reported its error afterwards. ElevenLabs keeps a write failure reported
-  before the app starts closing the socket, even if the drain deadline has
-  expired. A write interrupted by the app's own close stays a cancellation.
+  reported its error afterwards. Deepgram, ElevenLabs and Soniox keep a
+  write failure reported before the app starts closing the socket, even
+  after the drain deadline. Recheck that marker at the preconnect handoff,
+  after abort and when securing audio for Quit. A write interrupted by the
+  app's own close stays a cancellation (2026-12-18).
   The same cancellation rule applies to a preconnect push or join that runs
   out of time after retirement. A recorded handshake failure is still
   reported by its own finalizer.

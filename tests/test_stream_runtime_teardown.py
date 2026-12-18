@@ -1074,6 +1074,152 @@ def test_cancel_preserves_retry_after_an_interrupted_preconnect_flush(
 
 
 @pytest.mark.parametrize(
+    ("failure_stage", "join_times_out"),
+    [
+        pytest.param("join", False, id="write-failure-before-join-returns"),
+        pytest.param("join", True, id="write-failure-before-join-timeout"),
+        pytest.param("abort", False, id="write-failure-before-abort-close"),
+        pytest.param("close", False, id="write-interrupted-by-abort"),
+    ],
+)
+def test_cancel_during_preconnect_join_keeps_a_real_socket_write_failure(
+    monkeypatch, failure_stage, join_times_out
+):
+    allow_open = Event()
+    sending = Event()
+    release_send = Event()
+    closing = Event()
+    release_handoff = Event()
+    joining = Event()
+    allow_join = Event()
+    aborting = Event()
+    allow_abort = Event()
+    sent = []
+
+    class Socket:
+        def __init__(self, url, header, on_open, on_message, on_error, on_close):
+            self.on_open = on_open
+            self.on_close = on_close
+
+        def run_forever(self):
+            assert allow_open.wait(5)
+            self.on_open(self)
+
+        def send(self, payload, opcode=None):
+            sent.append((payload, opcode))
+            if opcode == 2:
+                sending.set()
+                assert release_send.wait(5)
+                if closing.is_set():
+                    raise OSError("our socket close interrupted the write")
+                raise OSError("the network failed independently of close")
+
+        def close(self):
+            closing.set()
+            release_send.set()
+            self.on_close(self, 1000, "")
+
+    provider = deepgram_provider.DeepgramTranscriber(api_key="synthetic")
+    module = SimpleNamespace(WebSocketApp=Socket, ABNF=SimpleNamespace(OPCODE_BINARY=2))
+    monkeypatch.setattr(provider, "_get_websocket_module", lambda: module)
+    push = provider.push_audio_chunk
+
+    def pause_handoff(chunk, *, block_timeout_s=None):
+        assert block_timeout_s is not None
+        push(chunk, block_timeout_s=block_timeout_s)
+        assert release_handoff.wait(5)
+
+    monkeypatch.setattr(provider, "push_audio_chunk", pause_handoff)
+    monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
+    monkeypatch.setattr(
+        "stt_app.controller.create_transcriber", lambda *_a, **_k: provider
+    )
+    monkeypatch.setattr("stt_app.controller.STREAMING_CONNECT_JOIN_TIMEOUT_S", 0.1)
+    settings = AppSettings(engine="deepgram", mode="streaming", has_deepgram_key=True)
+    controller, app = make_controller(settings_store=FakeSettingsStore(settings))
+    await_connect = controller._await_stream_connect
+    abort_stream = provider.abort_stream
+
+    def pause_join(job):
+        joining.set()
+        assert allow_join.wait(5)
+        return await_connect(job)
+
+    def pause_abort():
+        aborting.set()
+        assert allow_abort.wait(5)
+        abort_stream()
+
+    monkeypatch.setattr(controller, "_await_stream_connect", pause_join)
+    if failure_stage == "abort":
+        monkeypatch.setattr(provider, "abort_stream", pause_abort)
+    failures = []
+    controller.background_transcription_failed.connect(failures.append)
+    previous_retry = b"RIFF older failed recording"
+    wav = b"RIFF captured synthetic audio"
+    controller._hold_failed_audio_for_retry(previous_retry, "")
+    connect_thread = None
+    try:
+        controller.start_recording()
+        connect_thread = controller._stream_connect_thread
+        capture = controller._audio_capture
+        capture._wav_bytes = wav
+        capture.chunk_callback(b"buffered audio")
+        allow_open.set()
+        assert sending.wait(3)
+        sender = provider._stream_send_thread
+        controller.stop_recording()
+        job = controller._jobs[controller._active_request_token]
+        assert joining.wait(3)
+        controller.cancel_current_action()
+        cancellation = job.stream_audio_cancellation
+        assert cancellation.requested()
+        assert not cancellation.provider_failed_before_cancel()
+        assert not cancellation.socket_write_failed()
+        if failure_stage == "abort":
+            release_handoff.set()
+            job.connect_done.result(timeout=3)
+            allow_join.set()
+            assert aborting.wait(3)
+        if failure_stage != "close":
+            release_send.set()
+            sender.join(timeout=3)
+            assert not sender.is_alive()
+            assert not closing.is_set()
+            assert cancellation.socket_write_failed()
+        if not join_times_out:
+            release_handoff.set()
+            job.connect_done.result(timeout=3)
+        allow_join.set()
+        allow_abort.set()
+        job.future.result(timeout=3)
+        if join_times_out:
+            assert connect_thread.is_alive()
+        assert closing.is_set()
+        sender.join(timeout=3)
+        assert not sender.is_alive()
+        assert sent == [(b"buffered audio", 2)]
+        app.processEvents()
+        if failure_stage != "close":
+            [failure] = failures
+            assert "failed while sending audio" in failure
+            assert controller._last_failed_wav_bytes == wav
+        else:
+            assert not cancellation.socket_write_failed()
+            assert failures == []
+            assert controller._last_failed_wav_bytes == previous_retry
+    finally:
+        allow_open.set()
+        release_handoff.set()
+        allow_join.set()
+        allow_abort.set()
+        release_send.set()
+        if connect_thread is not None:
+            connect_thread.join(timeout=3)
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
     "ending", ["cancel running", "cancel queued", "quit after cancel"]
 )
 def test_canceled_finalize_keeps_the_wav_linked_to_its_stashed_partial(

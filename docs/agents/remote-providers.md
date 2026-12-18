@@ -9,6 +9,14 @@ history are in `docs/learning-log.md` and git history.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.md` (original AGENTS.md: `df2642a`).
 
+- **AssemblyAI can leave a writer failure without a callback** (2026-12-18).
+  In SDK 1.10.15, a concurrent disconnect can stop the reader before the
+  writer deposits its abnormal close. Capture it at the writer handoff,
+  before the reader can lose its origin. Termination ends the result.
+  A clean close during Cancel does not turn it into a failure. The adapter
+  supplies legacy SDK fields from the actual close frame without reading
+  deprecated WebSocket properties. Recheck both hooks on SDK upgrades.
+
 - **Connection tests verify each provider's expected response shape**
   (2026-12-02). A company proxy can return an HTTP 200 login page. Azure
   uses its normal transcription response reader for a silent test clip.

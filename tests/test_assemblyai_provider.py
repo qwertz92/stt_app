@@ -2054,6 +2054,81 @@ def test_cancel_during_graceful_stop_requests_immediate_sdk_disconnect():
         transcriber.abort_stream()
 
 
+@pytest.mark.parametrize(
+    ("close_code", "partial", "expected"),
+    [
+        (None, "", TranscriptionCanceled),
+        (1000, "", TranscriptionCanceled),
+        (1001, "", TranscriptionCanceled),
+        (1011, "", TranscriptionError),
+        (1011, "known text", IncompleteStreamError),
+    ],
+)
+def test_cancel_keeps_an_abnormal_sdk_writer_close_left_after_the_reader_exits(
+    monkeypatch, close_code, partial, expected
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import assemblyai.streaming.v3 as sdk
+    from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+    from websockets.frames import Close
+
+    from stt_app.transcriber.base import StreamAudioCancellation
+
+    secret = "assemblyai-synthetic-key"
+    graceful = threading.Event()
+    reader_exited = threading.Event()
+    pending = None
+    if close_code is not None:
+        close = Close(close_code, f"test socket failure for {secret}")
+        closed = (
+            ConnectionClosedOK if close_code in (1000, 1001) else ConnectionClosedError
+        )
+        pending = closed(close, close, True)
+
+    def disconnect(client, *, terminate=False):
+        if not terminate:
+            reader_exited.set()
+            return
+        graceful.set()
+        assert reader_exited.wait(3)
+        # Equivalent to the SDK joining the writer after its reader exited.
+        # No reader remains to consume the writer's deferred exception.
+        client._pending_close_error = pending
+
+    monkeypatch.setattr(sdk.StreamingClient, "connect", lambda *_: None)
+    monkeypatch.setattr(sdk.StreamingClient, "disconnect", disconnect)
+    transcriber = AssemblyAITranscriber(api_key=secret, aai_module=_make_fake_aai())
+    cancellation = StreamAudioCancellation()
+    transcriber.set_stream_audio_cancellation(cancellation)
+    transcriber.start_stream()
+    if partial:
+        client = transcriber._stream_client
+        transcriber._on_turn_event(
+            transcriber._stream_generation,
+            client,
+            client,
+            SimpleNamespace(transcript=partial, turn_order=0),
+        )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            stop = executor.submit(transcriber.stop_stream)
+            assert graceful.wait(3)
+            cancellation.cancel()
+            with pytest.raises(expected) as raised:
+                stop.result(timeout=3)
+        assert cancellation.socket_write_failed() is (close_code == 1011)
+        assert not cancellation.provider_failed_before_cancel()
+        if close_code == 1011:
+            assert "1011" in str(raised.value)
+            assert secret not in str(raised.value)
+        if partial:
+            assert raised.value.partial_text == partial
+    finally:
+        reader_exited.set()
+        transcriber.abort_stream()
+
+
 def test_completed_stream_does_not_disconnect_again_on_late_cancel():
     from stt_app.transcriber.base import StreamAudioCancellation
 
@@ -2073,3 +2148,124 @@ def test_completed_stream_does_not_disconnect_again_on_late_cancel():
     transcriber.stop_stream()
     cancellation.cancel()
     assert calls == [True]
+
+
+@pytest.mark.parametrize(
+    ("reader_finds_error", "ending"),
+    [(False, "abort"), (True, "abort"), (True, "stop"), (True, "termination")],
+)
+@pytest.mark.parametrize("code", [1000, 1001, 1011])
+def test_abort_latches_only_abnormal_sdk_writer_closes(
+    monkeypatch, reader_finds_error, ending, code
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import assemblyai.streaming.v3 as sdk
+    from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+    from websockets.frames import Close
+    from websockets.uri import parse_uri
+
+    from stt_app.transcriber.base import StreamAudioCancellation
+
+    sending = threading.Event()
+    receiving = threading.Event()
+    closed = threading.Event()
+    graceful = threading.Event()
+    termination_handled = threading.Event()
+    frame = Close(code, "synthetic socket close")
+    error_type = ConnectionClosedOK if code in (1000, 1001) else ConnectionClosedError
+    send_error = error_type(frame, frame, True)
+
+    class Socket:
+        def __init__(self, client):
+            self.client = client
+            uri = parse_uri("wss://streaming.assemblyai.com/v3/ws")
+            self.protocol = SimpleNamespace(uri=uri)
+
+        def recv(self, timeout):
+            receiving.set()
+            if reader_finds_error:
+                self.client._write_thread.join(timeout=3)
+                assert not self.client._write_thread.is_alive()
+            else:
+                assert self.client._stop_event.wait(3)
+            raise TimeoutError
+
+        def send(self, audio):
+            assert audio == b"buffered audio"
+            sending.set()
+            assert self.client._stop_event.wait(3)
+            if ending == "termination":
+                assert termination_handled.wait(3)
+            if not reader_finds_error:
+                self.client._read_thread.join(timeout=3)
+                assert not self.client._read_thread.is_alive()
+            assert not closed.is_set()
+            raise send_error
+
+        def close(self):
+            closed.set()
+
+    def connect(client, _parameters):
+        client._websocket = Socket(client)
+        client._write_thread.start()
+        client._read_thread.start()
+
+    disconnect = sdk.StreamingClient.disconnect
+
+    def observe_disconnect(client, *, terminate):
+        if terminate:
+            graceful.set()
+        disconnect(client, terminate=terminate)
+
+    monkeypatch.setattr(sdk.StreamingClient, "connect", connect)
+    monkeypatch.setattr(sdk.StreamingClient, "disconnect", observe_disconnect)
+    transcriber = AssemblyAITranscriber(
+        api_key="placeholder", aai_module=_make_fake_aai()
+    )
+    cancellation = StreamAudioCancellation()
+    transcriber.set_stream_audio_cancellation(cancellation)
+    errors = []
+    transcriber.start_stream(on_error=errors.append)
+    client = transcriber._stream_client
+    try:
+        assert receiving.wait(3)
+        transcriber.push_audio_chunk(b"buffered audio")
+        assert sending.wait(3)
+        if ending == "abort":
+            transcriber.abort_stream()
+        else:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                stop = executor.submit(transcriber.stop_stream)
+                assert graceful.wait(3)
+                if ending == "termination":
+                    client._handle_message(sdk.TerminationEvent())
+                    termination_handled.set()
+                    assert stop.result(timeout=3) == ""
+                else:
+                    cancellation.cancel()
+                    expected = (
+                        TranscriptionError if code == 1011 else TranscriptionCanceled
+                    )
+                    with pytest.raises(expected):
+                        stop.result(timeout=3)
+        assert closed.wait(3)
+        client._read_thread.join(timeout=3)
+        client._write_thread.join(timeout=3)
+        assert not client._read_thread.is_alive()
+        assert not client._write_thread.is_alive()
+        if reader_finds_error:
+            assert client._pending_close_error is None
+        else:
+            assert client._pending_close_error is send_error
+        assert not cancellation.provider_failed_before_cancel()
+        assert cancellation.socket_write_failed() is (
+            code == 1011 and ending != "termination"
+        )
+        assert errors == []
+    finally:
+        client._stop_event.set()
+        termination_handled.set()
+        transcriber.abort_stream()
+        client._read_thread.join(timeout=3)
+        client._write_thread.join(timeout=3)
