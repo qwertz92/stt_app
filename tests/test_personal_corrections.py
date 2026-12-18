@@ -37,6 +37,15 @@ def test_prefers_the_longest_match_and_never_replaces_its_own_output():
         ("äh das ist ähm gut.", "das ist gut."),
         ("äh, das ist, ähm, gut.", "das ist, gut."),
         ("A äh ähm B", "A B"),
+        ("A,ähm, B", "A, B"),
+        ("„ähm“", ""),
+        ("(ähm)", ""),
+        ("ähm …", ""),
+        ("A ähm…", "A…"),
+        ("Hallo! ähm… Weiter.", "Hallo! Weiter."),
+        ("Hallo! ähm. Weiter.", "Hallo! Weiter."),
+        ("A (ähm) B", "A B"),
+        ("A [ähm, äh] B", "A B"),
         ("A ähm, äh B!", "A B!"),
         ("So ähm.", "So."),
         ("ähm. Das bleibt.", "Das bleibt."),
@@ -55,6 +64,41 @@ def test_removals_only_clean_up_their_own_boundaries(text, expected):
         {"äh": "", "ähm": "", "Eins": "1", "zwei": "2", "hm": "äh"}
     )
     assert apply_personal_corrections(text, rules) == expected
+
+
+def test_removal_keeps_sentences_and_unicode_words_intact():
+    from stt_app.personal_corrections import format_corrections
+
+    rules = format_corrections({"Ähm": "", "Äh": "", "क": "", "e": "", "s": ""})
+    assert (
+        apply_personal_corrections("Hallo! Ähm. Äh. Weiter.", rules) == "Hallo! Weiter."
+    )
+    assert apply_personal_corrections("का नाम क", rules) == "का नाम"
+    assert apply_personal_corrections("e\u0301 reste", rules) == "e\u0301 reste"
+    assert apply_personal_corrections("a\u0308s", rules) == "a\u0308s"
+
+
+def test_removal_preserves_an_intervening_sentence_boundary():
+    from stt_app.personal_corrections import format_corrections
+
+    rules = format_corrections({"ähm": "", "Äh": ""})
+    assert (
+        apply_personal_corrections("Das ist gut ähm! Äh, wir gehen.", rules)
+        == "Das ist gut! wir gehen."
+    )
+    assert apply_personal_corrections("A ähm! Äh. Äh. B", rules) == "A! B"
+
+
+def test_wrapped_filler_sentences_do_not_leave_empty_brackets():
+    from stt_app.personal_corrections import format_corrections
+
+    rules = format_corrections({"ähm": "", "äh": ""})
+    assert apply_personal_corrections("A (ähm. äh). B", rules) == "A. B"
+
+
+def test_shorter_match_remains_valid_before_a_combining_character():
+    rules = "ist e => Y\nist => X"
+    assert apply_personal_corrections("ist e\u0301", rules) == "X e\u0301"
 
 
 def test_removals_round_trip_without_turning_broken_legacy_rules_into_deletions():

@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtWidgets
 from .dialog_style import DIALOG_STYLESHEET, make_label_selectable
 from .personal_corrections import (
     MAX_RULES,
+    RuleError,
     format_corrections,
     parse_corrections,
     validate_rule,
@@ -218,13 +219,11 @@ class PersonalCorrectionsDialog(QtWidgets.QDialog):
             try:
                 validate_rule(source, target, remove=remove)
                 if source in rules:
-                    raise ValueError("This word or phrase already has a rule.")
-            except ValueError as exc:
+                    raise RuleError("This word or phrase already has a rule.")
+            except RuleError as exc:
                 self._feedback(f"Rule {number}: {exc}")
                 self.scroll.ensureWidgetVisible(row)
-                (
-                    row.target if source and not target and not remove else row.source
-                ).setFocus()
+                (row.target if exc.target else row.source).setFocus()
                 return
             rules[source] = target
         self.rules = rules

@@ -4,23 +4,45 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
 MAX_RULES = 100
 _MAX_PHRASE_LENGTH = 200
 # A header on its own line cannot be a valid legacy rule. Older versions
 # ignore the whole list instead of mistaking a removal for a replacement.
 _STRUCTURED = "v2\n"
+_PAIRS = {
+    "(": ")",
+    "[": "]",
+    "{": "}",
+    "„": "“",
+    "“": "”",
+    "«": "»",
+    "»": "«",
+    '"': '"',
+    "'": "'",
+}
+
+
+class RuleError(ValueError):
+    def __init__(self, message: str, *, target: bool = False) -> None:
+        super().__init__(message)
+        self.target = target
 
 
 def validate_rule(source: str, replacement: str, *, remove: bool) -> None:
-    if not source:
-        raise ValueError("Enter a word or phrase to find.")
-    if not remove and not replacement:
-        raise ValueError("Enter replacement text or choose Remove.")
-    if max(len(source), len(replacement)) > _MAX_PHRASE_LENGTH:
-        raise ValueError(f"Keep each phrase within {_MAX_PHRASE_LENGTH} characters.")
-    if any(len(part.splitlines()) > 1 for part in (source, replacement)):
-        raise ValueError("Enter one phrase per field.")
+    for target, part in ((False, source), (True, replacement)):
+        if not part and not target:
+            raise RuleError("Enter a word or phrase to find.")
+        if not part and not remove:
+            raise RuleError("Enter replacement text or choose Remove.", target=True)
+        if len(part) > _MAX_PHRASE_LENGTH:
+            field = "Replace with" if target else "Find"
+            raise RuleError(
+                f"Keep {field} within {_MAX_PHRASE_LENGTH} characters.", target=target
+            )
+        if len(part.splitlines()) > 1:
+            raise RuleError("Enter one phrase per field.", target=target)
 
 
 def format_corrections(rules: dict[str, str]) -> str:
@@ -72,13 +94,22 @@ def _join_after_removal(left: str, right: str) -> tuple[str, str]:
     """Clean only the seam left by a removed phrase, never other lines."""
     before = left.rstrip(" \t")
     after = right.lstrip(" \t")
+    # Remove a pair only when it wrapped exactly the removed words.
+    while before and after and _PAIRS.get(before[-1]) == after[0]:
+        left, right = before[:-1], after[1:]
+        before, after = left.rstrip(" \t"), right.lstrip(" \t")
     if not before or before.endswith(("\r", "\n")):
         # A filler on its own or at the start of a sentence.
-        return before, after.lstrip(",.;:!?").lstrip(" \t")
-    if not after or after[0] in ".!?;:\r\n":
+        return before, after.lstrip(",.;:!?…").lstrip(" \t")
+    if before.endswith((".", "!", "?", "…")) and after.startswith((".", "!", "?", "…")):
+        # Keep the first sentence's ending when the filler was its own sentence.
+        # Carry that boundary into the next seam for "Hello! Um. Uh. Next."
+        return before[:-1], before[-1] + after.lstrip(".!?…")
+    if not after or after[0] in ".!?…;:\r\n":
         return before.removesuffix(","), after
     if after.startswith(","):
-        after = after[1:].lstrip(" \t")
+        right = after[1:]
+        after = right.lstrip(" \t")
     return left, after if left != before else right
 
 
@@ -95,7 +126,18 @@ def apply_personal_corrections(text: str, rules: str) -> str:
         return text
     sources = sorted(replacements, key=len, reverse=True)
     alternatives = "|".join(re.escape(source) for source in sources)
-    pattern = rf"(?<!\w)(?:{alternatives})(?!\w)"
+    # Python's word class excludes combining marks. Include the ones in
+    # this text in both boundaries so the regex can still fall back to a
+    # shorter phrase if a longer candidate ends in the middle of a word.
+    marks = (
+        ""
+        if text.isascii()
+        else "".join(
+            sorted({ch for ch in text if unicodedata.category(ch).startswith("M")})
+        )
+    )
+    word = rf"[\w{re.escape(marks)}]"
+    pattern = rf"(?<!{word})(?:{alternatives})(?!{word})"
     # Split the output at removals only. Adjacent replacements are part of
     # their surrounding text, but their output is never matched again.
     sections: list[str] = []
@@ -107,8 +149,15 @@ def apply_personal_corrections(text: str, rules: str) -> str:
         replacement = replacements[match[0]]
         if replacement:
             pieces.extend((gap, replacement))
-        elif sections and not pieces and not gap.strip(" \t,"):
-            continue  # One seam for a run like "äh, ähm".
+        elif (
+            sections
+            and not pieces
+            and not gap.strip(" \t,.!?…")
+            and (not gap.strip(" \t,") or sections[-1].rstrip(" \t")[-1:] in _PAIRS)
+        ):
+            # One seam for a run like "äh, ähm" or "(äh. ähm)".
+            # Otherwise a sentence boundary can belong to the preceding words.
+            continue
         else:
             pieces.append(gap)
             sections.append("".join(pieces))

@@ -243,6 +243,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   is explicit. Never infer deletion from a broken legacy rule. Read existing
   replacements as before and keep the original string on an unchanged edit.
   The v2 list of pairs can express removal and a literal arrow in the source.
+  Treat combining marks as parts of words at both boundaries. Match the
+  longest eligible rule once, preserve adjacent sentence boundaries and
+  clean only punctuation or paired wrappers left by a removal.
   The button counts applicable rules through `parse_corrections`. Rules run
   after Settings Save. The vocabulary sent to supporting providers and
   the words delivered during streaming have their own behavior.

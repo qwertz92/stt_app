@@ -53,6 +53,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   If explicit rules remove the entire dictation, finish without a paste or an
   empty History row. A file import must explain why there is no transcript
   and leave recovery audio available. A blank model response remains an error.
+  Publish an intentional empty result under the same lock as text. It
+  releases an older paste for the same target and retires only its own
+  temporary recording, even if Quit wins before Qt delivery (2026-12-18).
 - **History describes the job that produced the result.** Use that job's
   settings and mode on foreground delivery too. A failed live stream can
   clear the overlay's settings while an earlier batch request is still

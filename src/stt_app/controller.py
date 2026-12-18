@@ -1666,6 +1666,15 @@ class DictationController(QtCore.QObject):
             if job.history_entry is not None:
                 continue
             text = job.final_text
+            if (
+                job.corrections_removed_all
+                and not job.aborting
+                and not job.needs_audio_for(text)
+            ):
+                self._retire_retry_audio_delivered_by(job.token, job)
+                self._mark_last_recording_completed(job, text)
+                del self._jobs[job.token]
+                continue
             if not text:
                 if job.mode == "streaming":
                     if job is pending_finalize:
@@ -5615,6 +5624,19 @@ class DictationController(QtCore.QObject):
         wave 18; an empty id used to keep the unconditional write); no job
         at all is the unconditional write.
         """
+        if (
+            job is not None
+            and job.corrections_removed_all
+            and not job.needs_audio_for(text)
+        ):
+            # A deliberately empty result has no History row to retire the
+            # temporary WAV that protected this job when the slot moved on.
+            self._release_secured_recording(
+                job.source_recording_id,
+                still_needed_for_retry=self._recording_still_pending(
+                    job.source_recording_id, excluding=job.token
+                ),
+            )
         if job is not None and not job.marks_last_recording:
             return
         keep_message = ""
@@ -8416,8 +8438,6 @@ class DictationController(QtCore.QObject):
                     if job is None or job.mode != "streaming"
                     else text
                 )
-                if job is not None and job.mode != "streaming":
-                    job.corrections_removed_all = not terminal_payload.strip()
         except TranscriptionCanceled:
             outcome = "canceled"
             terminal_kind = "canceled"
@@ -8713,10 +8733,15 @@ class DictationController(QtCore.QObject):
         self, job: _TranscriptionJob | None, text: str
     ) -> None:
         """Expose ready text before runtime cleanup and the queued Qt delivery."""
-        if job is not None and text.strip():
+        if job is not None:
             with self._transcription_result_lock:
                 if not self._shutdown_started:
-                    job.final_text = text
+                    if text.strip():
+                        job.final_text = text
+                    elif job.mode != "streaming":
+                        # Only a successful batch can reach this handoff. A
+                        # blank response from the model took the failure path.
+                        job.corrections_removed_all = True
 
     def _emit_stream_runtime_failure(self, token: object, error_text: str) -> None:
         """Report a streaming runtime failure of the session `token` names."""
@@ -9119,7 +9144,7 @@ class DictationController(QtCore.QObject):
             job.final_text = ""
             payload = self._request_audio_by_token.get(job.token)
             job.delivery_audio = payload[0] if payload is not None else b""
-        if job is not None and job.needs_audio_for(text):
+        if job is not None and not removed_all and job.needs_audio_for(text):
             # Before either road writes its History entry: the entry links it.
             self._keep_audio_of_a_delivery(job)
         if job is not None and job.stream_incomplete_reason:
@@ -9159,7 +9184,9 @@ class DictationController(QtCore.QObject):
         # whole group goes out as one paste. A second paste right after the
         # first, inside the same call, overwrote a clipboard the target may
         # not have read yet.
-        joins_paste_queue = job is not None and job.mode != "streaming"
+        joins_paste_queue = (
+            job is not None and job.mode != "streaming" and bool(text.strip())
+        )
         hold_key = (
             self._paste_group_key(
                 job, single_group=self._insert_target_is_current_window()

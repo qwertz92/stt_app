@@ -146,6 +146,19 @@ def test_history_feedback_shares_the_management_row_without_moving_controls(
             assert copied_texts[-1] == message
 
 
+def test_personal_corrections_focus_on_overlong_replacement(dialog):
+    editor = PersonalCorrectionsDialog({"hello": "world"}, dialog)
+    try:
+        row = editor.rows[0]
+        row.target.setText("x" * 201)
+        editor.accept()
+        assert not editor.result()
+        assert "200" in editor.feedback.text()
+        assert editor.focusWidget() is row.target
+    finally:
+        editor.deleteLater()
+
+
 def test_personal_corrections_validate_and_save_as_a_settings_edit(
     dialog: SettingsDialog, monkeypatch
 ) -> None:

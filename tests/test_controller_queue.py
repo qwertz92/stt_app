@@ -490,6 +490,48 @@ def test_background_insert_failure_does_not_overwrite_clipboard(
     _ = app
 
 
+def test_all_removed_foreground_releases_the_earlier_paste(monkeypatch, tmp_path):
+    controller, _app, _overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    try:
+        first = _record_and_stop(controller)
+        controller.start_recording()
+        controller._on_transcription_ready("first result", request_token=first)
+        controller.stop_recording()
+        second = controller._active_request_token
+        assert not inserter.calls
+        controller._jobs[second].corrections_removed_all = True
+        controller._on_transcription_ready("", request_token=second)
+        assert inserter.calls == [("first result", 321, "auto")]
+        assert not controller._deferred_background_results
+        assert [entry.text for entry in history.load()] == ["first result"]
+    finally:
+        controller.shutdown()
+
+
+def test_all_removed_background_finishes_only_its_temporary_copy(monkeypatch, tmp_path):
+    controller, _app, _overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    try:
+        first = _record_and_stop(controller)
+        first_id = controller._jobs[first].source_recording_id
+        second = _record_and_stop(controller)
+        copy = controller._secured_recordings[first_id]
+        assert copy.is_file()
+        controller._jobs[first].corrections_removed_all = True
+        controller._on_transcription_ready("", request_token=first)
+        assert not copy.exists()
+        assert first_id not in controller._secured_recordings
+        assert controller._last_recording_store.load().recording_id == (
+            controller._jobs[second].source_recording_id
+        )
+        assert not inserter.calls and not history.load()
+    finally:
+        controller.shutdown()
+
+
 def test_deferred_background_insert_flushes_when_current_job_fails(
     monkeypatch,
     tmp_path,
