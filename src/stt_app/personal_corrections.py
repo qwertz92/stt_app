@@ -11,10 +11,14 @@ _MAX_PHRASE_LENGTH = 200
 # A header on its own line cannot be a valid legacy rule. Older versions
 # ignore the whole list instead of mistaking a removal for a replacement.
 _STRUCTURED = "v2\n"
+_SPACES = " \t\xa0\u202f"
+_FILLER_PUNCTUATION = ",.;:!?…"
 _PAIRS = {
     "(": ")",
     "[": "]",
     "{": "}",
+    "\u201a": "\u2018",
+    "\u2018": "\u2019",
     "„": "“",
     "“": "”",
     "«": "»",
@@ -90,26 +94,77 @@ def parse_corrections(value: str) -> dict[str, str]:
     return replacements
 
 
-def _join_after_removal(left: str, right: str) -> tuple[str, str]:
+def _trailing_openers(section: str, expected: list[str]) -> int:
+    """Track paired punctuation across removals, including quoted phrases."""
+    depth = 0
+    for index, char in enumerate(section):
+        if char in _SPACES:
+            continue
+        closes = bool(expected) and char == expected[-1]
+        next_is_word = index + 1 == len(section) or section[index + 1].isalnum()
+        # A mark attached to a word can close a quotation, denote inches
+        # or indicate a possessive. Counting it as a new opener can join
+        # two unrelated quotations later in the transcript.
+        if (
+            char in _PAIRS
+            and char in _PAIRS.values()
+            and index
+            and section[index - 1].isalnum()
+            and (not closes or (char == "'" and next_is_word))
+        ):
+            depth = 0
+            continue
+        if closes:
+            # German and French guillemets can nest in opposite directions.
+            # A mark immediately before the word can start an inner quote.
+            nested = (
+                char in "«»" and index and section[index - 1].isspace() and next_is_word
+            )
+            if not nested:
+                expected.pop()
+                depth = 0
+                continue
+        if char in _PAIRS:
+            expected.append(_PAIRS[char])
+            depth += 1
+        else:
+            depth = 0
+    return depth
+
+
+def _join_after_removal(
+    left: str, right: str, depth: int, outer: str
+) -> tuple[str, str]:
     """Clean only the seam left by a removed phrase, never other lines."""
-    before = left.rstrip(" \t")
-    after = right.lstrip(" \t")
+    before = left.rstrip(_SPACES)
+    after = right.lstrip(_SPACES)
     # Remove a pair only when it wrapped exactly the removed words.
-    while before and after and _PAIRS.get(before[-1]) == after[0]:
-        left, right = before[:-1], after[1:]
-        before, after = left.rstrip(" \t"), right.lstrip(" \t")
-    if not before or before.endswith(("\r", "\n")):
-        # A filler on its own or at the start of a sentence.
-        return before, after.lstrip(",.;:!?…").lstrip(" \t")
+    while depth and before and after:
+        closing = after.lstrip(_FILLER_PUNCTUATION).lstrip(_SPACES)
+        if not closing or _PAIRS.get(before[-1]) != closing[0]:
+            break
+        depth -= 1
+        left, right = before[:-1], closing[1:]
+        before, after = left.rstrip(_SPACES), right.lstrip(_SPACES)
+    if (depth and left == before) or not before or before.endswith(("\r", "\n")):
+        # The start of a sentence or of the words inside a wrapper.
+        return before, after.lstrip(_FILLER_PUNCTUATION).lstrip(_SPACES)
     if before.endswith((".", "!", "?", "…")) and after.startswith((".", "!", "?", "…")):
         # Keep the first sentence's ending when the filler was its own sentence.
         # Carry that boundary into the next seam for "Hello! Um. Uh. Next."
         return before[:-1], before[-1] + after.lstrip(".!?…")
-    if not after or after[0] in ".!?…;:\r\n":
+    # Trim only against an attached closing mark. A spaced guillemet
+    # can open an inner quotation or carry intentional French spacing.
+    if not after or (after == right and after[0] == outer) or after[0] in ".!?…;:\r\n":
+        # Keep intentional French spacing before the surviving punctuation.
+        if right.startswith(("\xa0", "\u202f")) and after.startswith(
+            ("!", "?", ":", ";")
+        ):
+            after = right
         return before.removesuffix(","), after
     if after.startswith(","):
         right = after[1:]
-        after = right.lstrip(" \t")
+        after = right.lstrip(_SPACES)
     return left, after if left != before else right
 
 
@@ -141,6 +196,8 @@ def apply_personal_corrections(text: str, rules: str) -> str:
     # Split the output at removals only. Adjacent replacements are part of
     # their surrounding text, but their output is never matched again.
     sections: list[str] = []
+    expected: list[str] = []
+    wrappers: list[tuple[int, str]] = []
     pieces: list[str] = []
     end = 0
     for match in re.finditer(pattern, text):
@@ -152,8 +209,8 @@ def apply_personal_corrections(text: str, rules: str) -> str:
         elif (
             sections
             and not pieces
-            and not gap.strip(" \t,.!?…")
-            and (not gap.strip(" \t,") or sections[-1].rstrip(" \t")[-1:] in _PAIRS)
+            and not gap.strip(_SPACES + ",.!?…")
+            and (not gap.strip(_SPACES + ",") or wrappers[-1][0])
         ):
             # One seam for a run like "äh, ähm" or "(äh. ähm)".
             # Otherwise a sentence boundary can belong to the preceding words.
@@ -161,11 +218,18 @@ def apply_personal_corrections(text: str, rules: str) -> str:
         else:
             pieces.append(gap)
             sections.append("".join(pieces))
+            depth = _trailing_openers(sections[-1], expected)
+            outer = expected[-depth - 1] if len(expected) > depth else ""
+            wrappers.append((depth, outer))
             pieces.clear()
     pieces.append(text[end:])
     sections.append("".join(pieces))
-    for index in range(1, len(sections)):
-        sections[index - 1], sections[index] = _join_after_removal(
-            sections[index - 1], sections[index]
+    previous = 0
+    for index, (depth, outer) in enumerate(wrappers, start=1):
+        sections[previous], sections[index] = _join_after_removal(
+            sections[previous], sections[index], depth, outer
         )
+        # Removing an empty wrapper may consume the entire next section.
+        if sections[index]:
+            previous = index
     return "".join(sections)

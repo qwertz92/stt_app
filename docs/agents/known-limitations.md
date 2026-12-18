@@ -19,6 +19,7 @@ Additional limits from the December 18 continuation, tracked against the same re
 - P3, hypothetical, high effort. After a canceled SDK generation has retired, events arriving beyond the bounded disconnect wait cannot change that session's result. Reusing them could mislabel a later dictation.
 - P3, hypothetical, high effort. External replacement of a user-managed archive at or after the History commit can change what its path plays. Recheck against the snapshot before cleanup of any secured WAV. Only an immutable History copy could preserve every original beyond import and archive rotation.
 - P4, reproducible, low effort. An all-removed background result ends without its own success notice while a newer recording owns the overlay. The newer recording stays visible.
+- P4, reproduced, medium effort. Removing a filler from mismatched quotation styles or nested guillemets with spaces on both sides of the inner marks can leave an empty pair, as in `»Eine « äh » Frage«`. A spaced inner opener can also be the outer closing mark. Keep that ambiguous pair to avoid joining unrelated quotations.
 
 - **A roll-back that could not finish can leave a model listed as installed
   with set-aside copies on disk** (2026-12-08, final review of round 41, P4,

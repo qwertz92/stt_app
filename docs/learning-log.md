@@ -29,6 +29,9 @@ A blank replacement was ambiguous in the old multiline editor. A separate
 Remove action makes omissions deliberate. Test consecutive fillers beside
 punctuation and replacements, the empty-result path and Save versus Cancel.
 A new row must scroll into view after Qt updates the scroll range.
+Keep both sets of quotes when removing a filler between quoted phrases.
+Trimming both sides first made two separate quotes look like an empty pair
+and joined the quoted words. Cover straight quotes and both guillemet styles.
 
 ## 2026-12-17. Use the existing History toolbar for feedback
 
