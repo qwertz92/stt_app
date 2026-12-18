@@ -44,8 +44,9 @@ Timing varied between runs on a shared machine, so these two passes do not
 establish a performance ranking between the builds or prove long-run stability.
 
 Keep the vendor package pending a release and the full runtime checks below.
-Track the repeated German sentence separately. The cache retest compares
-each export with itself and does not check the original PyTorch weights.
+The [Arc results were posted on the PR](https://github.com/huggingface/transformers.js/pull/1995#issuecomment-7828600001).
+The [German repetition loss](local-models-and-downloads.md#cohere-2b-repetition-check)
+also occurs with the original PyTorch weights and is independent of the cache fix.
 
 ## Check on 2026-12-17
 

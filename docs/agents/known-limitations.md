@@ -870,8 +870,11 @@ Additional limits from the December 18 continuation, tracked against the same re
   The first 30.9-second part contained all three German copies
   byte-for-byte, and 2B still returned only two when the app received that
   part by itself. The loss is in recognition before the parts are joined.
-  Nano returned all 705 words with the same input and runner. Recheck with
-  the official Transformers.js release or a newer model export.
+  Nano returned all 705 words with the same input and runner. On
+  2026-12-18, the [isolated check](local-models-and-downloads.md#cohere-2b-repetition-check)
+  reproduced early end-of-text with the original PyTorch weights as well.
+  Recheck on a new model revision. Low effort to retest. Forcing a
+  continuation invented a fourth copy on a control clip.
 - **Cohere Transcribe 2 (2B) can return read literature without punctuation**
   (2026-12-09, P3). On WebGPU, 60 seconds of a public-domain German
   audiobook came back as 111 words without one punctuation mark, in Auto

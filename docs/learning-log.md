@@ -2,6 +2,14 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-18. Check the decoder before blaming transcript assembly
+
+The [Cohere 2B reproduction](agents/local-models-and-downloads.md#cohere-2b-repetition-check)
+matched all 121 token IDs across the original weights, the app package and
+the upstream PR on one 30.9 s clip. The decoder chose end-of-text after
+two of three copies. Blocking that decision also added a fourth sentence
+on a correct control. Keep both cases together when evaluating a remedy.
+
 ## 2026-12-18. Check transcript parity before comparing inference time
 
 On the Arc A750, the unmodified Transformers.js PR f8caabee matched all

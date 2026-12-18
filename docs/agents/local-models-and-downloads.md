@@ -868,7 +868,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     German group. The first 30.9 s cut held three intact copies. With that
     single cut as the entire input, 2B again returned two copies, placing
     the loss before the pipeline joins parts. Both models kept the English
-    and German passage languages.
+    and German passage languages. The [decoder check](#cohere-2b-repetition-check)
+    below isolates the early stop with the original weights.
   - Cancel during the long request killed each model's Node process. The
     subsequent owner-clip request started a new process and reproduced
     its earlier transcript.
@@ -1500,3 +1501,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   `pytest_configure` first.
   `tests/test_hf_cache_dir.py` compares app and library per environment in a
   fresh child interpreter.
+
+## Cohere 2B repetition check
+
+Keep the model's end-of-text decision. Forcing it to continue can insert
+speech that was never recorded. On 2026-12-18 we isolated the first part of
+the December 9 test using Cohere's public [German clip](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/blob/48365bd792a8542f8a833ee468c261106a9dc80d/tests/audio/de_de-1756__row_000453.wav).
+Concatenate three copies of its 160,320 mono PCM16 samples at 16 kHz,
+with 6,400 zero samples between copies and 640 zeros after the last.
+The result is a single 30.90 s part. Count runs of letters or digits
+against the [reference](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/blob/48365bd792a8542f8a833ee468c261106a9dc80d/tests/samples.json)
+after case folding. A hyphen separates two words in this count.
+
+With automatic language and verbatim transcription, all 121 token IDs
+matched across the original 2B weights (48365bd7, Transformers 5.27.0,
+PyTorch 2.15.0 CPU, bfloat16), the app's patched 4.3.2 and unmodified
+Transformers.js PR f8caabee (both q4 on Arc A750, ONNX Runtime 1.29.0).
+Six prompt tokens and two identical 57-token sentences preceded token 3
+(end of text). The decoder ranked token 3205, the first token of the
+sentence, second. This happens before text decoding or chunk joining and
+well below the 512-token limit. Explicit German also gave 52 of 78 words.
+Nano on f8caabee produced all 78 in both language settings.
+
+With 16,000 zeros between copies, 2B returned all 78 words. Blocking
+only the first end-of-text choice on f8caabee recovered the missing copy
+in the short-gap case but returned **104** words on the long-gap control.
+This tests one artificially repeated sentence. It does not establish a
+general pause threshold or a failure rate on natural dictation.
