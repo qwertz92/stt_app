@@ -140,6 +140,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   pins it to its minimum). `compact_table_row_height` and
   `configure_button_row` live in `settings_dialog_helpers`;
   `SettingsDialog._configure_button_row` is the same function.
+- **Separate load time from transcription time in the results** (2026-12-18).
+  Explain Load, Avg and RTF on their column headers and keep the sorting
+  hint. RTF divides transcription seconds by audio seconds. Lower is faster.
+  Best RTF uses the lowest measured case average. Initial model load and
+  optional warmup are outside those measurements.
 - **Results sorting is three-state and hand-written**: ascending, descending,
   run order (the `#` column). Not `QTableWidget.setSortingEnabled` (cannot
   restore run order), not a proxy (tests read `item(row, col)`). Stored cases

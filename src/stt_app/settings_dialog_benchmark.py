@@ -246,6 +246,16 @@ _BENCHMARK_RESULT_NUMBERS: dict[int, Callable[[BenchmarkCase], float]] = {
     6: lambda case: case.avg_rtf,
 }
 _BENCHMARK_SORT_TOOLTIP = "Click to sort; a third click restores the run order."
+_BENCHMARK_RTF_TOOLTIP = (
+    "Real-time factor is transcription time divided by audio duration. "
+    "Lower is faster. An RTF of 0.05 means 3 seconds for 60 seconds of audio. "
+    "Initial model load time is separate."
+)
+_BENCHMARK_TIME_TOOLTIPS = {
+    "Load": "Initial model load time, excluded from Avg and RTF.",
+    "Avg": "Average transcription time per measured run, excluding initial load and warmup.",
+    "RTF": _BENCHMARK_RTF_TOOLTIP,
+}
 
 # The Run Benchmark window's case list: what the current selection will
 # measure, and how far a running benchmark has got through it.
@@ -1635,9 +1645,12 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
             header_item = self._results_table.horizontalHeaderItem(column)
             if header_item is None:
                 continue
-            tooltip = _BENCHMARK_SORT_TOOLTIP
+            explanation = _BENCHMARK_TIME_TOOLTIPS.get(header_item.text())
             if column == _BENCHMARK_RESULT_DEVICE_COLUMN:
-                tooltip = f"{_BENCHMARK_DEVICE_COLUMN_TOOLTIP}\n\n{tooltip}"
+                explanation = _BENCHMARK_DEVICE_COLUMN_TOOLTIP
+            tooltip = _BENCHMARK_SORT_TOOLTIP
+            if explanation:
+                tooltip = f"{explanation}\n\n{tooltip}"
             header_item.setToolTip(tooltip)
         self._results_table.setStyleSheet(_BENCHMARK_RESULT_SURFACE_STYLESHEET)
         self._results_table.verticalHeader().setVisible(False)
@@ -2165,6 +2178,12 @@ class _BenchmarkMixin:
         )
         self.benchmark_history_list.setHorizontalHeaderLabels(
             list(_BENCHMARK_HISTORY_COLUMNS)
+        )
+        best_rtf = self.benchmark_history_list.horizontalHeaderItem(
+            _BENCHMARK_HISTORY_BEST_RTF_COLUMN
+        )
+        best_rtf.setToolTip(
+            f"Lowest average RTF among the measured cases. {_BENCHMARK_RTF_TOOLTIP}"
         )
         self.benchmark_history_list.setMinimumHeight(90)
         # Tab leaves the table: with cell-by-cell navigation a keyboard user

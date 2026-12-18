@@ -409,6 +409,29 @@ def test_clicking_the_results_header_moves_nothing():
     _ = app
 
 
+def test_benchmark_explains_time_and_rtf_without_counting_initial_load_twice():
+    dialog, app = _dialog()
+    table = dialog.benchmark_results_table
+    tips = {
+        label: table.horizontalHeaderItem(i).toolTip()
+        for i, label in enumerate(_RESULT_HEADERS)
+    }
+    history = dialog.benchmark_history_list
+    best = next(
+        history.horizontalHeaderItem(i).toolTip()
+        for i in range(history.columnCount())
+        if history.horizontalHeaderItem(i).text() == "Best RTF"
+    )
+    assert "Lowest average RTF" in best
+    for tip in (best, tips["RTF"]):
+        assert "Lower is faster" in tip
+        assert "0.05" in tip and "3 seconds" in tip and "60 seconds" in tip
+        assert "load time" in tip
+    assert "model" in tips["Load"] and "excluded" in tips["Load"]
+    assert "transcription time" in tips["Avg"]
+    _ = app
+
+
 def test_every_results_column_says_how_sorting_works():
     dialog, app = _dialog()
     table = dialog.benchmark_results_table
