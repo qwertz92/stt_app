@@ -13754,9 +13754,14 @@ class DictationController(QtCore.QObject):
                     if archive_id:
                         # Exclude Retry before reading either WAV. An archive
                         # name alone never authorizes linking or deletion.
-                        identity_reservation.enter_context(
-                            self._history_store.reserve_recovery_recording(archive_id)
-                        )
+                        try:
+                            identity_reservation.enter_context(
+                                self._history_store.reserve_recovery_recording(
+                                    archive_id
+                                )
+                            )
+                        except OSError as exc:
+                            return False, str(exc)
                     # An overwrite after checking the slot keeps recoverable
                     # audio in the unfinished store we check next.
                     archive_snapshot = self._matching_archive_managed_snapshot(

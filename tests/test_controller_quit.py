@@ -2788,7 +2788,7 @@ def test_retry_cannot_resubmit_an_import_in_progress_or_just_completed(
 
 @pytest.mark.parametrize("first", ["retry", "archive"])
 def test_retry_and_import_exclude_each_other_before_the_provider(
-    monkeypatch, tmp_path, first
+    monkeypatch, tmp_path, first, caplog
 ):
     archive = tmp_path / "recordings"
     controller, _app, _overlay, _unfinished, history = _controller(
@@ -2813,6 +2813,7 @@ def test_retry_and_import_exclude_each_other_before_the_provider(
             controller._executor = _DoneExecutor()
             ok, reason = controller.transcribe_audio_file(str(path))
             assert not ok and "in use" in reason and not calls
+            assert "Failed to transcribe imported file" not in caplog.text
             controller._on_transcription_failed("Retry failed", request_token=token)
             # A completed Retry cannot lock out a subsequent deliberate import.
             assert controller.transcribe_audio_file(str(path)) == (True, "Imported")

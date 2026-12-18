@@ -80,8 +80,11 @@ def format_duration(seconds: float | None) -> str:
 def format_size(size_bytes: int | None) -> str:
     if size_bytes is None:
         return "unknown"
-    if size_bytes < 1024 * 1024:
-        return f"{max(1, round(size_bytes / 1024))} KB"
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    kilobytes = round(size_bytes / 1024)
+    if kilobytes < 1024:
+        return f"{kilobytes} KB"
     return f"{size_bytes / (1024 * 1024):.1f} MB"
 
 

@@ -496,6 +496,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   rows at open and keep geometry stable during the run. At 9 pt on Windows
   the single-file dialog was 680 by 288 px and six rows used 680 by 438 px.
   Size the data columns for full timestamps and units in the final font.
+  Show bytes below 1 KB and switch to MB when the rounded KB value reaches
+  1024. A concurrent Retry refusing an archive import is a normal busy
+  result. Report it to the caller without logging a provider failure.
   A live stream partial needs a persistent WAV even if ordinary archiving
   is disabled or fails. A rotating archive alone is insufficient. Use
   a distinct ID for its History link, so a failed stream remains actionable

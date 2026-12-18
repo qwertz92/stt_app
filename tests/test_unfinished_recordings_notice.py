@@ -16,7 +16,23 @@ from stt_app.config import LANGUAGE_MODE_LABELS
 from stt_app.last_recording_store import LastRecordingStore
 from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
-from stt_app.unfinished_recordings_dialog import UnfinishedRecordingsDialog
+from stt_app.unfinished_recordings_dialog import UnfinishedRecordingsDialog, format_size
+
+
+@pytest.mark.parametrize(
+    ("size", "label"),
+    [
+        (None, "unknown"),
+        (0, "0 B"),
+        (800, "800 B"),
+        (1024, "1 KB"),
+        (1048063, "1023 KB"),
+        (1048064, "1.0 MB"),
+        (1048576, "1.0 MB"),
+    ],
+)
+def test_recording_size_rounds_to_the_display_unit(size, label):
+    assert format_size(size) == label
 
 
 @pytest.fixture
