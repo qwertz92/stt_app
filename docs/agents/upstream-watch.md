@@ -15,8 +15,37 @@ ONNX Runtime 1.31.1. The ten fixture files matched the public
 The ownership test failed on 2e8e114b and passed on a1b5a3de and f8caabee.
 The retained cache stays alive and unused encoder outputs are released once.
 This tests lifetime with synthetic buffers. It cannot measure GPU memory or
-latency. Keep the vendor package and the ONNX Runtime pin pending the
-separate release and hardware checks below.
+latency. The separate hardware results follow.
+
+### Arc A750 retest on 2026-12-18
+
+The [requested rerun](https://github.com/huggingface/transformers.js/pull/1995#issuecomment-7618680439)
+used the unmodified PR head f8caabee and, separately, the app's patched
+4.3.2 package. Both used the same local q4 exports, Windows Node 26.15.0,
+ONNX Runtime 1.29.0, driver 32.0.101.9261, WebGPU and explicit German.
+Each fresh process transcribed 60 s, 300 s and the same 60 s starting at
+00:20 of [Winnetou I, section 1](https://archive.org/download/winnetou1_librivox/winnetou1_01_may_64kb.mp3).
+Time covers the pipeline call on 16 kHz float32 samples. Load, file decoding
+and app IPC are separate. The second pass reversed the model and build order.
+
+| Model | PR first pass (s) | PR second pass (s) | App first pass (s) | App second pass (s) |
+| --- | --- | --- | --- | --- |
+| Nano | 4.27 / 20.99 / 3.45 | 2.73 / 12.92 / 2.26 | 2.86 / 11.28 / 2.00 | 3.34 / 11.87 / 2.10 |
+| 2B | 5.53 / 25.53 / 3.99 | 4.40 / 21.23 / 3.70 | 6.60 / 34.43 / 6.56 | 4.16 / 24.35 / 4.59 |
+
+All 12 PR texts matched the corresponding app texts byte for byte. The
+300 s clips had 643 words for Nano and 638 for 2B. On the PR the first
+and last short clips also matched. The last was faster in all four cases.
+Per-process Windows GPU counters peaked at 1,293 MiB dedicated for Nano
+and 3,643 MiB for 2B. On the second short clip the peaks were within
+97 MiB of the long clip's peaks. Shared memory peaked below 62 MiB on the PR.
+The previous runaway allocation and slowdown did not recur in these sequences.
+Timing varied between runs on a shared machine, so these two passes do not
+establish a performance ranking between the builds or prove long-run stability.
+
+Keep the vendor package pending a release and the full runtime checks below.
+Track the repeated German sentence separately. The cache retest compares
+each export with itself and does not check the original PyTorch weights.
 
 ## Check on 2026-12-17
 
@@ -30,8 +59,8 @@ dev 1.33.0-dev.20261112-74f861c52. No newer npm build to benchmark; keep 1.29.0.
 is open. The author reported a decoder cache disposal fix and regression test
 on December 11 and requested a rerun on Arc A750 without the local patch:
 60 s, 300 s, 60 s for Nano and 2B, comparing GPU memory, latency and transcript
-parity. That rerun is outstanding, not evidence of a released fix. npm still
-reports latest 4.3.2 and next 4.4.0-next.1.
+parity. The rerun above was completed on December 18. npm reported
+latest 4.3.2 and next 4.4.0-next.1.
 
 ## Open upstream bugs -- check them at the start of a session
 
@@ -102,7 +131,7 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
   The app loads both models with an Apache-2.0 4.3.2 backport of
   [PR #1995](https://github.com/huggingface/transformers.js/pull/1995). The
   [vendored package](../../vendor/README.md) records the source revisions.
-  - Checked 2026-12-09. npm reports 4.3.2 as latest and 4.4.0-next.1
+  - Checked 2026-12-17. npm reports 4.3.2 as latest and 4.4.0-next.1
     as next. Check with `npm view @huggingface/transformers dist-tags` and
     `gh pr view 1995 --repo huggingface/transformers.js`.
   - When a release loads `cohere_asr_v2`, switch the manifest to the

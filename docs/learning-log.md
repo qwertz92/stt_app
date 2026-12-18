@@ -2,6 +2,17 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-18. Check transcript parity before comparing inference time
+
+On the Arc A750, the unmodified Transformers.js PR f8caabee matched all
+12 corresponding Nano and 2B outputs from the installed package in two
+orders. The [GPU retest](agents/upstream-watch.md#arc-a750-retest-on-2026-12-18)
+also records memory peaks and clip timings. In a separate 03-2026 reference
+run, omitting the app's `max_new_tokens: 1024` yielded only 63 words
+instead of 635 on the same 300 s reading. Reject its deceptively low RTF.
+Mirror the runner's exact generation options per model, including the
+absence of a custom limit for v2. Match the transcript before using a time.
+
 ## 2026-12-18. Follow a transcript beyond its first successful save
 
 An append can evict a transcript between completion and paste, including from
