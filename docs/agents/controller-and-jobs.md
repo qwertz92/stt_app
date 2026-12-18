@@ -39,6 +39,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
 - **File jobs count towards Quit.** An audio import or retranscription
   stays pending through the history save. The startup notice accounts for
   its entire selected recovery batch, including gaps between rows.
+- **Before quitting, distinguish saved and unsaved results** (2026-12-18).
+  A delayed paste, a missing stream ending, a partial held during Cancel,
+  or a copy-only result can still be the only copy of the exact words.
+  Check committed retention changes before presenting the choice. Wait stops
+  on unsaved text. Require a second, Cancel-default confirmation for Quit
+  while text is at risk. A late history-only result whose save failed gets
+  a nonmodal Copy window and a tray notice. Never insert it into another
+  target. Retry a transient recovery publication error once with the same ID.
 - **Save dictation work before teardown can block.** After confirmed Quit,
   close the result handoff and stop capturing microphone blocks. Write
   known transcripts and recovery WAVs before restoring the clipboard,
@@ -984,9 +992,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   2026-10-09; `quit_dialog.QuitCoordinator`). `quit_pending_work()`
   (`PendingQuitWork`) counts an open recording, jobs still transcribing,
   finished results held for their paste (window, recording, pace, a held
-  re-paste) and the not-inserted rows; aborting jobs do not count. Nothing
-  pending: quit as before. Otherwise a fixed-size tool window (480x278 at
-  96 dpi, every state) offers Wait and insert / Quit now, keep the
+  re-paste) and the not-inserted rows. A canceled job with known text
+  awaiting a final callback still counts. With nothing pending, quit as
+  before. Otherwise a fixed-size tool window offers Wait and insert /
+  Quit now, keep the
   recordings / Don't quit. Wait calls `hold_for_quit()` on every 250 ms
   poll: it stops the open recording (transcribed and inserted as usual). A
   new recording during the wait calls the quit off (owner decision
@@ -1000,8 +1009,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   false -- which includes `paste_settling`: the last paste's restore window
   (`_paste_pace_wait_s`) and its target check must be over, or the quit
   flushes the restore under a late-reading target (review of 3ee1e23); a
-  settling paste alone does not make Quit ask -- unless a paste or a transcription failed during the wait -- then
-  it says so and waits for Quit or Don't quit. Don't quit, Esc and the
+  settling paste alone does not make Quit ask. A failure during the wait
+  or remaining unsaved text stops automatic exit. The dialog reports
+  the problem and waits for Quit or Don't quit. Don't quit, Esc and the
   title bar's close call `release_quit_hold()`. A tool window, because
   `window_focus` never picks one of ours as a paste target: a wait's paste
   into "the current window" reaches the user's window, not the dialog.

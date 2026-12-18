@@ -17,6 +17,7 @@ from pathlib import Path
 from queue import Full
 from typing import NamedTuple
 from uuid import uuid4
+from weakref import ref
 
 from PySide6 import QtCore, QtGui
 
@@ -388,6 +389,12 @@ def _join_transcripts(texts: list[str]) -> str:
     return joined
 
 
+def _transcript_parts_saved(
+    parts: Sequence[tuple[TranscriptHistoryEntry | None, str]],
+) -> bool:
+    return bool(parts) and all(entry is not None for entry, _ in parts)
+
+
 class _StreamConnectFailure(NamedTuple):
     text: str
     from_runtime_callback: bool = False
@@ -540,9 +547,9 @@ class PendingQuitWork:
     # Jobs still producing a transcript: running, queued, or finalizing.
     transcribing: int = 0
     # Finished transcripts held for their paste (a window, a recording, the
-    # paste pace), plus a re-paste the pace holds. They are in history.
+    # paste pace), plus a re-paste the pace holds.
     waiting_to_insert: int = 0
-    # Listed rows whose paste failed or is doubtful. They are in history.
+    # Listed rows whose paste failed or is doubtful, plus an unsaved stream tail.
     not_inserted: int = 0
     # Failed recordings held for Retry. Quitting keeps their audio.
     failed: int = 0
@@ -556,6 +563,20 @@ class PendingQuitWork:
     # Import and retranscription failures since startup. They are reported
     # separately because their files do not enter the dictation recovery flow.
     failed_file_transcriptions: int = 0
+    # A row can include both saved and unsaved parts of a joined paste.
+    unsaved_not_inserted: int = 0
+    unsaved_waiting_to_insert: bool = False
+    unsaved_copy_only: bool = False
+    unsaved_recovery_transcripts: bool = False
+
+    @property
+    def has_unsaved_transcripts(self) -> bool:
+        return (
+            self.unsaved_not_inserted > 0
+            or self.unsaved_waiting_to_insert
+            or self.unsaved_copy_only
+            or self.unsaved_recovery_transcripts
+        )
 
     @property
     def can_wait(self) -> bool:
@@ -567,7 +588,11 @@ class PendingQuitWork:
         # Not for a settling paste alone: that ends within
         # `CLIPBOARD_RESTORE_DELAY_S`, and quitting right after a dictation
         # is the ordinary way to end one.
-        return self._delivers_something or self.not_inserted > 0
+        return (
+            self._delivers_something
+            or self.not_inserted > 0
+            or self.has_unsaved_transcripts
+        )
 
     @property
     def _delivers_something(self) -> bool:
@@ -594,7 +619,7 @@ class _UndeliveredInsert:
     next recording start cleared it, and while a transcription ran it was
     never painted at all -- with several queued results on a slow machine
     the owner noticed only later which transcripts were missing (field
-    report, 2026-10-01). The text is in history either way.
+    report, 2026-10-01). History may also have refused one or more parts.
     """
 
     # Negative, so a row's id can never be a live job's token.
@@ -631,6 +656,10 @@ class _UndeliveredInsert:
     def history_entry(self) -> TranscriptHistoryEntry | None:
         """The row's own entry; None for a coalesced paste of several."""
         return self.parts[0][0] if len(self.parts) == 1 else None
+
+    @property
+    def saved_in_history(self) -> bool:
+        return _transcript_parts_saved(self.parts)
 
 
 @dataclass(eq=False, slots=True)
@@ -701,6 +730,12 @@ class _PasteCheck:
     # The row a "not a text field" verdict listed, which an "unread" receipt
     # turns into a failed paste.
     doubtful_row: _UndeliveredInsert | None = None
+
+    @property
+    def saved_in_history(self) -> bool:
+        if self.parts:
+            return _transcript_parts_saved(self.parts)
+        return self.history_entry is not None
 
 
 @dataclass(slots=True, frozen=True)
@@ -984,6 +1019,7 @@ class DictationController(QtCore.QObject):
     model_preload_done = QtCore.Signal(int, bool, str)  # generation, success, message
     # A queued transcription failed while a newer session owns the overlay.
     background_transcription_failed = QtCore.Signal(str)
+    unsaved_background_result = QtCore.Signal(int, str)
     # A queued transcription succeeded but its text could not be pasted. Without
     # this the loss was visible only in the log file.
     background_insertion_failed = QtCore.Signal(str)
@@ -1010,6 +1046,7 @@ class DictationController(QtCore.QObject):
     # Emitted by `TextInserter` from its restore timer's thread, or from
     # inside the next paste on the Qt thread.
     paste_receipt_ready = QtCore.Signal(int, str, str)
+    history_append_trimmed = QtCore.Signal()
     # Emitted from the device-refresh worker once PortAudio re-enumerated, so
     # the overlay's microphone caption names the current default device.
     audio_devices_refreshed = QtCore.Signal()
@@ -1172,6 +1209,7 @@ class DictationController(QtCore.QObject):
         self._transcript_delivery_revision = 0
         # What the overlay shows and Copy/Edit act on; a property, because
         # every write of it also retires `_delivered_after_shown` below.
+        self._unsaved_background_results: set[int] = set()
         self._last_transcript = ""
         # The text a background paste delivered after the shown transcript,
         # with its single history entry or None for a coalesced paste. The
@@ -1460,6 +1498,8 @@ class DictationController(QtCore.QObject):
         # and writing its own overlay state; a background report must not paint
         # into that gap (see _report_background_insertion_failure).
         self._foreground_delivery_pending = False
+        self._history_trims_lock = threading.Lock()
+        self._pending_history_trims: list[TranscriptHistoryEntry] = []
 
         self.vad_auto_stop_requested.connect(self._stop_capture_from_vad)
         self.transcription_ready.connect(self._on_transcription_ready_result)
@@ -1479,6 +1519,19 @@ class DictationController(QtCore.QObject):
         self.paste_receipt_ready.connect(
             self._on_paste_receipt, QtCore.Qt.ConnectionType.QueuedConnection
         )
+        self.history_append_trimmed.connect(
+            self._apply_history_trims, QtCore.Qt.ConnectionType.QueuedConnection
+        )
+        observe_trims = getattr(self._history_store, "set_append_trim_listener", None)
+        if callable(observe_trims):
+            owner = ref(self)
+
+            def notify_trimmed(entries: tuple[TranscriptHistoryEntry, ...]) -> None:
+                controller = owner()
+                if controller is not None:
+                    controller._queue_history_trim(entries)
+
+            observe_trims(notify_trimmed)
         self.audio_devices_refreshed.connect(self.refresh_overlay_microphone_options)
         self.audio_device_refresh_missed_recording_end.connect(
             self._resume_missed_audio_device_refresh,
@@ -1982,20 +2035,46 @@ class DictationController(QtCore.QObject):
 
     def quit_pending_work(self) -> PendingQuitWork:
         """What quitting now would cut short; see `PendingQuitWork`."""
-        live = [job for job in self._jobs.values() if not job.aborting]
-        waiting = sum(1 for job in live if job.insertion_deferred)
+        # Observe active imports first. A worker retiring before we count it
+        # has already published any trims, even if Qt has not delivered them.
         with self._audio_files_in_use_lock:
             file_transcriptions = sum(self._audio_files_in_use.values())
             failed_file_transcriptions = self._failed_file_transcriptions
+        self._apply_history_trims()
+        # A canceled finalize can already own text while its provider is
+        # winding down. Wait lets the normal terminal callback save it.
+        sealed = [
+            job
+            for job in self._jobs.values()
+            if job.aborting
+            and job.history_entry is None
+            and (job.stashed_partial or job.final_text)
+        ]
+        live = [job for job in self._jobs.values() if not job.aborting]
+        waiting = [job for job in live if job.insertion_deferred]
+        # A visible, refused stream append can offer Insert without a queue
+        # row. Count its missing text if the full transcript is unsaved.
+        unsaved_stream_tail = (
+            bool(self._insert_action_text)
+            and self._insert_action_append is not None
+            and self._insert_action_entry is None
+            and not self._insert_action_rows
+        )
         return PendingQuitWork(
             recording=(
                 self._audio_capture is not None
                 or self._recording_start_in_progress
                 or self._recording_stop_in_progress
             ),
-            transcribing=len(live) - waiting + file_transcriptions,
-            waiting_to_insert=waiting + (self._pending_repaste is not None),
-            not_inserted=len(self._undelivered_inserts),
+            transcribing=len(live) - len(waiting) + len(sealed) + file_transcriptions,
+            waiting_to_insert=len(waiting) + (self._pending_repaste is not None),
+            not_inserted=len(self._undelivered_inserts) + unsaved_stream_tail,
+            unsaved_not_inserted=unsaved_stream_tail
+            + sum(not row.saved_in_history for row in self._undelivered_inserts),
+            unsaved_waiting_to_insert=any(job.history_entry is None for job in waiting),
+            unsaved_copy_only=bool(sealed)
+            or (self._shown_stream_partial and self._last_history_entry is None)
+            or bool(self._unsaved_background_results),
             recovered_not_inserted=sum(
                 row.from_earlier_session for row in self._undelivered_inserts
             ),
@@ -5527,10 +5606,89 @@ class DictationController(QtCore.QObject):
                     "History retention did not keep the new transcript"
                 )
                 return None
-            return entry
         except Exception:
             self._logger.exception("Failed to append transcript history")
             return None
+        # A worker can evict this entry between the commit and the
+        # caller assigning it to the job or displayed transcript.
+        if (
+            QtCore.QThread.currentThread() == self.thread()
+            and entry in self._apply_history_trims()
+        ):
+            return None
+        return entry
+
+    def _queue_history_trim(self, trimmed: tuple[TranscriptHistoryEntry, ...]) -> None:
+        """Called by the appender, which may be an import worker."""
+        if self._shutdown_started:
+            return
+        with self._history_trims_lock:
+            self._pending_history_trims.extend(trimmed)
+        self.history_append_trimmed.emit()
+
+    @QtCore.Slot()
+    def _apply_history_trims(self) -> list[TranscriptHistoryEntry]:
+        """Drain committed trims before a queued Qt signal or a paste action."""
+        with self._history_trims_lock:
+            trimmed, self._pending_history_trims = self._pending_history_trims, []
+        if trimmed and not self._shutdown_started:
+            self._forget_trimmed_paste_history(trimmed)
+        return trimmed
+
+    def _forget_trimmed_paste_history(
+        self, trimmed: Sequence[TranscriptHistoryEntry]
+    ) -> None:
+        """Keep live recovery text when retention removed a History part."""
+
+        def retained(
+            entry: TranscriptHistoryEntry | None,
+        ) -> TranscriptHistoryEntry | None:
+            return None if entry in trimmed else entry
+
+        def retained_parts(
+            parts: tuple[tuple[TranscriptHistoryEntry | None, str], ...],
+        ) -> tuple[tuple[TranscriptHistoryEntry | None, str], ...]:
+            return tuple((retained(entry), text) for entry, text in parts)
+
+        results = {
+            self._shown_repaste_result,
+            self._delivered_repaste_result,
+            self._insert_action_fallback_result,
+        }
+        held = self._pending_repaste
+        if held is not None:
+            display_entry = held.display_entry
+            if isinstance(display_entry, TranscriptHistoryEntry):
+                display_entry = retained(display_entry)
+            self._pending_repaste = replace(
+                held,
+                display_entry=display_entry,
+                whole_entry=retained(held.whole_entry),
+            )
+            results.add(held.fallback_result)
+        for check_id, check in self._paste_checks.items():
+            parts = retained_parts(check.parts)
+            entry = retained(check.history_entry)
+            if parts != check.parts or entry is not check.history_entry:
+                self._paste_checks[check_id] = replace(
+                    check, history_entry=entry, parts=parts
+                )
+            results.add(check.fallback_result)
+        for row in self._undelivered_inserts:
+            row.parts = retained_parts(row.parts)
+            results.add(row.fallback_result)
+        for job in self._jobs.values():
+            job.history_entry = retained(job.history_entry)
+        for result in results:
+            if result is not None:
+                result.group_parts = retained_parts(result.group_parts)
+
+        self._last_history_entry = retained(self._last_history_entry)
+        self._insert_action_entry = retained(self._insert_action_entry)
+        if self._delivered_after_shown is not None:
+            text, entry = self._delivered_after_shown
+            self._delivered_after_shown = (text, retained(entry))
+        self._update_not_inserted_badge()
 
     def _committed_history_limit(self) -> int:
         load = getattr(self._settings_store, "load_for_edit", None)
@@ -5555,6 +5713,7 @@ class DictationController(QtCore.QObject):
         # partial, an edit, a takeover -- goes through here.
         self._transcript_delivery_revision += 1
         self._shown_transcript = text
+        self._shown_stream_partial = False
         self._shown_owner = object()
         self._shown_repaste_result = _RepasteResult()
         self._delivered_repaste_result: _RepasteResult | None = None
@@ -5572,6 +5731,7 @@ class DictationController(QtCore.QObject):
         entry: TranscriptHistoryEntry | None,
         *,
         created_at: datetime | None = None,
+        is_rescued_stream_partial: bool = False,
     ) -> None:
         """Move the overlay's transcript and its Edit target together.
 
@@ -5584,6 +5744,9 @@ class DictationController(QtCore.QObject):
         self._last_transcript = text
         self._last_history_entry = entry
         self._shown_transcript_created_at = created_at or datetime.now().astimezone()
+        # A rescued partial may contain words already pasted live. Protect
+        # the Copy result at Quit without creating an Insert offer or row.
+        self._shown_stream_partial = is_rescued_stream_partial and bool(text.strip())
 
     def _mark_last_recording_completed(
         self,
@@ -6371,7 +6534,14 @@ class DictationController(QtCore.QObject):
             and job.transcript_revision_at_submission
             == self._transcript_delivery_revision
         ):
-            self._set_last_transcript(partial, entry, created_at=job.created_at)
+            self._set_last_transcript(
+                partial,
+                entry,
+                created_at=job.created_at,
+                is_rescued_stream_partial=True,
+            )
+        elif entry is None and not self._shutdown_started:
+            self._offer_unsaved_background_copy(job, partial)
 
     @staticmethod
     def _queue_job_label(
@@ -6471,7 +6641,8 @@ class DictationController(QtCore.QObject):
         setter = getattr(self._overlay, "set_not_inserted_badge", None)
         if not callable(setter):
             return
-        count = len(self._insertable_undelivered())
+        insertable = self._insertable_undelivered()
+        count = len(insertable)
         if not count:
             setter("", "")
             return
@@ -6479,11 +6650,15 @@ class DictationController(QtCore.QObject):
         noun, them = (
             ("transcript was", "it") if count == 1 else ("transcripts were", "them")
         )
+        history = (
+            " Every transcript is in History."
+            if all(row.saved_in_history for row in insertable)
+            else ""
+        )
         setter(
             f"{count} not inserted · {how}",
             f"{count} {noun} not inserted: {self._repaste_how()} to insert "
-            f"{them} at the caret, or Dismiss a row. Every transcript is in "
-            "History.",
+            f"{them} at the caret, or Dismiss a row.{history}",
         )
 
     # -- Transcripts that did not reach their window --------------------------
@@ -6612,7 +6787,7 @@ class DictationController(QtCore.QObject):
         it to a failed paste pasted a text that had landed a second time (the
         2026-10-03 review). Several can wait, each a queued result pasted
         before the next dictation: the paste of a later dictation drops
-        them (`_drop_superseded_doubtful_rows`).
+        those already saved in History (`_drop_superseded_doubtful_rows`).
         """
         insertable = self._insertable_undelivered()
         failed = [entry for entry in insertable if not entry.outside_text_field]
@@ -6649,8 +6824,7 @@ class DictationController(QtCore.QObject):
     def _drop_superseded_doubtful_rows(
         self, keep: Sequence[_UndeliveredInsert], dictated: int
     ) -> None:
-        """A paste went out: "not in a text field" rows older than its
-        dictation go.
+        """A paste went out: older doubtful rows saved in History go.
 
         ``dictated`` says how many pastes had gone out when the pasted
         dictation was recorded. A row whose doubtful paste came after that
@@ -6664,10 +6838,10 @@ class DictationController(QtCore.QObject):
         Whether such a paste missed cannot be settled later, and a window
         whose prompt always reads as no text field (a review probe got that
         on an Electron window 20 times of 20) would otherwise collect one row
-        per dictation. The user saw the report when it was made, and the text
-        stays in history. A later "text field" verdict in the same window
-        is no proof the earlier element was one -- clicking into the field
-        after pasting onto a button is the case the report exists for -- so
+        per dictation. The user saw the report when it was made. Only retire
+        rows whose entire text stays in History. A later "text field" verdict
+        in the same window is no proof the earlier element was one -- clicking
+        into the field after pasting onto a button is the case the report exists for -- so
         the rule is "superseded by the next dictation", not "disproved".
 
         A row a paced re-paste names stays: the user pressed F10 or Insert
@@ -6677,6 +6851,7 @@ class DictationController(QtCore.QObject):
         paste's keystroke went out and its cleanup failed, the re-paste marks
         the row "possibly inserted" afterwards, and it must still be listed.
         """
+        self._apply_history_trims()
         pending = self._pending_repaste
         requested = (
             (*pending.undelivered, *pending.offer_rows, *keep)
@@ -6687,6 +6862,7 @@ class DictationController(QtCore.QObject):
             entry
             for entry in self._undelivered_inserts
             if entry.outside_text_field
+            and entry.saved_in_history
             and dictated >= entry.doubt_serial
             and not any(entry is named for named in requested)
         ]
@@ -7774,52 +7950,45 @@ class DictationController(QtCore.QObject):
         else:
             self._preload_progress_timer.stop()
 
+    def _stream_ending_has_only_its_offer(self) -> bool:
+        return (
+            self._insert_action_append is not None
+            and not self._insert_action_rows
+            and not self._insert_offer_may_have_pasted
+        )
+
     def _repaste_carries_offer(
         self,
-        text: str,
         *,
-        undelivered: Sequence[_UndeliveredInsert],
-        shown_fallback: bool,
+        rows: Sequence[_UndeliveredInsert],
+        rowless_offer_revision: int | None,
+        whole_delivery: object | None,
+        fallback_result: _RepasteResult | None,
     ) -> bool:
         """Does this re-paste carry the pending offer's own dictation?
 
-        Asked by `_repaste` before it pastes: a success retires the offer,
-        and a failure after the keystroke marks it as possibly pasted
-        (`_insert_offer_may_have_pasted`). A foreground or queued insert
-        never carries it, so an unrelated transcript cannot mark it.
-
-        - A paste of waiting rows (``undelivered``) carries an offer built
-          from rows, by identity: every one of its rows still listed is
-          among them. It never carries a row-less offer -- a streaming tail,
-          or a failed re-paste of a text without a row -- since those rows
-          are other dictations. Matched by text, F10 on a failed "Ich komme
-          morgen." row carried a streaming tail "." or " morgen.", which
-          then was no longer offered anywhere (2026-10-09 review).
-        - Otherwise the offer itself (the overlay's Insert, or an F10 of
-          the text whose re-paste failed) carries it, compared with the
-          whitespace folded: the tail is inserted with a leading space.
-        - And for a row-less offer, the tray's re-paste of the shown
-          transcript (``shown_fallback``) carries it when the offer is its
-          last words (`tail_prefix`): the whole dictation of which the tail
-          is the part that failed. Equality was the test once; the tail's
-          insert failed before the keystroke, the tray's re-paste failed
-          after it, and the next repaint armed Insert for words that had
-          just reached the window. A plain substring test was wider than
-          that ("Wochenende" carried " ende").
+        The offer retires on success and becomes possibly pasted after an
+        uncertain send. Use the actual rows, the Insert button's offer
+        revision, or the whole result's identity. The same words can belong
+        to a different batch result while the stream's ending is still missing.
         """
-        offer = self._insert_action_text
-        if not offer:
+        if not self._insert_action_text:
             return False
-        own_rows = self._insert_action_rows
-        if undelivered:
-            listed = self._still_insertable(own_rows)
+        if rows:
+            listed = self._still_insertable(self._insert_action_rows)
             return bool(listed) and all(
-                any(row is pasted for pasted in undelivered) for row in listed
+                any(row is pasted for pasted in rows) for row in listed
             )
-        prefix = tail_prefix(text, offer)
-        if prefix == "":
-            return True
-        return prefix is not None and shown_fallback and not own_rows
+        if self._insert_action_rows:
+            return False
+        if rowless_offer_revision is not None:
+            return rowless_offer_revision == self._insert_offer_revision
+        if self._insert_action_append is not None:
+            return whole_delivery is self._insert_action_append.delivery
+        return (
+            fallback_result is not None
+            and fallback_result is self._insert_action_fallback_result
+        )
 
     def _edit_reaches(
         self,
@@ -9346,6 +9515,12 @@ class DictationController(QtCore.QObject):
                         created_at=created_at,
                         history_entry=history_entry,
                     )
+                elif self._last_insert_offered:
+                    append = self._insert_action_append
+                    if append is None:
+                        self._insert_action_fallback_result = self._shown_repaste_result
+                    else:
+                        self._shown_append_delivery = append.delivery
                 self._reveal_overlay_result(is_error=True)
                 self._mark_last_recording_completed(job, text, delivered=False)
                 self._last_transcribe_settings = None
@@ -9664,7 +9839,18 @@ class DictationController(QtCore.QObject):
             self._deferred_background_results.append((job, text))
             self._flush_deferred_background_results()
             return False
+        if job.history_refused and not self._shutdown_started:
+            # History-only results, including a late finish after Cancel,
+            # must never join a later paste. Offer an explicit copy instead.
+            self._offer_unsaved_background_copy(job, text)
         return True
+
+    def _offer_unsaved_background_copy(self, job: _TranscriptionJob, text: str) -> None:
+        self._unsaved_background_results.add(job.token)
+        self.unsaved_background_result.emit(job.token, text)
+
+    def dismiss_unsaved_background_result(self, token: int) -> None:
+        self._unsaved_background_results.discard(token)
 
     def _should_defer_background_insertion(
         self,
@@ -9929,6 +10115,8 @@ class DictationController(QtCore.QObject):
                 if self._shown_transcript_token == job.token:
                     self._shown_transcript_row = row
             if owns_overlay:
+                if self._last_insert_offered:
+                    self._shown_append_delivery = append.delivery
                 self._reveal_overlay_result(is_error=True)
             else:
                 self.background_insertion_failed.emit(
@@ -10060,16 +10248,14 @@ class DictationController(QtCore.QObject):
     ) -> bool:
         """Surface a queued transcript that was produced but not pasted.
 
-        The transcription itself succeeded, so nothing is retryable and the
-        text is safe in history — but silence here is indistinguishable from a
+        The transcription itself succeeded, but silence is indistinguishable from a
         successful insert, which is exactly how a transcript goes missing
         unnoticed. Report it the same way a failed background transcription is
         reported: always a tray notification, plus the overlay when no live
         session owns it.
         """
         self._logger.warning(
-            "background_insertion_failed; saved to history only. token=%s "
-            "mode=%s engine=%s model=%s jobs=%d",
+            "background_insertion_failed token=%s mode=%s engine=%s model=%s jobs=%d",
             job.token,
             job.mode,
             job.engine,
@@ -10088,13 +10274,10 @@ class DictationController(QtCore.QObject):
             message = (
                 f"{identity} inserted, but the clipboard could not be "
                 "restored afterwards. Check the target window before "
-                "inserting it again. The text is saved in history."
+                "inserting it again."
             )
         else:
-            message = (
-                f"{identity} transcribed but could not be inserted. "
-                "The text is saved in history."
-            )
+            message = f"{identity} transcribed but could not be inserted."
         # Listed until it is inserted or dismissed, whatever arrives after
         # it: the overlay's single offer below is replaced by the next
         # failure and the next recording, and is not painted at all while a
@@ -10111,6 +10294,8 @@ class DictationController(QtCore.QObject):
                 else None
             ),
         )
+        if entry is not None and entry.saved_in_history:
+            message += " The text is saved in history."
         hint = self._undelivered_hint()
         if hint:
             message = f"{message} {hint}"
@@ -10119,6 +10304,10 @@ class DictationController(QtCore.QObject):
             # A newer session owns the overlay (or is one statement away from
             # claiming it); its own transcript must stay the one that
             # Copy/Insert act on. The notification above is the report then.
+            return False
+        if self._stream_ending_has_only_its_offer():
+            # The batch has its own queue row. Replacing Insert here would
+            # remove the only way to paste the earlier stream's exact ending.
             return False
         # Nothing newer is on screen, so this transcript becomes what the
         # overlay shows — and therefore what Copy and Insert act on. The
@@ -10456,6 +10645,7 @@ class DictationController(QtCore.QObject):
         the page body alike (measured 2026-11-25), so a fetched transcript
         says nothing about the element.
         """
+        self._apply_history_trims()
         pending = self._paste_checks.get(check_id)
         if pending is None or pending.caret_verdict is not None:
             return
@@ -10489,6 +10679,7 @@ class DictationController(QtCore.QObject):
         Receipts of pastes nobody registered -- streaming inserts, a paste
         the user repeated -- end here.
         """
+        self._apply_history_trims()
         found = next(
             (
                 (check_id, check)
@@ -10569,7 +10760,9 @@ class DictationController(QtCore.QObject):
             and (self._overlay.state, self._overlay.detail) == pending.overlay_shown
         )
         if pending.background or not overlay_free:
-            tray = f"{message} The text is saved in history."
+            tray = message
+            if entry is not None and entry.saved_in_history:
+                tray += " The text is saved in history."
             hint = self._undelivered_hint()
             if hint:
                 tray = f"{tray} {hint}"
@@ -10596,15 +10789,15 @@ class DictationController(QtCore.QObject):
         the text retires the row. The overlay shows it, with Insert, while
         it still shows what it showed right after the paste; otherwise --
         and for every queued paste -- the tray carries it. A verdict that
-        arrives after a later dictation was pasted lists no row and paints
-        nothing: that paste superseded it (`_drop_superseded_doubtful_rows`).
-        A queued result pasted in between does not.
+        arrives after a later dictation was pasted leaves its screen alone.
+        Keep the row if History has no complete copy. A queued result pasted
+        in between does not supersede this paste.
         """
         transcript = pending.text if pending.stream_append else pending.text.strip()
         superseded = self._newest_pasted_dictation >= pending.paste_serial
         entry = (
             None
-            if superseded
+            if superseded and pending.saved_in_history
             else self._record_undelivered_insert(
                 transcript,
                 may_have_pasted=False,
@@ -10631,10 +10824,16 @@ class DictationController(QtCore.QObject):
             and (self._overlay.state, self._overlay.detail) == pending.overlay_shown
         )
         if pending.background or not overlay_free:
-            tray = (
-                f"{message} It may not have been inserted; the text is saved "
-                "in history."
-            )
+            if pending.saved_in_history:
+                tray = (
+                    f"{message} It may not have been inserted; the text is saved "
+                    "in history."
+                )
+            else:
+                tray = (
+                    f"{message} The complete text could not be saved in history. "
+                    "Check the target window before inserting it again."
+                )
             hint = self._undelivered_hint()
             if hint:
                 tray = f"{tray} {hint}"
@@ -10678,6 +10877,7 @@ class DictationController(QtCore.QObject):
         holds that one group back unpasted for a foreground result that is
         about to join it.
         """
+        self._apply_history_trims()
         if not self._deferred_background_results:
             return False
         single_group = self._insert_target_is_current_window()
@@ -11097,6 +11297,7 @@ class DictationController(QtCore.QObject):
                     if job is not None
                     else self._recorded_at_by_recording_id.get(session_recording_id)
                 ),
+                is_rescued_stream_partial=True,
             )
             kept_detail = (
                 " The text transcribed so far was saved to history."
@@ -11441,6 +11642,7 @@ class DictationController(QtCore.QObject):
                 partial_transcript,
                 entry,
                 created_at=self._recorded_at_by_recording_id.get(session_recording_id),
+                is_rescued_stream_partial=True,
             )
             history_note = (
                 "saved to history" if entry is not None else "use Copy to keep it"
@@ -11452,6 +11654,7 @@ class DictationController(QtCore.QObject):
             self._overlay.set_state(
                 "Error",
                 f"{reason} Partial transcript ({history_note}): {partial_transcript}",
+                copy_text=partial_transcript,
                 error_action=OVERLAY_ERROR_ACTION_NONE,
             )
         else:
@@ -12274,22 +12477,14 @@ class DictationController(QtCore.QObject):
             created_at = datetime.now().astimezone()
         # Decided before the paste: a successful one retires its rows.
         carried = self._repaste_carries_offer(
-            text,
-            undelivered=rows,
-            shown_fallback=(
-                display_entry is self._KEEP_DISPLAY
-                and not rows
-                and text == self._last_transcript
-            ),
+            rows=rows,
+            rowless_offer_revision=rowless_offer_revision,
+            whole_delivery=whole_delivery,
+            fallback_result=fallback_result,
         )
-        if whole_entry is not None and whole_entry != self._insert_action_entry:
-            carried = False
-        if (
-            self._insert_action_fallback_result is not None
-            and fallback_result is not self._insert_action_fallback_result
-        ):
-            # A rowless offer with a known owner belongs to that whole result.
-            carried = False
+        # A refused stream ending can have no queue row. Keep its only
+        # recovery action if a different result's retry fails.
+        keep_stream_offer = not carried and self._stream_ending_has_only_its_offer()
         # The entry the text belongs to, for an offer a failure paints: a
         # background delivery's or a row's, the shown transcript's, or the
         # pending offer's own (its Insert, a streaming tail included).
@@ -12318,7 +12513,7 @@ class DictationController(QtCore.QObject):
             # a failure leaves the user's clipboard alone; the text is in
             # history and stays listed.
             copy_on_error=not undelivered,
-            show_overlay_error=not session,
+            show_overlay_error=not (session or keep_stream_offer),
             target_handle=target,
             target_signature=signature,
             carries_offer=carried,
@@ -12375,7 +12570,7 @@ class DictationController(QtCore.QObject):
                         )
                 if rows or included_results:
                     self._update_queue_overlay()
-            if session:
+            if session or keep_stream_offer:
                 self.show_overlay_error(self._last_insert_error_text, about_insert=True)
             else:
                 self._reveal_overlay_result(is_error=True)

@@ -9,6 +9,17 @@ alternatives and history are in `docs/learning-log.md` and git history.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/text-insertion.md` (original AGENTS.md: `df2642a`).
 
+- **A receipt belongs to one delivery, even for identical words** (2026-12-18).
+  Keep each part of a joined result so edits reach a pending Insert or F10
+  before its first receipt. Retire only the offer that the paste repeated.
+  A later paste can supersede an uncertain row only when History saved each
+  part. An unsaved uncertain row stays available for explicit recovery.
+  Report append evictions at commit even on an import thread. Retire the
+  corresponding History references on Qt, including those of deferred jobs,
+  before a paste decision. A deliberate deletion must not re-offer old text.
+  An unrelated batch failure cannot replace the sole Insert offer for a
+  missing stream ending.
+
 - **Clipboard mutations use the verified sequence under the open clipboard**
   (2026-12-02). Capture and restore convey a sequence from their own
   verification. A partly failed mutation conveys its last verified

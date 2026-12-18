@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import FakeTextInserter
@@ -213,6 +214,216 @@ def test_a_text_field_verdict_does_not_outweigh_an_unread_receipt(
     assert overlay.states[-1][0] == "Error"
     assert len(_rows(overlay)) == 1
     controller.shutdown()
+
+
+@pytest.mark.parametrize("before_next_paste", [True, False], ids=["early", "late"])
+@pytest.mark.parametrize("history_outcome", ["saved", "unsaved", "trimmed", "deleted"])
+def test_superseded_doubtful_paste_stays_recoverable_without_history(
+    monkeypatch, tmp_path, history_outcome, before_next_paste
+):
+    check = FakePasteTargetCheck()
+    controller, _app, overlay, inserter, _beeps = _make(monkeypatch, tmp_path, check)
+    controller.settings.keep_transcript_in_clipboard = True
+    messages = []
+    controller.background_insertion_failed.connect(messages.append)
+    original_add = TranscriptHistoryStore.add_entry
+    first, second = "first transcript", "second transcript"
+
+    def add_entry(store, entry, *args, **kwargs):
+        if history_outcome == "unsaved" and entry.text == first:
+            return False
+        return original_add(store, entry, *args, **kwargs)
+
+    monkeypatch.setattr(TranscriptHistoryStore, "add_entry", add_entry)
+    if history_outcome in {"trimmed", "deleted"}:
+        monkeypatch.setattr(controller, "_committed_history_limit", lambda: 1)
+    try:
+        _dictate(controller, first)
+        if before_next_paste:
+            # With another screen visible, the caret verdict reports via tray.
+            controller.show_overlay_notice("Status changed.")
+            check.answer(VERDICT_NOT_TEXT_FIELD)
+            assert len(_rows(overlay)) == 1
+        if history_outcome == "deleted":
+            first_entry = controller._last_history_entry
+            assert controller._history_store.delete_entry(first_entry) == 1
+        _dictate(controller, second)
+        if history_outcome != "saved":
+            assert [entry.text for entry in controller._history_store.load()] == [
+                second
+            ]
+        if not before_next_paste:
+            check.answer(VERDICT_NOT_TEXT_FIELD)
+        check.answer(VERDICT_TEXT_FIELD)
+
+        assert [call[0] for call in inserter.calls] == [first, second]
+        assert inserter.restore_flags == [False, False]
+        assert overlay.states[-1] == ("Done", second)
+        recoverable = history_outcome in {"unsaved", "trimmed"}
+        assert [row.text for row in controller._repaste_rows()] == (
+            [first] if recoverable else []
+        )
+        (message,) = messages
+        if history_outcome != "deleted":
+            reported_saved = history_outcome == "saved" or (
+                history_outcome == "trimmed" and before_next_paste
+            )
+            assert ("the text is saved in history" in message) is reported_saved
+        if recoverable:
+            controller.repaste_last_transcript()
+            assert [call[0] for call in inserter.calls] == [first, second, first]
+            assert _rows(overlay) == []
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("before_import", [True, False], ids=["early", "late"])
+def test_import_worker_retention_keeps_doubtful_paste_recoverable(
+    monkeypatch, tmp_path, before_import
+):
+    check = FakePasteTargetCheck()
+    controller, _app, _overlay, inserter, _beeps = _make(monkeypatch, tmp_path, check)
+    monkeypatch.setattr(controller, "_committed_history_limit", lambda: 1)
+    try:
+        _dictate(controller, "first transcript")
+        if before_import:
+            check.answer(VERDICT_NOT_TEXT_FIELD)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            appended = worker.submit(
+                controller._append_transcript_history,
+                "imported transcript",
+                controller.settings,
+                "import",
+                source_recording_id="",
+            )
+            assert appended.result(timeout=5) is not None
+        assert [row.text for row in controller._history_store.load()] == [
+            "imported transcript"
+        ]
+
+        # A new paste can be handled before the queued Qt notification runs.
+        _dictate(controller, "new transcript")
+        if not before_import:
+            check.answer(VERDICT_NOT_TEXT_FIELD)
+        check.answer(VERDICT_TEXT_FIELD)
+
+        assert [call[0] for call in inserter.calls] == [
+            "first transcript",
+            "new transcript",
+        ]
+        (row,) = controller._repaste_rows()
+        assert row.text == "first transcript"
+        assert not row.saved_in_history
+    finally:
+        controller.shutdown()
+
+
+def test_worker_trim_between_history_commit_and_return_invalidates_new_result(
+    monkeypatch, tmp_path
+):
+    check = FakePasteTargetCheck()
+    controller, _app, _overlay, _inserter, _beeps = _make(monkeypatch, tmp_path, check)
+    monkeypatch.setattr(controller, "_committed_history_limit", lambda: 1)
+    original_add = controller._history_store.add_entry
+
+    def append_with_import(entry, limit):
+        saved = original_add(entry, limit)
+        if entry.text == "first":
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                append = worker.submit(
+                    controller._append_transcript_history,
+                    "imported",
+                    controller.settings,
+                    "import",
+                    source_recording_id="",
+                )
+                assert append.result(timeout=5) is not None
+        return saved
+
+    monkeypatch.setattr(controller._history_store, "add_entry", append_with_import)
+    try:
+        _dictate(controller, "first")
+        assert [row.text for row in controller._history_store.load()] == ["imported"]
+        _dictate(controller, "second")
+        check.answer(VERDICT_NOT_TEXT_FIELD)
+        check.answer(VERDICT_TEXT_FIELD)
+        (row,) = controller._repaste_rows()
+        assert row.text == "first"
+        assert not row.saved_in_history
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("source", ["partial", "deferred"])
+def test_worker_trim_before_quit_warns_about_missing_history(
+    monkeypatch, tmp_path, source
+):
+    check = FakePasteTargetCheck()
+    controller, _app, _overlay, inserter, _beeps = _make(monkeypatch, tmp_path, check)
+    monkeypatch.setattr(controller, "_committed_history_limit", lambda: 1)
+    try:
+        if source == "partial":
+            entry = controller._append_transcript_history(
+                "first", controller.settings, "streaming", source_recording_id=""
+            )
+            controller._set_last_transcript(
+                "first", entry, is_rescued_stream_partial=True
+            )
+        else:
+            controller.start_recording()
+            controller.stop_recording()
+            first_token = controller._active_request_token
+            controller.start_recording()
+            controller._on_transcription_ready("first", request_token=first_token)
+        assert [row.text for row in controller._history_store.load()] == ["first"]
+        assert not controller.quit_pending_work().has_unsaved_transcripts
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            append = worker.submit(
+                controller._append_transcript_history,
+                "imported",
+                controller.settings,
+                "import",
+                source_recording_id="",
+            )
+            assert append.result(timeout=5) is not None
+        assert [row.text for row in controller._history_store.load()] == ["imported"]
+        # Quit can run ahead of the signal queued by the import worker.
+        work = controller.quit_pending_work()
+        assert work.asks_before_quit and work.has_unsaved_transcripts
+        assert not inserter.calls
+    finally:
+        controller.shutdown()
+
+
+def test_retention_reaches_deferred_history_before_the_joined_paste(
+    monkeypatch, tmp_path
+):
+    check = FakePasteTargetCheck()
+    controller, _app, _overlay, inserter, _beeps = _make(monkeypatch, tmp_path, check)
+    monkeypatch.setattr(controller, "_committed_history_limit", lambda: 1)
+    try:
+        controller.start_recording()
+        controller.stop_recording()
+        first_token = controller._active_request_token
+        controller.start_recording()
+        controller.stop_recording()
+        controller._on_transcription_ready("first", request_token=first_token)
+        assert not inserter.calls
+        assert [row.text for row in controller._history_store.load()] == ["first"]
+
+        controller._on_transcription_ready(
+            "second", request_token=controller._active_request_token
+        )
+        assert [call[0] for call in inserter.calls] == ["first second"]
+        assert [row.text for row in controller._history_store.load()] == ["second"]
+        check.answer(VERDICT_NOT_TEXT_FIELD)
+
+        (row,) = controller._repaste_rows()
+        assert row.text == "first second"
+        assert row.parts[0] == (None, "first")
+        assert not row.saved_in_history
+    finally:
+        controller.shutdown()
 
 
 def _queue_two(controller, first, second):
@@ -610,6 +821,7 @@ def test_f10_of_equal_transcript_without_history_keeps_the_other_receipt(
         assert controller._insertable_undelivered() == [row]
         assert overlay.state == "Done"
         assert sum("no window took the text" in message for message in tray) == 1
+        assert not any("saved in history" in message for message in tray)
     finally:
         controller.shutdown()
 
@@ -1065,6 +1277,94 @@ def _correct_transcript(controller, text):
     entry = controller._last_history_entry
     assert controller._history_store.update_entry_text(entry, text) == 1
     controller.on_history_entry_edited(entry, edited_entry(entry, text))
+
+
+@pytest.mark.parametrize("outcome", ["refused-delivery", "refused-f10", "success"])
+@pytest.mark.parametrize("joined", [True, False], ids=["joined", "no-history"])
+def test_f10_of_equal_batch_leaves_the_other_windows_stream_insert(
+    monkeypatch, tmp_path, joined, outcome
+):
+    text = "der letzte Satz."
+    tail = f" {text}"
+    if not joined:
+        original_add = TranscriptHistoryStore.add_entry
+
+        def add_entry(store, entry, *args, **kwargs):
+            if entry.text == text:
+                return False
+            return original_add(store, entry, *args, **kwargs)
+
+        monkeypatch.setattr(TranscriptHistoryStore, "add_entry", add_entry)
+    controller, _app, overlay, inserter, _beeps, _tray = _make_with_receipts(
+        monkeypatch, tmp_path, fail_texts=(tail,)
+    )
+    try:
+        tokens = []
+        batch_parts = ("der letzte", "Satz.") if joined else (text,)
+        for _ in batch_parts:
+            controller.start_recording()
+            controller.stop_recording()
+            tokens.append(controller._active_request_token)
+
+        focus = controller._window_focus_helper
+        focus.captured, focus.captured_focus, focus.captured_caret = 111, 222, 333
+        controller.start_recording()
+        controller.stop_recording()
+        stream_token = controller._active_request_token
+        controller._jobs[stream_token].mode = "streaming"
+        controller._stream_text_state.committed_text = "Das ist"
+        for token, part in zip(tokens, batch_parts, strict=True):
+            controller._on_transcription_ready(part, request_token=token)
+
+        wait_s = PASTE_READ_RECEIPT_WAIT_S
+        monkeypatch.setattr(controller, "_paste_pace_wait_s", lambda: wait_s)
+        controller._on_transcription_ready(f"Das ist{tail}", request_token=stream_token)
+        assert [call[:2] for call in inserter.calls] == [(tail, 333)]
+        assert overlay.copy_text == tail
+
+        wait_s = 0.0
+        if outcome == "refused-delivery":
+            inserter._fail_texts.add(text)
+        controller._on_paste_pace_timeout()
+        expected = [(tail, 333), (text, 321)]
+        if outcome == "refused-delivery":
+            assert [row.text for row in controller._repaste_rows()] == [text]
+        else:
+            if outcome == "refused-f10":
+                inserter._fail_texts.add(text)
+            controller.repaste_last_transcript()
+            expected.append((text, 321))
+        assert [call[:2] for call in inserter.calls] == expected
+        assert overlay.copy_text == tail
+        assert overlay.state_kwargs[-1]["error_action"] == OVERLAY_ERROR_ACTION_INSERT
+
+        focus.current, focus.current_focus, focus.current_caret = 111, 222, 333
+        inserter._fail_texts.clear()
+        controller.insert_failed_text()
+        assert inserter.calls[-1][:2] == (tail, 333)
+        assert not controller._insert_action_text
+        if outcome == "refused-delivery":
+            assert [row.text for row in controller._repaste_rows()] == [text]
+    finally:
+        controller.shutdown()
+
+
+def test_whole_f10_retires_its_own_stream_insert_offer(monkeypatch, tmp_path):
+    controller, _app, overlay, inserter, _tray = _waiting_stream_tail(
+        monkeypatch, tmp_path
+    )
+    try:
+        inserter._fail_texts.add(" second")
+        controller._on_paste_pace_timeout()
+        assert overlay.copy_text == " second"
+
+        inserter._fail_texts.clear()
+        controller.repaste_last_transcript()
+        assert [call[0] for call in inserter.calls] == [" second", "first second"]
+        assert overlay.states[-1] == ("Done", "first second")
+        assert not controller._insert_action_text
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize("edit_before_receipt", [True, False])

@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -419,6 +420,50 @@ def test_hotkey_during_recording_start_stops_after_start(
     assert single_shots
     controller.shutdown()
     _ = app
+
+
+@pytest.mark.parametrize("mode", ["history", "cancel"])
+def test_background_unsaved_result_stays_copyable_without_paste(
+    monkeypatch, tmp_path, mode
+):
+    from stt_app import main
+
+    controller, app, overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode=mode
+    )
+    copied = []
+    notices = []
+    tray = SimpleNamespace(showMessage=lambda *args: notices.append(args))
+    main._connect_tray_notifications(tray, controller)
+    monkeypatch.setattr(
+        main, "copy_text", lambda text: copied.append(text) or len(copied) == 2
+    )
+    monkeypatch.setattr(history, "add_entry", lambda *_: False)
+    try:
+        token = _record_and_stop(controller)
+        controller.start_recording()
+        screen = list(overlay.states)
+        controller._on_transcription_ready("exact <b>text</b>", request_token=token)
+        app.processEvents()
+        assert history.load() == [] and not inserter.calls
+        assert overlay.states == screen
+        assert controller.quit_pending_work().has_unsaved_transcripts
+        dialog = tray._unsaved_dialogs[token]
+        assert dialog.isVisible() and not dialog.isModal()
+        assert dialog.text_view.toPlainText() == "exact <b>text</b>"
+        assert notices and "exact" not in notices[-1][1]
+        assert not controller._repaste_rows()
+        dialog.copy_button.click()
+        assert dialog.isVisible() and "failed" in dialog.status.text().lower()
+        dialog.copy_button.click()
+        assert copied == ["exact <b>text</b>"] * 2
+        dialog.close()
+        assert not controller.quit_pending_work().has_unsaved_transcripts
+        assert not tray._unsaved_dialogs
+    finally:
+        for dialog in list(getattr(tray, "_unsaved_dialogs", {}).values()):
+            dialog.close()
+        controller.shutdown()
 
 
 def test_history_mode_keeps_but_does_not_insert(monkeypatch, tmp_path):
@@ -2764,6 +2809,56 @@ def test_stream_runtime_failure_keeps_the_partial_transcript(monkeypatch, tmp_pa
     _ = app
 
 
+@pytest.mark.parametrize("ending", ["runtime failure", "cancel"])
+def test_unsaved_stream_partial_prompts_on_quit_without_an_insert_offer(
+    monkeypatch, tmp_path, ending
+):
+    controller, app, overlay, inserter, _focus, history = _make_queue_controller(
+        monkeypatch, tmp_path, mode="insert"
+    )
+    partial = "half a sentence already spoken"
+
+    def refuse_history(*_args, **_kwargs):
+        raise OSError("history is read-only")
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(history, "add_entry", refuse_history)
+            controller._settings = replace(controller._settings, mode="streaming")
+            controller.start_recording()
+            controller._stream_text_state.live_text = partial
+            controller._stream_text_state.committed_text = "half a sentence"
+
+            if ending == "runtime failure":
+                controller._on_stream_runtime_failed(
+                    controller._stream_session_token, "stream died"
+                )
+            else:
+                controller.cancel_current_action()
+
+        assert history.load() == []
+        assert controller._last_transcript == partial
+        assert controller._insert_action_text == ""
+        assert controller._undelivered_inserts == []
+        assert inserter.calls == []
+        work = controller.quit_pending_work()
+        assert work.asks_before_quit
+        assert work.has_unsaved_transcripts
+        assert not work.can_wait
+        assert work.not_inserted == 0
+        assert overlay.copy_text == partial
+
+        new_entry = controller._append_transcript_history(
+            "A later transcript.", controller._settings, "batch"
+        )
+        assert new_entry is not None
+        controller._set_last_transcript(new_entry.text, new_entry)
+        assert not controller.quit_pending_work().asks_before_quit
+    finally:
+        controller.shutdown()
+    _ = app
+
+
 def test_stream_runtime_failure_always_tears_down_the_capture(monkeypatch, tmp_path):
     """Release the microphone and transcriber even when no text is available."""
     controller, app, overlay, _inserter, _focus, _history = _make_queue_controller(
@@ -3150,6 +3245,56 @@ def test_a_finalize_the_worker_had_already_started_also_keeps_its_partial(
     assert controller._last_transcript == spoken
     controller.shutdown()
     _ = app
+
+
+def test_quit_sees_a_sealed_partial_before_the_cancel_callback(monkeypatch, tmp_path):
+    controller, _app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "earlier words", engine="soniox"
+        )
+    )
+    try:
+        token = controller._active_request_token
+        controller._jobs[token].future = None
+        controller.cancel_current_action()
+        work = controller.quit_pending_work()
+        assert work.asks_before_quit and work.has_unsaved_transcripts
+        assert work.can_wait
+        assert not inserter.calls
+        controller._on_transcription_canceled_result(token)
+        assert [entry.text for entry in history.load()] == ["earlier words"]
+        assert not controller.quit_pending_work().has_unsaved_transcripts
+    finally:
+        controller.shutdown()
+
+
+def test_refused_stashed_partial_stays_copyable_during_new_capture(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, inserter, _focus, history = (
+        _streaming_controller_with_live_text(
+            monkeypatch, tmp_path, "earlier words", engine="soniox"
+        )
+    )
+    notices = []
+    controller.unsaved_background_result.connect(
+        lambda token, text: notices.append((token, text))
+    )
+    monkeypatch.setattr(history, "add_entry", lambda *_: False)
+    try:
+        token = controller._active_request_token
+        controller._jobs[token].future = None
+        controller.cancel_current_action()
+        controller._settings = replace(
+            controller._settings, mode="batch", engine="local"
+        )
+        controller.start_recording()
+        controller._on_transcription_canceled_result(token)
+        assert notices == [(token, "earlier words")]
+        assert controller.quit_pending_work().has_unsaved_transcripts
+        assert not inserter.calls
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize(

@@ -239,6 +239,9 @@ class TranscriptHistoryStore:
         self._lock = lock_for_path(self._path)
         self._audio_reservations: dict[tuple[str, str], _AudioReservation] = {}
         self._audio_reservation_lock = threading.Lock()
+        self._append_trim_listener: (
+            Callable[[tuple[TranscriptHistoryEntry, ...]], None] | None
+        ) = None
         # Read-modify-write callers hold the path lock across both steps.
         self._last_read_source = "missing"
 
@@ -429,6 +432,17 @@ class TranscriptHistoryStore:
     ) -> bool:
         return bool(self.append_entries([entry], max_items=max_items))
 
+    def set_append_trim_listener(
+        self, listener: Callable[[tuple[TranscriptHistoryEntry, ...]], None]
+    ) -> None:
+        """Report committed append evictions in write order under the store lock.
+
+        The listener must only hand off data. Explicit edits and deletions
+        do not emit this notification.
+        """
+        with self._lock:
+            self._append_trim_listener = listener
+
     def append_entries(
         self,
         entries: list[TranscriptHistoryEntry],
@@ -454,6 +468,17 @@ class TranscriptHistoryStore:
                     self._write_without_stale_backup(merged)
                 else:
                     self._write(merged)
+                listener = self._append_trim_listener
+                if listener is not None and len(merged) < len(current) + retained:
+                    evicted = tuple(
+                        item for item in current if id(item) not in retained_ids
+                    )
+                    try:
+                        listener(evicted)
+                    except Exception:
+                        _LOGGER.exception(
+                            "Could not report transcript history retention"
+                        )
             return retained
 
     def append_import_entries(

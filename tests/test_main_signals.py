@@ -1366,6 +1366,7 @@ class _NotificationSignals(QtCore.QObject):
     """The controller's out-of-band report signals and nothing else."""
 
     background_transcription_failed = QtCore.Signal(str)
+    unsaved_background_result = QtCore.Signal(int, str)
     background_insertion_failed = QtCore.Signal(str)
     busy_overlay_error = QtCore.Signal(str)
     clipboard_restore_failed = QtCore.Signal(str)

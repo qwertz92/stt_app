@@ -23,7 +23,7 @@ from dataclasses import replace
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .app_icon import load_app_icon
-from .config import APP_DISPLAY_NAME
+from .config import APP_DISPLAY_NAME, TRAY_REPASTE_ACTION_LABEL
 from .controller import PendingQuitWork
 from .dialog_style import apply_dialog_style, make_label_selectable
 from .ui_feedback import reserve_button_width_for_texts
@@ -39,12 +39,17 @@ _DONT_QUIT_TEXT = "Don't quit"
 
 _EXPLANATION = (
     "Wait and insert finishes all transcriptions, inserts dictation as usual "
-    "and then quits. Quit now keeps unfinished dictation recordings for the "
-    "next start. Transcripts already saved are in History."
+    "and quits if all work succeeds. Quit now keeps unfinished dictation "
+    "recordings for the next start. Transcripts already saved are in History."
+)
+_UNSAVED_STATUS = (
+    "Some text is missing from History. Choose Don't quit, then use Copy "
+    "or Insert where available."
 )
 # The longest status line, so its reserved height holds every one of them.
 _LONGEST_STATUS = (
-    "Done waiting. 99 transcripts could not be inserted; they are in History. "
+    f"Done waiting. {_UNSAVED_STATUS} "
+    "99 transcripts could not be inserted; they are in History. "
     "99 transcriptions failed; their recordings are offered at the next start. "
     "99 audio file transcriptions failed. See the transcription window for details."
 )
@@ -99,7 +104,7 @@ class QuitDialog(QtWidgets.QDialog):
         counts.addRow("Recording in progress:", self.recording_value)
         counts.addRow("Transcribing or queued:", self.transcribing_value)
         counts.addRow("Finished, waiting to be inserted:", self.waiting_value)
-        counts.addRow("Not inserted (in History):", self.not_inserted_value)
+        counts.addRow("Not inserted:", self.not_inserted_value)
 
         explanation = QtWidgets.QLabel(_EXPLANATION)
         explanation.setWordWrap(True)
@@ -179,12 +184,15 @@ class QuitDialog(QtWidgets.QDialog):
         self.wait_button.setText(_WAIT_TEXT)
         self.wait_button.setEnabled(work.can_wait)
         self.quit_now_button.setEnabled(True)
-        self.status_label.setText(
-            ""
-            if work.can_wait
-            else "Nothing is left to wait for; the transcripts that were not "
-            "inserted are in History."
-        )
+        status = ""
+        if work.has_unsaved_transcripts:
+            status = _UNSAVED_STATUS
+        elif not work.can_wait:
+            status = (
+                "Nothing is left to wait for; the transcripts that were not "
+                "inserted are in History."
+            )
+        self.status_label.setText(status)
 
     def show_waiting(self, work: PendingQuitWork, elapsed_s: int) -> None:
         self._final = False
@@ -192,9 +200,12 @@ class QuitDialog(QtWidgets.QDialog):
         self.wait_button.setText(_WAITING_TEXT)
         self.wait_button.setEnabled(False)
         self.quit_now_button.setEnabled(True)
-        self.status_label.setText(
-            f"Waiting... {elapsed_s} s. The app quits once the work finishes."
+        status = (
+            _UNSAVED_STATUS
+            if work.has_unsaved_transcripts
+            else "The app quits if the work finishes successfully."
         )
+        self.status_label.setText(f"Waiting... {elapsed_s} s. {status}")
 
     def show_problems(self, work: PendingQuitWork, message: str) -> None:
         """The wait is over, and something did not arrive: say what, then
@@ -246,7 +257,7 @@ class QuitCoordinator(QtCore.QObject):
         quit_app: Callable[[], None],
         parent: QtCore.QObject | None = None,
         *,
-        recovery_work: Callable[[], tuple[int, int]] | None = None,
+        recovery_work: Callable[[], tuple[int, int, bool]] | None = None,
     ) -> None:
         super().__init__(parent)
         self._controller = controller
@@ -273,11 +284,12 @@ class QuitCoordinator(QtCore.QObject):
     def _pending_work(self) -> PendingQuitWork:
         work = self._controller.quit_pending_work()
         if self._recovery_work is not None:
-            pending, failed = self._recovery_work()
+            pending, failed, unsaved = self._recovery_work()
             work = replace(
                 work,
                 transcribing=work.transcribing + pending,
                 failed_file_transcriptions=work.failed_file_transcriptions + failed,
+                unsaved_recovery_transcripts=unsaved,
             )
         return work
 
@@ -291,7 +303,7 @@ class QuitCoordinator(QtCore.QObject):
             return
         dialog = QuitDialog()
         dialog.wait_requested.connect(self._start_waiting)
-        dialog.quit_requested.connect(self._quit)
+        dialog.quit_requested.connect(self._confirm_quit)
         dialog.dismissed.connect(self._dismiss)
         dialog.show_question(work)
         self._dialog = dialog
@@ -338,13 +350,18 @@ class QuitCoordinator(QtCore.QObject):
         not_inserted = (
             work.not_inserted
             - work.recovered_not_inserted
-            - (self._baseline.not_inserted - self._baseline.recovered_not_inserted)
+            - work.unsaved_not_inserted
+            - (
+                self._baseline.not_inserted
+                - self._baseline.recovered_not_inserted
+                - self._baseline.unsaved_not_inserted
+            )
         )
         failed = work.failed - self._baseline.failed
         failed_files = (
             work.failed_file_transcriptions - self._baseline.failed_file_transcriptions
         )
-        parts = []
+        parts = [_UNSAVED_STATUS] if work.has_unsaved_transcripts else []
         if not_inserted > 0:
             parts.append(
                 _plural(not_inserted, "transcript", "transcripts")
@@ -384,6 +401,41 @@ class QuitCoordinator(QtCore.QObject):
         dialog, self._dialog = self._dialog, None
         if dialog is not None:
             dialog.deleteLater()
+
+    def _confirm_quit(self) -> None:
+        dialog = self._dialog
+        if dialog is None:
+            return
+        work = self._pending_work()
+        if work.has_unsaved_transcripts:
+            self._timer.stop()
+            recovery_guidance = (
+                " In Unfinished recordings, select the unsaved rows and choose "
+                "Copy transcript."
+                if work.unsaved_recovery_transcripts
+                else ""
+            )
+            answer = QtWidgets.QMessageBox.question(
+                dialog,
+                "Quit with unsaved text?",
+                (
+                    "Some text is missing from History and may be lost if the app "
+                    "closes. Choose Cancel to stay in the app. Check the target window. "
+                    "Use Copy for the shown text or Insert for the shown ending. "
+                    "For failed rows in the queue, choose "
+                    f'"{TRAY_REPASTE_ACTION_LABEL}" in the tray.'
+                    f"{recovery_guidance}\n\nQuit anyway?"
+                ),
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Cancel,
+            )
+            if self._dialog is not dialog:
+                # A recording may have called Quit off while the box was open.
+                return
+            if answer != QtWidgets.QMessageBox.Yes:
+                dialog.reject()
+                return
+        self._quit()
 
     def _quit(self) -> None:
         self._timer.stop()

@@ -33,7 +33,11 @@ from .config import (
     TRAY_REPASTE_ACTION_LABEL,
 )
 from .controller import DictationController
-from .dialog_style import install_selectable_message_text, styled_message_box
+from .dialog_style import (
+    apply_dialog_style,
+    install_selectable_message_text,
+    styled_message_box,
+)
 from .gui_thread import GuiThreadReporter
 from .history_dialog import HistoryDialog
 from .hotkey import HotkeyManager, QtHotkeyEventFilter, QtPowerResumeEventFilter
@@ -154,6 +158,47 @@ def _connect_overlay_actions(overlay, controller, open_history_dialog) -> None:
     )
 
 
+class _UnsavedTranscriptDialog(QtWidgets.QDialog):
+    """Offer a manual copy without taking focus away from the new recording."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
+        self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        self.setWindowTitle("Unsaved transcript")
+        apply_dialog_style(self)
+        self.text_view = QtWidgets.QPlainTextEdit()
+        self.text_view.setPlainText(text)
+        self.text_view.setReadOnly(True)
+        self.text_view.setAccessibleName("Transcript")
+        self.status = QtWidgets.QLabel(
+            "History could not save this transcript. Copy it before closing."
+        )
+        self.status.setWordWrap(True)
+        self.copy_button = QtWidgets.QPushButton("Copy transcript")
+        self.copy_button.setProperty("primary", True)
+        self.copy_button.clicked.connect(self._copy)
+        close_button = QtWidgets.QPushButton("Close")
+        close_button.clicked.connect(self.close)
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(self.copy_button)
+        buttons.addWidget(close_button)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(self.status)
+        layout.addWidget(self.text_view)
+        layout.addLayout(buttons)
+        self.resize(490, 260)
+        self._text = text
+
+    def _copy(self) -> None:
+        self.status.setText(
+            "Copied. Paste the transcript somewhere safe before closing."
+            if copy_text(self._text)
+            else "Copy failed. Select the text and copy it manually or try again."
+        )
+
+
 def _connect_tray_notifications(tray_icon, controller) -> None:
     """Wire the controller's out-of-band reports to tray notifications.
 
@@ -195,6 +240,25 @@ def _connect_tray_notifications(tray_icon, controller) -> None:
             10000,
         )
 
+    tray_icon._unsaved_dialogs = {}
+
+    def _show_unsaved_result(token: int, text: str) -> None:
+        def dismissed() -> None:
+            tray_icon._unsaved_dialogs.pop(token, None)
+            controller.dismiss_unsaved_background_result(token)
+
+        dialog = _UnsavedTranscriptDialog(text)
+        tray_icon._unsaved_dialogs[token] = dialog
+        dialog.finished.connect(dismissed)
+        dialog.show()
+        tray_icon.showMessage(
+            "Transcript not saved",
+            "Use Copy transcript in the Unsaved transcript window.",
+            QtWidgets.QSystemTrayIcon.Warning,
+            10000,
+        )
+
+    controller.unsaved_background_result.connect(_show_unsaved_result)
     controller.background_transcription_failed.connect(_notify_background_failure)
     controller.background_insertion_failed.connect(_notify_background_insertion_failure)
 
