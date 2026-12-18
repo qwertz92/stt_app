@@ -427,6 +427,7 @@ def test_benchmark_explains_time_and_rtf_without_counting_initial_load_twice():
         assert "Lower is faster" in tip
         assert "0.05" in tip and "3 seconds" in tip and "60 seconds" in tip
         assert "load time" in tip
+        assert "retry" in tip
     assert "model" in tips["Load"] and "excluded" in tips["Load"]
     assert "transcription time" in tips["Avg"]
     _ = app

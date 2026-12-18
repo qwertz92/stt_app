@@ -144,7 +144,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   Explain Load, Avg and RTF on their column headers and keep the sorting
   hint. RTF divides transcription seconds by audio seconds. Lower is faster.
   Best RTF uses the lowest measured case average. Initial model load and
-  optional warmup are outside those measurements.
+  optional warmup are outside those measurements. A device retry inside
+  a measured transcription call counts toward its elapsed time.
 - **Results sorting is three-state and hand-written**: ascending, descending,
   run order (the `#` column). Not `QTableWidget.setSortingEnabled` (cannot
   restore run order), not a proxy (tests read `item(row, col)`). Stored cases

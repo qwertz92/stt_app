@@ -249,7 +249,7 @@ _BENCHMARK_SORT_TOOLTIP = "Click to sort; a third click restores the run order."
 _BENCHMARK_RTF_TOOLTIP = (
     "Real-time factor is transcription time divided by audio duration. "
     "Lower is faster. An RTF of 0.05 means 3 seconds for 60 seconds of audio. "
-    "Initial model load time is separate."
+    "Initial model load time is separate. A device retry during transcription counts."
 )
 _BENCHMARK_TIME_TOOLTIPS = {
     "Load": "Initial model load time, excluded from Avg and RTF.",
