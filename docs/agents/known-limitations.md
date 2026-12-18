@@ -9,8 +9,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/known-limitations.
 
 The December whole-application review records the current follow-up limits
 for Windows paste timing, device identity, existing export targets,
-History layout and native runtime cleanup in its
+Fun-ASR proxy setup and other programs sharing the runtime cache in its
 [remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
+
+Additional limits from the December 18 continuation, tracked against the same review:
+
+- P3, hypothetical, high effort. A file replaced and restored between native WAV identity checks could feed a different segment to a device retry. Preventing this requires an immutable snapshot for the full input.
+- P3, identified by inspection on a locked recovery store, medium effort. If a partial stream's durable audio copy fails, its History link can be unavailable after the managed slot rotates. A later recovery WAV is offered separately.
+- P3, hypothetical, high effort. After a canceled SDK generation has retired, events arriving beyond the bounded disconnect wait cannot change that session's result. Reusing them could mislabel a later dictation.
+- P3, hypothetical, high effort. External replacement of a user-managed archive at or after the History commit can change what its path plays. Recheck against the snapshot before cleanup of any secured WAV. Only an immutable History copy could preserve every original beyond import and archive rotation.
+- P4, reproducible, low effort. An all-removed background result ends without its own success notice while a newer recording owns the overlay. The newer recording stays visible.
 
 - **A roll-back that could not finish can leave a model listed as installed
   with set-aside copies on disk** (2026-12-08, final review of round 41, P4,
@@ -292,8 +300,8 @@ History layout and native runtime cleanup in its
   the one clipboard holds then, whichever window the next paste is aimed at.
 - **Not-inserted rows are not carried into the next session** (2026-10-09):
   the tray's Quit now asks first and can wait for held pastes
-  (`quit_dialog.py`), and it lists the rows as "in History", but a row
-  itself is gone after the quit; only its text in history remains. A quit
+  (`quit_dialog.py`). It distinguishes saved and unsaved rows. A row
+  itself is gone after quitting. Only text saved in History remains. A quit
   that skips the window (SIGINT/SIGTERM, Windows ending the session -- the
   latter not checked) drops held pastes as before; unfinished recordings
   are still kept by `shutdown`. A definite foreground streaming tail
@@ -303,10 +311,9 @@ History layout and native runtime cleanup in its
   a row. Such rows preserve the tail's separator and follow delivery order.
   The owner chose the quit window over persisting rows (2026-10-09).
 - **Rare gaps of the quit window** (2026-10-09, review of 3ee1e23, P3/P4):
-  a finished result held for its paste whose history write was refused (an
-  unreadable history) exists only in memory, so Quit now drops it although
-  the window says every finished transcript is in History; a recording the
-  quit fails to write to the unfinished store (disk full, locked folder) is
+  since 2026-12-18, Quit now asks before dropping known unsaved text.
+  A recording that cannot be written to the unfinished store after retry
+  (disk full, locked folder) is
   only logged (`unfinished_recordings_kept ... failed=N`), because nothing
   is left on screen to report it; the failure count behind "N
   transcriptions failed" is the Retry slot plus at most two older failures,

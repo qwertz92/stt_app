@@ -2,6 +2,27 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-18. Follow a transcript beyond its first successful save
+
+An append can evict a transcript between completion and paste, including from
+an audio import on another thread. Test retention at a limit of one, at
+the commit boundary, before queued notifications and before asking to quit.
+Clear History has the same pitfall. Rechecking counts alone cannot detect
+an intervening append. Compare the rows covered by the confirmation.
+
+The startup recovery list also contains quiet audio skipped by the silence
+gate. A file in that list alone does not establish a crash. Explain the
+choices, offer discard directly for a single recording and keep an explicit
+confirmation. A failed save can leave the words available only for copying.
+An archive import can precede both Quit and a newer recording. Resolve
+the original Retry and managed copy by ID and bytes after History saves.
+Exercise two identical WAVs under different IDs and hold the Qt event
+until after the user acts, so a stale Retry never submits the other WAV.
+
+AssemblyAI 1.10.15 can hand a failed send to a reader that has already
+exited. Exercise the real SDK writer and reader against a local socket double,
+including both thread orders, clean and abnormal closes, and Termination.
+
 ## 2026-12-18. Edit corrections as individual rules
 
 A blank replacement was ambiguous in the old multiline editor. A separate

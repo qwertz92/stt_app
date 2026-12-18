@@ -34,7 +34,11 @@ from stt_app.audio_capture import AudioCapture, WarmMicrophoneStream
 from stt_app.config import FALLBACK_HOTKEY
 from stt_app.controller import PendingQuitWork
 from stt_app.history_audio import resolve_history_audio_path
-from stt_app.main import _offer_unfinished_recordings, _without_transcribed_recordings
+from stt_app.main import (
+    _adopt_recoverable_last_recording,
+    _offer_unfinished_recordings,
+    _without_transcribed_recordings,
+)
 from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_store import AppSettings
 from stt_app.transcriber._pcm_audio import pcm16_wav_bytes
@@ -1805,6 +1809,39 @@ def test_next_capture_keeps_previous_managed_audio_despite_a_recovery_id_conflic
         controller.shutdown()
 
 
+def test_next_capture_keeps_a_legacy_managed_recording_unreadable_at_startup(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, save_all_recordings=False
+    )
+    last = controller._last_recording_store
+    original = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    next_audio = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    last.audio_path.write_bytes(original)
+    assert not last.state_path.exists()
+    read_bytes = Path.read_bytes
+
+    def refuse_initial_read(path):
+        if path == last.audio_path:
+            raise PermissionError("The old recording is temporarily locked")
+        return read_bytes(path)
+
+    try:
+        with monkeypatch.context() as during_startup:
+            during_startup.setattr(Path, "read_bytes", refuse_initial_read)
+            problem = _adopt_recoverable_last_recording(last, history, unfinished)
+        assert "could not be read" in problem
+        assert not last.state_path.exists()
+
+        _record(controller, next_audio)
+        assert last.audio_path.read_bytes() == next_audio
+        [kept] = unfinished.list_recordings()
+        assert kept.path.read_bytes() == original
+    finally:
+        controller.shutdown()
+
+
 def test_next_capture_keeps_a_canceled_partial_when_its_recovery_copy_failed(
     monkeypatch, tmp_path
 ):
@@ -2133,6 +2170,9 @@ def test_archive_import_before_quit_resolves_only_the_matching_failed_capture(
             _start_archive_import_in_settings(
                 controller, app, history, archived, "picker"
             )
+        # Resolving the archive retires only that failure.
+        resolved = import_case == "matching" or gap or changed_recovery
+        assert controller.quit_pending_work().failed == (0 if resolved else 1)
     finally:
         controller.shutdown()
         reset_transcription_shutdown_for_tests()
@@ -2227,8 +2267,105 @@ def test_archive_import_preserves_other_audio_using_the_same_original_id(
     assert other.read_bytes() == other_audio
     assert archived.read_bytes() == audio
     assert submitted == [audio]
-    if suffix:
-        assert [item.path for item in offered] == [other]
+    assert [item.path for item in offered] == [other]
+
+
+@pytest.mark.parametrize("archive_match", ["managed", "recovery"])
+def test_completed_archive_import_keeps_text_without_linking_replaced_audio(
+    monkeypatch, tmp_path, archive_match
+):
+    archive = tmp_path / "recordings"
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, recordings_dir=str(archive)
+    )
+    controller._executor = _DoneExecutor()
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    replacement = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    state = last.save_recording(audio, keep_after_success=False)
+    archive.mkdir(exist_ok=True)
+    archived = archive / f"recording_20261217_120000_000000_{state.recording_id}.wav"
+    archived.write_bytes(audio)
+    if archive_match == "recovery":
+        _kept_recording(unfinished, audio, state.recording_id)
+        last.mark_completed(expected_recording_id=state.recording_id)
+        assert not last.audio_path.exists()
+
+    def transcribe(source, *_args):
+        assert (
+            source if isinstance(source, bytes) else Path(source).read_bytes()
+        ) == audio
+        archived.write_bytes(replacement)
+        return "Original transcript"
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    try:
+        assert controller.transcribe_audio_file(str(archived)) == (
+            True,
+            "Original transcript",
+        )
+        [entry] = history.load()
+        assert entry.text == "Original transcript"
+        assert archived.read_bytes() == replacement
+        if entry.source_audio_path:
+            assert Path(entry.source_audio_path).read_bytes() == audio
+        else:
+            assert not entry.source_recording_id
+            candidates = [
+                last.audio_path,
+                *(item.path for item in unfinished.list_recordings()),
+            ]
+            assert any(
+                item.is_file() and item.read_bytes() == audio for item in candidates
+            )
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("result", ["gap", "complete"])
+def test_managed_import_does_not_link_or_remove_a_replaced_recovery_wav(
+    monkeypatch, tmp_path, result
+):
+    controller, _app, _overlay, unfinished, history = _controller(monkeypatch, tmp_path)
+    controller._executor = _DoneExecutor()
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    replacement = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    state = last.save_recording(audio, keep_after_success=False)
+    if result == "gap":
+        _kept_recording(unfinished, audio, state.recording_id)
+    result_text = "Original transcript"
+    if result == "gap":
+        result_text += " [no text returned for 0:00-0:01]"
+    replaced_paths = []
+
+    def transcribe(source, *_args):
+        assert source == audio
+        [copy] = unfinished.find_all(state.recording_id)
+        replaced_paths.append(copy.path)
+        copy.path.write_bytes(replacement)
+        return result_text
+
+    monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+    try:
+        assert controller.transcribe_audio_file(str(last.audio_path)) == (
+            True,
+            result_text,
+        )
+        [replaced] = replaced_paths
+        [entry] = history.load()
+        assert not entry.source_recording_id
+        assert replaced.read_bytes() == replacement
+        if result == "gap":
+            assert Path(entry.source_audio_path).read_bytes() == audio
+        else:
+            assert not entry.source_audio_path
+        offered = _without_transcribed_recordings(
+            unfinished.list_recordings(), history, unfinished
+        )
+        assert [item.path for item in offered] == [replaced]
+    finally:
+        controller.shutdown()
 
 
 @pytest.mark.parametrize(
@@ -2408,5 +2545,375 @@ def test_archive_import_holds_audio_through_a_concurrent_prune(
         retained = resolve_history_audio_path(entry, controller._last_recording_store)
         assert retained is not None
         assert retained.read_bytes() == audio
+    finally:
+        controller.shutdown()
+
+
+def test_quit_verifies_the_recovery_file_again_before_releasing_audio(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, unfinished, _history = _controller(
+        monkeypatch, tmp_path
+    )
+    token = _record(controller, b"RIFF-one")
+    _record(controller, b"RIFF-two")
+    original_id = controller._jobs[token].source_recording_id
+    copy = controller._secured_recordings[original_id]
+    copy.write_bytes(b"RIFF-other")
+
+    controller.shutdown()
+
+    assert copy.read_bytes() == b"RIFF-other"
+    assert sorted(item.path.read_bytes() for item in unfinished.list_recordings()) == [
+        b"RIFF-one",
+        b"RIFF-other",
+        b"RIFF-two",
+    ]
+
+
+def test_quit_keeps_open_capture_if_recovery_cannot_be_listed(monkeypatch, tmp_path):
+    controller, _app, _overlay, unfinished, _history = _controller(
+        monkeypatch, tmp_path
+    )
+    controller.start_recording()
+    FakeCapture.instances[-1]._wav_bytes = b"RIFF-live"
+    with monkeypatch.context() as patch:
+
+        def blocked():
+            raise PermissionError("cannot list recovery files")
+
+        patch.setattr(unfinished, "list_recordings", blocked)
+        controller.shutdown()
+
+    assert [item.path.read_bytes() for item in unfinished.list_recordings()] == [
+        b"RIFF-live"
+    ]
+
+
+def test_quit_after_all_words_removed_retires_the_temporary_copy(monkeypatch, tmp_path):
+    from stt_app.personal_corrections import format_corrections
+
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch, tmp_path, personal_corrections=format_corrections({"Ähm": ""})
+    )
+    monkeypatch.setattr(
+        FakeStreamingTranscriber, "transcribe_batch", lambda *_a: "Ähm."
+    )
+    first = _record(controller, b"RIFF-first")
+    _record(controller, b"RIFF-second")
+    fn, args, kwargs = controller._executor.calls[0]
+    worker = threading.Thread(target=fn, args=args, kwargs=kwargs)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert controller._jobs[first].corrections_removed_all
+    controller.shutdown()
+
+    assert not history.load()
+    assert [item.path.read_bytes() for item in unfinished.list_recordings()] == [
+        b"RIFF-second"
+    ]
+
+
+def test_quit_retries_a_transient_recovery_publication_failure(monkeypatch, tmp_path):
+    import stt_app.unfinished_recordings as recovery
+
+    controller, _app, _overlay, unfinished, _history = _controller(
+        monkeypatch, tmp_path
+    )
+    controller.start_recording()
+    FakeCapture.instances[-1]._wav_bytes = b"RIFF-write"
+    original = recovery.publish_new_file
+    attempts = []
+
+    def fail_once(staged, path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError("temporarily locked")
+        original(staged, path)
+
+    monkeypatch.setattr(recovery, "publish_new_file", fail_once)
+    controller.shutdown()
+    assert len(attempts) == 2
+    assert [item.path.read_bytes() for item in unfinished.list_recordings()] == [
+        b"RIFF-write"
+    ]
+
+
+@pytest.mark.parametrize(
+    "selected", ["older", "newest", "older_replaced", "before_gui"]
+)
+def test_archive_import_retires_only_the_verified_failure(
+    monkeypatch, tmp_path, selected
+):
+    archive = tmp_path / "recordings"
+    controller, _app, overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_all_recordings=True,
+        save_last_wav=False,
+        recordings_dir=str(archive),
+    )
+    controller._executor = _DoneExecutor()
+    last = controller._last_recording_store
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    try:
+        # Even identical speech under two IDs must stay independently retryable.
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        first = last.load().recording_id
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        second = last.load().recording_id
+        assert first != second and controller.quit_pending_work().failed == 2
+        imported, remaining = (
+            (first, second) if selected != "newest" else (second, first)
+        )
+        [path] = archive.glob(f"*_{imported}.wav")
+
+        def transcribe(*_args):
+            if selected == "older_replaced":
+                path.write_bytes(b"RIFF-replacement")
+            return "Imported"
+
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+        if selected == "before_gui":
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(controller.transcribe_audio_file, str(path))
+                assert future.result(timeout=5) == (True, "Imported")
+            path.write_bytes(b"RIFF-replacement")
+        else:
+            assert controller.transcribe_audio_file(str(path)) == (True, "Imported")
+        assert controller.quit_pending_work().failed == 1
+        assert controller._last_failed_recording_id == remaining
+        assert controller._last_failed_wav_bytes == audio
+        if selected in ("older_replaced", "before_gui"):
+            [entry] = history.load()
+            if selected == "older_replaced":
+                assert not entry.source_recording_id and not entry.source_audio_path
+            assert unfinished.find(first).path.read_bytes() == audio
+            assert path.read_bytes() == b"RIFF-replacement"
+            return
+        assert history.load()[0].source_recording_id == imported
+        if selected == "newest":
+            assert not last.audio_path.exists()
+            assert overlay.retry_retired
+        else:
+            assert last.load().recording_id == second
+            assert not overlay.retry_retired
+        # The imported archive can rotate out without reviving that failure.
+        path.unlink()
+        controller._keep_previous_managed_recording()
+        assert {item.recording_id for item in unfinished.list_recordings()} == {
+            remaining
+        }
+    finally:
+        controller.shutdown()
+
+
+def test_live_failure_recovery_is_separate_from_the_linked_partial(
+    monkeypatch, tmp_path
+):
+    controller, _app, _overlay, unfinished, history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_all_recordings=False,
+        save_last_wav=False,
+        mode="streaming",
+        engine="soniox",
+    )
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    try:
+        controller.start_recording()
+        FakeCapture.instances[-1]._wav_bytes = audio
+        controller._stream_text_state.live_text = "partial words"
+        controller._on_stream_runtime_failed(
+            controller._stream_session_token, "Lost stream"
+        )
+    finally:
+        controller.shutdown()
+    [partial] = history.load()
+    [offered] = _without_transcribed_recordings(
+        unfinished.list_recordings(), history, unfinished
+    )
+    assert offered.path.read_bytes() == audio
+    unfinished.discard(offered)
+    assert Path(partial.source_audio_path).read_bytes() == audio
+
+
+def test_retry_cannot_resubmit_an_import_in_progress_or_just_completed(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "recordings"
+    controller, _app, overlay, _unfinished, history = _controller(
+        monkeypatch, tmp_path, save_all_recordings=True, recordings_dir=str(archive)
+    )
+    controller._executor = _DoneExecutor()
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    started = threading.Event()
+    release = threading.Event()
+    requests = []
+    errors = []
+    controller.busy_overlay_error.connect(errors.append)
+
+    def transcribe(*_args):
+        started.set()
+        assert release.wait(5)
+        return "Imported"
+
+    try:
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        [path] = archive.glob("*.wav")
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+        monkeypatch.setattr(
+            controller,
+            "_submit_batch_transcription",
+            lambda *args, **kw: requests.append(args),
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(controller.transcribe_audio_file, str(path))
+            try:
+                assert started.wait(5)
+                assert not controller.retry_last_transcription()
+                assert "already" in errors[-1] and not requests
+            finally:
+                release.set()
+            assert future.result(timeout=5) == (True, "Imported")
+        # No processEvents here. The success signal is still queued.
+        assert not controller.retry_last_transcription()
+        assert not requests and overlay.retry_retired
+        assert not controller.quit_pending_work().failed
+        assert len(history.load()) == 1
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize("first", ["retry", "archive"])
+def test_retry_and_import_exclude_each_other_before_the_provider(
+    monkeypatch, tmp_path, first
+):
+    archive = tmp_path / "recordings"
+    controller, _app, _overlay, _unfinished, history = _controller(
+        monkeypatch, tmp_path, save_all_recordings=True, recordings_dir=str(archive)
+    )
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def transcribe(*_args):
+        calls.append("import")
+        return "Imported"
+
+    try:
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        [path] = archive.glob("*.wav")
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+        if first == "retry":
+            assert controller.retry_last_transcription()
+            token = controller._active_request_token
+            controller._executor = _DoneExecutor()
+            ok, reason = controller.transcribe_audio_file(str(path))
+            assert not ok and "in use" in reason and not calls
+            controller._on_transcription_failed("Retry failed", request_token=token)
+            # A completed Retry cannot lock out a subsequent deliberate import.
+            assert controller.transcribe_audio_file(str(path)) == (True, "Imported")
+        else:
+            controller._executor = _DoneExecutor()
+            match = controller._matching_archive_managed_snapshot
+
+            def during_check(*args):
+                started.set()
+                assert release.wait(5)
+                return match(*args)
+
+            monkeypatch.setattr(
+                controller, "_matching_archive_managed_snapshot", during_check
+            )
+            monkeypatch.setattr(
+                controller,
+                "_submit_batch_transcription",
+                lambda *_a, **_kw: calls.append("retry"),
+            )
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(controller.transcribe_audio_file, str(path))
+                try:
+                    assert started.wait(5)
+                    assert not controller.retry_last_transcription()
+                finally:
+                    release.set()
+                assert future.result(timeout=5) == (True, "Imported")
+        assert calls == ["import"] and len(history.load()) == 1
+    finally:
+        controller.shutdown()
+
+
+def test_capture_during_archive_import_does_not_revive_a_completed_failure(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "recordings"
+    controller, _app, _overlay, unfinished, _history = _controller(
+        monkeypatch,
+        tmp_path,
+        save_all_recordings=True,
+        save_last_wav=False,
+        recordings_dir=str(archive),
+        recordings_max_count=1,
+    )
+    audio = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    other = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    started = threading.Event()
+    release = threading.Event()
+
+    def transcribe(*_args):
+        started.set()
+        assert release.wait(8)
+        return "Imported"
+
+    try:
+        controller._executor = _DoneExecutor()
+        _archive_capture(monkeypatch, controller, audio, "live_provider_failure")
+        [path] = archive.glob("*.wav")
+        first = controller._last_failed_recording_id
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(controller.transcribe_audio_file, str(path))
+            try:
+                assert started.wait(5)
+                _archive_capture(
+                    monkeypatch, controller, other, "live_provider_failure"
+                )
+                assert unfinished.find(first)
+            finally:
+                release.set()
+            assert future.result(timeout=5) == (True, "Imported")
+        assert controller.quit_pending_work().failed == 1
+        assert controller._last_failed_wav_bytes == other
+        assert unfinished.find(first) is None
+        assert first not in controller._secured_recordings
+    finally:
+        controller.shutdown()
+
+
+def test_import_preserves_a_replaced_managed_wav(monkeypatch, tmp_path):
+    controller, _app, _overlay, _unfinished, history = _controller(
+        monkeypatch, tmp_path
+    )
+    controller._executor = _DoneExecutor()
+    last = controller._last_recording_store
+    original = pcm16_wav_bytes(b"\x00\x20" * 16000, 16000)
+    other = pcm16_wav_bytes(b"\x00\x40" * 16000, 16000)
+    state = last.save_recording(original, keep_after_success=False)
+
+    def transcribe(source, *_args):
+        assert source == original
+        last.audio_path.write_bytes(other)
+        return "Imported"
+
+    try:
+        monkeypatch.setattr(controller, "_transcribe_import_worker", transcribe)
+        assert controller.transcribe_audio_file(
+            str(last.audio_path), expected_recording_id=state.recording_id
+        ) == (True, "Imported")
+        assert last.audio_path.read_bytes() == other
+        assert history.load()[0].source_recording_id == ""
     finally:
         controller.shutdown()

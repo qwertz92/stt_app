@@ -222,6 +222,11 @@ class FakeCancelHotkeyManager(FakeHotkeyManager):
 
 
 class FakeOverlay:
+    retry_retired = False
+
+    def retire_retry_offer(self):
+        self.retry_retired = True
+
     def __init__(self):
         self.states = []
         self.state_kwargs = []

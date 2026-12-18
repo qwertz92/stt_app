@@ -4,6 +4,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from os import stat_result
 from pathlib import Path
 from stat import S_ISREG
@@ -29,6 +30,7 @@ from .persistence import (
     refuse_to_overwrite_unreadable,
     store_unavailable_error,
 )
+from .unfinished_recordings import recording_audio_matches
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -456,6 +458,7 @@ class LastRecordingStore:
         self,
         *,
         expected_recording_id: str | None = None,
+        expected_audio: bytes | None = None,
     ) -> bool:
         with self._lock:
             state = self.load()
@@ -463,6 +466,10 @@ class LastRecordingStore:
             if state is None or (
                 expected_recording_id is not None
                 and state.recording_id != expected_recording_id
+            ):
+                return False
+            if expected_audio is not None and not recording_audio_matches(
+                self._audio_path, BytesIO(expected_audio)
             ):
                 return False
             if state.keep_after_success:

@@ -294,6 +294,12 @@ class TranscriptHistoryStore:
             Path(resolved).stat()
             yield
 
+    def reserve_retry(self, recording_id: str) -> AbstractContextManager[None]:
+        """Exclude an import while allowing a Retry to replace another Retry."""
+        return self._reserve_audio(
+            ("recording", safe_recording_id(recording_id)), exclusive=False
+        )
+
     def reserve_recovery_recording(
         self, recording_id: str
     ) -> AbstractContextManager[None]:

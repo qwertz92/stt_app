@@ -8,7 +8,9 @@ import signal
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -63,10 +65,16 @@ from .transcriber.local_webgpu_asr import (
 from .transcript_history import (
     RecoveryAudioLinkedError,
     RecoveryAudioLinks,
+    TranscriptHistoryEntry,
     TranscriptHistoryStore,
     imported_recording_id,
 )
-from .unfinished_recordings import UnfinishedRecording, UnfinishedRecordingStore
+from .unfinished_recordings import (
+    UnfinishedRecording,
+    UnfinishedRecordingStore,
+    recording_audio_matches,
+    recording_files_match,
+)
 from .unfinished_recordings_dialog import UnfinishedRecordingsDialog
 from .update_checker import (
     SKIP_STARTUP_UPDATE_CHECK_ENV_VAR,
@@ -1274,10 +1282,10 @@ def _adopt_recoverable_last_recording(
     lock. No copy or completion can proceed based on unreadable metadata.
     Returns a problem to show, or "".
     """
-    if not last_recording_store.has_recoverable_recording():
-        return ""
     audio_path = last_recording_store.audio_path
     try:
+        if not last_recording_store.has_recoverable_recording():
+            return ""
         snapshot = last_recording_store.snapshot_managed_recording(audio_path)
     except OSError as exc:
         return f"The last recording could not be read ({exc}); it is at {audio_path}."
@@ -1352,6 +1360,8 @@ def _without_transcribed_recordings(
     Transcribe would remove or move it under that entry. Readable links in a
     partial history or a backup of a locked primary still protect their audio.
     Only a complete history and an unambiguous ID authorize automated cleanup.
+    When History links audio for that ID, the linked bytes must establish
+    which recording the transcript belongs to.
     """
     if history_store is None:
         return recordings
@@ -1359,12 +1369,12 @@ def _without_transcribed_recordings(
         entries, can_discard = history_store.load_for_recording_recovery()
     except Exception:
         return recordings
-    texts_by_id: dict[str, list[str]] = {}
+    entries_by_id: dict[str, list[TranscriptHistoryEntry]] = {}
     linked_audio = RecoveryAudioLinks(entry.source_audio_path for entry in entries)
     for entry in entries:
         recording_id = imported_recording_id(entry)
         if can_discard and recording_id:
-            texts_by_id.setdefault(recording_id, []).append(str(entry.text or ""))
+            entries_by_id.setdefault(recording_id, []).append(entry)
     offered = []
     for recording in recordings:
         try:
@@ -1374,22 +1384,55 @@ def _without_transcribed_recordings(
             # An uncertain path identity can never authorize startup cleanup.
             offered.append(recording)
             continue
-        texts = texts_by_id.get(recording.recording_id)
-        if texts is None or recording.id_conflict:
+        matching = entries_by_id.get(recording.recording_id)
+        if matching is None or recording.id_conflict:
             offered.append(recording)
             continue
-        if not any(transcript_has_gap(text) for text in texts):
-            try:
-                with history_store.change_recovery_audio(recording.path):
-                    unfinished_store.discard(recording)
-            except RecoveryAudioLinkedError:
-                continue
-            except OSError:
-                logging.getLogger(APP_LOGGER_NAME).exception(
-                    "Failed to delete a transcribed recording"
-                )
-                offered.append(recording)
+        try:
+            with history_store.reserve_recording_audio(recording.path, recovery=True):
+                verified = _history_matching_audio(matching, recording.path)
+                if not verified:
+                    # The stale History ID cannot decide this row's actions.
+                    offered.append(replace(recording, id_conflict=True))
+                elif not any(transcript_has_gap(entry.text) for entry in verified):
+                    with history_store.guard_recovery_audio(recording.path):
+                        unfinished_store.discard(recording)
+        except RecoveryAudioLinkedError:
+            continue
+        except OSError:
+            logging.getLogger(APP_LOGGER_NAME).exception(
+                "Failed to check or delete a transcribed recording"
+            )
+            offered.append(recording)
     return offered
+
+
+def _history_matching_audio(
+    entries: list[TranscriptHistoryEntry], original: Path | bytes
+) -> list[TranscriptHistoryEntry]:
+    """An explicit audio link must agree with the WAV before its ID can be used."""
+    linked = [entry for entry in entries if entry.source_audio_path]
+    if not linked:
+        return entries
+    verified = []
+    for entry in linked:
+        try:
+            path = Path(entry.source_audio_path)
+            if isinstance(original, bytes):
+                matches = recording_audio_matches(path, BytesIO(original))
+            else:
+                matches = recording_files_match(path, original)
+            if matches:
+                verified.append(entry)
+        except (OSError, ValueError):
+            continue
+    if verified:
+        verified.extend(
+            entry
+            for entry in entries
+            if not entry.source_audio_path and transcript_has_gap(entry.text)
+        )
+    return verified
 
 
 def _last_recording_already_transcribed(
@@ -1399,9 +1442,9 @@ def _last_recording_already_transcribed(
     state=None,
 ) -> bool:
     """Whether the managed last recording's transcript is in History, told
-    by its recording id alone. A match in complete history can complete the
-    slot. A gap marker protects its audio even when only a partial history
-    or the backup of a locked primary is readable.
+    by its recording id and any linked audio. A match in complete history
+    can complete the slot. A gap marker protects its audio even when only a
+    partial history or the backup of a locked primary is readable.
 
     No id, or no entry with it, answers False, and the caller offers the
     recording in the unfinished-recordings notice: a second transcript costs
@@ -1434,6 +1477,8 @@ def _last_recording_already_transcribed(
         and str(getattr(entry, "source_recording_id", "")).strip() == recording_id
         and not _is_partial_transcript(entry)
     ]
+    original = getattr(current_state, "audio_bytes", last_recording_store.audio_path)
+    matching = _history_matching_audio(matching, original)
     if not matching:
         return False
     if any(transcript_has_gap(entry.text) for entry in matching):

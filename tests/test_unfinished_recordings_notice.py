@@ -258,6 +258,78 @@ def test_history_id_shared_by_two_recordings_leaves_both_rows_independent(
         dialog.close()
 
 
+@pytest.mark.parametrize("archive_status", ["different", "unreadable"])
+def test_second_start_preserves_the_other_wav_when_history_links_an_archive(
+    app, stores, tmp_path, monkeypatch, archive_status
+):
+    _last, history, unfinished = stores
+    original = _keep(unfinished, "shared", b"RIFF-original")
+    other_path = unfinished.directory / "unfinished_20261009_211500_shared.wav"
+    other_path.write_bytes(b"RIFF-unrelated")
+    archive = tmp_path / "recording_20261008_211500_000000.wav"
+    archive.write_bytes(b"RIFF-original")
+    entry = _history_entry("Original recording", "shared")
+    entry.source_audio_path = str(archive)
+    history.save([entry])
+
+    first = _offer(stores, tmp_path)
+    assert first is not None
+    try:
+        assert first.table.rowCount() == 2
+        monkeypatch.setattr(first, "_confirm_delete", lambda *_args: True)
+        first.table.selectRow(0)
+        first.delete_button.click()
+        assert not original.path.exists()
+    finally:
+        first.close()
+
+    if archive_status == "unreadable":
+        original_open = Path.open
+
+        def refuse_archive(path, *args, **kwargs):
+            if path == archive:
+                raise PermissionError("The archived recording is temporarily locked")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", refuse_archive)
+
+    second = _offer(stores, tmp_path)
+    try:
+        assert second is not None
+        [other] = second._recordings
+        assert other.path == other_path
+        assert other.id_conflict
+        assert other.path.read_bytes() == b"RIFF-unrelated"
+        second.table.selectRow(0)
+        assert second.transcribe_selected_button.isEnabled()
+        assert second.delete_button.isEnabled()
+    finally:
+        if second is not None:
+            second.close()
+
+
+def test_startup_keeps_managed_audio_when_history_links_different_audio_under_its_id(
+    app, stores, tmp_path
+):
+    last, history, unfinished = stores
+    state = last.save_recording(b"RIFF-unrelated", keep_after_success=False)
+    archive = tmp_path / "recording_20261008_211500_000000.wav"
+    archive.write_bytes(b"RIFF-original")
+    entry = _history_entry("Original recording", state.recording_id)
+    entry.source_audio_path = str(archive)
+    history.save([entry])
+
+    dialog = _offer(stores, tmp_path)
+    try:
+        assert dialog is not None
+        [offered] = dialog._recordings
+        assert offered.path.parent == unfinished.directory
+        assert offered.path.read_bytes() == b"RIFF-unrelated"
+    finally:
+        if dialog is not None:
+            dialog.close()
+
+
 def test_a_file_a_history_entry_points_at_is_not_deleted(app, stores, tmp_path):
     """A transcribed recording whose move to the recordings folder failed
     stays in the unfinished folder with its entry pointing at it; the next

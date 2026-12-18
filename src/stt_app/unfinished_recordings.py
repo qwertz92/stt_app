@@ -26,6 +26,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
+from uuid import uuid4
 
 from .app_paths import (
     KEPT_RECORDING_NAME_RE,
@@ -74,6 +75,12 @@ def recording_audio_matches(path: Path, original: BinaryIO) -> bool:
     return not original.read(1)
 
 
+def recording_files_match(path: Path, original: Path) -> bool:
+    """Compare two audio files without loading either into memory."""
+    with original.open("rb") as audio:
+        return recording_audio_matches(path, audio)
+
+
 def wav_duration_seconds(path: Path) -> float | None:
     """The WAV header's length, or None for a file that is not a readable WAV."""
     try:
@@ -107,6 +114,7 @@ class UnfinishedRecordingStore:
         recorded_at: datetime,
         language_mode: str = "",
         verify_existing: bool = False,
+        allow_new_id_on_scan_error: bool = False,
     ) -> Path | None:
         """Keep one recording; None when the same recording is already kept.
 
@@ -127,11 +135,19 @@ class UnfinishedRecordingStore:
         suffix = f".{language}" if language else ""
         with self._save_lock:
             if verify_existing:
-                candidate_id, verified = self._verified_save_destination(
-                    safe_id, wav_bytes
-                )
-                if verified is not None:
-                    return verified
+                try:
+                    candidate_id, verified = self._verified_save_destination(
+                        safe_id, wav_bytes
+                    )
+                except OSError:
+                    if not allow_new_id_on_scan_error:
+                        raise
+                    # At Quit there is no later write. A folder may still
+                    # allow exclusive creation even when it cannot be listed.
+                    candidate_id = uuid4().hex
+                else:
+                    if verified is not None:
+                        return verified
             elif self.find(safe_id) is not None:
                 return None
             else:

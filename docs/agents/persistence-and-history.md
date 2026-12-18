@@ -8,6 +8,21 @@ to this file; "Known limitations" is `docs/agents/known-limitations.md`.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-history.md` (original AGENTS.md: `df2642a`).
 
+- **A recovery ID with an audio link must agree with the file** (2026-12-18).
+  Compare the bytes before retiring a managed slot or an unfinished file.
+  A second copy can use a numeric suffix. Keep conflicting WAVs independently
+  actionable by path, including after a namesake disappears. A failed
+  directory listing cannot establish absence. Publish new files exclusively
+  and verify earlier copies again at Quit. If listing alone fails then, try
+  exclusive creation under a fresh ID. A complete import whose verified
+  archive changed keeps its transcript without claiming the changed file.
+- **History mutations require a complete read** (2026-12-18). Check again
+  after the import prompt and report any committed change to unlimited
+  retention if the final write fails. A cleared primary can still have an
+  older backup. Ask before clearing that backup and compare the actual rows
+  under the lock. A new transcript can replace an old one without changing
+  the count.
+
 - **Connection marks recover only valid snapshots.** A usable provider
   status document contains a `results` object, which can be empty. An
   invalid primary does not supersede a usable backup.
@@ -402,8 +417,21 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   holds the audio after startup recovery. Delete and Keep files then report
   that the recording is in use. A stale recovery row sees the
   successful Import entry, even when the user picked the archive before Quit
-  put the original in the unfinished store. A gap in an archive import links
-  audio outside the archive count. If Import matched the managed snapshot,
+  put the original in the unfinished store. After a successful import of
+  a verified managed or Retry snapshot, retire the in-memory failure with that same
+  ID and those same bytes. Drain worker notifications before Quit or the
+  next capture can save the already imported recording again. Keep the
+  failure if History refused the transcript or a gap has no audio copy.
+  Reserve the ID before checking the archive and also while a Retry is
+  queued or running. A second Retry may replace one with different settings.
+  Retire the button for a resolved recording even if another failure waits.
+  If a newer capture made a safety copy during Import, check the current
+  registry and compare the archive and the secured bytes again before
+  deletion. Skip that archive access on Quit. A partial's linked audio
+  never shares the recovery action's identity.
+  A verified archive import completes the matching managed slot before
+  rotation can make a new copy. Compare both ID and WAV under the slot lock.
+  A gap in an archive import links audio outside the archive count. If Import matched the managed snapshot,
   its verified bytes can be kept under their original ID. If that ID already
   names audio that differs or cannot be read, a gap gets a new copy of the
   snapshot. For either result, History links the imported audio without the
