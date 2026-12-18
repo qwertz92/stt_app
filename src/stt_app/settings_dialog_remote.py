@@ -277,6 +277,7 @@ class _RemoteProvidersMixin:
         in the one line under the groups.
         """
         self._connection_test_snapshots: dict[str, _ConnectionTestSnapshot] = {}
+        self._custom_test_skipped = False
         tab, content = self._create_scroll_tab()
         layout = QtWidgets.QVBoxLayout(content)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -1184,6 +1185,10 @@ class _RemoteProvidersMixin:
         self._connection_test_id += 1
         test_id = self._connection_test_id
         self._connection_test_snapshots = snapshots
+        self._custom_test_skipped = (
+            target.strip().lower() == "all-configured"
+            and self._custom_key_command_route_issue() is not None
+        )
         self.test_conn_button.setEnabled(False)
         for button in self._provider_test_buttons.values():
             button.setEnabled(False)
@@ -1357,6 +1362,7 @@ class _RemoteProvidersMixin:
         """No test runs any more: the Test buttons follow their rows again."""
         self._active_connection_test_thread = None
         self._connection_test_snapshots = {}
+        self._custom_test_skipped = False
         self.test_conn_button.setEnabled(True)
         self._refresh_provider_key_statuses()
 
@@ -1366,8 +1372,10 @@ class _RemoteProvidersMixin:
         if test_id != self._connection_test_id:
             return
         snapshots = self._connection_test_snapshots
+        skipped = self._custom_test_skipped
         self._end_connection_test()
         outdated = False
+        failures = {}
         stored_settings = None
         if snapshots:
             try:
@@ -1385,6 +1393,8 @@ class _RemoteProvidersMixin:
                 if current != snapshot:
                     outdated = True
                     continue
+            if not provider_ok:
+                failures[provider] = provider_msg
             self._remember_provider_connection_test(
                 provider,
                 ok=provider_ok,
@@ -1399,26 +1409,35 @@ class _RemoteProvidersMixin:
                 ),
             )
 
-        if outdated:
-            self._set_test_connection_feedback(
-                "Settings changed during testing. Test the changed providers again.",
-                "#b26a00",
-            )
-            return
-        if len(details) > 1:
-            # Only the failures are named, by their short row titles: every
-            # row carries its own mark, and "Name: Fail | ..." under the long
-            # labels for all ten providers needed three lines of the two the
-            # line reserves.
-            failed = [
-                provider.title
-                for provider in _REMOTE_PROVIDERS
-                if provider.name in details and not details[provider.name][0]
-            ]
-            color = _TEST_OK_COLOR if ok else "#b26a00"
-            if failed:
-                msg = f"{msg} Failed: {', '.join(failed)}."
-            self._set_test_connection_feedback(msg, color)
+        if outdated or skipped or len(details) > 1:
+            messages = []
+            if not outdated:
+                if skipped:
+                    messages.append(
+                        f"{len(details) - len(failures)}/{len(details)} tests passed."
+                    )
+                else:
+                    messages.append(msg)
+            if (outdated or skipped) and len(failures) == 1:
+                name, failure = next(iter(failures.items()))
+                messages.append(f"{self._provider_label(name)}: {failure}")
+            elif failures:
+                # The shared line can fit all short row titles, not the long labels.
+                names = [p.title for p in _REMOTE_PROVIDERS if p.name in failures]
+                messages.append(f"Failed: {', '.join(names)}.")
+            if outdated:
+                messages.append(
+                    "Settings changed during testing. Test the changed providers again."
+                )
+            if skipped:
+                messages.append("Custom skipped.")
+                messages.append(
+                    "Re-enter or clear Key Command for the new URL."
+                    if self._custom_key_command_route_issue()
+                    else "Test it again."
+                )
+            color = _TEST_OK_COLOR if ok and not (outdated or skipped) else "#b26a00"
+            self._set_test_connection_feedback(" ".join(messages), color)
             return
         if details:
             # One provider: its name leads, since every row reports here.

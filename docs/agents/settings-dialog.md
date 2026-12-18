@@ -9,6 +9,13 @@ tabs, sizing, save/merge and unsaved-changes logic. Entry order is kept, so
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md` (original AGENTS.md: `df2642a`).
 
+- **Test All Configured reports an excluded Custom endpoint** (2026-12-18).
+  Remember the blocked Key Command when the test starts. Show the skip
+  with the result for the other providers, without executing the command or
+  storing a connection result for the changed endpoint. If settings change
+  in flight, show failures of the still-current providers alongside the
+  retest notice. Exclude stale results from the summary.
+
 - **An unavailable recordings folder must remain editable.** The default path
   preview, settings comparison and Browse initial location resolve the path
   without creating the archive. Open Folder reports creation errors. The

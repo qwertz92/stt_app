@@ -108,6 +108,75 @@ def test_the_key_command_alone_makes_the_provider_configured():
         dialog.deleteLater()
 
 
+def test_endpoint_changed_during_test_all_keeps_the_other_providers_failure(
+    monkeypatch,
+):
+    dialog, _store = _dialog(secrets={"openai": "synthetic-key"})
+    monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(dialog, "_run_connection_test_worker", lambda *_: None)
+    try:
+        dialog._test_connection("all-configured")
+        test_id = dialog._connection_test_id
+        assert set(dialog._connection_test_snapshots) == {"openai", "custom"}
+        dialog.custom_key_command_edit.setText("different-command")
+        dialog._connection_test_details[test_id] = {
+            "openai": (False, "HTTP 401"),
+            "custom": (True, "Passed"),
+        }
+        dialog._on_connection_test_finished(test_id, False, "1/2 tests passed.")
+        feedback = dialog.test_conn_result.text()
+        assert "OpenAI" in feedback and "HTTP 401" in feedback
+        assert "changed" in feedback.lower() and "1/2" not in feedback
+    finally:
+        dialog.deleteLater()
+
+
+def test_skipped_custom_keeps_counts_for_multiple_provider_tests(monkeypatch):
+    dialog, _store = _dialog(
+        secrets={"openai": "synthetic-key", "deepgram": "synthetic-key"}
+    )
+    monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(dialog, "_run_connection_test_worker", lambda *_: None)
+    try:
+        dialog.custom_endpoint_edit.setText("https://different.example/v1")
+        dialog._test_connection("all-configured")
+        test_id = dialog._connection_test_id
+        dialog._connection_test_details[test_id] = {
+            "openai": (True, "Passed"),
+            "deepgram": (False, "HTTP 401"),
+        }
+        dialog._on_connection_test_finished(test_id, False, "1/2 tests passed.")
+        feedback = dialog.test_conn_result.text()
+        assert (
+            "1/2" in feedback
+            and "Deepgram" in feedback
+            and "Custom skipped" in feedback
+        )
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_custom_skip_keeps_the_other_providers_failure(monkeypatch, resolved):
+    dialog, _store = _dialog(secrets={"openai": "synthetic-key"})
+    monkeypatch.setattr(threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(dialog, "_run_connection_test_worker", lambda *_: None)
+    try:
+        dialog.custom_endpoint_edit.setText("https://different.example/v1")
+        dialog._test_connection("all-configured")
+        test_id = dialog._connection_test_id
+        if resolved:
+            dialog.custom_key_command_edit.clear()
+        dialog._connection_test_details[test_id] = {"openai": (False, "HTTP 401")}
+        dialog._on_connection_test_finished(test_id, False, "HTTP 401")
+        feedback = dialog.test_conn_result.text()
+        assert "OpenAI" in feedback and "HTTP 401" in feedback
+        assert "Custom skipped" in feedback
+        assert ("Re-enter or clear" in feedback) is not resolved
+    finally:
+        dialog.deleteLater()
+
+
 @pytest.mark.parametrize("save_method", ["_save", "_save_api_keys_only"])
 def test_an_untouched_command_is_not_reused_at_an_edited_endpoint(
     monkeypatch, tmp_path, save_method
@@ -136,7 +205,13 @@ def test_an_untouched_command_is_not_reused_at_an_edited_endpoint(
         assert "Re-enter or clear Key Command" in dialog.test_conn_result.text()
         dialog._test_connection("all-configured")
         assert list(seen_tests[0]) == ["openai"]
-        dialog._end_connection_test()
+        dialog._connection_test_details[dialog._connection_test_id] = {
+            "openai": (True, "Passed")
+        }
+        dialog._on_connection_test_finished(dialog._connection_test_id, True, "Passed")
+        assert "1/1" in dialog.test_conn_result.text()
+        assert "Custom skipped" in dialog.test_conn_result.text()
+        assert "Re-enter or clear Key Command" in dialog.test_conn_result.text()
 
         clip = tmp_path / "clip.wav"
         clip.write_bytes(b"RIFF test")
