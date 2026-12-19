@@ -3966,7 +3966,7 @@ def test_a_starting_dictation_is_not_painted_in_the_listening_green():
     overlay.close()
 
 
-# -- A transcript that was not (surely) inserted is a warning, not an error ----
+# -- Result colours ----------------------------------------------------------
 
 
 def _luminance(color: QtGui.QColor) -> float:
@@ -4009,6 +4009,24 @@ def _painted_container_background(overlay) -> QtGui.QColor:
     """The container's fill as painted, read in the margin beside the header."""
     image = overlay._container.grab().toImage()
     return image.pixelColor(7, image.height() // 2)
+
+
+def test_done_paints_a_dark_teal_with_high_contrast_text():
+    overlay = OverlayUI()
+    _shown_offscreen(overlay)
+    overlay.set_state("Done", "This is the finished transcript.")
+    QtWidgets.QApplication.processEvents()
+
+    painted = _painted_container_background(overlay)
+    assert 165 <= painted.hsvHue() <= 185, painted.name()
+    role = QtGui.QPalette.ColorRole.WindowText
+    for label in (overlay._state_label, overlay._detail_label):
+        foreground = label.palette().color(role)
+        assert _luminance(foreground) > _luminance(painted)
+        assert _contrast(foreground, painted) >= 7.0
+    assert overlay._state_label.text() == "Done"
+    assert overlay._edit_button.isEnabled()
+    overlay.close()
 
 
 def test_a_not_inserted_transcript_is_a_warning_and_a_failure_without_one_stays_red():

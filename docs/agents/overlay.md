@@ -61,6 +61,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/overlay.md` (origi
     measured on HomeBase), and a starved start stays slate until its burst
     although its audio was buffered; a delivering warm stream is green at
     once, as before. Details: `docs/agents/audio-capture.md`.
+- **Done uses dark teal (`#12473f`) with white text** so a completed
+  transcription reads as a result at a glance. The Listening green still
+  signals recording readiness. "Done" and the detail describe the outcome,
+  including cancellation and notices. A transcript can appear while its paste
+  is queued. The detail identifies a partial streaming result. Delivery
+  warnings keep their warning label and available actions. White text on the
+  opaque Done fill has 10.51:1 contrast.
 - **A transcript that exists but was not (surely) inserted is a warning, not
   the red Error** (owner's decision 2026-10-17): `set_state("Error", ...,
   warning=OVERLAY_WARNING_NOT_INSERTED | OVERLAY_WARNING_CHECK_WINDOW)`

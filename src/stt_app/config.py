@@ -3424,7 +3424,7 @@ OVERLAY_STATE_COLORS = {
     # recorded until the microphone is open (owner, 2026-10-09).
     "Starting": "#2f3a4a",
     "Processing": "#0d47a1",
-    "Done": "#4e342e",
+    "Done": "#12473f",
     "Error": "#b71c1c",
     # The warning of `OVERLAY_WARNING_LABELS` (owner's decision 2026-10-17).
     # White text on it is 6.1:1; the not-inserted badge's amber (#ffb300) is
