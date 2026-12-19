@@ -7,12 +7,16 @@ import hashlib
 import json
 import os
 import subprocess
-import sysconfig
 import time
 import zipfile
+from pathlib import Path
 
 import _release_check_common as common
-from check_windows_arm64_bundle import install_bundle
+from check_windows_arm64_bundle import (
+    install_bundle,
+    require_manual_runner,
+    setup_log_tail,
+)
 from release_check_frozen_bundle import GUI_SECONDS
 
 common.add_src_to_sys_path()
@@ -30,28 +34,46 @@ from stt_app.update_checker import SKIP_STARTUP_UPDATE_CHECK_ENV_VAR  # noqa: E4
 BASELINE_SHA256 = "01a603d6073ca58a63389819caaacdb0b6cb249a34ebe0b642b702ee5b4bde67"
 
 
+def prepare_profile(env: dict[str, str]) -> Path:
+    # Inno can resolve Known Folders independently of the child environment.
+    # On this disposable runner only, use the same roaming folder as Windows.
+    roaming = Path(os.environ["APPDATA"])
+    if not roaming.is_absolute():
+        raise RuntimeError("The runner needs an absolute roaming profile path")
+    profile = roaming / APP_NAME
+    profile.mkdir()
+    env["APPDATA"] = str(roaming)
+    return profile
+
+
+def verify_executable(exe: Path, portable: Path, sandbox: Path) -> None:
+    # A development build can still carry the previous release number.
+    with zipfile.ZipFile(portable) as package, package.open(exe.name) as member:
+        expected_hash = hashlib.file_digest(member, "sha256").digest()
+    with exe.open("rb") as binary:
+        if hashlib.file_digest(binary, "sha256").digest() != expected_hash:
+            log = setup_log_tail(sandbox / "upgrade.log")
+            raise RuntimeError(
+                f"Expected the portable build at {exe} after upgrading.\n{log}"
+            )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=common.existing_file, required=True)
     parser.add_argument("--portable", type=common.existing_file, required=True)
     parser.add_argument("--installer", type=common.existing_file, required=True)
     args = parser.parse_args()
-    if (
-        sysconfig.get_platform() != "win-amd64"
-        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-        or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-    ):
-        raise common.MissingPrerequisite("Run only in the manual Windows x64 job")
+    require_manual_runner("win-amd64")
 
     sandbox = common.make_sandbox("stt_upgrade_")
     env = common.child_environment(sandbox)
     env[SKIP_STARTUP_UPDATE_CHECK_ENV_VAR] = "1"
     env["HF_HOME"] = str(sandbox / "hf")
     checks = common.Checks("upgrade from 0.17.0")
+    profile = prepare_profile(env)
     install_bundle(args.baseline.resolve(), sandbox, env, pinned_digest=BASELINE_SHA256)
 
-    profile = sandbox / "appdata" / APP_NAME
-    profile.mkdir(exist_ok=True)
     settings = profile / "settings.json"
     seed = {
         "schema_version": 25,
@@ -60,18 +82,13 @@ def main() -> int:
         "gemini_model": "gemini-3.5-transcribe",
         "custom_model": "test/model",
     }
-    settings.write_text(json.dumps(seed), encoding="utf-8")
+    with settings.open("x", encoding="utf-8") as file:
+        json.dump(seed, file)
     exe = install_bundle(args.installer.resolve(), sandbox, env, upgrade=True)
     if json.loads(settings.read_text(encoding="utf-8")) != seed:
         raise RuntimeError("Installer changed the profile before the app started")
 
-    # A development build can still carry the previous release number.
-    # Verify the installed binary against the candidate's portable build.
-    with zipfile.ZipFile(args.portable) as package, package.open(exe.name) as member:
-        expected_hash = hashlib.file_digest(member, "sha256").digest()
-    with exe.open("rb") as binary:
-        if hashlib.file_digest(binary, "sha256").digest() != expected_hash:
-            raise RuntimeError("Installed executable differs from the portable build")
+    verify_executable(exe, args.portable, sandbox)
     log = profile / "logs" / "dictation.log"
     marker = f"{SESSION_START_LOG_MARKER} version={__version__}"
     gui = subprocess.Popen([str(exe)], env=env)

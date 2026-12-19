@@ -34,6 +34,24 @@ COHERE_FIXTURE_FILES = (
 )
 
 
+def require_manual_runner(platform: str) -> None:
+    if (
+        sysconfig.get_platform() != platform
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+    ):
+        raise common.MissingPrerequisite(
+            f"Run only in the manual GitHub-hosted {platform} job"
+        )
+
+
+def setup_log_tail(path: Path, fallback: str = "") -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig", errors="replace")[-4000:]
+    except OSError:
+        return fallback[-4000:]
+
+
 def install_bundle(
     installer: Path,
     sandbox: Path,
@@ -71,14 +89,10 @@ def install_bundle(
     exe = install_dir / "stt_app.exe"
     executable_exists = exe.is_file()
     if result.returncode or not executable_exists:
-        log = (
-            setup_log.read_text(encoding="utf-8-sig", errors="replace")
-            if setup_log.is_file()
-            else result.stderr
-        )
+        log = setup_log_tail(setup_log, result.stderr)
         raise RuntimeError(
             f"Setup exited {result.returncode}, installed executable present: "
-            f"{executable_exists}.\n{log[-4000:]}"
+            f"{executable_exists}.\n{log}"
         )
     return exe
 
@@ -133,10 +147,7 @@ def main() -> int:
     for option in ("--installer", "--node-arm64", "--node-x64"):
         parser.add_argument(option, required=True, type=common.existing_file)
     args = parser.parse_args()
-    if sysconfig.get_platform() != "win-arm64":
-        raise common.MissingPrerequisite(
-            "This check requires native ARM64 Windows Python"
-        )
+    require_manual_runner("win-arm64")
     checks = common.Checks("x64 bundle on Windows ARM64")
     sandbox = common.make_sandbox("stt_windows_arm64_")
     env = common.child_environment(sandbox)

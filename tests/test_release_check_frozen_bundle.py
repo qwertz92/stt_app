@@ -28,6 +28,61 @@ def _load_script():
 script = _load_script()
 
 
+@pytest.mark.parametrize("arch", ["win-arm64", "win-amd64"])
+def test_installer_probes_require_the_matching_disposable_runner(monkeypatch, arch):
+    import check_windows_arm64_bundle as bundle
+
+    monkeypatch.setattr(bundle.sysconfig, "get_platform", lambda: arch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "self-hosted")
+    with pytest.raises(bundle.common.MissingPrerequisite):
+        bundle.require_manual_runner(arch)
+    monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
+    bundle.require_manual_runner(arch)
+    with pytest.raises(bundle.common.MissingPrerequisite):
+        bundle.require_manual_runner("another architecture")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    with pytest.raises(bundle.common.MissingPrerequisite):
+        bundle.require_manual_runner(arch)
+
+
+def test_upgrade_uses_the_runner_roaming_folder_and_rejects_existing_profiles(
+    tmp_path, monkeypatch
+):
+    import check_windows_upgrade as upgrade
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    env = {"APPDATA": str(tmp_path / "redirected")}
+    profile = upgrade.prepare_profile(env)
+    assert profile == tmp_path / upgrade.APP_NAME
+    assert Path(env["APPDATA"]) == profile.parent
+    assert profile.is_dir()
+    existing = profile / "settings.json"
+    existing.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        upgrade.prepare_profile(env)
+    assert existing.read_bytes() == b"existing"
+
+
+def test_wrong_upgrade_destination_reports_the_expected_file_and_setup_evidence(
+    tmp_path,
+):
+    import check_windows_upgrade as upgrade
+
+    old = tmp_path / "stt_app.exe"
+    old.write_bytes(b"old")
+    archive = tmp_path / "portable.zip"
+    with upgrade.zipfile.ZipFile(archive, "w") as package:
+        package.writestr(old.name, b"new")
+    (tmp_path / "upgrade.log").write_text("different folder", encoding="utf-8")
+    with pytest.raises(RuntimeError) as failure:
+        upgrade.verify_executable(old, archive, tmp_path)
+    assert str(old) in str(failure.value)
+    assert "different folder" in str(failure.value)
+    old.write_bytes(b"new")
+    upgrade.verify_executable(old, archive, tmp_path)
+
+
 def test_upgrade_verifies_both_installers_and_relies_on_the_previous_directory(
     tmp_path, monkeypatch
 ):
