@@ -2586,8 +2586,15 @@ def test_the_openrouter_note_says_where_the_audio_goes(
     # sentence moves nothing below it and adds no scrollbar.
     openrouter_height = label.height()
     openrouter_below = dialog.engine_combo.mapTo(dialog, QtCore.QPoint(0, 0)).y()
+    dialog._model_list_notes["openrouter"] = ("Could not fetch models", True)
+    dialog.remote_model_combo.lineEdit().textEdited.emit("microsoft/mai-transcribe-2")
+    app.processEvents()
+    assert "Refresh failed" in label.text()
+    assert "microsoft/mai-transcribe-2.5" in label.text()
+    assert label.heightForWidth(label.width()) <= label.height() == openrouter_height
     dialog.engine_combo.setCurrentIndex(dialog.engine_combo.findData("groq"))
     app.processEvents()
+    assert not dialog.fetch_models_button.accessibleDescription()
     assert label.height() == openrouter_height
     assert (
         dialog.engine_combo.mapTo(dialog, QtCore.QPoint(0, 0)).y() == openrouter_below

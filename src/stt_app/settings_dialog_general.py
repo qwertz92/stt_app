@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import threading
 from typing import ClassVar
 
@@ -828,14 +829,25 @@ class _GeneralTabMixin:
         issue = self._streaming_selection_issue() or self._remote_engine_setup_issue(
             provider
         )
+        extra_error = ""
         if issue is not None:
             note, error = issue, True
         else:
             note = self._remote_model_description(provider)
             list_note, list_error = self._model_list_notes.get(provider, ("", False))
             error = list_error and list_note in note
+            if provider == "openrouter" and list_error and list_note != note:
+                # The two-line notice must name the successor and destination.
+                extra_error = list_note
+                error = True
         self.remote_model_note_label.setText(note)
-        self.remote_model_note_label.setToolTip(note)
+        self.remote_model_note_label.setToolTip(
+            f"{note}\n{extra_error}" if extra_error else note
+        )
+        self.fetch_models_button.setAccessibleDescription(extra_error)
+        self.fetch_models_button.setWhatsThis(
+            f"<p>{html.escape(extra_error)}</p>" if extra_error else ""
+        )
         self.remote_model_note_label.setStyleSheet(
             "color: #b71c1c; padding: 0;" if error else "color: #555; padding: 0;"
         )
@@ -851,10 +863,10 @@ class _GeneralTabMixin:
                     provider, self._remote_model_values.get(provider)
                 )
                 if successor:
-                    return (
-                        f"{OPENROUTER_AUDIO_NOTE} The retired model will be "
-                        f"replaced by {successor}."
+                    change = (
+                        "Refresh failed. ID" if error else "The retired model will be"
                     )
+                    return f"{OPENROUTER_AUDIO_NOTE} {change} replaced by {successor}."
                 if not error:
                     note = f"{OPENROUTER_AUDIO_NOTE} {note}"
             return note

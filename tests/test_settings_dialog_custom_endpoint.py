@@ -829,8 +829,15 @@ def test_typing_a_retired_openrouter_model_names_the_successor_before_saving():
         note = dialog.remote_model_note_label.text()
         assert note.startswith("Audio is sent to OpenRouter")
         assert "replaced by microsoft/mai-transcribe-2.5" in note
+        assert "Refresh failed" in note
+        assert dialog.remote_model_note_label.toolTip() == f"{note}\nRefresh failed"
+        assert dialog.fetch_models_button.accessibleDescription() == "Refresh failed"
+        assert "Refresh failed" in dialog.fetch_models_button.whatsThis()
         edit.textEdited.emit("my/other-model")
         assert dialog.remote_model_note_label.text() == "Refresh failed"
+        assert dialog.remote_model_note_label.toolTip() == "Refresh failed"
+        assert not dialog.fetch_models_button.accessibleDescription()
+        assert not dialog.fetch_models_button.whatsThis()
         edit.textEdited.emit("microsoft/mai-transcribe-2")
         dialog._save()
         assert store.saved is not None

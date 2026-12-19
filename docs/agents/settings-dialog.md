@@ -670,7 +670,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     found nowhere is "(not tested with this app version)".
   - When the typed OpenRouter ID has a known successor, show the replacement
     immediately, even after a failed Refresh. Preserve the forwarding notice.
-    Restore the earlier list result when the user types another ID.
+    Show a red failure summary in the same two lines. Keep the full error
+    in the tooltip and on the focusable Refresh button (accessible
+    description and Shift+F1). Restore the earlier list result when the
+    user types another ID.
   - **A list belongs to the key and region used to fetch it** (2026-12-09).
     When either changes, the previous list and its note disappear. A late
     result for the previous configuration is ignored. The normal Refresh
