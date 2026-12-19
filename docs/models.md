@@ -98,21 +98,21 @@ hardware.
 |-----------|---------------|
 | Best accuracy without a GPU, German + English | `fluid-speech-pro` (CPU) |
 | High accuracy, punctuated text, GPU | `granite-speech-5.0-2b` (GPU) |
-| High accuracy, fastest on GPU | `cohere-transcribe-03-2026` (GPU) |
+| Short GPU dictation with automatic language detection | `cohere-transcribe-2.0-nano` (GPU) |
 | Lowest-latency live streaming | `nemotron-3.5-asr-streaming-0.6b-int4` |
 | 25 European languages, no GPU and no Node.js | `parakeet-tdt-0.6b-v3` (CPU) |
 | Whisper on CPU, broadest language coverage | `large-v3-turbo` |
 | Zero setup: accurate, fast, seven languages, punctuated, no GPU and no Node.js | `granite-5.0-470m-turboctc-multi` (default, CPU) |
 | Very limited resources | `granite-5.0-470m-turboctc-multi` (the smallest download, ~552 MB) |
 
-> **Real-time factor (RTF)** measures speed: processing time ÷ audio length.
-> RTF 0.1 means a 10-second clip transcribes in ~1 second — lower is faster, and
-> anything below 1.0 is faster than real time. In the most recent run on the
-> tested Ryzen 7600X + Arc A750
-> ([2026-08-25](benchmarks/amd-ryzen-7600x-intel-arc-a750-2026-08-25.md)),
-> `cohere-transcribe-03-2026` measured RTF 0.083 on WebGPU, faster than `small`
-> (0.154) or `large-v3-turbo` (0.376). See
-> [Local Benchmark Results](benchmarks/README.md).
+> **Real-time factor (RTF)** divides processing time by audio length. At 0.1,
+> a loaded model needs about one second for a ten-second clip. Lower is faster.
+> In the [December 19 comparison](benchmarks/short-dictation-2026-12-19.md),
+> the same German clip took 0.65 s with Cohere 03-2026, 0.66 s with Nano
+> and 1.34 s with 2B on a warm Arc A750. Loading took an additional 9.09 s,
+> 5.29 s and 25.58 s respectively in that run. The March model needs a
+> language selection. Nano also preserved the three copies of a German
+> sentence in a separate [repetition test](agents/local-models-and-downloads.md#german-repetition-comparison).
 
 ### Accuracy reference (Word Error Rate)
 
