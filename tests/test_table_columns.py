@@ -1,6 +1,7 @@
 """Every data column can be arranged, without losing the underlying row."""
 
 import pytest
+import shiboken6
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from test_benchmark_results_ux import _dialog, _dispose, _stored_entry
 from test_benchmark_transcript_ui import _entry, _run
@@ -163,6 +164,27 @@ def test_column_popups_release_submenus_and_move_the_requested_column():
     assert header.visualIndex(0) == 1
     menu.close()
     _dispose(details)
+
+
+def test_layouts_are_disposed_with_their_ui_owner():
+    dialog, app = _dialog()
+    shared = dialog._benchmark_results_column_layout
+    standalone = BenchmarkResultsPanel()
+    own = standalone._column_layout
+    layouts = [
+        shared,
+        shared.overview,
+        shared.transcripts,
+        own,
+        own.overview,
+        own.transcripts,
+        dialog._history_columns.layout,
+        dialog._plan_columns.layout,
+    ]
+    for window in (standalone, dialog):
+        window.deleteLater()
+        app.sendPostedEvents(window, QtCore.QEvent.DeferredDelete)
+    assert not any(shiboken6.isValid(layout) for layout in layouts)
 
 
 def test_detail_plan_and_transcript_columns_survive_refresh():

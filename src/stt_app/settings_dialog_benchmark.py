@@ -224,7 +224,7 @@ _BENCHMARK_HISTORY_RUNS_COLUMN = _BENCHMARK_HISTORY_COLUMNS.index("Runs")
 _BENCHMARK_HISTORY_BEST_RTF_COLUMN = _BENCHMARK_HISTORY_COLUMNS.index("Best RTF")
 _BENCHMARK_HISTORY_STATUS_COLUMN = _BENCHMARK_HISTORY_COLUMNS.index("Status")
 _BENCHMARK_HISTORY_MODELS_COLUMN = _BENCHMARK_HISTORY_COLUMNS.index("Models")
-_BENCHMARK_HISTORY_AUDIO_CHARACTERS = 24
+_BENCHMARK_HISTORY_AUDIO_CHARACTERS = 18
 
 _BENCHMARK_DETAILS_PAGE_MARGIN_PX = 6
 _BENCHMARK_DETAILS_MINIMUM_HEIGHT_PX = 120
@@ -1037,7 +1037,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         layouts: BenchmarkResultsColumnLayout | None = None,
     ) -> None:
         super().__init__(parent)
-        layouts = layouts or BenchmarkResultsColumnLayout()
+        layouts = layouts or BenchmarkResultsColumnLayout(self)
         self._plain_text = ""
         self.setStyleSheet(_BENCHMARK_DETAILS_STYLESHEET)
         self.setDocumentMode(False)
@@ -1597,15 +1597,17 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
 class BenchmarkResultsColumnLayout(ColumnLayout):
     """The results tab and its pop-outs share the most recent arrangement."""
 
-    def __init__(self) -> None:
-        super().__init__(_BENCHMARK_RESULT_COLUMNS, BenchmarkUIStateStore())
+    def __init__(self, parent: QtCore.QObject) -> None:
+        super().__init__(_BENCHMARK_RESULT_COLUMNS, BenchmarkUIStateStore(), parent)
         self.overview = ColumnLayout(
             _OVERVIEW_HEADERS,
             BenchmarkUIStateStore(column_key="benchmark_details_columns"),
+            self,
         )
         self.transcripts = ColumnLayout(
             _TRANSCRIPT_HEADERS,
             BenchmarkUIStateStore(column_key="benchmark_transcript_columns"),
+            self,
         )
 
 
@@ -1631,7 +1633,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         # case and a history entry being loaded.
         self._benchmark_results_cases: list[BenchmarkCase] = []
         self._benchmark_results_sort: tuple[int, QtCore.Qt.SortOrder] | None = None
-        self._column_layout = column_layout or BenchmarkResultsColumnLayout()
+        self._column_layout = column_layout or BenchmarkResultsColumnLayout(self)
         # The model names a running benchmark will show (`begin_run`): the
         # Model column is sized for them from the start, so a case arriving
         # mid-run never widens it and moves the columns right of it.
@@ -2175,7 +2177,7 @@ class _BenchmarkMixin:
         results_layout.setContentsMargins(10, 10, 10, 10)
         results_layout.setSpacing(6)
         # One column arrangement for this panel and every results window.
-        self._benchmark_results_column_layout = BenchmarkResultsColumnLayout()
+        self._benchmark_results_column_layout = BenchmarkResultsColumnLayout(self)
         self.benchmark_results_panel = BenchmarkResultsPanel(
             column_layout=self._benchmark_results_column_layout
         )

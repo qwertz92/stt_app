@@ -12,6 +12,7 @@ from stt_app.benchmark_history import (
     BenchmarkHistoryStore,
     BenchmarkOptions,
 )
+from stt_app.settings_dialog import SettingsDialog
 from stt_app.settings_dialog_helpers import (
     _DEFAULT_SETTINGS_DIALOG_SIZE,
     compact_table_row_height,
@@ -534,16 +535,33 @@ def test_no_history_column_changes_width_when_rows_arrive(point_size: float, tmp
 
 
 @pytest.mark.pixel_exact
-@pytest.mark.parametrize("point_size", [9.0, 11.25, 13.5])
-def test_the_pinned_history_columns_show_every_value_whole(point_size: float, tmp_path):
+@pytest.mark.parametrize(
+    ("point_size", "compact"),
+    [(9.0, False), (11.25, False), (13.5, False), (13.5, True)],
+)
+def test_the_pinned_history_columns_show_every_value_whole(
+    point_size: float, compact: bool, tmp_path, monkeypatch
+):
     """The pinned widths were the text plus the item's two margins, one pixel
     short: a table's grid line takes a pixel of every column, so the date lost
     its time ("2026-10-06 ...") and "Completed with errors" its last words in
     every row. The delegate's own answer for a column
     (`sizeHintForColumn`, which counts the margins and the grid line) must fit
     the width the column was pinned to, for the longest status and a date."""
+    # This geometry check does not need a subprocess to scan the model cache.
+    monkeypatch.setattr("stt_app.settings_dialog._scan_cached_models", lambda _: [])
+    width, height = (976, 720) if compact else (1000, 900)
+    if compact:
+        # A large desktop otherwise lets the dialog's minimum grow with the font.
+        monkeypatch.setattr(
+            SettingsDialog,
+            "_available_dialog_size",
+            lambda self: QtCore.QSize(width, height),
+        )
     with _AppFont(point_size) as app:
-        dialog = _history_dialog_with_runs(tmp_path, app, width=1000, height=900)
+        dialog = _history_dialog_with_runs(tmp_path, app, width=width, height=height)
+        if compact:
+            assert dialog.width() == width
         table = dialog.benchmark_history_list
         for day, status in enumerate(
             ("completed", "completed_with_errors", "canceled", "failed"), start=1

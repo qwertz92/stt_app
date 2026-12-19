@@ -761,7 +761,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **Keep dates readable and allow all data columns to move** (2026-12-19).
   `_pin_benchmark_history_columns` computes defaults after polish. Recorded,
   Runs, Best RTF and Status use the larger of the header and the widest
-  representative value. Audio starts at 24 average characters. Models
+  representative value. Audio starts at 18 average characters. At 13.5 pt
+  the old 24 left only 186 px for a 198 px model label on Windows CI.
+  In a 976 x 720 dialog on the development desktop the model column grew
+  from 178 to 226 px and the full label was visible with the scrollbar.
+  Keep the 976 px dialog case even on wide development displays. Models
   takes spare width. The table counts distinct measured models in run
   order, falls back to selected models when there are no cases and gives
   the full list in the tooltip. Rows stay compact. Only overflow brings
@@ -780,6 +784,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   reset the order. Shift+F10 also works on tables without a row menu.
   The Transcripts comparison check stays first and the clicked
   cell owns focus so a moved Model column cannot scroll it out of view.
+  Parent each template and its save timer to the owning Qt tree. Previously
+  the templates were still valid after window disposal, so a worker could
+  destroy them when releasing its final Python reference. Shared templates
+  belong to Settings, never to the first pop-out that uses them.
 - **Measure wrapped Details text at paint width.** With a 212 px Value
   column, a long model ID needed 96 px of text and Qt allowed 83 px for
   the whole row. The delegate measures the marked text with `QTextLayout`

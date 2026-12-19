@@ -20,9 +20,12 @@ class ColumnLayout(QtCore.QObject):
     """An arrangement template. Open views only publish here, never follow it."""
 
     def __init__(
-        self, identities: tuple[str, ...], store: BenchmarkUIStateStore
+        self,
+        identities: tuple[str, ...],
+        store: BenchmarkUIStateStore,
+        parent: QtCore.QObject,
     ) -> None:
-        super().__init__()
+        super().__init__(parent)
         self._store = store
         self._identities = identities
         self.widths, self.order = self._store.columns(self._identities)
@@ -84,7 +87,9 @@ class TableColumns(QtCore.QObject):
             labels = tuple(
                 table.horizontalHeaderItem(i).text() for i in range(header.count())
             )
-            layout = ColumnLayout(labels, BenchmarkUIStateStore(column_key=layout))
+            layout = ColumnLayout(
+                labels, BenchmarkUIStateStore(column_key=layout), self
+            )
         self.layout = layout
         self.widths = layout.widths.copy()
         self._arranging = False

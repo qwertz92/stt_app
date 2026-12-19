@@ -2,6 +2,12 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-19. Check window ownership and compact layouts on Windows
+
+The model inventory worker captured the dialog even after it closed. A native stack from a stalled run showed Qt waiting while that worker finished. Post the inventory through a weak receiver and parent column timers to their GUI owners. Even a synchronous test worker now delivers its result at the next event loop turn.
+
+Both hosted Windows checks found a model name clipped at 13.5 pt. A wide monitor let the dialog expand beyond the test's requested width. Cap the available space in the compact case and leave room for the model by reducing the default audio width.
+
 ## 2026-12-19. Separate detection from recovery and verify rendered widths
 
 A normal stop below the speech threshold used the same recovery route as a failed capture. That made quiet background noise look like an interrupted job at the next launch. Record a deliberate skip separately, keep possible speech available and resolve only the same recording after import. A path alias back to the managed slot cannot serve as its backup.
