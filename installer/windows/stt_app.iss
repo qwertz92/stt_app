@@ -4,7 +4,7 @@
 #define MyAppExeName "stt_app.exe"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.18.0"
+  #define MyAppVersion "0.18.1"
 #endif
 
 #ifndef MyReleaseDir
