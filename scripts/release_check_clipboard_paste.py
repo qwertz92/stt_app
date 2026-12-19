@@ -1504,10 +1504,10 @@ def _require_a_reachable_clipboard() -> None:
 
 def main() -> int:
     args = build_parser().parse_args()
-    _require_a_reachable_clipboard()
     checks = common.Checks(
         "clipboard and paste on the real desktop", report_path=args.report
     )
+    _require_a_reachable_clipboard()
     checks.details["sandbox"] = str(SANDBOX)
     sys.stdout.write(f"sandbox: {SANDBOX}\n")
     parts: dict[str, object] = {}

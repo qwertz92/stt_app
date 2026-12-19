@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import subprocess
 import sys
@@ -237,7 +238,7 @@ def test_soniox_lists_from_the_saved_region(script, monkeypatch):
 
 
 def test_damaged_settings_stop_the_check_before_reading_keys(
-    script, monkeypatch, tmp_path
+    script, monkeypatch, tmp_path, capsys
 ):
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"RIFF")
@@ -245,16 +246,52 @@ def test_damaged_settings_stop_the_check_before_reading_keys(
     profile.mkdir()
     (profile / "settings.json").write_text("{damaged", encoding="utf-8")
     (profile / "settings.json.bak").write_text("{}", encoding="utf-8")
+    report = tmp_path / "release-report.json"
+    report.write_text('{"counts": {"ok": 1, "fail": 0, "skip": 0}}', encoding="ascii")
     monkeypatch.setattr(script, "REAL_APPDATA", tmp_path)
     monkeypatch.setattr(
-        sys, "argv", ["release_check_providers.py", "--clip", str(clip)]
+        sys,
+        "argv",
+        ["release_check_providers.py", "--clip", str(clip), "--report", str(report)],
     )
     monkeypatch.setattr(
         script, "KeyringSecretStore", lambda **_: pytest.fail("keys were accessed")
     )
 
-    with pytest.raises(script.common.MissingPrerequisite, match="provider routes"):
-        script.main()
+    with pytest.raises(SystemExit) as exc:
+        script.common.run_main(script.main)
+
+    assert exc.value.code == 2
+    payload = json.loads(report.read_text(encoding="ascii"))
+    assert payload["counts"] == {"ok": 0, "fail": 0, "skip": 1}
+    assert payload["checks"][0]["ok"] is None
+    assert "Cannot verify the saved provider routes" in payload["checks"][0]["detail"]
+    assert "NOTHING MEASURED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_missing_clip_updates_the_report_or_reports_a_write_failure(
+    script, monkeypatch, tmp_path, capsys, writable
+):
+    report = tmp_path / "report.json" if writable else tmp_path
+    if writable:
+        report.write_text("stale", encoding="ascii")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["check", "--clip", str(tmp_path / "gone.wav"), "--report", str(report)],
+    )
+    with pytest.raises(SystemExit) as exc:
+        script.common.run_main(script.main)
+    output = capsys.readouterr().out
+    assert "no such clip" in output
+    assert "PASSED" not in output
+    if writable:
+        assert exc.value.code == 2
+        assert json.loads(report.read_text(encoding="ascii"))["counts"]["skip"] == 1
+    else:
+        assert exc.value.code == 1
+        assert "report not updated" in output
 
 
 def _make_profile_redirect(redirect: Path, target: Path) -> None:

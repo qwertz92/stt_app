@@ -540,12 +540,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    checks = common.Checks("real provider calls", report_path=args.report)
     clips = [parse_clip(raw, args.language) for raw in args.clip]
     for path, _language in clips:
         if not path.is_file():
             raise common.MissingPrerequisite(f"no such clip: {path}")
 
-    checks = common.Checks("real provider calls", report_path=args.report)
     checks.details["sandbox"] = str(SANDBOX)
     checks.details["clips"] = [f"{path} ({language})" for path, language in clips]
     sys.stdout.write(f"sandbox: {SANDBOX}\n")

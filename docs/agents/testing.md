@@ -75,9 +75,12 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   each run's SKIP is covered by the other (v0.15.0: `small` skipped with the
   option, the TurboCTC without it). See `tests/test_release_check_frozen_bundle.py` and
   `scripts/_release_check_common.py`. Contract: one `OK`/`FAIL`/`SKIP` line
-  per check; exit 0/1/2, 2 = nothing measured, never a code failure; an
-  uncaught exception or Ctrl+C becomes a failed check via `run_main`, so the
-  `SUMMARY` line always exists; children that may spawn children run through
+  per check; exit 0/1/2, 2 = nothing measured, never a code failure. After
+  `Checks` starts, `run_main` records an unmet prerequisite as a skip and an
+  uncaught exception or Ctrl+C as a failure, then writes the `SUMMARY` line
+  and a fresh `--report`. Initialize it before checking clip and desktop
+  availability. A report write failure is itself a failure (exit 1), even
+  if all probes passed or skipped. Children that may spawn children run through
   `run_child`, which kills the tree on timeout (`subprocess.run` waits for
   every pipe inheritor); ASCII names and details; a throwaway `APPDATA` set
   before the first `stt_app` import, `HF_HUB_OFFLINE=1`, no machine paths;

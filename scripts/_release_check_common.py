@@ -214,6 +214,22 @@ class Checks:
 
     def finish(self) -> int:
         ok, failed, skipped = self.counts()
+        if self.report_path is not None:
+            payload = {
+                "title": self.title,
+                "started_at": self.started_at,
+                "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "counts": {"ok": ok, "fail": failed, "skip": skipped},
+                "checks": self.items,
+                "details": self.details,
+            }
+            try:
+                write_json_report(self.report_path, payload)
+            except OSError as exc:
+                self.failed("report not updated", exc)
+                ok, failed, skipped = self.counts()
+            else:
+                sys.stdout.write(f"report written to {ascii_safe(self.report_path)}\n")
         # A run in which every check was skipped measured nothing, and
         # "PASSED" with exit code 0 read exactly like a real pass -- no key
         # stored and `--no-streaming` was enough to get one.
@@ -227,17 +243,6 @@ class Checks:
             f"SUMMARY {self.title}: {len(self.items)} checks, {ok} OK, "
             f"{failed} FAIL, {skipped} SKIP -- {verdict}\n"
         )
-        if self.report_path is not None:
-            payload = {
-                "title": self.title,
-                "started_at": self.started_at,
-                "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                "counts": {"ok": ok, "fail": failed, "skip": skipped},
-                "checks": self.items,
-                "details": self.details,
-            }
-            write_json_report(self.report_path, payload)
-            sys.stdout.write(f"report written to {ascii_safe(self.report_path)}\n")
         sys.stdout.flush()
         return code
 
@@ -314,16 +319,23 @@ def run_child(
 def run_main(entry: Callable[[], int]) -> None:
     """Call `entry` and exit with one of the three documented codes.
 
-    A missing prerequisite is code 2. Anything else that escapes `entry` -- an
-    exception no check caught, or Ctrl+C -- is recorded as a failed check and
-    the run is closed the normal way, so the `SUMMARY` line and the report
-    exist for a crashed run too. Without this a worker that wrote half a JSON
-    file ended the frozen-bundle check with a traceback and no verdict.
+    A missing prerequisite is code 2 and closes an initialized run with a
+    skipped check. Anything else that escapes `entry` -- an exception no
+    check caught, or Ctrl+C -- is recorded as a failed check and the run is
+    closed the normal way, so the `SUMMARY` line and the report exist for a
+    crashed run too. Without this a worker that wrote half a JSON file ended
+    the frozen-bundle check with a traceback and no verdict.
     """
+    Checks.current = None
     try:
         code = entry()
     except MissingPrerequisite as exc:
-        sys.stdout.write(f"PREREQUISITE {ascii_safe(exc)}\n")
+        checks = Checks.current
+        if checks is None:
+            sys.stdout.write(f"PREREQUISITE {ascii_safe(exc)}\n")
+        else:
+            checks.skipped("missing prerequisite", exc)
+            raise SystemExit(checks.finish()) from None
         raise SystemExit(EXIT_PREREQUISITE) from None
     except (Exception, KeyboardInterrupt) as exc:
         traceback.print_exc()
