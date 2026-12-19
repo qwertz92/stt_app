@@ -1,16 +1,18 @@
 # Linux port: roadmap
 
-Written 2026-10-03. This is a plan, not a design that binds the code: nothing here is
-implemented, and `docs/agents/*.md` stay the binding rules for the Windows app. Entered in
-`docs/ROADMAP.md`.
+## December 19, 2026 checkpoint
 
-Target (the owner's): a NixOS notebook running the newest Hyprland release with its Lua
-configuration, a Wayland compositor with no desktop environment around it. **Also required, not
-optional** (owner, 2026-10-03): GNOME and KDE on Wayland, and X11 sessions -- the port is not done
-until all of them work; Hyprland comes first because it is the owner's own machine. The owner used
-Sway (i3 for Wayland) before, so a wlroots compositor other than Hyprland is a realistic second
-target. The notebook is configured but not running yet; the port starts once it runs, and is then
-tested on that machine directly.
+The target notebook will run NixOS with Hyprland and KDE Plasma on Wayland. Prepare the shared code under WSL and accept desktop features in each native session. The broader GNOME and X11 targets from October remain later milestones. This roadmap is a proposal. The Windows rules in `docs/agents/` remain binding.
+
+- On Arch WSL2 with WSLg, Python 3.12 imported `stt_app.main` and the real Qt 6.11.0 Wayland plugin displayed the corrections editor with its four filler rules. The isolated test used a temporary profile. It did not open a microphone or load a speech model.
+- The first default `HotkeyManager()` raises `AttributeError` on `ctypes.WinDLL`. Startup still wires Win32 hotkeys, clipboard ownership and insertion. The controller also relies on Windows focus tracking. The tray module imports successfully and already offers a Qt fallback. A functioning tray host remains to be verified.
+- First deliver a separate Linux profile, an explicit record/stop button, CPU batch transcription with the default Granite TurboCTC model, saved History and an explicit Copy action. Test with public WAV input first. Keep Windows integration behind the existing injection points. The `clipboard_copy.set_text_writer` hook centralizes explicit copy.
+- Validate a global shortcut under [the desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) and compositor bindings where needed. Check PipeWire capture and device changes, permissions, tray and overlay under both desktops. Test [permissioned input](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) and focus changes in a browser, editor and terminal. Keep automatic insertion disabled when a destination cannot be verified. Never repeat a possibly delivered paste.
+- [WSLg runs individual Linux GUI applications](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps). This test does not establish how the target compositors handle shortcuts, focus, global positioning, paste or audio devices.
+
+## October 3, 2026 design notes
+
+The original inventory, package versions, test counts and effort estimates below describe the October checkout. Recheck them when starting the port.
 
 How to read the evidence tags. **[V]** = read in a primary source on 2026-10-03 (source named).
 **[M]** = measured on 2026-10-03 on the owner's HomeBase (WSL Arch, `uv`, Nix 2.35.2). **[U]** =
@@ -28,7 +30,7 @@ packaging, is about 135-205.
 
 The honest limits, stated up front because they decide whether the result feels like the Windows app:
 
-- **No Linux window system lets an app grab a key globally by itself.** On Hyprland the hotkey has to
+- **Wayland global shortcuts need desktop cooperation.** On Hyprland the hotkey has to
   be a line in the user's Hyprland config that runs a command or fires a portal shortcut. The app
   cannot pick or change its own hotkey (section 4.1). The Settings "Hotkeys" tab turns into a help
   page that prints the lines to paste.
@@ -43,7 +45,7 @@ The honest limits, stated up front because they decide whether the result feels 
 
 Found by grepping `src` for `ctypes.windll/WinDLL`, `win32`, `comtypes`, `msvcrt`, `sys.platform`,
 `os.name`, `powershell`, `%APPDATA%`, `creationflags`, `winsound`, `explorer`. **[M]** Test run on
-Linux (section 6) confirms the list is complete for import time: only `win_tray_icon` breaks import.
+Linux (section 6) found a tray import failure in October that is now fixed.
 
 | Feature | Module | Windows mechanism | Linux status |
 | --- | --- | --- | --- |
@@ -51,7 +53,7 @@ Linux (section 6) confirms the list is complete for import time: only `win_tray_
 | Insert text at the caret | `text_inserter.py` (2,467 lines) | clipboard transaction + `SendInput` Ctrl+V or `WM_PASTE` | **Replace** (4.2) |
 | Clipboard save/restore | `text_inserter.py` (`Win32ClipboardBackend`, pywin32) | `OpenClipboard`, all formats, sequence number, history-exclusion formats | **Replace**, much simpler (4.3) |
 | Target-window tracking | `window_focus.py` | `GetForegroundWindow`, `GUITHREADINFO`, `SetForegroundWindow` | **Replace** (4.4) |
-| Tray icon and menu | `win_tray_icon.py` | `Shell_NotifyIcon`, native `TrackPopupMenu` | **Falls back already** to `QSystemTrayIcon`; module breaks on import (4.5) |
+| Tray icon and menu | `win_tray_icon.py` | `Shell_NotifyIcon`, native `TrackPopupMenu` | **Falls back already** to `QSystemTrayIcon` (4.5) |
 | Overlay no-activate, topmost | `overlay_ui.py` | `WS_EX_NOACTIVATE`, `WM_MOUSEACTIVATE`, `SetWindowPos` | **Replace** (4.6) |
 | Taskbar identity | `main.py` | `SetCurrentProcessExplicitAppUserModelID` | Already skipped off Windows |
 | Audio-device change events | `audio_device_listener.py` | MMDevice `IMMNotificationClient` via comtypes | **Replace** (4.7); inert today, so a Linux run works without it |
@@ -64,7 +66,7 @@ Linux (section 6) confirms the list is complete for import time: only `win_tray_
 | Reveal file in manager | `history_audio.py` | `explorer.exe /select,` | Falls back to `QDesktopServices.openUrl` on failure |
 | Update installer | `update_installer.py`, `update_checker.py` | downloads `stt_app-win-x64-setup.exe`, PowerShell Authenticode check | **Not applicable**: notify only (4.9) |
 | Benchmark hardware info | `benchmark_environment.py` | `powershell`, `GlobalMemoryStatusEx` | Replace with `/proc` reads (small) |
-| Local runtimes | `transcriber/local_*.py`, `config.py` | DirectML preference; `onnxruntime-genai` is gated `platform_system == 'Windows'` in `pyproject.toml`; Node path looks for `node.exe` | CPU works; GPU and Node need work (4.8) |
+| Local runtimes | `transcriber/local_*.py`, `config.py` | DirectML preference; `onnxruntime-genai` is gated `platform_system == 'Windows'` in `pyproject.toml`; Node discovery also checks `node` on PATH | CPU works; GPU and Node need work (4.8) |
 | Key command for custom endpoint | `custom_endpoint_provider.py` | `shlex.split(posix=False)`, `CREATE_NO_WINDOW` | Has POSIX branch |
 | Packaging and release | `stt_app.spec`, `installer/`, `scripts/*windows*`, `.github/workflows/windows-release.yml` | PyInstaller, Inno Setup | **New** (4.10) |
 | Dependencies | `pyproject.toml`, `requirements-win.txt` | `pywin32`, `comtypes` already marked Windows-only | Lock already resolves for Linux **[M]** |
@@ -216,8 +218,7 @@ exclusion. Managers on Hyprland such as `cliphist` watch the clipboard with `wl-
 Capturing arbitrary formats (files, rich text) stays out of scope; `wl-paste --list-types` shows what
 is offered **[U]**.
 
-The many `QGuiApplication.clipboard().setText` calls in dialogs (copy transcript, copy error) run
-in windows the user just clicked, which have focus, so they keep working. The overlay's copy button
+The shared copy hook serves dialogs such as History and error reports. Verify explicit copy with and without keyboard focus. The overlay's copy button
 (a window that never takes focus) is **[U]**; test it, and route it through `wl-copy` if it fails.
 
 ### 4.4 Which window is the target
@@ -237,9 +238,7 @@ signature is always "unknown" and the controller's existing "cannot tell" path a
 
 ### 4.5 Tray icon
 
-`QSystemTrayIcon` is already the fallback in `create_tray_icon` (it returns it on non-Windows). Two
-changes: (a) `main.py` imports `win_tray_icon` at top level, which fails on Linux **[M]**; move the
-Win32 class behind a lazy import; (b) a *host* must exist: on Hyprland add Waybar's `tray` module
+`create_tray_icon` falls back to `QSystemTrayIcon`. The tray module now guards the Windows calling convention at import. A host must exist. For example, on Hyprland add Waybar's `tray` module
 **[V]** (Waybar man page `waybar-tray(5)`; items with `Passive` status are hidden by default). With no
 host Qt reports the tray unavailable and the app must still run (overlay and `ctl` cover the
 essential actions) **[U]**. Balloon messages (`showMessage`) need a notification daemon (mako, dunst
@@ -298,7 +297,7 @@ Tones: replace `winsound.Beep` by playing a short generated sine wave through `s
 | faster-whisper / CTranslate2 | Pure Python wheel over `ctranslate2`; CPU works with the lock **[M]**. NVIDIA GPU needs CUDA libraries (nixpkgs has a CUDA variant of ctranslate2 **[M]**, unfree). |
 | onnx-asr (Parakeet, Fluid Speech Pro) and Granite CTC | Pure Python + onnxruntime CPU; lock resolves onnxruntime 1.30.0 **[M]**. |
 | Nemotron (`onnxruntime-genai`) | Wheels exist for Linux x86_64 and aarch64, cp312, `manylinux_2_28`, `requires onnxruntime>=1.30.0` **[V]** (PyPI JSON for 0.16.0). The `pyproject.toml` marker `platform_system == 'Windows'` must change; DirectML preference becomes CUDA or CPU. |
-| Node path (Cohere, Granite 4.x via Transformers.js) | `onnxruntime-node` 1.29.0 ships `linux/x64` and `linux/arm64` binaries **[V]** (unpkg listing). Whether WebGPU works there is **[U]**; Node code looks for `node.exe` and Program Files. Treat as CPU-only until measured; phase 4. |
+| Node path (Cohere, Granite 4.x via Transformers.js) | `onnxruntime-node` 1.29.0 ships `linux/x64` and `linux/arm64` binaries **[V]** (unpkg listing). Whether WebGPU works there is **[U]**; Node discovery supports PATH and an explicit executable. Treat as CPU-only until measured; phase 4. |
 | Settings: device policies `dml`, `webgpu`, "ONNX Device" | Labels and defaults assume DirectML; Linux needs `cpu` (and `cuda` later). |
 
 The owner's notebook (answered 2026-10-09) has an Intel Core Ultra 5 225H: an Intel Arc
@@ -381,7 +380,7 @@ Linux-safe tests. The local run stays the first gate (owner's rule). A Linux CI 
 logic, the control socket, the XDG paths and the `wtype`/`wl-copy` command construction with fake
 executables; it cannot cover the compositor.
 
-## 6. What Linux gives us to test today
+## 6. October test baseline
 
 **[M]** probe, 2026-10-03: the unmodified repository copied to a WSL Arch scratch folder,
 `uv sync --group dev --locked`, then pytest with `QT_QPA_PLATFORM=offscreen` (offscreen is for this
@@ -389,7 +388,7 @@ probe only; the repository's own rule against it concerns Windows pixel tests).
 
 The two modules that import `win_tray_icon` could not even be collected (see section 2). With those
 two files ignored the run finished in 4 min 47 s: **3,596 passed, 211 failed, 23 errors, 44
-skipped**, so about 93% of the suite already passes on Linux with no change. The 234 failures and
+skipped**, so about 93% of the October suite passed on Linux with no change. The 234 failures and
 errors sit in a few files and look Windows-specific by name, not by cause: `test_text_inserter` 73
 and `test_window_focus` 25 (they test the Win32 code), `test_import_model` 31,
 `test_benchmark_script` 30, `test_smoke_test_script` 23, `test_setup_node_windows` 11,
@@ -414,7 +413,7 @@ first line. Where a phase needs the owner's notebook the waiting time is not cou
 
 | Phase | Content | Agent-hours |
 | --- | --- | --- |
-| **0. Groundwork** | `stt_app/platform/` skeleton and selection; lazy import of `win_tray_icon`; make `import stt_app.main` and the controller constructible on Linux; Linux CI job with the tests that already pass; mark Windows-only tests; XDG paths; `onnxruntime-genai` marker kept as is | 8-12 |
+| **0. Groundwork** | `stt_app/platform/` skeleton and selection; verify tray fallback and construct the controller on Linux; Linux CI job with the tests that already pass; mark Windows-only tests; XDG paths; `onnxruntime-genai` marker kept as is | 8-12 |
 | **1. Hyprland MVP** | `ctl` socket and fast CLI; `WtypeInserter` (direct typing) and `WlClipboard` paste mode; `HyprlandFocus` (events); tray via SNI and notification check; overlay rules and a printed Hyprland snippet; audio check and `PactlSubscribeListener`; tones; Settings: Hotkeys tab becomes "Actions" help, paste-mode labels, ONNX device list, update notice only; Nix flake dev shell; batch transcription with local CPU and remote engines on the notebook | 55-75 |
 | **2. Streaming and hardening** | streaming mode over typing (append-only deltas, failure semantics when `wtype` fails mid-stream), terminal detection list, push-to-talk via bind release, secrets "no keyring" message, XDPH `global` shortcut docs, polish from the owner's first week of use | 14-22 |
 | **3. Portals for other desktops** | `PortalShortcuts` (GNOME, KDE, Hyprland) incl. host Registry and `.desktop` file; `PortalInserter` via RemoteDesktop with a persisted restore token; layer-shell shim for the overlay on Hyprland/KDE | 24-40 |
