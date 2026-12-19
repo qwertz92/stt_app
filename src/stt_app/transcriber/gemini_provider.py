@@ -1,4 +1,4 @@
-"""Google Gemini 3.5 Transcribe remote transcription provider (batch only).
+"""Google Gemini Transcribe 1 remote transcription provider (batch only).
 
 `POST https://generativelanguage.googleapis.com/v1beta/interactions` with the
 key in the `x-goog-api-key` header and a JSON body: `model`, `input` (one
@@ -6,7 +6,7 @@ key in the `x-goog-api-key` header and a JSON body: `model`, `input` (one
 `generation_config.transcription_config` (`mode`, optional `language_codes`
 and `custom_vocabulary`). The answer is an Interaction: `status`, and `steps`
 whose `model_output` step holds `text` content blocks. Pages read on
-2026-12-08 and quoted in `docs/agents/remote-providers.md`:
+2026-12-08 for the original integration and referenced in `docs/agents/remote-providers.md`:
 https://aistudio.google.com/docs/transcribe.md,
 https://aistudio.google.com/api-reference/interactions-api/create-interaction.md,
 https://aistudio.google.com/docs/api-errors.md.

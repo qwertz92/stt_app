@@ -20,9 +20,9 @@ from .config import (
     DEEPGRAM_REGION_GLOBAL,
     DEFAULT_CONCURRENT_TRANSCRIPTION_MODE,
     DEFAULT_ENGINE,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_IMMEDIATE_BACKGROUND_INSERT,
     DEFAULT_MODE,
-    DEFAULT_OPENROUTER_MODEL,
     DEFAULT_REMOTE_MODELS,
     ENGINE_LABELS,
     GRANITE_CTC_MODEL_SIZE,
@@ -34,6 +34,7 @@ from .config import (
     VALID_MODEL_SIZES,
     is_typed_remote_model,
     offered_listed_model,
+    retired_remote_successor,
     streaming_engines_phrase,
     streaming_is_experimental,
 )
@@ -360,6 +361,7 @@ _REMOTE_MODEL_LABELS: dict[str, str] = {
     "stt-async-v6": (
         "stt-async-v6 ($0.10/hr, 60 languages; streaming runs stt-rt-v6, $0.12/hr)"
     ),
+    DEFAULT_GEMINI_MODEL: f"{DEFAULT_GEMINI_MODEL} (about $0.19/hr paid)",
 }
 
 
@@ -883,14 +885,23 @@ def model_choices_for_engine(
     The custom endpoint and OpenRouter have no roster: the service decides what
     it offers, so their choices are ``kept_models`` (the stored model) and
     ``listed_models`` (what the last Refresh fetched), in order, blanks and
-    repeats dropped. A cloud engine with a roster offers it first, then each
-    kept id (the stored choice, a typed one, a history entry's) that is
-    neither current nor retired, then each listed id `offered_listed_model`
-    lets through; both are marked as not tested with this app version.
+    repeats dropped. OpenRouter resolves stored retirements to their successors
+    and skips retired ids in the list. A cloud engine with a roster offers it
+    first, then each novel kept id (the stored choice, a typed one, a history
+    entry's), then each listed id `offered_listed_model` lets through. Both
+    kinds of extra ids are marked as untested with this app version.
     """
     normalized = str(engine or "").strip().lower()
     if normalized == DEFAULT_ENGINE:
         return tuple((value, local_model_label(value)) for value in VALID_MODEL_SIZES)
+    if normalized == "openrouter":
+        kept_models = tuple(
+            retired_remote_successor(normalized, model) or model
+            for model in kept_models
+        )
+        listed_models = tuple(
+            model for model in listed_models if offered_listed_model(normalized, model)
+        )
     if normalized in LISTED_MODEL_ENGINES:
         values = dict.fromkeys(
             str(model or "").strip() for model in (*kept_models, *listed_models)
@@ -1064,9 +1075,6 @@ _INLINE_FIELD_BUTTON_SPACING_PX = 6
 
 _REMOTE_MODEL_DEFAULTS: dict[str, str] = {
     **DEFAULT_REMOTE_MODELS,
-    # Free text, but with a default so that the engine works before the first
-    # Refresh.
-    "openrouter": DEFAULT_OPENROUTER_MODEL,
     # Free text: there is no default model for an endpoint the app does not
     # know.
     "custom": "",

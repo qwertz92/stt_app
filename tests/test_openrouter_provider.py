@@ -151,6 +151,16 @@ def test_a_typed_model_id_is_sent_as_it_is(server):
     assert _fields(fake.requests[0])["model"] == model
 
 
+def test_a_retired_model_uses_its_successor_in_the_request(server):
+    fake = server({"text": "x"})
+
+    OpenRouterTranscriber(_KEY, model=" MICROSOFT/MAI-TRANSCRIBE-2 ").transcribe_batch(
+        wav_seconds(1.0)
+    )
+
+    assert _fields(fake.requests[0])["model"] == "microsoft/mai-transcribe-2.5"
+
+
 def test_a_chosen_language_is_sent_and_auto_is_not(server):
     fake = server({"text": "x"})
     OpenRouterTranscriber(_KEY, language_mode="de").transcribe_batch(wav_seconds(1.0))
@@ -328,6 +338,28 @@ def test_the_model_list_needs_no_key_and_sends_none(server):
 
     assert len(models) == 3
     assert fake.requests[0].get_header("Authorization") is None
+
+
+def test_the_model_list_omits_only_known_retired_models(server):
+    retained = (
+        "microsoft/mai-transcribe-2.5",
+        "openai/gpt-transcribe",
+        "openai/gpt-4o-mini-transcribe",
+        "openai/whisper-large-v3-turbo",
+        "google/gemini-3.5-transcribe",
+        "Vendor/New-ASR",
+    )
+    retired = (
+        "microsoft/mai-transcribe-1.5",
+        " MICROSOFT/MAI-TRANSCRIBE-2 ",
+        "openai/whisper-1",
+        "openai/gpt-4o-transcribe",
+    )
+    server({"data": [{"id": model} for model in (*retained, *retired)]})
+
+    models = OpenRouterTranscriber(listing_only=True).list_models()
+
+    assert {model.id for model in models} == set(retained)
 
 
 def test_a_transcriber_cannot_be_built_without_a_key_even_if_listing_is_possible():

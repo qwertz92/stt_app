@@ -24,6 +24,7 @@ from .config import (
     LANGUAGE_MODE_LABELS,
     VALID_ENGINES,
     language_modes_for_selection,
+    retired_remote_successor,
 )
 from .dialog_style import make_label_selectable
 from .gui_thread import GuiThreadReporter
@@ -403,6 +404,8 @@ class RetranscribeDialog(QtWidgets.QDialog):
         for value, label in model_choices_for_engine(engine, kept, listed):
             self._model_combo.addItem(label, value)
         del blocker
+        if engine == "openrouter":
+            preferred = retired_remote_successor(engine, preferred) or preferred
         fallback = (
             str(self._base_settings.model_size or "")
             if engine == DEFAULT_ENGINE

@@ -820,6 +820,25 @@ def test_a_typed_openrouter_model_is_saved_and_an_empty_one_is_the_default():
         dialog.deleteLater()
 
 
+def test_typing_a_retired_openrouter_model_names_the_successor_before_saving():
+    dialog, store = _openrouter_dialog()
+    try:
+        dialog._model_list_notes["openrouter"] = ("Refresh failed", True)
+        edit = dialog.remote_model_combo.lineEdit()
+        edit.textEdited.emit("microsoft/mai-transcribe-2")
+        note = dialog.remote_model_note_label.text()
+        assert note.startswith("Audio is sent to OpenRouter")
+        assert "replaced by microsoft/mai-transcribe-2.5" in note
+        edit.textEdited.emit("my/other-model")
+        assert dialog.remote_model_note_label.text() == "Refresh failed"
+        edit.textEdited.emit("microsoft/mai-transcribe-2")
+        dialog._save()
+        assert store.saved is not None
+        assert store.saved.openrouter_model == "microsoft/mai-transcribe-2.5"
+    finally:
+        dialog.deleteLater()
+
+
 def test_the_two_listed_engines_keep_their_own_lists_and_notes(monkeypatch):
     """A Refresh of one engine paints neither its list nor its note under the
     other's picker."""

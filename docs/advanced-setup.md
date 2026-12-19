@@ -665,15 +665,16 @@ Soniox for up to 30 days (delete them in the Console if that matters to you).
 
 **Google Gemini**
 
-Batch-only, with Google's speech-to-text model `gemini-3.5-transcribe`
-(tested against the live service on 2026-12-08 with a free-tier key).
+Batch-only, with Google's speech-to-text model `gemini-transcribe-1`. A saved
+direct Gemini choice of `gemini-3.5-transcribe` moves to this model automatically.
+The tray shows the change once if Gemini is selected or configured.
 
 1. Create an API key on Google AI Studio's API Keys page
    (aistudio.google.com/api-keys, **Create API key**) and enter it in the **Gemini** row on Settings -> **Providers**.
 2. On **Transcription**, set Engine to `Google Gemini`. Google publishes no
    list of its speech-to-text models, so there is no Refresh; a newer model id
    can be typed into the Model field.
-3. Language: Auto or one of the 76 languages Google lists (German and English
+3. Language: Auto or one of the 76 languages offered in the app (German and English
    included). The custom vocabulary is sent as Google's custom vocabulary
    (up to 1,000 terms on Google's side; the app sends at most 100).
 
@@ -683,18 +684,19 @@ the audio and the transcript to improve its products, and human reviewers may
 read them; on the paid tier it does not. In the EEA, Switzerland and the UK the
 paid-tier terms apply to free use too. The app asks Google not to store the
 request (`store: false`); otherwise Google keeps an interaction for one day on
-the free tier and 55 days on the paid tier. The free tier is free of charge but
-was limited to 3 requests per minute and 25 per day on 2026-12-08 (a long
-recording sent in parts uses one request per part); the paid tier costs about
-$0.005 per minute of audio.
+the free tier and 55 days on the paid tier. Google's [published free-tier limits](https://aistudio.google.com/docs/rate-limits#gemini-transcribe-1)
+for this model are 30 requests per minute, 100,000 tokens per minute and 300
+requests per day (read 2026-12-17). Each audio part uses one request. The
+[paid tier](https://aistudio.google.com/docs/models/gemini-transcribe-1#pricing)
+costs about $0.0032 per minute of audio.
 
 The app sends the recording as Google's `verbatim` transcription, the text as
 spoken. Google's other mode, `smart`, removes fillers and false starts and
 formats lists, but it also carries out spoken editing commands (on by default in
 that mode; Google's page documents no way to turn them off), so a
 dictated sentence that sounds like an instruction would change the text instead
-of being written down. Recordings over 30 minutes are sent in
-parts of at most 30 minutes, as Google recommends. **Test** asks Google for its
+of being written down. The app splits recordings into parts of at most 30
+minutes to fit the inline request limit. **Test** asks Google for its
 model list, which checks the key and costs nothing.
 
 Sources, read 2026-09-27: Speechmatics'

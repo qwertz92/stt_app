@@ -668,6 +668,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     saved list and the unsaved-changes state untouched. A saved id that the
     stored list still holds keeps that label after a reopen; only an id
     found nowhere is "(not tested with this app version)".
+  - When the typed OpenRouter ID has a known successor, show the replacement
+    immediately, even after a failed Refresh. Preserve the forwarding notice.
+    Restore the earlier list result when the user types another ID.
   - **A list belongs to the key and region used to fetch it** (2026-12-09).
     When either changes, the previous list and its note disappear. A late
     result for the previous configuration is ignored. The normal Refresh

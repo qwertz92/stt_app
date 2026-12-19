@@ -121,7 +121,7 @@ EVERY_ROSTER_ID_EVER_OFFERED = {
     "deepgram": ("nova-2", "nova-3"),
     "elevenlabs": ("scribe_v1", "scribe_v2", "scribe_v3"),
     "funasr": ("fun-asr-realtime",),
-    "gemini": ("gemini-3.5-transcribe",),
+    "gemini": ("gemini-3.5-transcribe", "gemini-transcribe-1"),
     "groq": ("whisper-large-v3", "whisper-large-v3-turbo"),
     "meta": ("muse-voice-transcribe-1.0",),
     "mistral": (

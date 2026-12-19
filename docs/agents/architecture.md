@@ -24,7 +24,7 @@ links the binding design rules. Check the source before relying on an inventory 
   Meta Muse Voice Transcribe (REST, batch-only),
   Soniox (REST batch jobs, polled, and a realtime WebSocket; US/EU/JP/IN regions),
   OpenRouter transcription endpoint (REST, batch-only),
-  Google Gemini 3.5 Transcribe (Interactions REST API, batch-only),
+  Google Gemini Transcribe 1 (Interactions REST API, batch-only),
   Custom endpoint (any OpenAI-compatible REST API, batch-only)
 - keyring for secret storage
 - comtypes for MMDevice audio endpoint change notifications (Windows)
@@ -65,7 +65,7 @@ links the binding design rules. Check the source before relying on an inventory 
 | `transcriber/openrouter_provider.py` | Batch via OpenRouter's `/audio/transcriptions`: `CustomEndpointTranscriber` with a fixed base URL, transcription style only, its own key, model list from `/models?output_modalities=transcription`, key check through `GET /key` |
 | `transcriber/soniox_stream.py` | One Soniox realtime session: WebSocket with the key in the handshake header, a start message, a sender thread (audio, keepalive), final tokens kept and the provisional tail replaced, bounded wait for `finished` at stop |
 | `transcriber/soniox_provider.py` | Batch via Soniox's async API: upload a file, create a transcription, poll, fetch the text, then delete both; custom vocabulary as `context.terms`; region `us`/`eu`/`jp`/`in` |
-| `transcriber/gemini_provider.py` | Batch via Google's Interactions API (`gemini-3.5-transcribe`): the WAV inline as base64 in one JSON request, `store: false`, `verbatim` mode, BCP-47 language code, custom vocabulary as `custom_vocabulary` (1,000 terms); key in `x-goog-api-key`, key check through the model list |
+| `transcriber/gemini_provider.py` | Batch via Google's Interactions API (`gemini-transcribe-1`): the WAV inline as base64 in one JSON request, `store: false`, `verbatim` mode, BCP-47 language code, custom vocabulary as `custom_vocabulary` (1,000 terms); key in `x-goog-api-key`, key check through the model list |
 | `transcriber/model_listing.py` | `list_engine_models`: one vendor's speech-to-text model list for Settings' Refresh and the release check (Groq, OpenAI, Deepgram, Mistral, Meta, Soniox), bounded, key redacted, only when asked |
 | `transcriber/_job_poll.py` | Bounded polling of a remote batch job (`poll_job`) and retried result fetch (`fetch_with_retries`): total budget, shutdown flag, job id in every error |
 | `transcriber/custom_endpoint_provider.py` | Batch via a bring-your-own OpenAI-compatible endpoint: `/audio/transcriptions` or chat completions with audio input, static key or a key command, `/models` listing |

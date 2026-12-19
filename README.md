@@ -240,7 +240,7 @@ uv run python -m pytest
 | OpenRouter transcription models (batch) | New, not yet verified against the live service |
 | Soniox stt-async-v6 (batch; US, EU, Japan or India region) | New, not yet verified against the live service |
 | Soniox streaming (stt-rt-v6) | Experimental, not yet verified against the live service |
-| Google Gemini 3.5 Transcribe (batch) | New; run against the live service on the free tier (2026-12-08) |
+| Google Gemini Transcribe 1 (batch) | Documented drop-in successor; live free-tier test covered Gemini 3.5 Transcribe (2026-12-08) |
 | Custom OpenAI-compatible endpoint (batch) | Stable (not verified against every server) |
 
 ## License

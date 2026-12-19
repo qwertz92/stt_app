@@ -1841,8 +1841,8 @@ SONIOX_LANGUAGE_MODES = (
     "vi",
     "cy",
 )
-# Gemini 3.5 Transcribe's languages (https://aistudio.google.com/docs/
-# transcribe.md, "Supported languages", read 2026-12-08): `language_codes` takes
+# Gemini language hints originally supported for 3.5 Transcribe
+# (https://aistudio.google.com/docs/transcribe.md, read 2026-12-08): `language_codes` takes
 # the BCP-47 codes of that table, so the app's code -> Google's code is this
 # map, and Auto sends no code (the model detects the language and handles
 # code-switching). Where the table lists several locales of one language, one
@@ -2250,6 +2250,22 @@ def streaming_engines_phrase() -> str:
     return f"{', '.join(names[:-1])} or {names[-1]}"
 
 
+# Gemini Transcribe 1 is the drop-in batch successor in the Interactions API
+# (https://aistudio.google.com/docs/changelog#12-10-2026). Google's model list
+# marks no transcription models, so the engine has no Refresh list.
+DEFAULT_GEMINI_MODEL = "gemini-transcribe-1"
+GEMINI_MODELS = (DEFAULT_GEMINI_MODEL,)
+# The model takes up to 1,000 `custom_vocabulary` terms. The app-wide cap,
+# `CUSTOM_VOCABULARY_MAX_TERMS`, is lower.
+GEMINI_CUSTOM_VOCABULARY_MAX_TERMS = 1000
+
+# OpenRouter's fixed transcription endpoint. Refresh uses its public list
+# instead of a roster, so only known retired ids are withheld. Its default
+# is offered even before the first Refresh.
+OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
+OPENROUTER_MODELS_QUERY = "output_modalities=transcription"
+DEFAULT_OPENROUTER_MODEL = "openai/gpt-transcribe"
+
 # Remote models the app no longer offers, per engine, each with the model a
 # saved choice of it moves to. The owner's rule: the app offers only a
 # vendor's newest generation, so a superseded model is removed and a saved
@@ -2270,6 +2286,7 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
     },
     "deepgram": {"nova-2": "nova-3"},
     "elevenlabs": {"scribe_v2": "scribe_v3", "scribe_v1": "scribe_v3"},
+    "gemini": {"gemini-3.5-transcribe": DEFAULT_GEMINI_MODEL},
     "mistral": {
         "voxtral-mini-2602": "voxtral-mini-transcribe-3-0",
         "voxtral-small-transcribe-3-0": "voxtral-small-transcribe-3",
@@ -2279,6 +2296,16 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
         "mai-transcribe-2": "mai-transcribe-2.5",
         "mai-transcribe-1.5": "mai-transcribe-2.5",
         "mai-transcribe-1": "mai-transcribe-2.5",
+    },
+    # Separate from the direct vendors: only exact ids with successors
+    # available through OpenRouter (public catalog checked 2026-12-19).
+    # Keep GPT-4o Mini while a move would raise the estimated rate from
+    # $0.18/h to $0.27/h. OpenRouter still lacks Gemini Transcribe 1.
+    "openrouter": {
+        "microsoft/mai-transcribe-1.5": "microsoft/mai-transcribe-2.5",
+        "microsoft/mai-transcribe-2": "microsoft/mai-transcribe-2.5",
+        "openai/whisper-1": DEFAULT_OPENROUTER_MODEL,
+        "openai/gpt-4o-transcribe": DEFAULT_OPENROUTER_MODEL,
     },
     "assemblyai": {
         "universal-3-5-pro": "assemblyai-stt-3-7",
@@ -2507,10 +2534,10 @@ def normalize_soniox_region(value: object) -> str:
 # `-latest` aliases, so the model does not change under the user. Mini is
 # $0.0035/min ($0.21/h), Small $0.0040/min ($0.24/h) and slightly more
 # accurate (Artificial Analysis, English: 2.1 % against 2.2 %). Mistral's
-# model table deprecates `voxtral-mini-2602` (Voxtral Mini Transcribe 2) with
-# retirement "05/03/2027" (day/month order not stated there) and names Voxtral
-# Mini Transcribe 3 as its alternative. `voxtral-small-2507` is the audio-chat
-# model, not a transcription one.
+# model table lists `voxtral-mini-2602` (Voxtral Mini Transcribe 2) as deprecated
+# since 2026-10-31, retiring 2027-04-30, with Voxtral Mini Transcribe 3 as its
+# successor (https://docs.mistral.ai/models, read 2026-12-17).
+# `voxtral-small-2507` is the audio-chat model, not a transcription one.
 # Ids (pages re-read 2026-11-25): Mini keeps its dated id, which the migration
 # table gives as its Model ID with `voxtral-mini-transcribe-3` as an alias. Small
 # uses `voxtral-small-transcribe-3`: it is the form in the file-transcription
@@ -2533,8 +2560,9 @@ DEFAULT_META_MODEL = "muse-voice-transcribe-1.0"
 # remote-providers.md` lists each URL). Two models, one per API: `stt-async-v6`
 # for batch (the `soniox_model` setting, the only one offered) and `stt-rt-v6`
 # for realtime streaming (`SONIOX_REALTIME_MODEL`, fixed, as AssemblyAI's
-# streaming model is). Both released 2026-11-03; the v5 ids are deprecated and
-# "will be removed on Dec 15, 2026", so they are not offered.
+# streaming model is). Both released 2026-11-03. The v5 ids are deprecated and
+# scheduled for removal on 2027-02-01 (https://docs.soniox.com/stt/models,
+# read 2026-12-17).
 SONIOX_MODELS = ("stt-async-v6",)
 DEFAULT_SONIOX_MODEL = "stt-async-v6"
 SONIOX_REALTIME_MODEL = "stt-rt-v6"
@@ -2564,34 +2592,6 @@ SONIOX_POLL_INTERVAL_S = 1.0
 # `invalid_request` (https://docs.soniox.com/stt/concepts/context.mdx). The
 # terms are kept under 8,000 characters, a margin for the JSON around them.
 SONIOX_CONTEXT_MAX_CHARS = 8000
-
-# OpenRouter's transcription endpoint (https://openrouter.ai/docs/api/
-# api-reference/stt/create-transcription.md, read 2026-11-26). The base URL is
-# fixed. The model is free text with a list the user refreshes
-# (`OPENROUTER_MODELS_QUERY`: the public list of models with a transcription
-# output, 30 on 2026-11-26, against 469 chat models in the plain list); no
-# roster is kept here, because the list moves faster than a release (the
-# research of 2026-11-24 found two vendors' new models missing a week or two
-# after launch). The default is OpenAI's current model, `openai/gpt-transcribe`,
-# which is in that list on 2026-11-26 and costs $0.27/h there.
-OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
-OPENROUTER_MODELS_QUERY = "output_modalities=transcription"
-DEFAULT_OPENROUTER_MODEL = "openai/gpt-transcribe"
-
-# Google's speech-to-text model, Gemini 3.5 Transcribe (pages read 2026-12-08:
-# https://aistudio.google.com/docs/models/gemini-3.5-transcribe.md and
-# https://aistudio.google.com/docs/transcribe.md), called through the
-# Interactions API with `generation_config.transcription_config`; its live
-# sibling `gemini-3.5-transcribe-live` (a WebSocket session) is not built yet.
-# Google's model list marks no transcription model (its entries carry
-# `supportedGenerationMethods` only, and this one says `generateContent`, like
-# every chat model), so the engine has no Refresh list; an id can be typed.
-GEMINI_MODELS = ("gemini-3.5-transcribe",)
-DEFAULT_GEMINI_MODEL = "gemini-3.5-transcribe"
-# "Supply up to 1,000 terms in the `custom_vocabulary` array (best results are
-# typically achieved with up to 100 terms)"; the app's own cap,
-# `CUSTOM_VOCABULARY_MAX_TERMS`, is below both.
-GEMINI_CUSTOM_VOCABULARY_MAX_TERMS = 1000
 
 # --- Cloud model rosters, typed model ids and model lists -------------------
 #
@@ -2629,6 +2629,7 @@ DEFAULT_REMOTE_MODELS: dict[str, str] = {
     "speechmatics": DEFAULT_SPEECHMATICS_MODEL,
     "mistral": DEFAULT_MISTRAL_MODEL,
     "meta": DEFAULT_META_MODEL,
+    "openrouter": DEFAULT_OPENROUTER_MODEL,
     "soniox": DEFAULT_SONIOX_MODEL,
     "gemini": DEFAULT_GEMINI_MODEL,
 }
@@ -2716,7 +2717,7 @@ def retired_remote_successor(engine: str, value: object) -> str:
 
 
 def remote_model_choice(engine: str, value: object) -> str:
-    """The model id a roster engine is asked for, from a stored or passed value.
+    """The model id an engine is asked for, from a stored or passed value.
 
     An id equal to a current or retired one except for case or surrounding
     blanks is that id; a retired id moves to its successor; a blank or a value
@@ -2770,14 +2771,15 @@ _DATED_SUFFIX = re.compile(r"[-_.]?(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$")
 def offered_listed_model(engine: str, model: str) -> bool:
     """Whether "Refresh list" offers ``model`` from ``engine``'s vendor list.
 
-    Not a current or retired id (in any case), not a dated snapshot or a
-    `-latest` alias of one, not an alias at all (which model it points to is
-    the vendor's to change), and not of a family older than the roster
-    (`REMOTE_MODEL_OLDER_FAMILIES`). What is left may be a new model; the app
-    cannot know, so it is labelled as untested, never as new.
+    OpenRouter offers the catalog's ids except exact, known retirements.
+    A roster engine skips current and retired ids (in any case), their dated
+    snapshots, all `-latest` aliases and families older than the roster
+    (`REMOTE_MODEL_OLDER_FAMILIES`). It labels the remaining models as untested.
     """
     normalized = str(engine or "").strip().lower()
     text = str(model or "").strip()
+    if normalized == "openrouter":
+        return bool(text) and not retired_remote_successor(normalized, text)
     folded = text.casefold()
     if normalized not in REMOTE_MODEL_ROSTERS or not text:
         return False
@@ -2933,16 +2935,12 @@ OPENROUTER_MAX_REQUEST_BYTES = 25_000_000
 # points well inside both documented bounds.
 SONIOX_MAX_PART_SECONDS = 3600.0
 SONIOX_MAX_REQUEST_BYTES = 250_000_000
-# Gemini 3.5 Transcribe: "Standard unary requests support audio files up to 1
-# hour", and "Audio exceeding these limits is truncated at the limit while
-# still returning `status: "completed"`, so split longer recordings into chunks
-# of 30 minutes or less" (https://aistudio.google.com/docs/transcribe.md, read
-# 2026-12-08). The audio goes inline, base64 in a JSON body, and inline data is
-# "100 MB per request or payload" (https://aistudio.google.com/docs/
-# file-input-methods.md): an hour of the app's WAV (115 MB, 154 MB as base64)
-# would not fit. So a part is the documented 30 minutes, 57.6 MB of the app's
-# WAV and 77 MB as base64. The byte cap is the inline limit as raw WAV: 72 MB
-# is 96 MB as base64, with room for the JSON around it.
+# Gemini Transcribe 1 accepts up to 8 hours, with background jobs recommended
+# for multi-hour audio (https://aistudio.google.com/docs/transcribe.md).
+# This app uses synchronous inline base64 (100 MB per request or payload:
+# https://aistudio.google.com/docs/file-input-methods.md). A 30-minute part
+# is 57.6 MB of the app's WAV, about 77 MB as base64. The byte cap of 72 MB
+# of raw WAV is 96 MB as base64, with room for the JSON around it.
 GEMINI_MAX_PART_SECONDS = 1800.0
 GEMINI_MAX_REQUEST_BYTES = 72_000_000
 REMOTE_BATCH_MAX_PART_SECONDS: dict[str, float] = {

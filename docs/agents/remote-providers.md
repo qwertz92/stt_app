@@ -904,8 +904,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   `voxtral-small-transcribe-3`, and Mini keeps the dated id because the
   migration page documents both forms as valid for it. **Unverified live**:
   whether the service accepts each id was not tested.
-  `voxtral-mini-2602` is deprecated (retirement "05/03/2027", day/month order
-  not stated) and moves to Mini 3 with a notice; its migration table lists
+  `voxtral-mini-2602` was deprecated on 2026-10-31 and is scheduled to retire
+  on 2027-04-30 ([Mistral models](https://docs.mistral.ai/models), read
+  2026-12-17). It moves to Mini 3 with a notice; its migration table lists
   Mini 3 as the replacement. Same route and fields; the Voxtral 3 migration
   page lists no change to `context_bias` ("No" breaking change; entries may
   now be phrases, "no fixed number", but a request over the 65,536-token
@@ -1028,8 +1029,8 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `docs/ROADMAP.md`.
   - **Revert**: remove `meta` from `VALID_ENGINES` and the entries beside the
     `META_*` constants; a saved `engine: "meta"` then falls to local.
-- **Google Gemini 3.5 Transcribe is one synchronous JSON request
-  (`gemini_provider.py`, 2026-12-08).** Engine `gemini`, label "Google
+- **Google Gemini Transcribe 1 is one synchronous JSON request per part
+  (`gemini_provider.py`, first integrated 2026-12-08).** Engine `gemini`, label "Google
   Gemini", key under `gemini`, key-only, no region. It is an engine of its own,
   not the custom endpoint: Google's transcription model is reached through
   the Interactions API, which no OpenAI-compatible style covers. Pages read on
@@ -1041,7 +1042,15 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   `api-reference/models/list-models.md`, `docs/terms.md`, `docs/api-key.md`,
   `docs/live-api/live-transcribe.md`. The API is newer than the agents'
   training data, so every shape below comes from those pages and from live
-  answers, not from memory. Rules:
+  answers for Gemini 3.5 Transcribe. Rules:
+  - **Model update (2026-12-17)**: the current batch model is
+    `gemini-transcribe-1`. Google's [December 10 release notes](https://aistudio.google.com/docs/changelog#12-10-2026)
+    and [migration guide](https://aistudio.google.com/docs/models/gemini-transcribe-1#migrating)
+    document the same request schema. The saved direct Gemini ID
+    `gemini-3.5-transcribe` moves once with the normal tray notice for a selected
+    or configured engine. History keeps the model ID used for the original
+    transcript. OpenRouter and custom endpoints keep their own model IDs.
+    The new model has been exercised with simulated responses.
   - **The request**: `POST
     https://generativelanguage.googleapis.com/v1beta/interactions`, the key in
     `x-goog-api-key` (never in the URL, although Google's own examples for the
@@ -1076,7 +1085,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `smart` produced the same German text and a worse English one. No setting
     was added; the lead can overrule this in one constant
     (`_TRANSCRIPTION_MODE`).
-  - **Language**: `language_codes` takes BCP-47 codes from the page's table
+  - **Language**: `language_codes` takes BCP-47 codes from the original guide's table
     (84 entries, `en-IN` twice). `config.GEMINI_LANGUAGE_CODES` maps the app's
     codes to one locale each (76 languages: `de` -> `de-DE`, `en` -> `en-US`,
     `es` -> `es-419`, `pt` -> `pt-BR`, `zh` -> `cmn-Hans-CN`, `tl` -> `fil-PH`,
@@ -1094,12 +1103,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     too. Inline data may be 100 MB per request (`docs/file-input-methods.md`);
     no upload API is used.
   - **Parts**: `GEMINI_MAX_PART_SECONDS` 1,800 and `GEMINI_MAX_REQUEST_BYTES`
-    72,000,000. The page allows one hour per request, but audio past the limit
-    is "truncated" with status `completed`, and it recommends chunks of 30
-    minutes or less; 72 MB of WAV is 96 MB of base64, under the 100 MB inline
-    limit. A 30-minute part is 57.6 MB, so the seconds bound is the one that
-    applies. Socket timeout 120 s plus the part's length: the request is
-    synchronous and Google states no processing time.
+    72,000,000. Google supports up to 8 hours with the new model and recommends
+    background jobs for multi-hour audio. The synchronous inline limit still
+    applies to the app's requests. A 30-minute part is 57.6 MB of WAV (about
+    77 MB of base64), and 72 MB of WAV is 96 MB of base64, below the 100 MB
+    inline limit. Socket timeout is 120 s plus the part's length.
   - **Errors**: the documented body is `{"error": {"code", "message"}}`; the
     Interactions route answered a refused key with that object inside a
     one-element list (live), which `read_http_error_detail` unwraps, and
@@ -1162,7 +1170,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `docs/terms.md` says: unpaid use feeds Google's products and may be read by
     human reviewers; paid use does not; in the EEA, Switzerland and the UK the
     paid terms cover unpaid use too.
-  - **Live evidence (2026-12-08, the owner's free-tier key, through the app's
+  - **Live Gemini 3.5 Transcribe evidence (2026-12-08, the owner's free-tier key, through the app's
     factory and `GeminiTranscriber`)**: five or more runs per case, medians
     1.2 to 2.4 s for clips of 4.1 and 12.4 s, single answers up to 10 s; the
     vocabulary fixed a misheard name in all three runs; the free tier's daily
@@ -1172,7 +1180,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     clip over 30 minutes was sent), 402 and 403 bodies, and whether the EEA
     clause applies to a given account (Google decides by the account's
     location).
-  - **Streaming is not built**: `gemini-3.5-transcribe-live` and the reason are
+  - **Streaming is not built**: `gemini-transcribe-live-1` and the reason are
     in `docs/ROADMAP.md`.
   - **Revert**: remove `gemini` from `VALID_ENGINES` and the entries beside the
     `GEMINI_*` constants; a saved `engine: "gemini"` then falls to local.
@@ -1259,9 +1267,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     `soniox_provider.fit_terms` keeps the terms that fit 8,000 characters in
     order. `soniox` is in `config.CUSTOM_VOCABULARY_ENGINES`.
   - **Model**: `stt-async-v6` only (released 2026-11-03, $0.10/h on the
-    pricing page of the research); `stt-async-v5` is deprecated and "will be
-    removed on Dec 15, 2026", so it is not offered. The model setting is
-    `soniox_model`; saved values outside the roster fall to the default.
+    pricing page of the research). `stt-async-v5` and `stt-rt-v5` are deprecated
+    and scheduled for removal on 2027-02-01 ([Soniox models](https://docs.soniox.com/stt/models),
+    read 2026-12-17). The model setting is `soniox_model`; manually entered
+    batch IDs are sent as typed.
   - **Region** `soniox_region`: `us` (default), `eu`, `jp`, `in`, read through
     `config.normalize_soniox_region`; hosts in `config.SONIOX_API_HOSTS`. The
     data-residency page guarantees that "audio and transcripts stay in the
@@ -1385,9 +1394,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
   Pages read that day: `openrouter.ai/docs/api/api-reference/stt/
   create-transcription.md`, `.../docs/guides/overview/multimodal/stt.md`,
   `.../docs/api-reference/limits`. `OpenRouterTranscriber` is a subclass of
-  `CustomEndpointTranscriber` that changes class attributes only (engine id,
-  name, model-list route, missing-key text, URL-advice sentences) and the key
-  check; the request, the part splitting, the error readers, the key scrub and
+  `CustomEndpointTranscriber` with its own engine id, name, model-list route,
+  error guidance, model selection, catalog filter and key check. The request,
+  the part splitting, the error readers, the key scrub and
   the redirect guard are that class's. Engine `openrouter`, label
   "OpenRouter", key under `openrouter`. Rules:
   - **Fixed base URL, transcription style only**: `POST
@@ -1407,6 +1416,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/remote-providers.m
     default. **No prices in the picker** (the list's price fields use
     inconsistent units: per second for most, per hour for MAI, tokens for
     Gemini).
+  - **Confirmed OpenRouter successors (2026-12-19).** The [public speech-to-text catalog](https://openrouter.ai/api/v1/models?output_modalities=transcription) lists MAI-Transcribe 2.5 as the successor to MAI-Transcribe 2. Move the `microsoft/` IDs `mai-transcribe-1.5` and `mai-transcribe-2` to `mai-transcribe-2.5`. The first had 43 languages and cost $0.36/h, while the other two cover 60 languages and cost $0.10/h. Move `openai/whisper-1` and `openai/gpt-4o-transcribe` to `openai/gpt-transcribe`, OpenAI's current recommendation for file transcription at $0.27/h. OpenRouter charges $0.36/h for Whisper 1 and bills GPT-4o Transcribe by tokens. OpenAI estimates $0.36/h at those token rates. [MAI-Transcribe 1.5](https://openrouter.ai/microsoft/mai-transcribe-1.5) [MAI-Transcribe 2](https://openrouter.ai/microsoft/mai-transcribe-2) [MAI-Transcribe 2.5](https://openrouter.ai/microsoft/mai-transcribe-2.5) [GPT Transcribe](https://openrouter.ai/openai/gpt-transcribe) [Whisper 1](https://openrouter.ai/openai/whisper-1) [GPT-4o Transcribe](https://openrouter.ai/openai/gpt-4o-transcribe) [OpenAI file transcription](https://developers.openai.com/api/docs/guides/speech-to-text) [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+    - Keep GPT-4o Mini Transcribe as the cheaper choice while OpenRouter lists it. OpenAI estimates $0.18/h at its token rates. Whisper Large V3 and Turbo are separate hosted options. Direct-vendor successors for Gemini, ElevenLabs and AssemblyAI were absent from the checked OpenRouter catalog. Preserve other listed and typed IDs, including variants. [GPT-4o Mini Transcribe](https://openrouter.ai/openai/gpt-4o-mini-transcribe) [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+    - Use `RETIRED_REMOTE_MODELS["openrouter"]` for the four exact IDs. `SettingsStore.load` saves the new choice and keeps the pending tray notice until shown. Old IDs leave both the saved list and Refresh, which the provider check report also reads. Typing one names its successor under the field before Save. Re-transcription preselects the successor and keeps the original model ID on the history entry. The custom endpoint keeps its own IDs.
   - **The model list is `GET /models?output_modalities=transcription`**
     (public; 30 models on 2026-11-26, shape `{"data": [{"id", "name",
     "architecture", "pricing", ...}], "total_count", "links"}`, no `mode`
@@ -1985,7 +1997,7 @@ on 2026-12-09; the sections above hold the decisions and their reasons.
   poll, fetch, then both objects are deleted (kept when the wait gave up);
   `soniox_region` `us` (default), `eu`, `jp`, `in`, picked inside the Soniox row
   (`docs/agents/remote-providers.md`; unverified live).
-- **Google Gemini** (`gemini`): `gemini-3.5-transcribe` only, key-only, no region,
+- **Google Gemini** (`gemini`): `gemini-transcribe-1` only, key-only, no region,
   no Refresh (Google's model list marks no transcription model); sent with
   `store: false` and `verbatim` mode; parts of at most 1,800 s
   (`docs/agents/remote-providers.md`). The free tier's audio feeds Google's

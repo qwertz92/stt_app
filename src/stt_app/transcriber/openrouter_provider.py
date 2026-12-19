@@ -25,11 +25,13 @@ from ..config import (
     ENGINE_LABELS,
     OPENROUTER_API_BASE,
     OPENROUTER_MODELS_QUERY,
+    offered_listed_model,
     remote_batch_part_limit,
+    remote_model_choice,
 )
 from ._http_utils import DEFAULT_REDIRECT_HINT
 from .base import TranscriptionError
-from .custom_endpoint_provider import CustomEndpointTranscriber
+from .custom_endpoint_provider import CustomEndpointModel, CustomEndpointTranscriber
 
 _KEY_PATH = "/key"
 _KEY_CHECK_TIMEOUT_S = 15
@@ -80,7 +82,7 @@ class OpenRouterTranscriber(CustomEndpointTranscriber):
         super().__init__(
             api_key=api_key,
             endpoint=OPENROUTER_API_BASE,
-            model=str(model or "").strip() or DEFAULT_OPENROUTER_MODEL,
+            model=remote_model_choice(self._engine, model),
             api_mode=CUSTOM_API_MODE_TRANSCRIPTIONS,
             key_command="",
             language_mode=language_mode,
@@ -88,6 +90,13 @@ class OpenRouterTranscriber(CustomEndpointTranscriber):
             request_timeout_s=request_timeout_s,
             silence_gate_threshold=silence_gate_threshold,
         )
+
+    def list_models(self) -> list[CustomEndpointModel]:
+        return [
+            model
+            for model in super().list_models()
+            if offered_listed_model(self._engine, model.id)
+        ]
 
     def _request_too_large_hint(self) -> str:
         limit = remote_batch_part_limit(self._engine, self._model)

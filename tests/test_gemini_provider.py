@@ -1,8 +1,8 @@
-"""Google Gemini 3.5 Transcribe batch provider: the request it sends and how it
+"""Google Gemini batch provider: the request it sends and how it
 reads the answer, against a fake `open_request` and, for the wire itself, a
 local HTTP server on 127.0.0.1. Nothing here reaches the network.
 
-The answer shapes are the ones Google returned live on 2026-12-08
+The answer shapes are the ones Google returned for 3.5 Transcribe on 2026-12-08
 (docs/agents/remote-providers.md, "Google Gemini").
 """
 
@@ -187,8 +187,8 @@ def test_a_recording_is_sent_inline_as_base64_with_the_key_in_a_header(recorder)
 
 
 def test_the_one_model_is_the_documented_id():
-    assert GEMINI_MODELS == ("gemini-3.5-transcribe",)
-    assert DEFAULT_GEMINI_MODEL == "gemini-3.5-transcribe"
+    assert GEMINI_MODELS == ("gemini-transcribe-1",)
+    assert DEFAULT_GEMINI_MODEL == "gemini-transcribe-1"
     assert ENGINE_LABELS["gemini"] == "Google Gemini"
 
 

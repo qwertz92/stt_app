@@ -574,15 +574,8 @@ class _GeneralTabMixin:
         normalized = str(provider or "").strip().lower()
         fallback = _REMOTE_MODEL_DEFAULTS.get(normalized, "")
         value = str(self._remote_model_values.get(normalized, fallback) or fallback)
-        if normalized in LISTED_MODEL_ENGINES:
-            # Free text: the service, not a roster, decides what is valid. A
-            # blank is the default (none for the custom endpoint).
-            return value.strip() or fallback
-        if normalized not in REMOTE_MODEL_ROSTERS:
-            return fallback
-        # A roster engine takes a typed id too: kept as typed, never
-        # corrected; only a blank, a known id in another case or a retired id
-        # is not (the note under the field names a retired id's successor).
+        # A typed id is preserved unless the app knows it is retired. A blank
+        # gets the provider's default if it has one.
         return remote_model_choice(normalized, value)
 
     def _fetched_models_for(self, engine: str) -> tuple[str, ...]:
@@ -851,10 +844,19 @@ class _GeneralTabMixin:
         if provider in LISTED_MODEL_ENGINES:
             note, error = self._model_list_notes.get(provider, ("", False))
             note = note or self._model_list_default_note(provider)
-            if provider == "openrouter" and not error:
+            if provider == "openrouter":
                 # Where the audio goes is said here, where the engine is
                 # chosen, and not only in the Providers row's tooltip.
-                note = f"{OPENROUTER_AUDIO_NOTE} {note}"
+                successor = retired_remote_successor(
+                    provider, self._remote_model_values.get(provider)
+                )
+                if successor:
+                    return (
+                        f"{OPENROUTER_AUDIO_NOTE} The retired model will be "
+                        f"replaced by {successor}."
+                    )
+                if not error:
+                    note = f"{OPENROUTER_AUDIO_NOTE} {note}"
             return note
         name = self._provider_label(provider)
         streaming = self.mode_combo.currentData() == "streaming"
@@ -1636,6 +1638,8 @@ class _GeneralTabMixin:
         if provider in LISTED_MODEL_ENGINES:
             self._remote_model_values[provider] = str(text or "").strip()
             self._update_engine_indicator()
+            if provider == "openrouter":
+                self._update_remote_model_note()
             self._schedule_unsaved_changes_refresh()
             return
         if provider not in REMOTE_MODEL_ROSTERS:

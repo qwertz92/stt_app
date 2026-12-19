@@ -2321,7 +2321,7 @@ def test_the_speechmatics_and_mistral_fields_round_trip(tmp_path):
         ("meta", "meta_model", "muse-voice-transcribe-1.0"),
         ("soniox", "soniox_model", "stt-async-v6"),
         ("openrouter", "openrouter_model", "google/chirp-3"),
-        ("gemini", "gemini_model", "gemini-3.5-transcribe"),
+        ("gemini", "gemini_model", "gemini-transcribe-1"),
     ],
 )
 def test_the_new_engines_take_a_model_selection(engine, field, model):
@@ -2591,6 +2591,46 @@ def test_a_retired_model_choice_moves_once_and_is_announced_once(tmp_path, monke
     assert again.load().pending_model_moves == []
 
 
+@pytest.mark.parametrize(
+    ("engine", "has_key", "show_notice"),
+    [("gemini", False, True), ("local", True, True), ("local", False, False)],
+)
+def test_gemini_migration_only_rewrites_the_direct_model(
+    tmp_path, engine, has_key, show_notice
+):
+    old = "gemini-3.5-transcribe"
+    new = "gemini-transcribe-1"
+    router_model = f"google/{old}"
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": engine,
+            "has_gemini_key": has_key,
+            "gemini_model": f" {old.upper()} ",
+            "openrouter_model": router_model,
+            "custom_model": old,
+        },
+    )
+    store = SettingsStore(path)
+
+    assert store.load().gemini_model == new
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["gemini_model"] == new
+    assert stored["openrouter_model"] == router_model
+    assert stored["custom_model"] == old
+
+    restarted = SettingsStore(path)
+    expected_notice = (
+        f"Google Gemini: {old.upper()} is no longer offered, your choice is now {new}."
+    )
+    assert _notice(restarted) == (expected_notice if show_notice else "")
+    restarted.clear_model_notice()
+    reloaded = SettingsStore(path).load()
+    assert reloaded.gemini_model == new
+    assert reloaded.pending_model_moves == []
+
+
 def test_a_retired_model_of_an_engine_in_use_by_key_is_announced(tmp_path, monkeypatch):
     monkeypatch.setattr("stt_app.settings_store.RETIRED_REMOTE_MODELS", _RETIRED)
     path = _write_settings(
@@ -2649,6 +2689,49 @@ def test_a_damaged_model_id_falls_to_the_default_without_a_notice(
     assert store.load().pending_model_moves == []
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("microsoft/mai-transcribe-1.5", "microsoft/mai-transcribe-2.5"),
+        ("microsoft/mai-transcribe-2", "microsoft/mai-transcribe-2.5"),
+        ("openai/whisper-1", "openai/gpt-transcribe"),
+        ("openai/gpt-4o-transcribe", "openai/gpt-transcribe"),
+    ],
+)
+def test_openrouter_migrates_the_saved_choice_and_cleans_the_cached_list(
+    tmp_path, old, new
+):
+    retained = [new, "openai/gpt-4o-mini-transcribe", "Vendor/New-ASR"]
+    path = _write_settings(
+        tmp_path,
+        {
+            "schema_version": CURRENT_SCHEMA_VERSION,
+            "engine": "openrouter",
+            "openrouter_model": f" {old.upper()} ",
+            "openrouter_models": [old, *retained],
+            "custom_model": old,
+            "custom_models": [old],
+        },
+    )
+    store = SettingsStore(path)
+
+    loaded = store.load()
+    assert loaded.openrouter_model == new
+    assert loaded.openrouter_models == tuple(retained)
+    assert loaded.custom_model == old
+    assert loaded.custom_models == (old,)
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["openrouter_model"] == new
+    assert persisted["openrouter_models"] == retained
+    restarted = SettingsStore(path)
+    expected = (
+        f"OpenRouter: {old.upper()} is no longer offered, your choice is now {new}."
+    )
+    assert _notice(restarted) == expected
+    restarted.clear_model_notice()
+    assert SettingsStore(path).load().pending_model_moves == []
+
+
 def _retired_moves():
     from stt_app.config import RETIRED_REMOTE_MODELS
 
@@ -2661,28 +2744,16 @@ def _retired_moves():
 
 @pytest.mark.parametrize(("engine", "old", "new"), _retired_moves())
 def test_every_retired_model_moves_to_an_offered_successor(tmp_path, engine, old, new):
-    from stt_app.config import (
-        ASSEMBLYAI_MODELS,
-        AZURE_SPEECH_MODELS,
-        DEEPGRAM_MODELS,
-        ELEVENLABS_MODELS,
-        MISTRAL_MODELS,
-        OPENAI_MODELS,
-        SPEECHMATICS_MODELS,
-    )
+    from stt_app.config import REMOTE_MODEL_ROSTERS, offered_listed_model
     from stt_app.settings_store import _REMOTE_MODEL_FIELDS
 
-    offered = {
-        "assemblyai": ASSEMBLYAI_MODELS,
-        "azure": AZURE_SPEECH_MODELS,
-        "deepgram": DEEPGRAM_MODELS,
-        "elevenlabs": ELEVENLABS_MODELS,
-        "mistral": MISTRAL_MODELS,
-        "openai": OPENAI_MODELS,
-        "speechmatics": SPEECHMATICS_MODELS,
-    }[engine]
-    assert old not in offered
-    assert new in offered
+    if engine == "openrouter":
+        assert not offered_listed_model(engine, old)
+        assert offered_listed_model(engine, new)
+    else:
+        offered = REMOTE_MODEL_ROSTERS[engine]
+        assert old not in offered
+        assert new in offered
     field = _REMOTE_MODEL_FIELDS[engine]
     path = _write_settings(
         tmp_path,

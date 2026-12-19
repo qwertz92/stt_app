@@ -452,6 +452,26 @@ def test_retranscribe_dialog_says_when_the_entrys_model_is_gone(tmp_path):
     assert local_model_short_label(dialog.selected_model()) in note
 
 
+def test_openrouter_retranscription_uses_the_retired_entry_models_successor(tmp_path):
+    audio = tmp_path / "recording.wav"
+    audio.write_bytes(b"RIFF")
+    old = "microsoft/mai-transcribe-2"
+    new = "microsoft/mai-transcribe-2.5"
+    entry = _entry(engine="openrouter", model=old)
+    dialog = RetranscribeDialog(
+        entry=entry,
+        audio_path=audio,
+        base_settings=AppSettings(engine="openrouter", has_openrouter_key=True),
+        transcribe=lambda *args, **kwargs: (True, ""),
+    )
+
+    assert dialog._model_combo.findData(old) < 0
+    assert dialog.build_settings().openrouter_model == new
+    note = dialog._language_note.text()
+    assert old in note and new in note
+    assert entry.model == old
+
+
 def test_retranscribe_dialog_says_nothing_when_the_entrys_model_is_available(
     tmp_path,
 ):

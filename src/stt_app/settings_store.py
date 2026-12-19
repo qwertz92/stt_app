@@ -59,6 +59,7 @@ from .config import (
     DEFAULT_PASTE_MODE,
     DEFAULT_RECORDINGS_DIR,
     DEFAULT_RECORDINGS_MAX_COUNT,
+    DEFAULT_REMOTE_MODELS,
     DEFAULT_REPASTE_HOTKEY,
     DEFAULT_SAVE_ALL_RECORDINGS,
     DEFAULT_SAVE_LAST_WAV,
@@ -85,7 +86,6 @@ from .config import (
     RECORDINGS_MAX_COUNT_CEILING,
     RECORDINGS_MAX_COUNT_UNLIMITED,
     REMOTE_MODEL_LIST_ENGINES,
-    REMOTE_MODEL_ROSTERS,
     RETIRED_LOCAL_MODEL_SUCCESSORS,
     RETIRED_REMOTE_MODELS,
     SCHEMA_VERSION,
@@ -109,6 +109,7 @@ from .config import (
     normalize_deepgram_region,
     normalize_soniox_region,
     normalize_speechmatics_region,
+    offered_listed_model,
     onnx_auto_device_order,
     order_with_preferred_device,
     remote_model_choice,
@@ -718,15 +719,11 @@ class AppSettings:
             engine: remote_model_choice(
                 engine, merged.get(_REMOTE_MODEL_FIELDS[engine])
             )
-            for engine in REMOTE_MODEL_ROSTERS
+            for engine in DEFAULT_REMOTE_MODELS
         }
         azure_endpoint = str(
             merged.get("azure_endpoint", DEFAULT_AZURE_ENDPOINT)
         ).strip()
-        # Free text: a blank is no choice, anything else is the user's.
-        openrouter_model = (
-            _text_setting(merged.get("openrouter_model")) or DEFAULT_OPENROUTER_MODEL
-        )
         custom_api_mode = (
             str(merged.get("custom_api_mode", DEFAULT_CUSTOM_API_MODE)).strip().lower()
         )
@@ -995,8 +992,12 @@ class AppSettings:
             ),
             mistral_model=remote_models["mistral"],
             meta_model=remote_models["meta"],
-            openrouter_model=openrouter_model,
-            openrouter_models=normalize_custom_models(merged.get("openrouter_models")),
+            openrouter_model=remote_models["openrouter"],
+            openrouter_models=tuple(
+                model
+                for model in normalize_custom_models(merged.get("openrouter_models"))
+                if offered_listed_model("openrouter", model)
+            ),
             soniox_model=remote_models["soniox"],
             soniox_region=normalize_soniox_region(merged.get("soniox_region")),
             gemini_model=remote_models["gemini"],
