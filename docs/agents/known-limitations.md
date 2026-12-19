@@ -12,6 +12,11 @@ for Windows paste timing, device identity, existing export targets,
 Fun-ASR proxy setup and other programs sharing the runtime cache in its
 [remaining limits section](../full-application-review-2026-12-02.md#remaining-limits).
 
+Additional limits from the December 19 desktop review:
+
+- P3, real, medium effort. Quiet clips with signal can accumulate as kept WAVs outside the archive quota even with archiving off. The user can remove them via the recordings folder. A management view could show age and size and let users delete selected files without automatically deleting untranscribed speech.
+- P4, hypothetical, low effort. Some users may have trouble distinguishing teal Done from green Listening by color alone. The visible state name and microphone activity remain distinct. Test with affected users before choosing another hue.
+
 Additional limits from the December 18 continuation, tracked against the same review:
 
 - P3, hypothetical, high effort. A file replaced and restored between native WAV identity checks could feed a different segment to a device retry. Preventing this requires an immutable snapshot for the full input.

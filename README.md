@@ -102,8 +102,11 @@ on new batch dictations, audio imports and History retranscriptions. Streaming
 and previous History entries stay unchanged. If all words are removed, the app
 inserts nothing. File imports explain why no new History entry was created.
 
-At startup, **Unfinished recordings** can include interrupted dictations,
-failed transcriptions and recordings skipped because they were very quiet.
+Type `ähm` without spaces. The editor trims leading and trailing spaces and keeps spaces inside phrases. Removing `ähm` changes `Ich fahre ähm nach Wien.` to `Ich fahre nach Wien.` Other spacing in the transcript is left alone.
+
+A quiet microphone can still pick up speech. When the silence gate skips a completed recording with a signal, **Settings → Import Audio → Use last recording** can transcribe it until the next stop. The app keeps that audio outside the archive limit as `kept_*.wav`. With archiving off it saves the copy locally before the next recording replaces it. Use **Import Audio → Open recordings folder** to find those files. They use disk space until you remove them.
+
+At startup, **Unfinished recordings** can include interrupted dictations, failed transcriptions, recovery after a storage problem and clips that older versions saved for recovery. New intentional silence skips normally stay out of this list.
 Use **Show in folder** to listen first. With one recording, **Discard recording...**
 works immediately and asks for confirmation. With several, select the rows
 to discard. Only the recovery copies are deleted. **Keep without asking again**
@@ -117,6 +120,10 @@ text elsewhere before closing this window.
 
 Use **Search transcripts** in either History view to find a word or phrase
 anywhere in stored text. Clearing the search restores the normal list.
+
+In History and Benchmark, drag a column edge to resize it or drag a heading to move the column. Right-click a heading or focus the table and press **Ctrl+Shift+F10** for **Automatic width** and **Reset columns**. Each table remembers its layout. The text preview uses spare width until you set its width yourself.
+
+**Benchmark** shows the last 20 runs saved by the app. A separate command-line or offline model comparison writes its own report and does not add rows here.
 
 ## Model recommendations
 

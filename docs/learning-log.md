@@ -2,6 +2,12 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-19. Separate detection from recovery and verify rendered widths
+
+A normal stop below the speech threshold used the same recovery route as a failed capture. That made quiet background noise look like an interrupted job at the next launch. Record a deliberate skip separately, keep possible speech available and resolve only the same recording after import. A path alias back to the managed slot cannot serve as its backup.
+
+On Windows the column hint for a date could fit the text in theory while the visible clock still ended with an ellipsis. Use the actual cell insets, check the rendering across supported font sizes and account for a scrollbar only when it appears. A native stack from a stalled test also showed why each test must dispose of the table windows it creates on the GUI thread before comparison workers start in a later test.
+
 ## 2026-12-19. Test model migrations at the point of selection
 
 A replacement persisted correctly but a typed OpenRouter ID left its old
