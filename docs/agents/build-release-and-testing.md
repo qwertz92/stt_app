@@ -27,6 +27,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   checked-out lockfile, bump the version, lock dependencies, and run the
   local gates there. Use the caller's Python interpreter and put only the
   candidate's source directory on `PYTHONPATH` for pytest and its children.
+  On Windows the local release command runs the candidate's full suite with
+  `scripts/run_tests.py -- tests` on a separate native desktop. Keep the
+  hosted release and Quality runs interactive for independent coverage.
   Recheck the operator's `main` and clean tree before publishing. Compare
   the candidate commit with the exact base and verified metadata, including
   Git blob IDs and file modes. Push the verified commit by ID, sign an

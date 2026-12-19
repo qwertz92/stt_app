@@ -9,6 +9,36 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Use a separate Windows desktop for local pytest runs** (2026-12-19).
+  Native Qt windows appeared over other programs during a 17 min 58 s full
+  run. From the repository root, run `.venv\Scripts\python.exe
+  scripts\run_tests.py --profile tables`. Use `--profile corrections`,
+  `--profile recordings` or `--profile overlay` for the other common areas.
+  Repeat the option to combine them. The file and test names in `PROFILES`
+  are the single source for the selections. Pass additional files or cases
+  after `--` as usual. To run one module, use
+  `.venv\Scripts\python.exe scripts\run_tests.py -- tests/test_table_columns.py`.
+  - Start with the specific regression. Then exercise the affected area
+    and its consumers. The profiles are starting points. Check related callers and files
+    when choosing extra tests. A change to a shared store, the controller, Qt fixtures or
+    packaging can need broader coverage. Use `-- tests` for a full local
+    suite. The default timeout is 2400 seconds, adjustable with `--timeout`.
+    CI still collects the full suite on its own interactive Windows desktop
+    for main, pull requests and releases.
+  - The launcher verifies the child desktop before loading pytest, uses
+    the Windows platform plugin and never switches the input desktop.
+    On a 2560 x 1392 work area the displayed test widget belonged to the
+    new desktop and that desktop differed from the active input desktop.
+    The child and descendants share a dedicated Windows job. The launcher
+    streams the test log, including any pytest stack dumps, and returns the exit code.
+    Failure to isolate the process is a failed launch. Do not silently run
+    the same windows on the user's desktop.
+  - A separate desktop is not a security boundary or an independent clipboard.
+    Keep real clipboard, foreground, hardware and hotkey probes outside this
+    launcher. Use the hosted interactive run for independent coverage and
+    schedule necessary on-device interaction when the local user is idle.
+    Reproduce unexpected focus or geometry results on an interactive desktop.
+
 - **Dispose of test table windows on the GUI thread** (2026-12-19).
   During a comparison, a Windows native stack showed Qt deleting an old
   stacked widget on the main thread while a comparison worker was in
@@ -228,15 +258,19 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
   worktree's own Git directory as `GIT_DIR` and its checkout as `GIT_WORK_TREE`
   for that test process only. Compare the tracked paths with WSL first.
   The writing-system test must scan the same index as the change.
-- Preferred on Windows: `.venv\Scripts\pytest.exe` -- **without `-q`**.
-- Alternate when the environment supports it: `uv run python -m pytest` or `python -m pytest`
-- Note: the project uses a uv-managed Windows `.venv`; `pytest.exe` may be available even when `python -m pytest` or `python -m pip` is not.
-- Always bound a run with a hard wall-clock limit (`timeout <secs> ...`), and
-  never start a second suite while one is running: Qt suites open real windows
-  on one desktop. `pyproject.toml` sets `faulthandler_timeout = 600`, so a test
-  still running after ten minutes gets every thread's traceback written to the
-  log (it is not killed); pass `-o faulthandler_timeout=<secs>` for a shorter
-  one.
+- Use the launcher above on Windows without an extra `-q`. Run
+  `uv run python -m pytest` or `python -m pytest` directly elsewhere or
+  for an interactive check on a dedicated desktop.
+- The Windows launcher enforces its deadline on the test process tree. A
+  caller redirecting output to pipes must drain them continuously or use
+  `communicate()`. Waiting on the launcher with a full unread pipe blocks
+  final log delivery even after the job ends. Set an external wall-clock
+  limit for direct pytest runs. Run only one Qt suite per machine at a time.
+  After 600 seconds in one test pytest logs all thread stacks. For a shorter
+  run, use e.g. `--timeout 120 -- -o faulthandler_timeout=60 tests/test_table_columns.py`.
+  This timer restarts for each test. A hang during collection or shutdown,
+  or near the overall deadline, can still end without a traceback. For those
+  hangs capture native stacks while the process is still alive.
 - Do **not** substitute `QT_QPA_PLATFORM=offscreen` for the commands above. It
   shifts widget metrics. The test fixtures skip pixel-exact and platform-dependent
   cases on that platform, so a green offscreen run cannot validate the Windows layout.

@@ -251,8 +251,13 @@ def _run_release_gates(*, root: Path) -> None:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(root / "src")
     # pyproject already supplies -q. Disable only pytest's on-disk cache.
+    suite = (
+        ["scripts/run_tests.py", "--", "tests"]
+        if sys.platform == "win32"
+        else ["-m", "pytest"]
+    )
     _run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"],
+        [sys.executable, *suite, "-p", "no:cacheprovider"],
         root=root,
         env=environment,
     )

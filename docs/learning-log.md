@@ -8,6 +8,10 @@ The model inventory worker captured the dialog even after it closed. A native st
 
 Both hosted Windows checks found a model name clipped at 13.5 pt. A wide monitor let the dialog expand beyond the test's requested width. Cap the available space in the compact case and leave room for the model by reducing the default audio width.
 
+## 2026-12-19. Keep development tests off the active Windows desktop
+
+A native Qt run of 8,195 cases took nearly 18 minutes and repeatedly interrupted other work. Windows can give a child process its own desktop without switching the one receiving input. Verify the child desktop before loading pytest, keep the native platform plugin and stream the output while the child runs. A real timeout pilot stopped both the test and its sleeping descendant after seven seconds. Keep independent interactive Windows coverage for releases.
+
 ## 2026-12-19. Separate detection from recovery and verify rendered widths
 
 A normal stop below the speech threshold used the same recovery route as a failed capture. That made quiet background noise look like an interrupted job at the next launch. Record a deliberate skip separately, keep possible speech available and resolve only the same recording after import. A path alias back to the managed slot cannot serve as its backup.

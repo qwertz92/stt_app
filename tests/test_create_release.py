@@ -10,6 +10,10 @@ from pathlib import Path
 import pytest
 
 
+def _runs_tests(command):
+    return "pytest" in command or "scripts/run_tests.py" in command
+
+
 def _load_create_release_module():
     root = Path(__file__).resolve().parents[1]
     scripts_dir = root / "scripts"
@@ -25,6 +29,28 @@ def _load_create_release_module():
     finally:
         sys.path.remove(str(scripts_dir))
     return module
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_full_release_suite_uses_the_native_test_desktop_only_on_windows(
+    tmp_path, monkeypatch, platform
+):
+    module = _load_create_release_module()
+    calls = []
+    monkeypatch.setattr(module.sys, "platform", platform)
+    monkeypatch.setattr(
+        module, "_run", lambda command, **kw: calls.append((command, kw))
+    )
+    module._run_release_gates(root=tmp_path)
+    command, kw = calls[-1]
+    suite = (
+        ["scripts/run_tests.py", "--", "tests"]
+        if platform == "win32"
+        else ["-m", "pytest"]
+    )
+    assert command == [sys.executable, *suite, "-p", "no:cacheprovider"]
+    assert kw["root"] == tmp_path
+    assert kw["env"]["PYTHONPATH"] == str(tmp_path / "src")
 
 
 def test_latest_release_version_uses_highest_numeric_tag():
@@ -221,7 +247,7 @@ class _ReleaseRun:
                 for name, updated in self.lock_changes.items():
                     (self.root / name).write_bytes(updated)
                 code = self.lock_exit_code
-            if "pytest" in command:
+            if _runs_tests(command):
                 self.pytest_pythonpath = kwargs["env"]["PYTHONPATH"]
                 for name, updated in self.gate_changes.items():
                     (self.root / name).write_bytes(updated)
@@ -378,7 +404,7 @@ def test_the_release_audits_the_javascript_dependencies_before_changing_anything
         f"{run.tag_object}:refs/tags/v0.12.4",
     ] in run.calls
     # `--skip-tests` really did skip the suite; only the audit is unconditional.
-    assert any("pytest" in call for call in run.calls) is not skip_tests
+    assert any(_runs_tests(call) for call in run.calls) is not skip_tests
     assert not run.worktree.exists()
     assert {name: (tmp_path / name).read_bytes() for name in run.before} == run.before
 
@@ -407,7 +433,7 @@ def test_release_stops_if_a_contributor_stages_a_file_during_tests(
         if (
             command[:3] == ["git", "--no-optional-locks", "status"]
             and root == tmp_path
-            and any("pytest" in call for call in run.calls)
+            and any(_runs_tests(call) for call in run.calls)
         ):
             assert command[5:] == []
             return "A  contributor.txt"
@@ -461,7 +487,7 @@ def test_release_preserves_metadata_changed_during_isolated_preparation(
     for other, original in run.before.items():
         if other != name:
             assert (tmp_path / other).read_bytes() == original
-    assert not any("pytest" in call for call in run.calls)
+    assert not any(_runs_tests(call) for call in run.calls)
     assert not any(call[0] == "git" for call in run.commands_that_change_something())
 
 
@@ -476,7 +502,7 @@ def test_lock_failure_leaves_checkout_metadata_untouched(monkeypatch, tmp_path):
 
     for name, original in run.before.items():
         assert (tmp_path / name).read_bytes() == original
-    assert not any("pytest" in call for call in run.calls)
+    assert not any(_runs_tests(call) for call in run.calls)
 
 
 def test_candidate_metadata_change_after_preparation_blocks_publication(
@@ -545,7 +571,9 @@ def test_release_keeps_an_atomic_editor_save_at_push_or_failure(
                 save()
 
         monkeypatch.setattr(module, "_run_release_gates", save_on_failure)
-        with pytest.raises(subprocess.CalledProcessError, match="pytest"):
+        with pytest.raises(
+            subprocess.CalledProcessError, match=r"pytest|run_tests[.]py"
+        ):
             run.release(skip_tests=False)
         assert not any(
             call[0] == "git" for call in run.commands_that_change_something()

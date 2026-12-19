@@ -77,9 +77,13 @@ and later ideas in the [roadmap](docs/ROADMAP.md).
 
 ## Tests
 
-Run one suite at a time with a hard wall-clock timeout. Prefer
-`.venv\Scripts\pytest.exe` on Windows, otherwise `uv run python -m pytest` or
-`python -m pytest` where supported. No extra `-q` (hides count); never substitute
+Run one suite at a time with a hard wall-clock timeout. Start with the
+affected tests. On Windows run `.venv\Scripts\python.exe scripts\run_tests.py`
+with `--profile tables` or `-- tests/test_recording_signal.py` for example.
+This keeps native test windows on a separate desktop. Use `-- tests` for
+a full local suite. Keep full coverage for releases and cross-cutting changes.
+Elsewhere use `uv run python -m pytest` or `python -m pytest` where supported.
+No extra `-q` (hides count). Never substitute
 `QT_QPA_PLATFORM=offscreen` for desktop layout verification. The 600 s faulthandler dumps
 traces, not a timeout. See [test details](docs/agents/testing.md).
 

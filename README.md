@@ -220,9 +220,17 @@ Right-click the **system tray icon** → **Quit**.
 
 ## Run tests
 
+On Windows the local launcher runs native Qt tests on a separate desktop so they can open windows while you work. Choose a focused profile, a test file or the entire suite.
+
 ```powershell
-uv run python -m pytest
+uv run python scripts/run_tests.py --profile corrections
+uv run python scripts/run_tests.py --profile recordings --profile tables
+uv run python scripts/run_tests.py --profile overlay
+uv run python scripts/run_tests.py -- tests/test_table_columns.py
+uv run python scripts/run_tests.py -- tests
 ```
+
+Profiles help during development. CI and release checks still run the full suite. Real clipboard and input checks need an interactive desktop. See [testing](docs/agents/testing.md) for limitations and the timeout option.
 
 ## What's supported
 
