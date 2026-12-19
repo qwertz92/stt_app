@@ -34,10 +34,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (origi
     Failure to isolate the process is a failed launch. Do not silently run
     the same windows on the user's desktop.
   - A separate desktop is not a security boundary or an independent clipboard.
-    Keep real clipboard, foreground, hardware and hotkey probes outside this
-    launcher. Use the hosted interactive run for independent coverage and
+    Keep real clipboard, foreground, hardware, hotkey and tray probes outside
+    this launcher. A separate desktop has no Explorer notification area.
+    The installed 0.18.1 startup probe logged `tray_icon_add_failed` after
+    five attempts there and passed all six checks on the input desktop with
+    the same empty offline profile setup. Keep that error visible.
+    Use the hosted interactive run for independent coverage and
     schedule necessary on-device interaction when the local user is idle.
     Reproduce unexpected focus or geometry results on an interactive desktop.
+  - Before an in-place upgrade, check the application's profile lock as
+    well as the executable. A source launch via the top-level Python script
+    can own the profile without matching either the packaged process name
+    or a module invocation. Never remove the lock to get past a running app.
 
 - **Dispose of test table windows on the GUI thread** (2026-12-19).
   During a comparison, a Windows native stack showed Qt deleting an old
