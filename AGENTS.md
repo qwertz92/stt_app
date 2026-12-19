@@ -22,7 +22,7 @@ adopting a release; remove this section and watch file when empty.
 While the onnxruntime-node pin exists, every final report to Thomas says in one line
 whether it still holds and why (asked for on 2026-12-09).
 
-Last checked: 2026-12-17 (onnxruntime regressions), 2026-12-17 (Cohere Transcribe 2).
+Last checked: 2026-12-19 (onnxruntime regressions), 2026-12-19 (Cohere Transcribe 2).
 
 ## Sibling project
 

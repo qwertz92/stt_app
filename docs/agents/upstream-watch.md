@@ -6,6 +6,24 @@ more than 7 days old) and the two dates; this file holds everything else. Moved 
 `AGENTS.md` on 2026-12-09, because Codex loads only the first 32,768 bytes of that file
 and the detail below had pushed its last sections past that limit.
 
+## Check on 2026-12-19
+
+Both ONNX Runtime issues are still open with no new comments since December 9.
+[PR #34624](https://github.com/microsoft/onnxruntime/pull/34624) remains open.
+PRs #34074, #33913 and #32148 are closed without merging. npm still offers
+1.31.1 as latest and 1.33.0-dev.20261112-74f861c52 as dev.
+
+[Transformers.js #1995](https://github.com/huggingface/transformers.js/pull/1995)
+is open. The [two commits since the Arc run](https://github.com/huggingface/transformers.js/compare/f8caabee5bb3d7093c1fb88f7c656ebae72b5028...6ba6832863ce831e0b0fd357ff93e8f92232efc8)
+change lazy alignment tokenizer handling and word timing tests. The decoder
+is unchanged. The app requests plain text and needs the cache fix in its
+vendored package until a tested registry release includes the model.
+
+The [Cohere report and reproducer](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/discussions/21)
+use public test data. Follow up on changes to the original 2B model using
+both pause lengths. Blocking the first end token would invent a fourth
+copy on the longer-pause control.
+
 ## Upstream decoder check on 2026-12-18
 
 The public [PR head f8caabee](https://github.com/huggingface/transformers.js/commit/f8caabee5bb3d7093c1fb88f7c656ebae72b5028)
@@ -132,7 +150,7 @@ measured on 2026-11-15 exists, so nothing was re-measured and the pin stays. ONN
   The app loads both models with an Apache-2.0 4.3.2 backport of
   [PR #1995](https://github.com/huggingface/transformers.js/pull/1995). The
   [vendored package](../../vendor/README.md) records the source revisions.
-  - Checked 2026-12-17. npm reports 4.3.2 as latest and 4.4.0-next.1
+  - Checked 2026-12-19. npm reports 4.3.2 as latest and 4.4.0-next.1
     as next. Check with `npm view @huggingface/transformers dist-tags` and
     `gh pr view 1995 --repo huggingface/transformers.js`.
   - When a release loads `cohere_asr_v2`, switch the manifest to the
