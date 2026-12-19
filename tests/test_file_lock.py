@@ -165,7 +165,8 @@ def test_model_deletion_refuses_while_another_process_holds_the_default_cache(
         "stt_app.transcriber.local_webgpu_asr.default_hf_cache_dir",
         lambda: str(default),
     )
-    holder = _spawn_holder(lock_dir, downloads._cache_lock_resource(""), 10.0, ready)
+    resource = downloads._cache_lock_resource("")
+    holder = _spawn_holder(lock_dir, resource, 10.0, ready)
     try:
         _wait_for_file(ready)
         coordinator = downloads.ModelDownloadCoordinator()
@@ -178,6 +179,11 @@ def test_model_deletion_refuses_while_another_process_holds_the_default_cache(
         holder.kill()
         holder.wait(timeout=30)
 
+    # Windows may finish releasing a killed process's file locks after wait().
+    # Observe the handoff before testing the deliberately nonblocking delete.
+    probe = CrossProcessLock(resource, lock_dir=lock_dir)
+    _acquire_bounded(probe, timeout=5.0)
+    probe.release()
     with coordinator.lock_caches_for_deletion(str(custom)):
         assert lock_path_for(str(custom), lock_dir=lock_dir).exists()
 
