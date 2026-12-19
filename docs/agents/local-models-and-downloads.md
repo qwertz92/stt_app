@@ -1033,6 +1033,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
     with an empty cache (151 MB downloaded) 17.8 s; failure with an
     unreachable registry 72.7 s, old tree kept and importing; a live node
     child without a presence deferred it in 0.83 s with no npm run.
+- **Release dependency check on 2026-12-19.** Updated onnx-asr to 0.13.0,
+  AssemblyAI to 1.11.1 (including the minimum SDK guard) and Ruff to 0.17.8.
+  The refreshed lock includes CTranslate2 4.9.4 and huggingface-hub 2.8.0.
+  npm audit, uv audit and pip-audit found no known vulnerabilities.
+  A Windows environment installed from this lock decoded all 160,320 samples
+  of the public German WAV with av 18.1.1. The incompatibility below still
+  applies on av 19.1.0.
 - **Python dependencies are exact pins, updated 2026-12-07 and measured
   through their code** (locked: onnxruntime 1.32.0, onnxruntime-genai 0.20.0,
   huggingface-hub 2.6.0, hf-xet 1.8.2, ctranslate2 4.9.2, numpy 2.5.5,
@@ -1062,14 +1069,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/local-models-and-d
   --no-deps`). `ASSEMBLYAI_MIN_SDK_VERSION` in `config.py` is a second place
   that names the `assemblyai` pin (`tests/test_assemblyai_stale_sdk.py` fails
   until it follows).
-  - **`av` is a direct pin on the last 18.x, below the newest (19.0.2),
+  - **`av` is a direct pin on the last 18.x, below the newest (19.1.0),
     because faster-whisper 1.2.1 breaks on 19.** It requires only `av>=11` but
     calls `av.open(..., metadata_errors="ignore")`, which av 19 rejects with
     `TypeError`; every file-path transcription through faster-whisper then
-    fails. Re-measured 2026-12-07: faster-whisper 1.2.1 is still the newest
+    fails. Re-measured 2026-12-19: faster-whisper 1.2.1 is still the newest
     release on PyPI (no pre-release either) and `faster_whisper.audio.
-    decode_audio` on av 19.0.2 still raises `TypeError: open() got an
-    unexpected keyword argument 'metadata_errors'` (earlier: 19.0.1 on
+    decode_audio` on av 19.1.0 still raises `TypeError: open() got an
+    unexpected keyword argument 'metadata_errors'` (earlier: 19.0.2 on 2026-12-07 and 19.0.1 on
     2026-10-03; fine on 18.1.1).
     **2026-11-26: 18.1.0 was withdrawn from PyPI ("Memory corruption (double
     free) when decoding audio with custom channel layouts"), so the pin is

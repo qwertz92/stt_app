@@ -2301,7 +2301,7 @@ RETIRED_REMOTE_MODELS: dict[str, dict[str, str]] = {
 # checkout whose packages were not updated after a `git pull` failed with a raw
 # validation error in the middle of a dictation
 # (`tests/test_assemblyai_stale_sdk.py` keeps this equal to the pin).
-ASSEMBLYAI_MIN_SDK_VERSION = "1.10.15"
+ASSEMBLYAI_MIN_SDK_VERSION = "1.11.1"
 ASSEMBLYAI_MODELS = (
     "assemblyai-stt-3-7",
     "universal-2",
