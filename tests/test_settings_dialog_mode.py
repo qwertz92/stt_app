@@ -1,4 +1,5 @@
 import dataclasses
+import gc
 import io
 import json
 import logging
@@ -6,6 +7,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -2196,6 +2198,7 @@ def test_delete_selected_cached_model_updates_feedback(monkeypatch):
     # Prepare a verified row through the immediate scan fake. The deferred
     # tab scan has its own test, and is not part of the Delete action.
     dialog._refresh_local_model_views(force=True)
+    _wait_for_the_deferred_local_refresh(dialog)
     dialog.tabs.setCurrentIndex(dialog._local_tab_index)
     _select_local_model_names(dialog, "large-v3")
 
@@ -2554,6 +2557,7 @@ def test_local_tab_can_download_selected_model(monkeypatch):
     dialog._download_selected_local_models()
 
     assert "Downloaded: large-v3-turbo" in dialog.local_models_action_label.text()
+    _wait_for_the_deferred_local_refresh(dialog)
     assert "large-v3-turbo" in dialog.local_models_label.text()
     _ = app
 
@@ -5089,6 +5093,7 @@ def test_manual_refresh_updates_persistent_local_model_cache(monkeypatch):
     calls.clear()
 
     dialog._refresh_local_model_views(force=True)
+    _wait_for_the_deferred_local_refresh(dialog)
 
     assert calls == ["/tmp/models"]
     assert "large-v3" in dialog.local_models_label.text()
@@ -7704,6 +7709,34 @@ def _dialog_with_its_scan_settled(monkeypatch, scanned: list[str]):
         time.sleep(0.01)
     assert dialog._active_local_model_scan_thread is None
     return dialog, app
+
+
+def test_an_inventory_scan_cannot_keep_a_disposed_dialog_alive(monkeypatch):
+    dialog, app = _dialog_with_its_scan_settled(monkeypatch, [])
+    started = threading.Event()
+    resume = threading.Event()
+
+    def scan(_folder):
+        started.set()
+        resume.wait(20)
+        return []
+
+    monkeypatch.setattr("stt_app.settings_dialog._scan_cached_models", scan)
+    dialog._request_local_model_scan(force=True)
+    worker = dialog._active_local_model_scan_thread
+    try:
+        assert started.wait(5)
+        reference = weakref.ref(dialog)
+        dialog.deleteLater()
+        QtCore.QCoreApplication.sendPostedEvents(dialog, QtCore.QEvent.DeferredDelete)
+        del dialog
+        gc.collect()
+        assert reference() is None
+    finally:
+        resume.set()
+        worker.join(timeout=5)
+        app.processEvents()
+    assert not worker.is_alive()
 
 
 def _post_from_a_worker(dialog, emit) -> threading.Thread:

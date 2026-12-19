@@ -28,6 +28,7 @@ from .config import (
 )
 from .dialog_style import make_label_selectable
 from .file_lock import FileLockUnavailable
+from .gui_thread import GuiThreadReporter
 from .local_model_download import (
     model_download_process_error,
     model_download_process_mirror_host,
@@ -1068,18 +1069,16 @@ class _LocalModelsMixin:
             preserve_current=preserve_current,
         )
 
+        # A scan can finish after the dialog is disposed. Dropping the last
+        # reference to its Qt objects on this worker can deadlock the GUI.
+        reporter = GuiThreadReporter(self)
+
         def _run() -> None:
             try:
                 cached = _facade()._scan_cached_models(model_dir)
             except Exception:
                 cached = None
-            _emit_background_signal(
-                self,
-                "local_model_scan_finished",
-                token,
-                model_dir,
-                cached,
-            )
+            reporter.post("_on_local_model_scan_finished", token, model_dir, cached)
 
         self._active_local_model_scan_thread = threading.Thread(
             target=_run,

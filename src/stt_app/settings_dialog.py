@@ -137,7 +137,6 @@ class SettingsDialog(
     connection_test_finished = QtCore.Signal(int, bool, str)
     import_transcription_finished = QtCore.Signal(bool, str)
     import_transcription_progress = QtCore.Signal(str)
-    local_model_scan_finished = QtCore.Signal(int, str, object)
     local_model_download_progress = QtCore.Signal(int, str)
     local_model_download_finished = QtCore.Signal(int, bool, str)
     update_check_finished = QtCore.Signal(object)
@@ -362,7 +361,6 @@ class SettingsDialog(
             self._on_import_transcription_progress
         )
         self.import_transcription_finished.connect(self._finish_import_transcription)
-        self.local_model_scan_finished.connect(self._on_local_model_scan_finished)
         self.local_model_download_progress.connect(
             self._on_local_model_download_progress
         )

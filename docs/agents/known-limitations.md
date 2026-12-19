@@ -14,6 +14,7 @@ Fun-ASR proxy setup and other programs sharing the runtime cache in its
 
 Additional limits from the December 19 desktop review:
 
+- P3, hypothetical, medium effort. Download, benchmark, import, connection and update workers can retain Settings after a test disposes it. Releasing the last reference on a worker could hang Qt. The running app normally keeps Settings alive. Preserve the final delivery of results during shutdown before moving those workers to weak receivers.
 - P3, real, medium effort. Quiet clips with signal can accumulate as kept WAVs outside the archive quota even with archiving off. The user can remove them via the recordings folder. A management view could show age and size and let users delete selected files without automatically deleting untranscribed speech.
 - P4, hypothetical, low effort. Some users may have trouble distinguishing teal Done from green Listening by color alone. The visible state name and microphone activity remain distinct. Test with affected users before choosing another hue.
 

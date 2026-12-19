@@ -426,6 +426,16 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
     on a full reload. A restored Model Folder is set with signals blocked, then
     `_on_model_dir_changed` runs.
   - Discarding typed keys refreshes the Import tab's credential note.
+- **An inventory scan must not keep the dialog alive** (2026-12-19).
+  A Windows stack showed Qt creating a table while a scan worker waited
+  for the GIL inside QObject destruction at thread exit. A blocked scan
+  retained the Python wrapper after Qt had deleted the window. Create a
+  `GuiThreadReporter` on the GUI thread so the worker holds no widget.
+  Even an immediate test worker posts its result for a later event pass.
+  Use the same ownership rule for new workers. Migrating existing jobs
+  with durable results also requires an explicit shutdown delivery path.
+  The dialog's final `sendPostedEvents(self)` cannot drain the reporter's
+  application-level dispatcher. See [known limitations](known-limitations.md).
 - **The dialog persists for the app lifetime**; closing hides it, since it
   owns downloads, benchmarks, imports, scans and checks. Reopening reloads
   settings into the same object (dropping unsaved key edits), deferred while
