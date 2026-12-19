@@ -712,7 +712,7 @@ def test_import_defaults_to_history_store_directory(monkeypatch, tmp_path):
 
 def test_history_table_shows_preview_but_detail_keeps_full_text(tmp_path):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    long_text = "word " * 80
+    long_text = "word " * 1000
     history_store = TranscriptHistoryStore(path=tmp_path / "history.json")
     history_store.save([_entry(long_text)])
     settings_store = SettingsStore(tmp_path / "settings.json")
@@ -1270,7 +1270,7 @@ def test_history_search_finds_full_text_and_keeps_actions_on_visible_entries(
 ):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     history = TranscriptHistoryStore(tmp_path / "history.json")
-    target = _entry("Initial transcript. " * 20 + "Straße\nCafe\u0301")
+    target = _entry("Initial transcript. " * 300 + "Straße\nCafe\u0301")
     other = _entry("An unrelated dictation")
     other.created_at = target.created_at
     history.save([target, other])

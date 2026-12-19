@@ -286,7 +286,12 @@ def test_a_value_without_spaces_wraps_inside_its_cell_in_a_narrow_view():
     QtTest.QTest.qWait(50)
     app.processEvents()
 
-    _assert_every_value_line_fits(view.overview_table, "380 px view")
+    table = view.overview_table
+    _assert_every_value_line_fits(table, "380 px view")
+    for width in (92, 274, 212):
+        table.setColumnWidth(1, width)
+        QtTest.QTest.qWait(35)
+        _assert_every_value_line_fits(table, f"{width} px Value")
     view.hide()
 
 

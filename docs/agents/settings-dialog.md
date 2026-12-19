@@ -247,7 +247,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
 - **Personal corrections run after completed batch recognition.** The
   Transcription tab edits a draft in `PersonalCorrectionsDialog`. One
   case-sensitive whole phrase per row, Replace requires a target and Remove
-  is explicit. Never infer deletion from a broken legacy rule. Read existing
+  is explicit. Trim outside spaces on input. The editor explains that
+  Remove cleans up the adjoining spaces. Preserve unrelated whitespace.
+  Never infer deletion from a broken legacy rule. Read existing
   replacements as before and keep the original string on an unchanged edit.
   The v2 list of pairs can express removal and a literal arrow in the source.
   Treat combining marks as parts of words at both boundaries. Match the
@@ -294,6 +296,18 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   surfaces (`HISTORY_LIMIT_LABEL`); an empty list shows
   `HISTORY_EMPTY_TEXT` through `ui_feedback.EmptyListNotice`, a label on the
   view's viewport, not a row or span the refresh logic must know about.
+- **Let the view decide where a transcript preview ends** (2026-12-19).
+  Both History views and benchmark transcripts share `transcript_preview`.
+  Preserve the full text for search, actions and details. The single-line
+  preview takes up to 4096 characters after leading whitespace. Qt elides
+  to the visible width. The compact settings list uses no horizontal bar.
+  In the separate History window Text takes spare width until dragged.
+  Releasing the manual width returns it to automatic sizing.
+- **Every data table uses `TableColumns`** (2026-12-19). Keep all data
+  sections interactive and movable. Only the comparison checkbox stays
+  first at a fixed width. The recovery dialog can widen, and includes the
+  actual horizontal scrollbar height when it appears so that it cannot
+  cover the last visible row. Do not reserve an unused strip.
 - **Search both History views against all stored transcript text.** Use
   the loaded history snapshot and compare case-insensitively with Unicode
   normalization. Filtering uses exact entry identity for visible actions,

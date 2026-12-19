@@ -31,7 +31,6 @@ def test_window_sizes_and_layout_round_trip_through_a_fresh_store(tmp_path):
     "corrupt",
     [
         b'{"a partially written file":',
-        b'{"results_window": {"width": 9}}',
         b"[]",
         b"\xff",
     ],
@@ -52,6 +51,21 @@ def test_corrupt_state_is_quarantined_and_new_preferences_persist(tmp_path, corr
     next_start = BenchmarkUIStateStore(path)
     assert next_start.window_size("results_window") == WindowSize(900, 600, False)
     assert next_start.columns(("Model", "RTF")) == ({1: 246}, [1, 0])
+
+
+def test_one_invalid_window_does_not_discard_valid_columns(tmp_path):
+    path = tmp_path / "layout.json"
+    path.write_text(
+        '{"results_window":{"width":9},"result_columns":'
+        '{"widths":{"0":123},"order":[0],"identities":["A"]}}',
+        encoding="utf-8",
+    )
+    store = BenchmarkUIStateStore(path)
+    assert store.window_size("results_window") is None
+    assert store.columns(("A",)) == ({0: 123}, [0])
+    store.save_window_size("results_window", WindowSize(900, 600, False))
+    assert store.window_size("results_window") == WindowSize(900, 600, False)
+    assert store.columns(("A",)) == ({0: 123}, [0])
 
 
 def test_unreadable_state_is_preserved_and_can_be_read_later(
@@ -224,7 +238,9 @@ def test_results_panel_can_hide_after_qt_has_destroyed_its_save_timer():
     try:
         dialog._benchmark_results_column_layout._save_timer.deleteLater()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
-        dialog.benchmark_results_panel.hideEvent(QtGui.QHideEvent())
+        QtCore.QCoreApplication.sendEvent(
+            dialog.benchmark_results_table, QtGui.QHideEvent()
+        )
     finally:
         _dispose(dialog)
 

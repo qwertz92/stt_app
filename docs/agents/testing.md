@@ -9,6 +9,15 @@ a fixture, a layout test, a subprocess test or a release check.
 
 Verbatim pre-condensation text: `git show e608f86:docs/agents/testing.md` (original AGENTS.md: `df2642a`).
 
+- **Dispose of test table windows on the GUI thread** (2026-12-19).
+  During a comparison, a Windows native stack showed Qt deleting an old
+  stacked widget on the main thread while a comparison worker was in
+  QObject destruction waiting for Python. The process stopped responding.
+  The autouse fixture in `tests/conftest.py` delivers deferred deletion to
+  each new ownerless table window at teardown. It leaves pre-existing
+  windows alone. No worker should own a widget or collect old test windows.
+
+
 - **Exercise directory aliases without administrator rights on Windows.**
   Use `create_directory_alias` on sibling test directories with literal
   names. If Windows refuses symbolic links with error 1314, create a

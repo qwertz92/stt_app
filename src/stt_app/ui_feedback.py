@@ -4,6 +4,15 @@ from collections.abc import Iterable
 
 from PySide6 import QtCore, QtWidgets
 
+
+def transcript_preview(text: str) -> str:
+    """Let Qt elide at the actual width. Bound work for multi-hour dictations."""
+    limit = 4096
+    text = text.lstrip()
+    value = " ".join(text[:limit].split())
+    return value + "..." if len(text) > limit else value
+
+
 # The inlineFieldButton rule must keep a smaller vertical box than the base
 # QPushButton rule: buttons matched to an adjacent input via
 # _match_field_button_height are fixed to the input's height, and the base

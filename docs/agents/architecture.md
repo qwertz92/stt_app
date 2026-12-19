@@ -92,7 +92,8 @@ links the binding design rules. Check the source before relying on an inventory 
 | `persistence.py` | Atomic file writes, strict JSON booleans, recovery helpers, and shared path-scoped locks |
 | `csv_safety.py` | Spreadsheet-formula neutralization for user-controlled CSV cells |
 | `benchmark_history.py` | Persistent benchmark run history (JSON) with export |
-| `benchmark_ui_state.py` | Independent benchmark window sizes, maximization and result-column arrangement |
+| `benchmark_ui_state.py` | Independent benchmark window sizes, maximization and named table layouts |
+| `table_columns.py` | Shared interactive column widths, visual order, automatic sizing and reset menus |
 | `transcript_diff.py` | Pure (no Qt) word comparison of two transcripts: words ignoring case and punctuation (or exact), `SequenceMatcher(autojunk=False)` alignment, the character ranges to mark and the differing-word count |
 | `benchmark_transcript_compare.py` | The Compare transcripts window: the Transcripts tab's ticked runs side by side with baseline, highlight and exact-comparison controls; a copy leaves the `[−N]` markers out |
 | `ui_feedback.py` | Shared Qt button feedback styles, stable feedback widths, scroll restoration helpers |

@@ -59,6 +59,7 @@ from .ui_feedback import (
     EmptyListNotice,
     restore_vertical_scrollbar,
     set_button_feedback_state,
+    transcript_preview,
 )
 
 # Space between the two labelled controls of the History tab's top row, so
@@ -159,6 +160,8 @@ class _HistoryTabMixin:
             QtWidgets.QAbstractItemView.ExtendedSelection
         )
         self._configure_compact_list_widget(self.history_list, expand=True)
+        self.history_list.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.history_list.setTextElideMode(QtCore.Qt.ElideRight)
         # Ctrl+C must copy every selected transcript, matching "Copy selected"
         # and the standalone History dialog.
         self.history_copy_shortcut = QtGui.QShortcut(
@@ -440,8 +443,7 @@ class _HistoryTabMixin:
         self,
         entry: TranscriptHistoryEntry,
     ) -> QtWidgets.QListWidgetItem:
-        text = entry.text.strip().replace("\n", " ")
-        preview = text[:70] + ("..." if len(text) > 70 else "")
+        preview = transcript_preview(entry.text)
         display_timezone = str(
             self.history_timezone_combo.currentData() or DEFAULT_DISPLAY_TIMEZONE
         )

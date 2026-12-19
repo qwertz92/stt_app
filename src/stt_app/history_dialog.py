@@ -46,6 +46,7 @@ from .persistence import lock_for_path
 from .retranscribe_dialog import RetranscribeDialog
 from .settings_dialog_helpers import exception_reason
 from .settings_store import AppSettings, SettingsStore
+from .table_columns import TableColumns
 from .transcript_edit_dialog import TranscriptEditDialog
 from .transcript_history import (
     HistoryStorageSignature,
@@ -63,12 +64,12 @@ from .ui_feedback import (
     reserve_button_width_for_texts,
     restore_vertical_scrollbar,
     set_button_feedback_state,
+    transcript_preview,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 _COMPACT_TABLE_ROW_EXTRA_PX = 4
-_TABLE_TEXT_PREVIEW_CHARS = 180
 
 
 class HistoryDialog(QtWidgets.QDialog):
@@ -167,20 +168,15 @@ class HistoryDialog(QtWidgets.QDialog):
         )
         self._table.verticalHeader().setMinimumSectionSize(compact_row_height)
         self._table.verticalHeader().setDefaultSectionSize(compact_row_height)
-        self._table.horizontalHeader().setStretchLastSection(True)
-        self._table.horizontalHeader().setSectionResizeMode(
-            0, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self._table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self._table.horizontalHeader().setSectionResizeMode(
-            2, QtWidgets.QHeaderView.ResizeToContents
+        self._table.setWordWrap(False)
+        self._table.setTabKeyNavigation(False)
+        self._table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self._columns = TableColumns(
+            self._table, layout="dictation_history_columns", fill=3
         )
         self._empty_notice = EmptyListNotice(self._table, HISTORY_EMPTY_TEXT)
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._table.itemDoubleClicked.connect(self._on_item_double_clicked)
-        self._table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_row_context_menu)
         # Ctrl+C on the table must copy every selected transcript, the same as
         # "Copy selected". Without an explicit shortcut the view's own handling
@@ -370,7 +366,7 @@ class HistoryDialog(QtWidgets.QDialog):
         self._table.setItem(
             row,
             3,
-            QtWidgets.QTableWidgetItem(_preview_text(entry.text)),
+            QtWidgets.QTableWidgetItem(transcript_preview(entry.text)),
         )
 
     def _apply_reconciled_reload(
@@ -466,6 +462,7 @@ class HistoryDialog(QtWidgets.QDialog):
         previous_selected_rows: list[int],
         previous_scroll_value: int,
     ) -> None:
+        self._columns.fit()
         searching = bool(self._search_edit.text().strip())
         self._update_history_count_label()
         self._empty_notice.set_empty(
@@ -1069,10 +1066,3 @@ def _visible_history_count(total: int, limit: int) -> int:
     if limit == 0:
         return max(0, int(total))
     return min(max(0, int(total)), max(0, int(limit)))
-
-
-def _preview_text(value: str) -> str:
-    text = str(value or "").strip().replace("\n", " ")
-    if len(text) <= _TABLE_TEXT_PREVIEW_CHARS:
-        return text
-    return f"{text[:_TABLE_TEXT_PREVIEW_CHARS]}..."

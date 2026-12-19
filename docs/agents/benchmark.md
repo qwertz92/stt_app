@@ -158,7 +158,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
 - **The results table's columns are the user's: content-sized, resizable,
   movable, none stretching** (2026-12-07, owner: in a maximised window the
   model names sat at the far left and their figures at the far right). Every
-  column is `Interactive`; `_fit_result_columns` gives each column the user
+  column is `Interactive`; `TableColumns.fit` gives each column the user
   has not dragged the wider of its header (sort arrow included) and its
   widest cell, so spare width lies after the last column and a narrow window
   scrolls sideways instead of eliding. A new run (`show_entry`, `clear`) is
@@ -755,76 +755,37 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/benchmark.md` (ori
   in Benchmark History...". The History row lost a button, so the page's
   minimum width fell (dialog hint 611 -> 508 px); the tab bar still sets
   the dialog's minimum.
-- **The History list's Models cell counts the models the run measured, and
-  no column but the last changes width when a row arrives** (2026-10-09,
-  revised 2026-10-23). The column
-  already existed and joined `options.model_names` whole (1006 px of text for
-  twelve models in a 189 px cell, no count). `_benchmark_models_label` now
-  writes "12 models: tiny, base, ..." from the distinct models of the stored
-  cases in run order (a canceled run does not claim the models it never
-  reached; no stored case falls back to the selected names, none is "-"); the
-  cell is elided on the right by the table, so the count stays in view, and
-  its tooltip lists one model per line. Widths: Recorded, Runs, Best RTF and
-  Status were `ResizeToContents`, so the first "Completed with errors" took
-  59 px (9 pt) from Audio and Models and the next date 20 px more.
-  `_pin_benchmark_history_columns` (called from
-  `_reserve_feedback_button_widths`, after polish, because the header padding
-  comes from the stylesheet) makes each `Fixed` at the larger of its header
-  and its widest possible value: the widest digit in a date, four digits, a
-  three-digit RTF, the longest of `BENCHMARK_STATUS_LABELS`. Audio is
-  `Interactive` at 24 average characters, Models the one `Stretch` column.
-  The vertical bar was `AlwaysOn` (2026-10-09) so that its arrival could not
-  narrow a column; the owner reported it as "a scrolling bar that never
-  disappears" (2026-10-23), and it was right: the bar sat beside an empty list
-  (a disabled bar with no range) and beside six runs, which overflowed the
-  147 px viewport by 33 px only because the rows were 30 px tall. The rule
-  is now: **a bar exists only while rows overflow, and its arrival moves
-  nothing but the end of the Models column.** Three changes make that true.
-  The bar's policy is Qt's default, as needed (no `setVerticalScrollBarPolicy`
-  call). Models is the last column and the one `Stretch` column (it was
-  third), so the bar's 12 px come out of it and the columns left of it keep
-  their x and width. The rows are `compact_table_row_height` (20 px at 9 pt, like the
-  Results table and the run-plan table of the same tab) instead of
-  Qt's 30 px default, so a default-size dialog (860x960, a 147 px viewport)
-  shows seven runs, not four, before a bar is needed. Rebuilding an
-  overflowing list changes nothing visible: zero Show, Hide or Resize events
-  on the bar and the viewport over three consecutive rebuilds.
-  Measured with real widgets (not offscreen) at 9 pt, 860x960:
-
-  | Rows | Before (`AlwaysOn`, 30 px rows) | After (as needed, 20 px rows) |
-  | ---- | ------------------------------- | ----------------------------- |
-  | 0 | bar shown, range 0 | no bar, Models 299 px |
-  | 6 | bar shown, range 33 px | no bar, Models 299 px |
-  | 20 | bar shown, range 453 px | bar 12 px, Models 287 px |
-
-  After, the other columns sit at x 0 / 95 / 246 / 294 / 364 with widths
-  95 / 151 / 48 / 70 / 125 in every row of the table above, at 860x1000 and
-  at 1100x1200 too (Models 539 -> 527 px there). Before, they were 94 / 150 /
-  Models / 48 / 70 / 124 and Models was 290 px with or without rows (the
-  1 px more of Recorded, Audio and Status is the grid-line fix below, a
-  separate change).
-  The one thing that moves, the end of Models, moves because the reader added
-  rows, and it only shows as a shorter elision in cells that elide on the
-  right anyway.
-  `test_the_history_scrollbar_exists_only_while_rows_overflow`,
-  `test_six_runs_need_no_scrollbar_in_a_default_size_dialog` and
-  `test_the_bar_arriving_moves_no_history_column_but_models` pin it. Rejected:
-  keeping `AlwaysOn` and hiding the bar's track (the reserved 12 px is empty
-  space bought for a bar that is not there, which the project's UI rule
-  forbids), and `ResizeToContents` on Models (it would make the column as wide
-  as its longest model list, 1006 px for twelve models).
-  **A pinned width counts the grid line** (2026-10-23).
-  `_pin_benchmark_history_columns` sized each column as the widest value plus
-  the item's two margins, 1 px short: a table's grid line takes a pixel of every
-  column (`QTableView.sizeHintForColumn` adds it when `showGrid()`), so in every
-  row the date read "2026-10-06 ..." and the longest status "Completed with ...",
-  in the default-size dialog, since the pin was added on 2026-10-09. Measured
-  with the delegate's own answer at 9 / 11.25 / 13.5 pt: Recorded needed 95 /
-  122 / 150 px and was pinned at 94 / 121 / 149, Status 125 / 155 / 184 against
-  124 / 154 / 183. The margin now includes the grid line's pixel, and
-  `test_the_pinned_history_columns_show_every_value_whole` asks
-  `sizeHintForColumn` of every column against its width (the earlier test
-  restated the same 6 px formula as the code, so it could not see this).
+- **Benchmark History displays runs saved by the app.** A separate model
+  probe, including one using retired models and a different timing window,
+  has its own output. Do not label it as a new in-app run.
+- **Keep dates readable and allow all data columns to move** (2026-12-19).
+  `_pin_benchmark_history_columns` computes defaults after polish. Recorded,
+  Runs, Best RTF and Status use the larger of the header and the widest
+  representative value. Audio starts at 24 average characters. Models
+  takes spare width. The table counts distinct measured models in run
+  order, falls back to selected models when there are no cases and gives
+  the full list in the tooltip. Rows stay compact. Only overflow brings
+  up a scrollbar. In the default order it takes space from Models alone.
+  On Windows the date needed more than `sizeHintForColumn` reported.
+  With both 9 px text insets, grid and rounding, Recorded now gets
+  108 / 135 / 163 px at 9 / 11.25 / 13.5 pt instead of 95 / 122 / 150.
+  The native desktop rendered the date and time together at all three sizes.
+- **Share layout templates across the tab and new windows.** Results,
+  Details and Transcripts each keep their own template. The latest edit
+  publishes that window's whole layout immediately. Existing views remain
+  independent. A 250 ms quiet period or closing the view saves the template.
+  Each stored layout is checked against its own column identities. A bad
+  layout or window size cannot invalidate its neighbors. Right-click a
+  header or press Ctrl+Shift+F10 to adjust or restore automatic width and
+  reset the order. Shift+F10 also works on tables without a row menu.
+  The Transcripts comparison check stays first and the clicked
+  cell owns focus so a moved Model column cannot scroll it out of view.
+- **Measure wrapped Details text at paint width.** With a 212 px Value
+  column, a long model ID needed 96 px of text and Qt allowed 83 px for
+  the whole row. The delegate measures the marked text with `QTextLayout`
+  and gives it 99 px on that desktop. A fragment that still cannot fit
+  after the usual break points may wrap between grapheme clusters. Copy
+  follows visible column order and uses the original, unmarked strings.
 - **The Benchmark page fits a 680 px dialog at 9 pt** (2026-10-03; a
   1366x768 screen minus taskbar and `_DIALOG_SCREEN_MARGIN`). Its minimum
   height decides how short a dialog still shows the whole tab without

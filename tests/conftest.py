@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from stt_app.config import (
@@ -651,6 +652,30 @@ def _qt_application():
     `QApplication.instance() or QApplication([])`; both now find this one.
     """
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _dispose_table_windows_on_the_gui_thread(_qt_application):
+    """Do not leave a test window for cyclic GC on a later comparison thread.
+
+    A worker finalizing an old QObject held the lock that the GUI needed
+    to delete its parent while that worker waited for the Python GIL.
+    Only dispose windows created by this test, after its fixtures finish.
+    """
+    from stt_app.table_columns import TableColumns
+
+    before = set(_qt_application.topLevelWidgets())
+    yield
+    for window in set(_qt_application.topLevelWidgets()) - before:
+        if (
+            shiboken6.isValid(window)
+            and window.parentWidget() is None
+            and window.findChild(TableColumns) is not None
+        ):
+            window.deleteLater()
+            QtCore.QCoreApplication.sendPostedEvents(
+                window, QtCore.QEvent.DeferredDelete
+            )
 
 
 @pytest.fixture(scope="session")

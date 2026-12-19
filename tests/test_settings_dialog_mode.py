@@ -1431,7 +1431,7 @@ def test_settings_history_search_reloads_and_retranscribes_the_filtered_entry(
     )
     assert recordings.mark_completed(expected_recording_id=recording.recording_id)
     target = TranscriptHistoryEntry.new(
-        text="Beginning of the transcript. " * 12 + "Nur im Volltext",
+        text="Beginning of the transcript. " * 180 + "Nur im Volltext",
         engine="local",
         model="large-v3",
         mode="batch",

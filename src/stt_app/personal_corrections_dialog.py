@@ -80,8 +80,8 @@ class PersonalCorrectionsDialog(QtWidgets.QDialog):
         self.rows: list[_RuleRow] = []
         layout = QtWidgets.QVBoxLayout(self)
         self.instructions = QtWidgets.QLabel(
-            "Enter one word or phrase per row. Match capitalization exactly.\n"
-            + CORRECTIONS_SCOPE
+            "Enter one word or phrase per row. Match capitalization exactly. "
+            "Remove cleans up spaces automatically.\n" + CORRECTIONS_SCOPE
         )
         self.instructions.setWordWrap(True)
         layout.addWidget(self.instructions)

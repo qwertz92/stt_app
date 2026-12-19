@@ -1,4 +1,4 @@
-"""Remember benchmark window sizes and result columns independently of settings."""
+"""Remember window sizes and table layouts independently of settings."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from .persistence import (
 
 _LOGGER = logging.getLogger(__name__)
 _COLUMNS_KEY = "result_columns"
-_WINDOW_KEYS = ("results_window", "run_window", "compare_window")
 _QT_MAX_DIMENSION = 16_777_215
 
 
@@ -76,7 +75,10 @@ def _column_layout(raw: Any) -> tuple[list[str], dict[int, int], list[int]] | No
 
 
 class BenchmarkUIStateStore:
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self, path: Path | None = None, *, column_key: str = _COLUMNS_KEY
+    ) -> None:
+        self._column_key = column_key
         self.path = path if path is not None else benchmark_ui_state_path()
         self._lock = lock_for_path(self.path)
 
@@ -91,13 +93,9 @@ class BenchmarkUIStateStore:
             return None
         except (ValueError, RecursionError):
             data = None
-        if (
-            not isinstance(data, dict)
-            or any(
-                key in data and _window_size(data[key]) is None for key in _WINDOW_KEYS
-            )
-            or (_COLUMNS_KEY in data and _column_layout(data[_COLUMNS_KEY]) is None)
-        ):
+        # Individual windows and columns are independent preferences.
+        # Quarantine only if the container itself cannot be read as an object.
+        if not isinstance(data, dict):
             _LOGGER.warning("benchmark_ui_state_invalid path=%s", self.path.name)
             return {} if quarantine_corrupt_file(self.path) is not None else None
         return data
@@ -131,7 +129,9 @@ class BenchmarkUIStateStore:
 
     def columns(self, identities: tuple[str, ...]) -> tuple[dict[int, int], list[int]]:
         with self._lock:
-            saved = _column_layout((self._read() or {}).get(_COLUMNS_KEY))
+            # A malformed per-table value is ignored independently. A later
+            # deliberate change can replace it without losing other layouts.
+            saved = _column_layout((self._read() or {}).get(self._column_key))
         if saved is not None and saved[0] == list(identities):
             return saved[1], saved[2]
         return {}, []
@@ -140,7 +140,7 @@ class BenchmarkUIStateStore:
         self, identities: tuple[str, ...], widths: dict[int, int], order: list[int]
     ) -> bool:
         return self._write(
-            _COLUMNS_KEY,
+            self._column_key,
             {
                 "identities": list(identities),
                 "widths": {str(k): v for k, v in widths.items()},
@@ -149,7 +149,7 @@ class BenchmarkUIStateStore:
         )
 
     def clear_columns(self) -> bool:
-        return self._write(_COLUMNS_KEY, None)
+        return self._write(self._column_key, None)
 
 
 class RememberedBenchmarkWindow(QtWidgets.QDialog):

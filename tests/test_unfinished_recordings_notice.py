@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from conftest import create_directory_alias
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtTest, QtWidgets
 
 import stt_app.main as main_module
 from stt_app.config import LANGUAGE_MODE_LABELS
@@ -591,6 +591,28 @@ def _dialog(
         confirm_delete=confirm or (lambda _parent, _count: True),
         language_note=language_note,
     )
+
+
+@pytest.mark.pixel_exact
+def test_resizing_a_recovery_column_never_covers_the_only_row(app, stores, tmp_path):
+    _last, _history, unfinished = stores
+    _keep(unfinished, "a1")
+    dialog = _dialog(tmp_path, unfinished)
+    dialog.show()
+    app.processEvents()
+    table = dialog.table
+    header = table.horizontalHeader()
+    assert header.sectionsMovable()
+    original = header.sectionSize(0)
+    header.resizeSection(0, table.width() + 40)
+    QtTest.QTest.qWait(50)
+    assert table.horizontalScrollBar().isVisible()
+    assert table.viewport().height() >= table.rowHeight(0)
+    header.resizeSection(0, original)
+    QtTest.QTest.qWait(50)
+    assert not table.horizontalScrollBar().isVisible()
+    assert table.viewport().height() == table.rowHeight(0)
+    dialog.close()
 
 
 def test_show_in_folder_selects_the_chosen_files_and_keeps_the_notice_open(

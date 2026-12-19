@@ -79,7 +79,12 @@ from .settings_dialog_helpers import (
     unlabelled_row_label,
 )
 from .settings_store import auto_first_onnx_device
-from .ui_feedback import reserve_button_width_for_texts, restore_vertical_scrollbar
+from .table_columns import ColumnLayout, TableColumns, table_cell_padding
+from .ui_feedback import (
+    reserve_button_width_for_texts,
+    restore_vertical_scrollbar,
+    transcript_preview,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +201,7 @@ _BENCHMARK_DETAILS_STYLESHEET = f"""
     }}
 """
 
-# The History list's columns. Recorded, Runs, Best RTF and Status never change
+# The default History layout. Recorded, Runs, Best RTF and Status keep their
 # width (`_pin_benchmark_history_columns`); Audio keeps a width of its own and
 # Models takes whatever is left, which is where the long text is. Models is
 # last, and the other columns are anchored from the left, so the vertical bar
@@ -646,7 +651,7 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
             self.clearSelection()
             return
         self.selectRow(row)
-        first = super().item(row, 0)
+        first = super().item(row, self.horizontalHeader().logicalIndex(0))
         if first is not None:
             self.setCurrentItem(first)
 
@@ -664,7 +669,9 @@ class _BenchmarkHistoryTable(QtWidgets.QTableWidget):
         super().keyPressEvent(event)
 
 
-_TRANSCRIPT_CHECK_COLUMN = 6
+_OVERVIEW_HEADERS = ("Field", "Value")
+_TRANSCRIPT_HEADERS = ("Model", "Device", "Run", "Consistency", "Words", "Preview", "")
+_TRANSCRIPT_CHECK_COLUMN = len(_TRANSCRIPT_HEADERS) - 1
 _TRANSCRIPT_CHECK_SIZE = 16
 _TRANSCRIPT_CHECK_GUTTER = 28
 
@@ -770,9 +777,7 @@ class _TranscriptsTable(QtWidgets.QTableWidget):
         )
         self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.setHorizontalHeaderLabels(
-            ["Model", "Device", "Run", "Consistency", "Words", "Preview", ""]
-        )
+        self.setHorizontalHeaderLabels(_TRANSCRIPT_HEADERS)
         header = self.horizontalHeader()
         header.moveSection(header.visualIndex(_TRANSCRIPT_CHECK_COLUMN), 0)
         header.setSectionResizeMode(
@@ -864,7 +869,7 @@ class _TranscriptsTable(QtWidgets.QTableWidget):
                         anchor = candidate
                         break
             self.check_anchor = self._row_key(row)
-            self.setCurrentCell(row, 0)
+            self.setCurrentCell(row, pressed.column())
             self._set_checks(range(min(anchor, row), max(anchor, row) + 1), state)
         event.accept()
 
@@ -964,38 +969,85 @@ class _BreakableTextDelegate(QtWidgets.QStyledItemDelegate):
         index: QtCore.QModelIndex,
     ) -> None:
         super().initStyleOption(option, index)
-        widget = option.widget
-        style = widget.style() if widget is not None else QtWidgets.QApplication.style()
-        text_rect = style.subElementRect(
-            QtWidgets.QStyle.SE_ItemViewItemText, option, widget
-        )
-        margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, None, widget)
-        available = text_rect.width() - 2 * (margin + 1)
+        available = self._text_width(option)
         if available <= 0:
             return
         metrics = QtGui.QFontMetricsF(option.font)
-        option.text = _breakable_display_text(
-            option.text, lambda token: metrics.horizontalAdvance(token) > available
+
+        def too_wide(token: str) -> bool:
+            return metrics.horizontalAdvance(token) > available - 1
+
+        marked = _breakable_display_text(option.text, too_wide)
+        # A manually narrowed column may not even fit a single path segment.
+        # Let Qt break such segments at grapheme boundaries.
+        option.text = "".join(
+            _break_graphemes(part)
+            if part and not part.isspace() and too_wide(part)
+            else part
+            for part in re.split(r"([\s\u200b]+)", marked)
         )
+
+    def _text_width(self, option: QtWidgets.QStyleOptionViewItem) -> int:
+        widget = option.widget or self.parent()
+        style = widget.style() if widget is not None else QtWidgets.QApplication.style()
+        rect = style.subElementRect(
+            QtWidgets.QStyle.SE_ItemViewItemText, option, widget
+        )
+        margin = style.pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin, None, widget)
+        return rect.width() - 2 * (margin + 1)
+
+    def sizeHint(self, option, index) -> QtCore.QSize:
+        size = super().sizeHint(option, index)
+        if option.rect.width() <= 0:
+            return size
+        # The Windows style measures some wrapped rows with more horizontal
+        # space than it paints. Measure the marked text inside the actual
+        # text rectangle so a width change cannot cut the last line off.
+        cell = QtWidgets.QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        width = self._text_width(cell)
+        if width <= 0:
+            return size
+        layout = QtGui.QTextLayout(cell.text, cell.font)
+        settings = QtGui.QTextOption()
+        settings.setWrapMode(QtGui.QTextOption.WordWrap)
+        layout.setTextOption(settings)
+        layout.beginLayout()
+        height = 0.0
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            height += line.height()
+        layout.endLayout()
+        size.setHeight(max(size.height(), math.ceil(height) + 2))
+        return size
+
+
+def _break_graphemes(token: str) -> str:
+    clusters = QtCore.QRegularExpression(r"\X").globalMatch(token)
+    return _ZERO_WIDTH_SPACE.join(match.captured() for match in clusters)
 
 
 class _BenchmarkDetailsView(QtWidgets.QTabWidget):
     """Rendered benchmark context and clickable per-run transcripts."""
 
-    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        *,
+        layouts: BenchmarkResultsColumnLayout | None = None,
+    ) -> None:
         super().__init__(parent)
+        layouts = layouts or BenchmarkResultsColumnLayout()
         self._plain_text = ""
         self.setStyleSheet(_BENCHMARK_DETAILS_STYLESHEET)
         self.setDocumentMode(False)
 
         self.overview_table = QtWidgets.QTableWidget(0, 2)
-        self.overview_table.setHorizontalHeaderLabels(["Field", "Value"])
+        self.overview_table.setHorizontalHeaderLabels(_OVERVIEW_HEADERS)
         self._configure_table(self.overview_table)
-        self.overview_table.horizontalHeader().setSectionResizeMode(
-            0, QtWidgets.QHeaderView.ResizeToContents
-        )
-        self.overview_table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.Stretch
+        self.overview_table.setContextMenuPolicy(QtCore.Qt.ActionsContextMenu)
+        self._overview_columns = TableColumns(
+            self.overview_table, layout=layouts.overview, fill=1
         )
         # Every value whole: a long one wraps and its row grows, and re-wraps
         # when the window is resized. A one-line row cut "Frameworks" to its
@@ -1021,7 +1073,6 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         copy_action.setShortcutContext(QtCore.Qt.WidgetShortcut)
         copy_action.triggered.connect(self.copy_selected_overview)
         self.overview_table.addAction(copy_action)
-        self.overview_table.setContextMenuPolicy(QtCore.Qt.ActionsContextMenu)
         self.addTab(_details_page(self.overview_table), "Details")
 
         transcript_page = QtWidgets.QWidget()
@@ -1038,12 +1089,12 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
 
         self.transcripts_table = _TranscriptsTable()
         self._configure_table(self.transcripts_table)
-        transcript_header = self.transcripts_table.horizontalHeader()
-        for column in range(5):
-            transcript_header.setSectionResizeMode(
-                column, QtWidgets.QHeaderView.ResizeToContents
-            )
-        transcript_header.setSectionResizeMode(5, QtWidgets.QHeaderView.Stretch)
+        self._transcript_columns = TableColumns(
+            self.transcripts_table,
+            layout=layouts.transcripts,
+            fill=5,
+            fixed_first=_TRANSCRIPT_CHECK_COLUMN,
+        )
         self.transcripts_table.currentCellChanged.connect(
             self._show_selected_transcript
         )
@@ -1206,6 +1257,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             else:
                 display = str(value)
             self.overview_table.setItem(row, 1, QtWidgets.QTableWidgetItem(display))
+        self._overview_columns.fit()
 
     def copy_selected_overview(self) -> None:
         """Copy the selected Details cells: a row's cells by tab, rows by line."""
@@ -1217,7 +1269,10 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             return
         copy_text(
             "\n".join(
-                "\t".join(cells[row][column] for column in sorted(cells[row]))
+                "\t".join(
+                    cells[row][column]
+                    for column in sorted(cells[row], key=table.visualColumn)
+                )
                 for row in sorted(cells)
             )
         )
@@ -1271,6 +1326,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             else ""
         )
         previous_scroll = self.transcripts_table.verticalScrollBar().value()
+        previous_x = self.transcripts_table.horizontalScrollBar().value()
         # A tick survives a rebuild while its row still shows the same text:
         # a live run rebuilds the list per finished case, and its finish
         # loads the stored entry, whose rows carry the same keys.
@@ -1282,9 +1338,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
         for row, (case, run, transcript, consistency, case_index) in enumerate(
             transcript_rows
         ):
-            preview = " ".join(transcript.split())
-            if len(preview) > 140:
-                preview = f"{preview[:137].rstrip()}..."
+            preview = transcript_preview(transcript)
             if run is None:
                 reason = " ".join(str(case.error or "no run finished").split())
                 preview = f"Failed: {reason}"
@@ -1300,7 +1354,8 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             ]
             for column, value in enumerate(values):
                 item = QtWidgets.QTableWidgetItem(value)
-                item.setToolTip(value)
+                if column != 5 or not transcript:
+                    item.setToolTip(value)
                 if column == 0:
                     item.setData(QtCore.Qt.UserRole, transcript)
                     label = f"{case.model} · {device}"
@@ -1340,6 +1395,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
                 box.setToolTip(values[5])
                 box.setData(QtCore.Qt.AccessibleTextRole, values[5])
             self.transcripts_table.setItem(row, _TRANSCRIPT_CHECK_COLUMN, box)
+        self._transcript_columns.fit()
         self._building_transcript_rows = False
         self._on_transcript_checks_changed()
 
@@ -1357,6 +1413,7 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             self.transcripts_table.selectRow(restored if restored >= 0 else 0)
             if restored >= 0:
                 restore_vertical_scrollbar(self.transcripts_table, previous_scroll)
+                self.transcripts_table.horizontalScrollBar().setValue(previous_x)
             self._show_selected_transcript()
         else:
             self.transcript_text.clear()
@@ -1537,56 +1594,19 @@ class _BenchmarkDetailsView(QtWidgets.QTabWidget):
             self.compare_window.set_run_title(title)
 
 
-class BenchmarkResultsColumnLayout(QtCore.QObject):
-    """The results columns' widths and order as the user last arranged them.
-
-    One instance per settings dialog, shared by the tab's panel and every
-    results window it opens, as a template: a view copies it once, when it is
-    built, and updates the template when a column is moved or resized.
-    So the next window starts like the view arranged last, and no view that
-    is already open changes because another was arranged (a width dragged in
-    one window reached the others at their next redraw, a sort click or a
-    live case). The shared timer keeps writes off the mouse-move path.
-    """
+class BenchmarkResultsColumnLayout(ColumnLayout):
+    """The results tab and its pop-outs share the most recent arrangement."""
 
     def __init__(self) -> None:
-        super().__init__()
-        self._store = BenchmarkUIStateStore()
-        self.widths, self.order = self._store.columns(_BENCHMARK_RESULT_COLUMNS)
-        self._save_pending = False
-        self._save_timer = QtCore.QTimer(self)
-        self._save_timer.setSingleShot(True)
-        self._save_timer.setInterval(250)
-        self._save_timer.timeout.connect(self._save)
-        QtWidgets.QApplication.instance().aboutToQuit.connect(self.flush)
-
-    def update(self, widths: dict[int, int], order: list[int]) -> None:
-        self.widths = widths.copy()
-        self.order = order.copy()
-        self._save_pending = True
-        self._save_timer.start()
-
-    def flush(self) -> None:
-        # Qt can destroy the timer before a results panel's last hide event.
-        if shiboken6.isValid(self._save_timer):
-            self._save_timer.stop()
-        if self._save_pending:
-            self._save()
-
-    def _save(self) -> None:
-        if self.widths or self.order:
-            saved = self._store.save_columns(
-                _BENCHMARK_RESULT_COLUMNS, self.widths, self.order
-            )
-        else:
-            saved = self._store.clear_columns()
-        self._save_pending = not saved
-
-    def reset(self) -> None:
-        self.widths.clear()
-        self.order.clear()
-        self._save_pending = True
-        self.flush()
+        super().__init__(_BENCHMARK_RESULT_COLUMNS, BenchmarkUIStateStore())
+        self.overview = ColumnLayout(
+            _OVERVIEW_HEADERS,
+            BenchmarkUIStateStore(column_key="benchmark_details_columns"),
+        )
+        self.transcripts = ColumnLayout(
+            _TRANSCRIPT_HEADERS,
+            BenchmarkUIStateStore(column_key="benchmark_transcript_columns"),
+        )
 
 
 class BenchmarkResultsPanel(QtWidgets.QWidget):
@@ -1612,12 +1632,6 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._benchmark_results_cases: list[BenchmarkCase] = []
         self._benchmark_results_sort: tuple[int, QtCore.Qt.SortOrder] | None = None
         self._column_layout = column_layout or BenchmarkResultsColumnLayout()
-        # This view's own arrangement, from the template as it is now.
-        self._column_widths = dict(self._column_layout.widths)
-        self._column_order = list(self._column_layout.order)
-        # True while the panel itself sizes or moves columns, so only what the
-        # user does is remembered as their arrangement.
-        self._arranging_columns = False
         # The model names a running benchmark will show (`begin_run`): the
         # Model column is sized for them from the start, so a case arriving
         # mid-run never widens it and moves the columns right of it.
@@ -1681,14 +1695,9 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         # it; nothing stretches, so the spare width of a wide window lies after
         # the last column. With Model stretching, a maximised window put the
         # model names at the far left and their figures at the far right.
-        # `_fit_result_columns` sizes the columns the user has not resized.
+        # TableColumns sizes the columns the user has not resized.
         # "Device", not "Resolved Device" (its tooltip says resolved): the
         # long caption alone took 54 px.
-        results_header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
-        results_header.setStretchLastSection(False)
-        results_header.setSectionsMovable(True)
-        results_header.sectionResized.connect(self._remember_column_width)
-        results_header.sectionMoved.connect(self._remember_column_order)
         results_header.setSectionsClickable(True)
         # Switched on once and left on: every header's content width includes
         # the arrow's space only while the flag is on (measured on the `#`
@@ -1697,24 +1706,14 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         # instead, which paints no arrow at all.
         results_header.setSortIndicatorShown(True)
         results_header.sectionClicked.connect(self._on_header_clicked)
-        self._column_menu = QtWidgets.QMenu(results_header)
-        self._column_menu.addAction("Reset columns", self._reset_columns)
-        results_header.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
-        results_header.customContextMenuRequested.connect(self._open_column_menu)
-        column_menu_shortcut = QtGui.QShortcut(
-            QtGui.QKeySequence("Shift+F10"), self._results_table
-        )
-        column_menu_shortcut.setContext(QtCore.Qt.WidgetShortcut)
-        column_menu_shortcut.activated.connect(
-            lambda: self._open_column_menu(QtCore.QPoint(0, results_header.height()))
-        )
         self._apply_sort_indicator()
         _keep_vertical_scrollbar_beside_rows(self._results_table)
-        self._apply_column_order()
-        self._fit_result_columns(grow_only=False)
+        self._columns = TableColumns(
+            self._results_table, layout=self._column_layout, minimums=self._model_width
+        )
         self._splitter.addWidget(self._results_table)
 
-        self._details_view = _BenchmarkDetailsView()
+        self._details_view = _BenchmarkDetailsView(layouts=self._column_layout)
         # The tab bar and two overview rows (see the results table).
         self._details_view.setMinimumHeight(_BENCHMARK_DETAILS_MINIMUM_HEIGHT_PX)
         self._splitter.addWidget(self._details_view)
@@ -1773,42 +1772,8 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
         self._render(grow_only=False)
         self._details_view.clear()
 
-    def showEvent(self, event: QtGui.QShowEvent) -> None:
-        # Measured again once polished: the header's padding comes from the
-        # stylesheet, and widths taken before the first show came out short.
-        super().showEvent(event)
-        self._fit_result_columns(grow_only=True)
-
-    def hideEvent(self, event: QtGui.QHideEvent) -> None:
-        if not event.spontaneous():
-            self._column_layout.flush()
-        super().hideEvent(event)
-
-    def _fit_result_columns(self, *, grow_only: bool) -> None:
-        """Size each column the user has not resized to its content.
-
-        The content is the wider of the header (sort arrow included) and the
-        widest cell; for the Model column also the names a running benchmark
-        reserved. A column the user dragged keeps the width they gave it.
-        """
-        table = self._results_table
-        header = table.horizontalHeader()
-        self._arranging_columns = True
-        try:
-            for column in range(table.columnCount()):
-                width = self._column_widths.get(column)
-                if width is None:
-                    width = max(
-                        header.sectionSizeFromContents(column).width(),
-                        table.sizeHintForColumn(column),
-                    )
-                    if column == _BENCHMARK_RESULT_MODEL_COLUMN:
-                        width = max(width, self._reserved_model_names_width())
-                    if grow_only:
-                        width = max(width, header.sectionSize(column))
-                header.resizeSection(column, width)
-        finally:
-            self._arranging_columns = False
+    def _model_width(self) -> dict[int, int]:
+        return {_BENCHMARK_RESULT_MODEL_COLUMN: self._reserved_model_names_width()}
 
     def _reserved_model_names_width(self) -> int:
         """The Model cells the reserved names will need, measured as cells.
@@ -1827,45 +1792,6 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
             probe.setItem(row, 0, QtWidgets.QTableWidgetItem(name))
         probe.ensurePolished()
         return probe.sizeHintForColumn(0)
-
-    def _apply_column_order(self) -> None:
-        header = self._results_table.horizontalHeader()
-        order = self._column_order or range(header.count())
-        self._arranging_columns = True
-        try:
-            for visual, logical in enumerate(order):
-                header.moveSection(header.visualIndex(logical), visual)
-        finally:
-            self._arranging_columns = False
-
-    def _remember_column_width(self, column: int, _old: int, new: int) -> None:
-        if not self._arranging_columns:
-            self._column_widths[int(column)] = int(new)
-            self._publish_column_arrangement()
-
-    def _remember_column_order(self, *_args: int) -> None:
-        if self._arranging_columns:
-            return
-        header = self._results_table.horizontalHeader()
-        self._column_order = [
-            header.logicalIndex(visual) for visual in range(header.count())
-        ]
-        self._publish_column_arrangement()
-
-    def _publish_column_arrangement(self) -> None:
-        """This view's arrangement becomes the one the next view starts from."""
-        self._column_layout.update(self._column_widths, self._column_order)
-
-    def _open_column_menu(self, pos: QtCore.QPoint) -> None:
-        header = self._results_table.horizontalHeader()
-        self._column_menu.popup(header.viewport().mapToGlobal(pos))
-
-    def _reset_columns(self) -> None:
-        self._column_widths.clear()
-        self._column_order.clear()
-        self._apply_column_order()
-        self._fit_result_columns(grow_only=False)
-        self._column_layout.reset()
 
     def set_status_text(self, text: str) -> None:
         """Show an interim line where a complete entry would go."""
@@ -1904,7 +1830,7 @@ class BenchmarkResultsPanel(QtWidgets.QWidget):
                     # Whole on hover where a column the user narrowed elides it.
                     item.setToolTip(value)
                 table.setItem(row, column, item)
-        self._fit_result_columns(grow_only=grow_only)
+        self._columns.fit(grow_only=grow_only)
 
     def _on_header_clicked(self, column: int) -> None:
         self._benchmark_results_sort = _next_benchmark_sort_state(
@@ -2221,9 +2147,11 @@ class _BenchmarkMixin:
         # bar's arrival now moves nothing but the end of that column.
         # Widths come from `_pin_benchmark_history_columns`, which needs the
         # polished table.
-        history_header = self.benchmark_history_list.horizontalHeader()
-        history_header.setSectionResizeMode(
-            _BENCHMARK_HISTORY_MODELS_COLUMN, QtWidgets.QHeaderView.Stretch
+        self.benchmark_history_list.setWordWrap(False)
+        self._history_columns = TableColumns(
+            self.benchmark_history_list,
+            layout="benchmark_history_columns",
+            fill=_BENCHMARK_HISTORY_MODELS_COLUMN,
         )
         self.benchmark_history_list.itemSelectionChanged.connect(
             self._on_benchmark_history_selection_changed
@@ -2754,12 +2682,10 @@ class _BenchmarkMixin:
         # By row, not by pixel: per pixel a wheel notch moved 17 px against
         # 20 px rows, so the list stopped with the top row cut in half.
         table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerItem)
-        plan_header = table.horizontalHeader()
-        for column in range(_BENCHMARK_PLAN_STATUS_COLUMN):
-            plan_header.setSectionResizeMode(
-                column, QtWidgets.QHeaderView.ResizeToContents
-            )
-        plan_header.setStretchLastSection(True)
+        table.setWordWrap(False)
+        self._plan_columns = TableColumns(
+            table, layout="benchmark_plan_columns", fill=_BENCHMARK_PLAN_STATUS_COLUMN
+        )
         _keep_vertical_scrollbar_beside_rows(table)
         # The window's flexible part: it grows and shrinks with the window
         # down to a few rows, and only below that does the content scroll.
@@ -2901,6 +2827,7 @@ class _BenchmarkMixin:
                 item = QtWidgets.QTableWidgetItem(value)
                 item.setToolTip(value)
                 table.setItem(row, column, item)
+        self._plan_columns.fit()
         self._benchmark_plan_count = len(planned)
         self._refresh_benchmark_plan_caption()
 
@@ -2998,13 +2925,9 @@ class _BenchmarkMixin:
         header = table.horizontalHeader()
         header.ensurePolished()
         metrics = table.fontMetrics()
-        # The item's margin on both sides, plus the pixel the grid line takes
-        # from every column: without it the widest date and status lost their
-        # last characters to an ellipsis, one pixel short (what
-        # `QTableView.sizeHintForColumn` adds when the grid is shown).
-        text_margin = 2 * (
-            table.style().pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin) + 1
-        ) + (1 if table.showGrid() else 0)
+        # Windows can inset the text further than sizeHintForColumn reports,
+        # particularly for dates. Keep the same margin as the recovery table.
+        text_margin = table_cell_padding(table)
         digit = max("0123456789", key=metrics.horizontalAdvance)
         widest_values = {
             _BENCHMARK_HISTORY_RECORDED_COLUMN: (
@@ -3016,23 +2939,16 @@ class _BenchmarkMixin:
                 BENCHMARK_STATUS_LABELS.values(), key=metrics.horizontalAdvance
             ),
         }
-        for column, sample in widest_values.items():
-            header.setSectionResizeMode(column, QtWidgets.QHeaderView.Fixed)
-            header.resizeSection(
-                column,
-                max(
-                    header.sectionSizeFromContents(column).width(),
-                    metrics.horizontalAdvance(sample) + text_margin,
-                ),
-            )
-        header.setSectionResizeMode(
-            _BENCHMARK_HISTORY_AUDIO_COLUMN, QtWidgets.QHeaderView.Interactive
-        )
-        header.resizeSection(
-            _BENCHMARK_HISTORY_AUDIO_COLUMN,
+        widths = {
+            column: metrics.horizontalAdvance(sample) + text_margin
+            for column, sample in widest_values.items()
+        }
+        widths[_BENCHMARK_HISTORY_AUDIO_COLUMN] = (
             _BENCHMARK_HISTORY_AUDIO_CHARACTERS * metrics.averageCharWidth()
-            + text_margin,
+            + text_margin
         )
+        self._history_columns.defaults = widths
+        self._history_columns.fit()
 
     def _pin_benchmark_header_row_height(self) -> None:
         """Match the status label and the bar to the button as it renders.
@@ -4241,6 +4157,8 @@ class _BenchmarkMixin:
         if not hasattr(self, "benchmark_history_list"):
             return
         previous_scroll = self.benchmark_history_list.verticalScrollBar().value()
+        horizontal = self.benchmark_history_list.horizontalScrollBar()
+        previous_x = horizontal.value()
         # The shown run stays selected across a rebuild, so the list and
         # Results keep naming the same run.
         if select_entry is None:
@@ -4294,6 +4212,7 @@ class _BenchmarkMixin:
         if selected_row >= 0:
             self.benchmark_history_list.setCurrentRow(selected_row)
         restore_vertical_scrollbar(self.benchmark_history_list, previous_scroll)
+        horizontal.setValue(previous_x)
         self._update_benchmark_action_row()
         self._show_benchmark_empty_state_if_idle()
 

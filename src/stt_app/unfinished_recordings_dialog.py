@@ -28,6 +28,7 @@ from .settings_dialog_helpers import (
     _emit_background_signal,
     exception_reason,
 )
+from .table_columns import TableColumns, table_cell_padding
 from .transcript_history import (
     RecoveryAlreadyTranscribedError,
     RecoveryAudioLinkedError,
@@ -195,8 +196,9 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(QtCore.Qt.ElideRight)
-        header = self.table.horizontalHeader()
-        header.setStretchLastSection(True)
+        self._columns = TableColumns(
+            self.table, layout="unfinished_columns", fill=len(_COLUMNS) - 1
+        )
         for row, recording in enumerate(self._recordings):
             recorded = (
                 recording.recorded_at.strftime("%Y-%m-%d %H:%M:%S")
@@ -307,12 +309,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
         # Under Windows, ResizeToContents can elide the timestamp and the
         # unit of a file size. Measure the final table font and reserve the
         # delegate's item padding before giving Status the remaining space.
-        header = self.table.horizontalHeader()
         metrics = self.table.fontMetrics()
-        # Windows 11 indents each side by 9 px even when the focus
-        # margin is just 2 px. Leave room for the grid and rounding too.
-        margin = self.table.style().pixelMetric(QtWidgets.QStyle.PM_FocusFrameHMargin)
-        padding = 2 * max(9, margin + 1) + 2
+        padding = table_cell_padding(self.table)
         for column in range(len(_COLUMNS) - 1):
             value_width = max(
                 (
@@ -321,9 +319,8 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
                 ),
                 default=0,
             )
-            header.resizeSection(
-                column, max(header.sectionSizeHint(column), value_width + padding)
-            )
+            self._columns.defaults[column] = value_width + padding
+        self._columns.fit()
         row_height = self.table.verticalHeader().defaultSectionSize()
         frame = self.table.frameWidth() * 2
         self.table.setFixedHeight(
@@ -332,7 +329,19 @@ class UnfinishedRecordingsDialog(QtWidgets.QDialog):
             + frame
         )
         layout.activate()
-        self.setFixedSize(width, layout.sizeHint().height())
+        self.setMinimumWidth(width)
+        self.setFixedHeight(layout.sizeHint().height())
+        self.resize(width, self.height())
+        self._rows_height = self.table.height()
+        self._dialog_height = self.height()
+        self.table.horizontalScrollBar().rangeChanged.connect(self._fit_scrollbar)
+        self._fit_scrollbar()
+
+    def _fit_scrollbar(self) -> None:
+        bar = self.table.horizontalScrollBar()
+        extra = bar.sizeHint().height() if bar.maximum() > 0 else 0
+        self.table.setFixedHeight(self._rows_height + extra)
+        self.setFixedHeight(self._dialog_height + extra)
 
     # -- rows ---------------------------------------------------------------
 
