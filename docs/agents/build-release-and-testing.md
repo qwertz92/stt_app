@@ -92,6 +92,13 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/build-release-and-
   - Use `main` for the release-candidate dry run. A manual dispatch on a
     tag also creates an artifact only. The publish step on a tag push
     verifies that the remote tag exists.
+  - On a disposable x64 runner, the manual run installs the pinned v0.17.0
+    installer and then that exact candidate in the same folder. It checks
+    profile survival before starting the candidate, then the running version,
+    preserved settings and Gemini migration. The old installer digest comes
+    from GitHub release asset 857592168, independently of the download. Keep
+    this job read-only and separate from publishing. Never run an installation
+    probe against the developer's desktop.
   - The manual run also installs that exact artifact on a Windows ARM64
     runner. It checks the SHA-256 sum and runs the packaged benchmark worker
     with an explicit ARM64 Node override and with both architectures on PATH.

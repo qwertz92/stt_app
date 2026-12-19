@@ -222,6 +222,38 @@ jobs:
               Assert-LastExitCode 'gh release create'
           }
 
+  test-windows-upgrade:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-windows-release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: stt_app-windows-release
+          path: release-artifacts
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Fetch the pinned v0.17.0 installer
+        shell: pwsh
+        run: |
+          curl.exe --fail --location --retry 2 --max-time 180 --proto "=https" `
+            --output "$env:RUNNER_TEMP\baseline.exe" `
+            https://github.com/qwertz92/stt_app/releases/download/v0.17.0/stt_app-win-x64-setup.exe
+      - name: Verify the installers and upgrade a synthetic profile
+        shell: pwsh
+        run: |
+          python -S scripts/check_windows_upgrade.py `
+            --baseline "$env:RUNNER_TEMP\baseline.exe" `
+            --portable release-artifacts/stt_app-win-x64.zip `
+            --installer release-artifacts/installer/stt_app-win-x64-setup.exe
+
   test-windows-arm64:
     if: github.event_name == 'workflow_dispatch'
     needs: build-windows-release

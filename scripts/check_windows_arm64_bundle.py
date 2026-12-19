@@ -34,16 +34,26 @@ COHERE_FIXTURE_FILES = (
 )
 
 
-def install_bundle(installer: Path, sandbox: Path, env: dict[str, str]) -> Path:
-    checksum = installer.with_suffix(".exe.sha256")
-    expected = _expected_sha256(checksum.read_bytes())
+def install_bundle(
+    installer: Path,
+    sandbox: Path,
+    env: dict[str, str],
+    *,
+    pinned_digest: str | None = None,
+    upgrade: bool = False,
+) -> Path:
+    expected = pinned_digest or _expected_sha256(
+        installer.with_suffix(".exe.sha256").read_bytes()
+    )
     with installer.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if actual != expected:
-        raise ValueError(f"{installer.name} SHA-256 does not match the sidecar")
+        raise ValueError(f"{installer.name} SHA-256 does not match the expected digest")
 
     install_dir = sandbox / "installed"
-    setup_log = sandbox / "setup.log"
+    setup_log = sandbox / ("upgrade.log" if upgrade else "setup.log")
+    # An upgrade must find the earlier non-default directory by AppId.
+    directory = [] if upgrade else [f"/DIR={install_dir}"]
     result = common.run_child(
         [
             str(installer),
@@ -52,7 +62,7 @@ def install_bundle(installer: Path, sandbox: Path, env: dict[str, str]) -> Path:
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/TASKS=",
-            f"/DIR={install_dir}",
+            *directory,
             f"/LOG={setup_log}",
         ],
         env=env,

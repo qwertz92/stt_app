@@ -136,11 +136,11 @@ Output:
 The test suite drives fakes of the clipboard, of file locks, of the provider
 SDKs and of the packaged executable. Four scripts run the same code against
 the real thing. Each prints one `OK` / `FAIL` / `SKIP` line per check and a
-`SUMMARY` line, and exits 0 (at least one check ran and none failed), 1 (a
-check failed, or the script itself crashed or was interrupted -- recorded as a
-failed check, so the `SUMMARY` line and the report still exist) or 2 (nothing
-was measured: this machine cannot run it, or every check was skipped, for
-example because no provider key is stored). Each works in a throwaway
+`SUMMARY` line once the run has started. Exit code 0 means at least one check
+ran and none failed. Exit code 1 means a check failed or the script stopped
+unexpectedly. Exit code 2 means nothing was measured. For example, an
+unreadable profile stops the provider check with a fresh `SKIP` report and a
+`NOTHING MEASURED` summary. Each works in a throwaway
 `APPDATA` so the real `%APPDATA%\stt_app` is unreachable, and writes its
 evidence to `--report`.
 
@@ -174,7 +174,16 @@ failed on a test that only the runner's smaller screen exposes, which no local
 check can reproduce; `docs/agents/build-release-and-testing.md` has the
 details and what the dry run does not cover.
 
-An upgrade over an older installation requires a separate manual check.
+The manual workflow also upgrades a disposable Windows x64 installation of
+v0.17.0 with the candidate. It verifies both installers, the running version
+and migration of a synthetic profile. It does not use a real microphone,
+user recordings or credentials. Other upgrade paths still need manual checks.
+
+#### Azure and custom endpoint keys when upgrading or rolling back
+
+After upgrading from v0.17.0, an existing key for **Azure LLM Speech** or **Custom endpoint** still works with its saved destination. If you move to a different destination, verify the URL in **Settings → Providers**, enter the key issued for that destination, select **Save API Keys**, and use **Test** on the provider's row. Saving the key in the new version binds it to that destination.
+
+Before rolling back to v0.17.0, make sure you can retrieve any affected keys from the provider or your password manager. Quit the newer app and start v0.17.0. That version rejects a key re-saved by the newer app because it reads the destination-bound record as an invalid HTTP header value. In v0.17.0, verify the intended endpoint in **Settings → Providers**, enter the key directly in the masked field, select **Save API Keys**, and use **Test** on the provider's row. If you upgrade again, re-enter and save the key in the newer version to restore its destination binding.
 
 ### Phase 2: Publish official GitHub Releases from tags
 

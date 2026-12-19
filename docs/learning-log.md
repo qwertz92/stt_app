@@ -2,6 +2,20 @@
 
 Project history, decisions, and operational learnings. Referenced by `AGENTS.md` and `docs/agents/`.
 
+## 2026-12-19. Test model migrations at the point of selection
+
+A replacement persisted correctly but a typed OpenRouter ID left its old
+description on screen. Exercise the text edit, list refresh, re-transcription
+and next launch separately. A direct provider and an aggregator can offer
+different model generations and prices. Keep the aggregator's mapping scoped
+to its own catalog.
+
+An interrupted release check previously left a successful report from the
+last run. Start the report before checking the clip, the saved routes and
+clipboard access. Treat an unwritable destination as an explicit failure.
+For an installer upgrade, let Inno Setup rediscover a non-default directory
+and verify the installed executable against the portable build.
+
 ## 2026-12-18. Count whole sentences separately from word errors
 
 The [local model comparison](agents/local-models-and-downloads.md#german-repetition-comparison)

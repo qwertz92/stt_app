@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import importlib.util
 import json
 import sys
@@ -25,6 +26,38 @@ def _load_script():
 
 
 script = _load_script()
+
+
+def test_upgrade_verifies_both_installers_and_relies_on_the_previous_directory(
+    tmp_path, monkeypatch
+):
+    import check_windows_upgrade as upgrade
+
+    installer = tmp_path / "test.exe"
+    installer.write_bytes(b"fixture")
+    digest = hashlib.sha256(b"fixture").hexdigest()
+    checksum = installer.with_suffix(".exe.sha256")
+    checksum.write_text(digest, encoding="ascii")
+    calls = []
+
+    def install(command, **_kwargs):
+        calls.append(command)
+        destination = tmp_path / "installed"
+        destination.mkdir(exist_ok=True)
+        (destination / "stt_app.exe").touch()
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(upgrade.common, "run_child", install)
+    with pytest.raises(ValueError, match="SHA-256"):
+        upgrade.install_bundle(installer, tmp_path, {}, pinned_digest="0" * 64)
+    upgrade.install_bundle(installer, tmp_path, {}, pinned_digest=digest)
+    upgrade.install_bundle(installer, tmp_path, {}, upgrade=True)
+    installer.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256"):
+        upgrade.install_bundle(installer, tmp_path, {}, upgrade=True)
+    assert len(calls) == 2
+    assert f"/DIR={tmp_path / 'installed'}" in calls[0]
+    assert not any(arg.startswith("/DIR=") for arg in calls[1])
 
 
 def test_the_default_model_is_one_of_the_preferred_models():
