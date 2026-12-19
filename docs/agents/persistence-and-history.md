@@ -487,8 +487,10 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
   was answered instead of the newest dictation's archive file); a move never
   replaces an existing file.
 - **Ask about unresolved audio without implying that the app crashed**
-  (2026-12-18). The silence gate can also leave a very quiet WAV for
-  recovery. For one file, Transcribe and Discard recording need no selection.
+  (2026-12-18). An ordinary `skipped` recording stays in the managed slot
+  outside the startup notice. Previously saved WAVs and statuses retain
+  their existing recovery behavior. For one file, Transcribe and Discard
+  recording need no selection.
   With several, Discard selected acts only on actionable rows. Require a
   default-No confirmation before deleting recovery files. Ask again next
   start changes nothing. A failed History write offers Copy transcript and
@@ -546,8 +548,9 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     recording whose loudest 100 ms is below `AUDIO_NO_SIGNAL_LEVEL` (muted
     or dead microphone, `docs/agents/audio-capture.md`), logged
     `recording_not_archived reason=no_signal`. A recording with signal that
-    the silence gate rejects is archived as before (the gate can be wrong
-    about quiet speech); the managed slot keeps every recording as before.
+    the silence gate rejects is retained in the managed slot. With archiving
+    on, save a kept copy outside the quota because the gate can be wrong
+    about quiet speech.
     Cost: one more level scan at the stop with the archive on (0.7 / 5.6 /
     26 ms for 10 s / 60 s / 5 min, measured 2026-11-24 on HomeBase).
   - **D2 -- the count never deletes a file still needed**:
@@ -642,6 +645,30 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/persistence-and-hi
     2026-11-25). Kept on the Qt thread: five 10-minute recordings pending at
     once is rare, and a write off the thread would race the slot write it
     must precede.
+    A quiet recording with signal intentionally skipped by the gate can be
+    transcribed through Use last recording while it occupies the slot. It
+    takes priority over an archive with a newer modification time. With
+    archiving on, try to write `kept_*.wav` even if saving the skip status
+    fails. On rotation, verify the kept copy by bytes or write it if needed.
+    It records the recording time and language and stays outside the startup
+    notice and archive count. Use the profile's default recordings folder
+    when archiving is off or its configured folder refuses a copy. If the
+    kept copy cannot be written, verify or write an unfinished recovery copy
+    before replacing the old slot. If neither copy works, preserve the old
+    slot. If the new gated capture cannot be saved to the slot or as a kept
+    WAV, attempt recovery immediately under its own ID and offer Retry. If
+    recovery also fails, tell the tray that the new audio is held in memory.
+    A gated interruption with signal whose slot save failed takes that same immediate
+    recovery path with its recording time and language.
+    Reuse a byte-identical local fallback even if the configured folder is
+    writable again. A symlink can point to the slot being rotated and never
+    proves that an independent kept copy exists. The Import Audio folder
+    button and the initial file picker open the local folder while automatic
+    archiving is disabled. A previously selected file still takes priority.
+    Starting an explicit import from either the default or the configured
+    folder can resolve a matching capture even if archiving has since been
+    switched off. Verify ID and bytes as for a prunable archive. The kept
+    file itself stays outside pruning, including after a partial import.
   - **D5 -- the startup slot check matches by recording id only**
     (`main._last_recording_already_transcribed`). The 0-180 s timestamp
     guess (from 2026-03-29, when entries began carrying the id) completed a

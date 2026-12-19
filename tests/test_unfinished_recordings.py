@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from stt_app.unfinished_recordings import UnfinishedRecordingStore
+from stt_app.unfinished_recordings import UnfinishedRecordingStore, save_kept_recording
 
 
 def _wav(seconds: float, rate: int = 16000) -> bytes:
@@ -18,6 +18,65 @@ def _wav(seconds: float, rate: int = 16000) -> bytes:
         handle.setframerate(rate)
         handle.writeframes(b"\x00\x00" * int(seconds * rate))
     return buffer.getvalue()
+
+
+def test_a_verified_kept_copy_is_reused_after_a_name_collision(tmp_path):
+    details = {
+        "recording_id": "recording-1",
+        "recorded_at": datetime.fromisoformat("2026-10-09T14:03:12"),
+        "language_mode": "de",
+    }
+    first = save_kept_recording(tmp_path, _wav(1), **details)
+    second = save_kept_recording(tmp_path, _wav(2), **details)
+    assert first != second
+    assert save_kept_recording(tmp_path, _wav(2), **details) == second
+    assert set(tmp_path.glob("kept_*.wav")) == {first, second}
+    # Reaching the archive again must not duplicate a verified fallback.
+    archive = tmp_path / "archive"
+    assert (
+        save_kept_recording(archive, _wav(2), previous_directory=tmp_path, **details)
+        == second
+    )
+    assert not archive.exists()
+
+
+def test_an_unreadable_fallback_does_not_block_the_configured_archive(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "fallback"
+    archive = tmp_path / "archive"
+    is_link = type(folder).is_symlink
+
+    def inaccessible(path):
+        if path.parent == folder:
+            raise PermissionError("locked")
+        return is_link(path)
+
+    monkeypatch.setattr(type(folder), "is_symlink", inaccessible)
+    saved = save_kept_recording(
+        archive,
+        _wav(1),
+        previous_directory=folder,
+        recording_id="recording-1",
+        recorded_at=datetime.fromisoformat("2026-10-09T14:03:12"),
+        language_mode="de",
+    )
+    assert saved.parent == archive
+    assert saved.read_bytes() == _wav(1)
+
+
+def test_a_kept_link_back_to_the_slot_is_not_a_backup(tmp_path, monkeypatch):
+    details = {
+        "recording_id": "recording-1",
+        "recorded_at": datetime.fromisoformat("2026-10-09T14:03:12"),
+        "language_mode": "de",
+    }
+    target = save_kept_recording(tmp_path, _wav(1), **details)
+    # Windows developer mode is optional. Simulate the reported link bit.
+    monkeypatch.setattr(type(target), "is_symlink", lambda path: path == target)
+    backup = save_kept_recording(tmp_path, _wav(1), **details)
+    target.write_bytes(_wav(2))
+    assert backup.read_bytes() == _wav(1)
 
 
 def test_a_saved_recording_is_listed_with_its_time_length_and_size(tmp_path):

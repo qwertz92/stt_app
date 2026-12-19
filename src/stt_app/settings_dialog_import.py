@@ -115,11 +115,13 @@ class _ImportTabMixin:
             "Open recordings folder"
         )
         self.import_open_recordings_button.setToolTip(
-            "Open the folder that stores archived recordings.\n"
-            f"It only fills up while '{self.save_all_recordings_checkbox.text()}' "
-            "is enabled."
+            f"With '{self.save_all_recordings_checkbox.text()}' enabled, open the archive.\n"
+            "Otherwise open the local recordings folder. Quiet clips skipped by "
+            "the silence gate can be kept there as kept_*.wav outside the archive limit."
         )
-        self.import_open_recordings_button.clicked.connect(self._open_recordings_dir)
+        self.import_open_recordings_button.clicked.connect(
+            self._open_import_recordings_dir
+        )
         import_buttons.addWidget(self.import_file_button)
         import_buttons.addWidget(self.import_last_recording_button)
         import_buttons.addWidget(self.import_open_recordings_button)
@@ -192,21 +194,34 @@ class _ImportTabMixin:
         if path:
             self.recordings_dir_edit.setText(path)
 
-    def _open_recordings_dir(self) -> None:
-        target = self._effective_recordings_dir()
-        # The path is user-editable and may point at a disconnected share or a
-        # location this account cannot create. Failing here used to raise out
-        # of the Qt slot with nothing shown to the user.
+    def _open_import_recordings_dir(self) -> None:
+        self._open_recordings_dir(
+            local_only=not self.save_all_recordings_checkbox.isChecked()
+        )
+
+    def _recordings_folder_target(self, *, local_only: bool) -> str:
+        return (
+            str(default_recordings_dir())
+            if local_only
+            else self._effective_recordings_dir()
+        )
+
+    def _open_recordings_dir(self, *, local_only: bool = False) -> None:
+        # Even finding the profile can fail before the mkdir attempt.
+        target = "Recordings folder"
         try:
+            target = self._recordings_folder_target(local_only=local_only)
             Path(target).mkdir(parents=True, exist_ok=True)
         except (OSError, ValueError) as exc:
+            hint = (
+                "Check access to the local recordings folder."
+                if local_only
+                else "Pick a different recordings directory in the Audio tab."
+            )
             styled_message_box(
                 icon=QtWidgets.QMessageBox.Warning,
                 title="Recordings folder",
-                text=(
-                    f"This folder cannot be opened:\n{target}\n\n{exc}\n\n"
-                    "Pick a different recordings directory in the Audio tab."
-                ),
+                text=f"This folder cannot be opened:\n{target}\n\n{exc}\n\n{hint}",
                 buttons=QtWidgets.QMessageBox.Ok,
                 default_button=QtWidgets.QMessageBox.Ok,
                 parent=self,
@@ -237,24 +252,35 @@ class _ImportTabMixin:
         text = str(value or "").strip()
         return text or str(default_recordings_dir())
 
-    def _recordings_file_dialog_dir(self) -> str:
-        target = self._effective_recordings_dir()
+    def _recordings_file_dialog_dir(self, *, local_only: bool = False) -> str:
         try:
+            target = self._recordings_folder_target(local_only=local_only)
             Path(target).mkdir(parents=True, exist_ok=True)
-        except OSError:
+        except (OSError, ValueError):
+            try:
+                local = default_recordings_dir()
+            except OSError:
+                # Leave the initial folder to Qt if even profile lookup fails.
+                return ""
             try:
                 return str(recordings_dir())
             except OSError:
-                return str(default_recordings_dir().parent)
+                return str(local.parent)
         return target
 
     def _import_file_dialog_dir(self) -> str:
         selected = str(self._selected_import_file_path or "").strip()
         if selected:
             parent = Path(selected).parent
-            if parent.is_dir():
-                return str(parent)
-        return self._recordings_file_dialog_dir()
+            try:
+                if parent.is_dir():
+                    return str(parent)
+            except OSError:
+                # The previously selected volume is no longer accessible.
+                pass
+        return self._recordings_file_dialog_dir(
+            local_only=not self.save_all_recordings_checkbox.isChecked()
+        )
 
     def _archived_recordings_dir_for_selection(self) -> str | None:
         if not self.save_all_recordings_checkbox.isChecked():

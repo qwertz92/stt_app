@@ -22,7 +22,12 @@ from weakref import ref
 from PySide6 import QtCore, QtGui
 
 from . import audio_devices, local_runtime_support, silero_vad
-from .app_paths import ARCHIVED_RECORDING_NAME_RE, resolve_recordings_dir
+from .app_paths import (
+    ARCHIVED_RECORDING_NAME_RE,
+    KEPT_RECORDING_NAME_RE,
+    default_recordings_dir,
+    resolve_recordings_dir,
+)
 from .audio_capture import AudioCapture, AudioCaptureError, WarmMicrophoneStream
 from .audio_device_listener import (
     CHANGE_DEFAULT_DEVICE,
@@ -127,6 +132,7 @@ from .hotkey import (
 )
 from .last_recording_store import (
     SELECTED_RECORDING_UNAVAILABLE,
+    SKIPPED_RECORDING_STATUS,
     LastRecordingStore,
     ManagedRecordingSnapshot,
 )
@@ -198,6 +204,7 @@ from .unfinished_recordings import (
     UnfinishedRecordingStore,
     recording_audio_matches,
     recording_files_match,
+    save_kept_recording,
 )
 from .vad import EnergyVad, measure_peak_windowed_rms
 from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHelper
@@ -209,6 +216,7 @@ from .window_focus import FocusSignature, Win32WindowFocusHelper, WindowFocusHel
 _EMPTY_MODEL_TRANSCRIPT_MESSAGE = "The model returned no text for this recording."
 _ALL_TEXT_REMOVED_MESSAGE = "Personal Corrections removed all text."
 _STREAM_WRITE_FAILURE_MESSAGE = "The speech service failed while sending audio."
+_USE_LAST_RECORDING_PATH = "Settings -> Import Audio -> Use last recording"
 _UNVERIFIED_MANAGED_RECOVERY = (
     "The unfinished copy of the last recording could not be verified. "
     "Resolve the unfinished recording before importing this file."
@@ -4000,7 +4008,7 @@ class DictationController(QtCore.QObject):
         self.busy_overlay_error.emit(
             "The microphone stopped sending audio during the recording "
             "(disconnected or not responding), so the recording was ended. "
-            "What was recorded until then is being transcribed."
+            "Transcription can only use the audio received before the interruption."
         )
         self.stop_recording(drain=False)
         if warm_stream:
@@ -4395,9 +4403,8 @@ class DictationController(QtCore.QObject):
                     stream_push_failure, stopped_audio=(capture, wav_bytes)
                 )
                 return
-            persisted, source_audio_path = self._persist_and_archive_recording(
-                capture, wav_bytes, self._open_recording_language()
-            )
+            language = self._open_recording_language()
+            persisted = self._persist_last_recording_audio(wav_bytes, language)
             # The job's recording is the one this persist wrote, under the
             # id the write handed back. Registered from the store's slot, a
             # job whose write was refused -- a full disk, a locked file --
@@ -4414,6 +4421,22 @@ class DictationController(QtCore.QObject):
             # deleted that recording's audio and state (the wave-18 reach
             # lens, on the real store).
             source_recording_id = self._last_persisted_recording_id if persisted else ""
+            if (
+                wav_bytes
+                and not self._streaming_recording
+                and self._silence_gate_blocks(
+                    capture,
+                    wav_bytes,
+                    recording_id=source_recording_id,
+                    language=language,
+                    interrupted=not drain,
+                )
+            ):
+                self._active_batch_settings = None
+                return
+            source_audio_path = self._save_recording_artifacts(
+                capture, wav_bytes, recording_id=source_recording_id
+            )
 
             if self._streaming_recording:
                 self._focus_poll_timer.stop()
@@ -4467,10 +4490,6 @@ class DictationController(QtCore.QObject):
                 self._active_batch_settings = None
                 return
 
-            if self._silence_gate_blocks(wav_bytes, persisted=persisted):
-                self._active_batch_settings = None
-                return
-
             settings_snapshot = self._active_batch_settings or replace(self._settings)
             self._active_batch_settings = None
             if self._matching_model_preload_running(settings_snapshot):
@@ -4504,16 +4523,24 @@ class DictationController(QtCore.QObject):
                 )
                 QtCore.QTimer.singleShot(0, self.start_recording)
 
-    def _silence_gate_blocks(self, wav_bytes: bytes, *, persisted: bool) -> bool:
+    def _silence_gate_blocks(
+        self,
+        capture: AudioCapture,
+        wav_bytes: bytes,
+        *,
+        recording_id: str,
+        language: str,
+        interrupted: bool,
+    ) -> bool:
         """Skip transcription when the recording never rises above silence.
 
         Speech models hallucinate words from pure silence, so an opt-in gate
         checks the loudest 100 ms window of the recording against a
         user-tunable threshold (kept low so whispering still passes). The
         measured level is always logged so the threshold is easy to tune, and
-        a gated recording with input signal stays recoverable after the next
-        recording replaces the managed slot. Its session language travels
-        with it. A managed mark always names this recording's own ID.
+        a gated recording with input signal remains selectable in the managed
+        slot. Its session language travels with it when the slot rotates.
+        A managed mark always names this recording's own ID.
 
         A recording loud enough for the level gate is also scored by the
         Silero speech model (`silero_vad`, thresholds and their measurements
@@ -4573,17 +4600,16 @@ class DictationController(QtCore.QObject):
             # names the device instead.
             reason = "no_signal"
             detail = (
-                f"{_NO_SIGNAL_TEXT} Nothing was transcribed. Check that the "
+                f"{_NO_SIGNAL_TEXT} Transcription skipped. Check that the "
                 "microphone is connected, not muted, and selected in the "
                 "overlay's microphone menu or Settings -> Audio, then record "
                 "again."
             )
         elif peak_level < threshold:
             reason = "level"
-            store_text = "Recording skipped by the silence gate."
             detail = (
                 f"No speech detected (loudest 100 ms {peak_level:.4f}, gate "
-                f"{threshold:.4f}). Nothing was transcribed. If this "
+                f"{threshold:.4f}). Transcription skipped. If this "
                 "was speech, lower the silence gate in Settings -> Audio."
             )
         elif speech is not None and speech.no_speech:
@@ -4592,12 +4618,11 @@ class DictationController(QtCore.QObject):
                 speech.amplified.max_probability if speech.amplified else 0.0,
             )
             reason = "speech_check"
-            store_text = "Recording skipped by the speech check: no speech found."
             detail = (
                 "No speech detected (the speech check scored it at most "
                 f"{scored:.2f}, speech needs "
                 f"{speech.min_probability:.2f}; loudest 100 ms "
-                f"{peak_level:.4f}). Nothing was transcribed. If this "
+                f"{peak_level:.4f}). Transcription skipped. If this "
                 "was speech, switch the silence gate off in Settings -> Audio."
             )
         else:
@@ -4612,42 +4637,111 @@ class DictationController(QtCore.QObject):
             # did not run (`not_run`), which is not a failed model.
             speech_note if speech is None else f"{speech.natural.max_probability:.3f}",
         )
-        managed_id = self._last_persisted_recording_id if persisted else ""
-        if reason == "no_signal":
+        if interrupted and reason != "no_signal":
+            error = "The microphone stopped sending audio during the recording."
+            managed_id = recording_id
+            recording_id = managed_id or uuid4().hex
+            self._save_recording_artifacts(
+                capture, wav_bytes, recording_id=recording_id
+            )
             if managed_id:
+                self._hold_failed_audio_for_retry(wav_bytes, managed_id)
+                retry_detail = " Use Retry to transcribe the captured audio."
+                try:
+                    self._last_recording_store.mark_failed(
+                        error, expected_recording_id=managed_id
+                    )
+                except Exception:
+                    self._logger.exception("Failed to mark stalled recording")
+            else:
+                recorded_at = datetime.now()  # noqa: DTZ005 (local wall clock, as file names)
+                retry_detail = self._recover_gated_audio_for_retry(
+                    wav_bytes, recording_id, recorded_at, language
+                )
+            self._overlay.set_state(
+                "Error",
+                f"{error} Transcription skipped.{retry_detail}",
+            )
+            return True
+        if reason == "no_signal":
+            if recording_id:
                 try:
                     self._last_recording_store.mark_completed(
-                        expected_recording_id=managed_id
+                        expected_recording_id=recording_id
                     )
                 except Exception:
                     self._logger.exception(
                         "Failed to release a recording with no signal"
                     )
         else:
-            if managed_id:
-                try:
-                    self._last_recording_store.mark_canceled(
-                        store_text, expected_recording_id=managed_id
-                    )
-                except Exception:
-                    self._logger.exception("Failed to mark silence-gated recording")
-            recording_id = managed_id or uuid4().hex
-            language = self._open_recording_language()
-            recorded_at = datetime.now()  # noqa: DTZ005 (local wall clock, as file names)
-            if self._write_unfinished_recording(
-                wav_bytes, recording_id, recorded_at, language
-            ):
-                detail += " The recording is kept and can be transcribed from Unfinished recordings after restarting."
-            else:
-                self._recorded_at_by_recording_id[recording_id] = recorded_at
-                self._recorded_language_by_recording_id[recording_id] = language
-                self._hold_failed_audio_for_retry(wav_bytes, recording_id)
-                detail += (
-                    " The recovery copy could not be saved (see the log). The app will try again "
-                    "when you stop another recording or quit."
-                )
+            detail += self._retain_silence_gated_recording(
+                wav_bytes, recording_id, language
+            )
         self._overlay.set_state("Done", detail)
         return True
+
+    def _retain_silence_gated_recording(
+        self, wav_bytes: bytes, recording_id: str, language: str
+    ) -> str:
+        marked = None
+        status_note = ""
+        if recording_id:
+            try:
+                marked = self._last_recording_store.mark_skipped(
+                    expected_recording_id=recording_id
+                )
+            except Exception:
+                # The WAV reached the slot, but uncertain metadata must still
+                # follow the store's existing recovery rules.
+                self._logger.exception("Failed to mark silence-gated recording")
+            if marked is None:
+                status_note = " The recording's skip status could not be saved."
+        last_recording_hint = (
+            f" To transcribe the saved audio, open {_USE_LAST_RECORDING_PATH}."
+        )
+        if marked is not None and not self._settings.save_all_recordings:
+            return last_recording_hint
+        recording_id = recording_id or uuid4().hex
+        recorded_at = datetime.now()  # noqa: DTZ005 (local wall clock, as file names)
+        try:
+            if marked is not None:
+                recorded_at = self._managed_recording_time(marked.created_at)
+            kept = self._keep_skipped_recording_copy(
+                wav_bytes, recording_id, recorded_at, language
+            )
+        except OSError:
+            self._logger.exception("Failed to keep silence-gated recording")
+            if marked is not None:
+                return " The archive copy could not be saved." + last_recording_hint
+            return status_note + self._recover_gated_audio_for_retry(
+                wav_bytes, recording_id, recorded_at, language
+            )
+        if marked is not None:
+            configured = self._settings.recordings_dir
+            if configured and kept.parent != Path(configured):
+                return f" A local copy was saved to {kept}." + last_recording_hint
+            return last_recording_hint
+        return f"{status_note} The audio was saved to {kept}."
+
+    def _recover_gated_audio_for_retry(
+        self, wav_bytes: bytes, recording_id: str, recorded_at: datetime, language: str
+    ) -> str:
+        """Keep a gated capture without a verified managed or kept copy."""
+        self._recorded_at_by_recording_id[recording_id] = recorded_at
+        self._recorded_language_by_recording_id[recording_id] = language
+        kept = self._write_unfinished_recording(
+            wav_bytes, recording_id, recorded_at, language, verify_existing=True
+        )
+        self._hold_failed_audio_for_retry(wav_bytes, recording_id)
+        retry = (
+            "Use Retry transcription from the tray to transcribe the captured audio."
+        )
+        if kept is not None:
+            self._secured_recordings[recording_id] = kept
+            return f" The audio was saved for startup recovery. {retry}"
+        detail = f"The audio could not be saved to disk and is held in memory. {retry}"
+        self.busy_overlay_error.emit(detail)
+        return f" {detail}"
 
     def _warm_up_speech_check(self) -> None:
         """Load the Silero session on a daemon thread while the gate is on.
@@ -4879,7 +4973,7 @@ class DictationController(QtCore.QObject):
         state = store.load_for_edit()
         if state is None or state.recording_id in self._secured_recordings:
             return
-        needs_copy = {"captured", "transcribing", "failed"}
+        needs_copy = {"captured", "transcribing", "failed", SKIPPED_RECORDING_STATUS}
         if state.status == "canceled" and any(
             job.source_recording_id == state.recording_id
             and job.stashed_partial.strip()
@@ -4900,16 +4994,21 @@ class DictationController(QtCore.QObject):
             return
         if snapshot.status not in needs_copy:
             return
-        try:
-            recorded_at = (
-                datetime.fromisoformat(snapshot.created_at)
-                .astimezone()
-                .replace(tzinfo=None)
-            )
-        except ValueError:
-            recorded_at = datetime.fromtimestamp(  # noqa: DTZ006 (local recovery time)
-                store.audio_path.stat().st_mtime
-            )
+        recorded_at = self._managed_recording_time(snapshot.created_at)
+        if snapshot.status == SKIPPED_RECORDING_STATUS:
+            try:
+                self._keep_skipped_recording_copy(
+                    snapshot.audio_bytes,
+                    snapshot.recording_id,
+                    recorded_at,
+                    snapshot.language_mode,
+                )
+            except OSError:
+                self._logger.exception(
+                    "Failed to keep skipped audio before rotation. Trying startup recovery."
+                )
+            else:
+                return
         kept = self._write_unfinished_recording(
             snapshot.audio_bytes,
             snapshot.recording_id,
@@ -4920,6 +5019,46 @@ class DictationController(QtCore.QObject):
         if kept is None:
             raise OSError("Could not keep the previous unfinished recording.")
         self._secured_recordings[snapshot.recording_id] = kept
+
+    def _managed_recording_time(self, created_at: str) -> datetime:
+        try:
+            return datetime.fromisoformat(created_at).astimezone().replace(tzinfo=None)
+        except ValueError:
+            return datetime.fromtimestamp(  # noqa: DTZ006 (local recovery time)
+                self._last_recording_store.audio_path.stat().st_mtime
+            )
+
+    def _keep_skipped_recording_copy(
+        self, wav_bytes: bytes, recording_id: str, recorded_at: datetime, language: str
+    ) -> Path:
+        default_directory = default_recordings_dir(
+            profile=self._last_recording_store.state_path.parent
+        )
+        directory = (
+            Path(self._resolve_recordings_dir())
+            if self._settings.save_all_recordings
+            else default_directory
+        )
+        try:
+            return save_kept_recording(
+                directory,
+                wav_bytes,
+                recording_id=recording_id,
+                recorded_at=recorded_at,
+                language_mode=language,
+                previous_directory=default_directory,
+            )
+        except OSError:
+            if directory == default_directory:
+                raise
+            self._logger.warning("Could not save kept audio to %s", directory)
+        return save_kept_recording(
+            default_directory,
+            wav_bytes,
+            recording_id=recording_id,
+            recorded_at=recorded_at,
+            language_mode=language,
+        )
 
     def _open_recording_language(self) -> str:
         """The language selection the open recording was started under: its
@@ -7591,13 +7730,13 @@ class DictationController(QtCore.QObject):
             ]
             if last_recording_available:
                 parts.append(
-                    "You can also use History -> Use last recording to transcribe the last recording file with another service or language."
+                    f"You can also use {_USE_LAST_RECORDING_PATH} to transcribe the last recording file with another service or language."
                 )
             return " ".join(parts)
         if last_recording_available:
             return (
                 "This recording is still available as the last recording file. "
-                "Use History -> Use last recording to transcribe it with the current settings or another service."
+                f"Use {_USE_LAST_RECORDING_PATH} to transcribe it with the current settings or another service."
             )
         return "You can start a new recording and try again."
 
@@ -13530,23 +13669,33 @@ class DictationController(QtCore.QObject):
                         self._failed_file_transcriptions += 1
 
     def _configured_archive_wav(self, path: Path) -> tuple[Path, str] | None:
-        """Recognize a prunable WAV from the app's configured archive."""
-        match = ARCHIVED_RECORDING_NAME_RE.fullmatch(path.name)
-        if match is None:
+        """Find a candidate ID. Only a byte match can resolve a recording."""
+        archived = ARCHIVED_RECORDING_NAME_RE.fullmatch(path.name)
+        kept = KEPT_RECORDING_NAME_RE.fullmatch(path.name)
+        if archived is None and kept is None:
             return None
+        profile = self._last_recording_store.state_path.parent
         try:
-            archive = resolve_recordings_dir(
-                self._settings.recordings_dir,
-                existing_profile=self._last_recording_store.state_path.parent,
-            )
             resolved = path.resolve(strict=True)
-            if resolved.parent != archive.resolve(strict=True) or os.path.normcase(
-                resolved.name
-            ) != os.path.normcase(path.name):
+            if os.path.normcase(resolved.name) != os.path.normcase(path.name):
+                return None
+            if kept is not None:
+                # A skipped capture can live in the local fallback folder,
+                # even when an archive is enabled but temporarily unavailable.
+                identity = kept["rest"].partition(".")[0]
+                local = default_recordings_dir(profile=profile)
+                if resolved.parent == local.resolve():
+                    return resolved, identity
+            else:
+                identity = (archived["recording_id"] or "").lower()
+            archive = resolve_recordings_dir(
+                self._settings.recordings_dir, existing_profile=profile
+            )
+            if resolved.parent != archive.resolve(strict=True):
                 return None
         except OSError:
             return None
-        return resolved, (match["recording_id"] or "").lower()
+        return resolved, identity
 
     def _matching_archive_recovery(
         self,
@@ -13876,7 +14025,11 @@ class DictationController(QtCore.QObject):
                 # A partial result must keep recoverable audio outside the
                 # pruned archive.
                 kept_path = os.path.abspath(recovery_path)
-            elif gap and archive_wav is not None:
+            elif (
+                gap
+                and archive_wav is not None
+                and ARCHIVED_RECORDING_NAME_RE.fullmatch(archive_wav.name)
+            ):
                 reserved_path = recovery_path
                 if archive_snapshot is not None:
                     _, recovery_path, conflict = self._save_managed_import_audio(

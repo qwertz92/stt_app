@@ -420,9 +420,14 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   utterances 0.0075-0.0290, so 0.0040 sits 1.2x above the loudest silent one
   and the quietest utterance is 1.9x above it; a -40 dBFS whisper measures
   0.0071 (passes), room tone at -54 dBFS is blocked. Logs
-  `recording_peak_level`. The gate's canceled
-  mark is keyed by the id the stop's persist returned and skipped (text says
-  not kept) when it failed. Unmeasurable audio (`None`) is never gated. Schema
+  `recording_peak_level`. An ordinary recording with signal rejected by the
+  gate is marked `skipped` under the ID returned by that stop's persist.
+  The overlay says transcription was skipped and points to Settings ->
+  Import Audio -> Use last recording when the slot holds its audio. If capture
+  stalled, gated audio with a signal remains available for Retry and startup
+  recovery. Below the no-signal floor even a stall gets the device hint and
+  no retry. An interrupted capture with signal whose slot write failed gets its own recovery ID and
+  an immediate save attempt. Unmeasurable audio (`None`) is never gated. Schema
   22 turns the gate on once for older files; "off" saved at >= 22 is kept.
 - **Behind the level gate, a speech check (2026-10-01, `silero_vad.py`)**: the
   Silero VAD v6 graph faster-whisper ships (MIT; found by `find_spec`, never
@@ -439,7 +444,7 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/audio-capture.md` 
   the whole build). A failed load is retried after `SILERO_LOAD_RETRY_S` (60
   s), so a file a scanner holds for a moment does not switch the check off
   until restart. A recording the level gate admits is skipped (reason
-  `speech_check`, same canceled mark and overlay shape) only when the gate is
+  `speech_check`, same skipped mark and overlay shape) only when the gate is
   on and `SpeechCheck.no_speech` holds: a COMPLETE scan as recorded AND a
   complete scan of a copy amplified by `SILERO_BATCH_QUIET_SPEECH_GAIN` (8,
   clipped) both stay below `SILERO_BATCH_MIN_PROBABILITY` (0.15). The

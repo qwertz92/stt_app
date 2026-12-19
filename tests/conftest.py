@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -556,6 +557,7 @@ class FakeLastRecordingStore:
         self.failed_ids: list[str | None] = []
         self.canceled: list[str] = []
         self.canceled_ids: list[str | None] = []
+        self.skipped_ids: list[str] = []
         self.completed = 0
         self.completed_ids: list[str | None] = []
         self._available = False
@@ -600,6 +602,10 @@ class FakeLastRecordingStore:
         self.completed += 1
         self.completed_ids.append(expected_recording_id)
         self._available = False
+
+    def mark_skipped(self, *, expected_recording_id: str):
+        self.skipped_ids.append(expected_recording_id)
+        return SimpleNamespace(created_at=datetime.now(UTC).isoformat())
 
     def selectable_path(self, archived_recordings_dir=None):
         if not self._available:

@@ -4176,6 +4176,7 @@ def test_a_stream_runtime_failure_marks_the_recording_its_persist_wrote(
     if persisted:
         assert store.failed_ids == ["saved-1"]
         assert "last recording file" in overlay.detail
+        assert "Settings -> Import Audio -> Use last recording" in overlay.detail
     else:
         assert store.failed_ids == []
         assert "last recording file" not in overlay.detail
@@ -4188,7 +4189,7 @@ def test_an_aborted_stream_offers_no_retry(monkeypatch, with_partial):
     """The abort road never writes the slot, so its Retry button transcribed
     whatever older failure the slot held, or answered "No failed
     transcription to retry"; the aborted session's own audio is reached
-    through History -> Use last recording, as its text says nothing else."""
+    through Settings -> Import Audio -> Use last recording."""
     settings = AppSettings(hotkey=FALLBACK_HOTKEY, mode="streaming", model_size="small")
     overlay = FakeOverlay()
     transcriber = FakeStreamingTranscriber()
@@ -4242,18 +4243,18 @@ def test_a_background_failure_shown_on_an_idle_overlay_offers_retry_only_for_its
 
 @pytest.mark.parametrize("persisted", [True, False], ids=["persisted", "write failed"])
 def test_a_silence_gated_recording_names_the_recording_its_persist_wrote(
-    monkeypatch, persisted
+    monkeypatch, tmp_path, persisted
 ):
-    """The silence gate's canceled mark is keyed by the id its persist handed
-    back and skipped when that write failed, and its text says the recording
-    is kept only then. Unkeyed, the mark relabelled the previous recording --
-    one still transcribing -- canceled with the gate's text, and the text
-    called audio the store never received kept (the wave-17 reach lens, on
-    the real store)."""
+    """Key the skip to the ID returned by the slot write. If the slot write
+    fails, keep a separate file without relabeling the previous recording."""
     settings = AppSettings(
-        hotkey=FALLBACK_HOTKEY, mode="batch", silence_gate_enabled=True
+        hotkey=FALLBACK_HOTKEY,
+        mode="batch",
+        silence_gate_enabled=True,
+        recordings_dir=str(tmp_path / "disabled_archive"),
     )
     store = _StoreThatAssignsIds("rec-previous", save_raises=not persisted)
+    store.state_path = tmp_path / "last_recording.json"
     overlay = FakeOverlay()
     FakeCapture.instances = []
     monkeypatch.setattr("stt_app.controller.AudioCapture", FakeCapture)
@@ -4272,15 +4273,30 @@ def test_a_silence_gated_recording_names_the_recording_its_persist_wrote(
     assert overlay.state == "Done"
     assert overlay.detail.startswith("No speech detected")
     assert store.transcribing_ids == []
+    assert store.canceled_ids == []
+    assert controller._unfinished_recording_store.list_recordings() == []
+    assert not (tmp_path / "disabled_archive").exists()
     if persisted:
-        assert store.canceled_ids == ["saved-1"]
+        assert store.skipped_ids == ["saved-1"]
+        assert "Settings -> Import Audio -> Use last recording" in overlay.detail
+        assert not (tmp_path / "recordings").exists()
     else:
-        assert store.canceled_ids == []
-    [kept] = controller._unfinished_recording_store.list_recordings()
-    if persisted:
-        assert kept.recording_id == "saved-1"
-    assert "The recording is kept" in overlay.detail
+        assert store.skipped_ids == []
+        [kept] = (tmp_path / "recordings").glob("kept_*.wav")
+        assert str(kept) in overlay.detail
     controller.shutdown()
+    _ = app
+
+
+def test_retry_guidance_for_a_recording_available_only_on_disk():
+    store = FakeLastRecordingStore()
+    store.save_recording(b"RIFF", keep_after_success=False)
+    controller, app = _make_controller(last_recording_store=store)
+    try:
+        detail = controller._retry_guidance()
+        assert "Settings -> Import Audio -> Use last recording" in detail
+    finally:
+        controller.shutdown()
     _ = app
 
 
@@ -6674,7 +6690,7 @@ def test_a_flush_the_finalize_outlives_ends_in_a_reported_failure(monkeypatch):
         assert recordings.saved and recordings.completed == 0
         # A finalize failure keeps the recording as the last recording file,
         # and the guidance names the road to it.
-        assert "Use last recording" in errors[0], errors[0]
+        assert "Settings -> Import Audio -> Use last recording" in errors[0], errors[0]
         assert controller._streaming_recording is False
         assert controller._active_request_token is None
 

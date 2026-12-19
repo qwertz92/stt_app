@@ -30,7 +30,9 @@ from speech_fixtures import room_tone, wav_bytes
 from stt_app.app_paths import ARCHIVED_RECORDING_NAME_RE, KEPT_RECORDING_NAME_RE
 from stt_app.config import FALLBACK_HOTKEY, RETRY_OLDER_FAILURES_MAX
 from stt_app.last_recording_store import LastRecordingStore
+from stt_app.main import _adopt_recoverable_last_recording
 from stt_app.settings_store import AppSettings
+from stt_app.silero_vad import SpeechCheck, SpeechMeasurement
 from stt_app.transcript_history import TranscriptHistoryEntry, TranscriptHistoryStore
 from stt_app.unfinished_recordings import UnfinishedRecordingStore
 
@@ -56,11 +58,11 @@ def _controller(monkeypatch, tmp_path, **settings_overrides):
     )
     FakeCapture.instances = []
     settings_overrides.setdefault("silence_gate_enabled", False)
+    settings_overrides.setdefault("recordings_dir", str(tmp_path / "recordings"))
     settings = AppSettings(
         hotkey=FALLBACK_HOTKEY,
         keep_transcript_in_clipboard=False,
         model_size="small",
-        recordings_dir=str(tmp_path / "recordings"),
         **settings_overrides,
     )
     unfinished = UnfinishedRecordingStore(tmp_path / "unfinished")
@@ -109,25 +111,49 @@ def test_a_recording_without_signal_is_not_archived(monkeypatch, tmp_path):
     _ = app
 
 
-def test_a_quiet_recording_the_gate_rejects_is_still_archived(monkeypatch, tmp_path):
-    # The gate can be wrong about quiet speech, so its rejection keeps the file.
-    controller, app, _unfinished = _controller(
-        monkeypatch, tmp_path, save_all_recordings=True, silence_gate_enabled=True
+@pytest.mark.parametrize("gate", ["level", "speech_check"])
+def test_a_quiet_gated_recording_stays_selectable_without_startup_recovery(
+    monkeypatch, tmp_path, gate
+):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, save_last_wav=True
     )
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023 if gate == "level" else 0.02))
+    if gate == "speech_check":
+        measured = SpeechMeasurement(0.03, 0.0, 2.0, 2.0, True)
+        monkeypatch.setattr(
+            controller,
+            "_measure_speech_for_silence_gate",
+            lambda _wav: (SpeechCheck(measured, measured, 0.15), "measured"),
+        )
+    try:
+        _record(controller, quiet)
+        detail = controller._overlay.detail
+        last = controller._last_recording_store
+    finally:
+        controller.shutdown()
 
-    _record(controller, wav_bytes(room_tone(2.0, rms=0.001)))
-
-    assert controller._executor.calls == [], "the gate skipped it"
-    saved = FakeCapture.instances[-1].last_saved_path
-    assert saved is not None
-    assert ARCHIVED_RECORDING_NAME_RE.fullmatch(Path(saved).name)
-    controller.shutdown()
+    restarted = LastRecordingStore(
+        audio_path=last.audio_path, state_path=last.state_path
+    )
+    assert _adopt_recoverable_last_recording(restarted, None, unfinished) == ""
+    assert unfinished.list_recordings() == []
+    assert restarted.selectable_path() == last.audio_path
+    assert restarted.audio_path.read_bytes() == quiet
+    assert "Transcription skipped" in detail
+    assert "Settings -> Import Audio -> Use last recording" in detail
     _ = app
 
 
-def test_a_quiet_gated_recording_survives_the_next_stop(monkeypatch, tmp_path):
+def test_a_quiet_gated_recording_survives_rotation_without_accessing_disabled_archive(
+    monkeypatch, tmp_path
+):
     controller, app, unfinished = _controller(
-        monkeypatch, tmp_path, silence_gate_enabled=True, language_mode="de"
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+        language_mode="de",
+        recordings_dir=str(tmp_path / "disabled_archive"),
     )
     quiet = wav_bytes(room_tone(2.0, rms=0.001))
 
@@ -136,40 +162,322 @@ def test_a_quiet_gated_recording_survives_the_next_stop(monkeypatch, tmp_path):
     _record(controller, _SPEECH_LIKE)
 
     assert controller._last_recording_store.load().recording_id != first.recording_id
-    recovered = unfinished.find(first.recording_id)
-    assert recovered is not None
-    assert recovered.path.read_bytes() == quiet
-    assert recovered.language_mode == "de"
+    assert unfinished.list_recordings() == []
+    assert not (tmp_path / "disabled_archive").exists()
+    [kept] = (tmp_path / "recordings").glob(f"kept_*_{first.recording_id}.de.wav")
+    assert kept.read_bytes() == quiet
     controller.shutdown()
     _ = app
 
 
-def test_a_quiet_recording_whose_first_copy_fails_is_saved_on_the_next_stop(
+def test_import_audio_transcribes_the_selected_skipped_recording(monkeypatch, tmp_path):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, save_last_wav=True
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    last = controller._last_recording_store
+    transcribed = []
+
+    def transcribe(_self, audio_source):
+        transcribed.append(audio_source)
+        return "Quiet words"
+
+    monkeypatch.setattr(FakeStreamingTranscriber, "transcribe_batch", transcribe)
+    try:
+        _record(controller, quiet)
+        assert controller._last_failed_wav_bytes == b""
+        selected = last.selectable_recording()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            controller._executor = executor
+            assert controller.transcribe_audio_file(
+                str(selected.path), expected_recording_id=selected.recording_id
+            ) == (True, "Quiet words")
+        assert transcribed == [quiet]
+        assert unfinished.list_recordings() == []
+        assert last.load().status == "completed"
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("recovery_works", [True, False])
+def test_rotation_secures_the_previous_skipped_slot_or_preserves_both_clips(
+    monkeypatch, tmp_path, recovery_works
+):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    next_quiet = wav_bytes(room_tone(2.0, rms=0.001))
+    last = controller._last_recording_store
+    tray = []
+    controller.busy_overlay_error.connect(tray.append)
+    try:
+        _record(controller, quiet)
+        first = last.load()
+        (tmp_path / "recordings").write_bytes(b"not a directory")
+        if not recovery_works:
+            unfinished.directory.write_bytes(b"not a directory")
+        _record(controller, next_quiet)
+        if recovery_works:
+            assert last.load().recording_id != first.recording_id
+            assert last.audio_path.read_bytes() == next_quiet
+            assert unfinished.find(first.recording_id).path.read_bytes() == quiet
+        else:
+            assert last.load() == first
+            assert last.audio_path.read_bytes() == quiet
+            assert controller._last_failed_wav_bytes == next_quiet
+            assert controller._last_failed_recording_id != first.recording_id
+            assert any("Use Retry" in detail for detail in tray)
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def _refuse_recording_write(*_args, **_kwargs):
+    raise PermissionError("recording write refused")
+
+
+def test_an_unsaved_quiet_skip_is_secured_immediately_for_recovery(
     monkeypatch, tmp_path
+):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, language_mode="de"
+    )
+    last = controller._last_recording_store
+    monkeypatch.setattr(last, "save_recording", _refuse_recording_write)
+    (tmp_path / "recordings").write_bytes(b"not a directory")
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    try:
+        _record(controller, quiet)
+        [saved] = unfinished.list_recordings()
+        assert saved.path.read_bytes() == quiet
+        assert saved.language_mode == "de"
+        assert saved.recording_id == controller._last_failed_recording_id
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def test_archiving_keeps_the_quiet_clip_when_marking_its_status_fails(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "archive"
+    controller, app, _unfinished = _controller(
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+    )
+    last = controller._last_recording_store
+    monkeypatch.setattr(last, "mark_skipped", _refuse_recording_write)
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    try:
+        _record(controller, quiet)
+        assert "status could not be saved" in controller._overlay.detail
+        assert last.has_recoverable_recording()
+        [kept] = archive.glob("kept_*wav")
+        assert kept.read_bytes() == quiet
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("source", ["configured", "fallback", "disabled", "different"])
+def test_importing_a_kept_copy_only_resolves_the_same_recording(
+    monkeypatch, tmp_path, source
+):
+    archive = tmp_path / "archive"
+    controller, app, unfinished = _controller(
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+        save_all_recordings=True,
+        save_last_wav=False,
+        recordings_dir=str(archive),
+    )
+    if source == "fallback":
+        archive.write_bytes(b"not a directory")
+    last = controller._last_recording_store
+    monkeypatch.setattr(last, "mark_skipped", _refuse_recording_write)
+    monkeypatch.setattr(
+        FakeStreamingTranscriber, "transcribe_batch", lambda *_a: "Quiet words"
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    try:
+        _record(controller, quiet)
+        assert last.has_recoverable_recording()
+        [kept] = tmp_path.rglob("kept_*.wav")
+        if source == "disabled":
+            controller._settings.save_all_recordings = False
+        if source == "different":
+            kept.write_bytes(_SPEECH_LIKE)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            controller._executor = executor
+            assert controller.transcribe_audio_file(str(kept)) == (True, "Quiet words")
+        assert kept.read_bytes() == (_SPEECH_LIKE if source == "different" else quiet)
+        if source == "different":
+            assert last.has_recoverable_recording()
+            assert last.audio_path.read_bytes() == quiet
+        else:
+            assert not last.has_recoverable_recording()
+            assert _adopt_recoverable_last_recording(last, None, unfinished) == ""
+            assert unfinished.list_recordings() == []
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+def test_skipped_audio_names_its_local_fallback_when_the_archive_fails(
+    monkeypatch, tmp_path
+):
+    archive = tmp_path / "archive"
+    archive.write_bytes(b"not a directory")
+    controller, app, _unfinished = _controller(
+        monkeypatch,
+        tmp_path,
+        silence_gate_enabled=True,
+        save_all_recordings=True,
+        recordings_dir=str(archive),
+    )
+    try:
+        _record(controller, wav_bytes(room_tone(2.0, rms=0.0023)))
+        [kept] = (tmp_path / "recordings").glob("kept_*.wav")
+        assert str(kept) in controller._overlay.detail
+        assert "Use last recording" in controller._overlay.detail
+    finally:
+        controller.shutdown()
+    _ = app
+
+
+@pytest.mark.parametrize("existing_copy", ["matching", "missing", "replaced"])
+def test_archived_skipped_audio_survives_rotation_and_the_archive_limit(
+    monkeypatch, tmp_path, existing_copy
 ):
     controller, app, unfinished = _controller(
         monkeypatch,
         tmp_path,
         silence_gate_enabled=True,
+        save_all_recordings=True,
+        recordings_max_count=1,
     )
     quiet = wav_bytes(room_tone(2.0, rms=0.001))
-
-    with monkeypatch.context() as patch:
-
-        def _refuse(*_args, **_kwargs):
-            raise PermissionError("unfinished folder temporarily locked")
-
-        patch.setattr(unfinished, "save", _refuse)
+    monkeypatch.setattr(
+        FakeCapture, "save_wav", lambda _self, path, wav: path.write_bytes(wav)
+    )
+    last = controller._last_recording_store
+    recordings = tmp_path / "recordings"
+    try:
         _record(controller, quiet)
-    first = controller._last_recording_store.load()
-    assert "could not be saved" in controller._overlay.detail
+        first = last.load()
+        assert controller._executor.calls == [], "the gate skipped it"
+        [original] = recordings.iterdir()
+        assert KEPT_RECORDING_NAME_RE.fullmatch(original.name)
+        assert original.read_bytes() == quiet
+        if existing_copy == "missing":
+            original.unlink()
+        if existing_copy == "replaced":
+            original.write_bytes(b"other audio")
+        # Verify the archive using the state that would be read after restart.
+        controller._last_recording_store = LastRecordingStore(
+            audio_path=last.audio_path, state_path=last.state_path
+        )
+        token = _record(controller, _SPEECH_LIKE)
+        controller._on_transcription_ready("Normal dictation", request_token=token)
+        _record(controller, _SPEECH_LIKE)
+        assert last.load().recording_id != first.recording_id
+        assert unfinished.find(first.recording_id) is None
+        [archived] = recordings.glob("recording_*.wav")
+        assert ARCHIVED_RECORDING_NAME_RE.fullmatch(archived.name)
+        kept = list(recordings.glob(f"kept_*{first.recording_id}*.wav"))
+        assert len(kept) == (2 if existing_copy == "replaced" else 1)
+        assert quiet in [path.read_bytes() for path in kept]
+        if existing_copy == "replaced":
+            assert original.read_bytes() == b"other audio"
+    finally:
+        controller.shutdown()
+    _ = app
 
-    _record(controller, _SPEECH_LIKE)
 
-    recovered = unfinished.find(first.recording_id)
-    assert recovered is not None
-    assert recovered.path.read_bytes() == quiet
-    controller.shutdown()
+def test_stalled_microphone_without_signal_does_not_offer_retry(monkeypatch, tmp_path):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, save_all_recordings=True
+    )
+    last = controller._last_recording_store
+    try:
+        controller.start_recording()
+        capture = FakeCapture.instances[-1]
+        capture._wav_bytes = wav_bytes(np.zeros(32000, dtype=np.int16))
+        controller._end_stalled_recording(capture, 2.0, False)
+        assert "no signal" in controller._overlay.detail
+        assert "Retry" not in controller._overlay.detail
+        assert not controller._last_failed_wav_bytes
+        assert not last.has_recoverable_recording()
+    finally:
+        controller.shutdown()
+    assert _adopt_recoverable_last_recording(last, None, unfinished) == ""
+    assert not unfinished.list_recordings()
+    assert not (tmp_path / "recordings").exists()
+    _ = app
+
+
+def test_a_quiet_interrupted_recording_is_still_recoverable(monkeypatch, tmp_path):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True
+    )
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    last = controller._last_recording_store
+    try:
+        controller.start_recording()
+        capture = FakeCapture.instances[-1]
+        capture._wav_bytes = quiet
+        controller._end_stalled_recording(capture, 2.0, False)
+        assert controller._overlay.state == "Error"
+        assert last.has_recoverable_recording()
+        first_id = last.load().recording_id
+    finally:
+        controller.shutdown()
+    assert _adopt_recoverable_last_recording(last, None, unfinished) == ""
+    assert unfinished.find(first_id).path.read_bytes() == quiet
+    _ = app
+
+
+@pytest.mark.parametrize("recovery_works", [True, False])
+def test_a_quiet_interruption_with_a_locked_slot_keeps_its_own_audio(
+    monkeypatch, tmp_path, recovery_works
+):
+    controller, app, unfinished = _controller(
+        monkeypatch, tmp_path, silence_gate_enabled=True, language_mode="de"
+    )
+    last = controller._last_recording_store
+    prior = last.save_recording(b"old audio", keep_after_success=True)
+    last.mark_completed(expected_recording_id=prior.recording_id)
+    monkeypatch.setattr(last, "save_recording", _refuse_recording_write)
+    if not recovery_works:
+        monkeypatch.setattr(unfinished, "save", _refuse_recording_write)
+    quiet = wav_bytes(room_tone(2.0, rms=0.0023))
+    tray = []
+    controller.busy_overlay_error.connect(tray.append)
+    try:
+        controller.start_recording()
+        capture = FakeCapture.instances[-1]
+        capture._wav_bytes = quiet
+        controller._end_stalled_recording(capture, 2.0, False)
+        retry_id = controller._last_failed_recording_id
+        assert retry_id and retry_id != prior.recording_id
+        assert controller._last_failed_wav_bytes == quiet
+        assert last.audio_path.read_bytes() == b"old audio"
+        if recovery_works:
+            [saved] = unfinished.list_recordings()
+            assert saved.recording_id == retry_id
+            assert saved.language_mode == "de"
+            assert saved.path.read_bytes() == quiet
+        else:
+            assert not unfinished.list_recordings()
+            assert any("Use Retry" in detail for detail in tray)
+    finally:
+        controller.shutdown()
     _ = app
 
 
@@ -178,11 +486,14 @@ def test_a_gated_recording_without_signal_is_not_recovered(monkeypatch, tmp_path
         monkeypatch,
         tmp_path,
         silence_gate_enabled=True,
+        save_all_recordings=True,
+        save_last_wav=True,
     )
     _record(controller, wav_bytes(np.zeros(32000, dtype=np.int16)))
 
     assert not controller._last_recording_store.has_recoverable_recording()
     assert unfinished.list_recordings() == []
+    assert not (tmp_path / "recordings").exists()
     controller.shutdown()
     _ = app
 

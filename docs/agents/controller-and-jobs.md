@@ -25,10 +25,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/controller-and-job
   carry their session token. The Qt receiver checks that identity. A failed
   history append presents the result without an Edit target.
 - **Keep audio until a durable transcript exists.** Quiet captured audio
-  and a managed file import can outlive the last-recording slot. The
-  unfinished store holds them until a successful result is saved. Startup
-  recovery keeps the original until the history append succeeds. The archive
-  can temporarily exceed its quota while an older file is in use.
+  and a managed file import can outlive the last-recording slot. A deliberate
+  silence-gate skip uses the managed slot and a kept copy outside the active
+  archive quota. The unfinished store holds recordings that still need recovery.
+  Startup recovery keeps the original until the history append succeeds.
+  The archive can temporarily exceed its quota while an older file is in use.
 - **A recovery WAV has one owner during transcription or a file action.**
   The History store coordinates access between the modeless recovery
   notice and Import. Its short reservation lock is released before file I/O,

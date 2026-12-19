@@ -75,6 +75,7 @@ def test_conditional_transition_does_not_modify_a_newer_recording(tmp_path):
         is False
     )
     assert store.mark_completed(expected_recording_id=snapshot.recording_id) is False
+    assert store.mark_skipped(expected_recording_id=snapshot.recording_id) is None
     assert (
         store.mark_canceled(
             "stale cancel",
@@ -101,6 +102,7 @@ def test_conditional_transition_does_not_modify_a_newer_recording(tmp_path):
     assert current is not None
     assert current.status == "canceled"
     assert current.error == "canceled by its own job"
+    assert store.mark_skipped(expected_recording_id=second.recording_id) is None
 
 
 @pytest.mark.parametrize(
@@ -395,13 +397,17 @@ def test_selectable_path_keeps_managed_recording_when_it_is_newer(tmp_path):
     assert store.selectable_path(archive_dir) == store.audio_path
 
 
-def test_selectable_path_keeps_recoverable_managed_recording(tmp_path):
+@pytest.mark.parametrize("status", ["failed", "skipped"])
+def test_selectable_path_prefers_the_untranscribed_managed_recording(tmp_path, status):
     store = LastRecordingStore(
         audio_path=tmp_path / "last_recording.wav",
         state_path=tmp_path / "last_recording.json",
     )
-    store.save_recording(b"RIFF-failed", keep_after_success=False)
-    store.mark_failed("provider failed")
+    state = store.save_recording(b"RIFF-untranscribed", keep_after_success=False)
+    if status == "failed":
+        store.mark_failed("provider failed")
+    else:
+        store.mark_skipped(expected_recording_id=state.recording_id)
     archive_dir = tmp_path / "archive"
     archive_dir.mkdir()
     archived = archive_dir / "recording_20260428_101500_000000.wav"
@@ -410,6 +416,7 @@ def test_selectable_path_keeps_recoverable_managed_recording(tmp_path):
     os.utime(archived, (200, 200))
 
     assert store.selectable_path(archive_dir) == store.audio_path
+    assert store.has_recoverable_recording() is (status == "failed")
 
 
 def test_the_language_a_recording_was_made_in_survives_a_restart(tmp_path):

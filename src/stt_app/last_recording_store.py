@@ -40,6 +40,7 @@ RECOVERABLE_RECORDING_STATUSES = {
     "failed",
     "canceled",
 }
+SKIPPED_RECORDING_STATUS = "skipped"
 SELECTED_RECORDING_UNAVAILABLE = (
     "The selected recording was replaced or removed. Choose an available recording "
     "and try again."
@@ -73,7 +74,10 @@ class LastRecordingState:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LastRecordingState:
         status = str(raw.get("status", "captured")).strip().lower() or "captured"
-        if status not in RECOVERABLE_RECORDING_STATUSES | {"completed"}:
+        if status not in RECOVERABLE_RECORDING_STATUSES | {
+            "completed",
+            SKIPPED_RECORDING_STATUS,
+        }:
             status = "captured"
         return cls(
             schema_version=_CURRENT_SCHEMA_VERSION,
@@ -480,6 +484,22 @@ class LastRecordingStore:
                 return True
             return self.clear(expected_recording_id=state.recording_id)
 
+    def mark_skipped(self, *, expected_recording_id: str) -> LastRecordingState | None:
+        """Record an intentional skip while retaining the managed WAV."""
+        with self._lock:
+            state = self.load()
+            self._refuse_when_unreadable()
+            if (
+                state is None
+                or not expected_recording_id
+                or state.recording_id != expected_recording_id
+                or state.status != "captured"
+            ):
+                return None
+            state.status = SKIPPED_RECORDING_STATUS
+            self._save_state(state)
+            return state
+
     def selectable_path(
         self,
         archived_recordings_dir: str | Path | None = None,
@@ -524,7 +544,9 @@ class LastRecordingStore:
     ) -> Path | None:
         candidates: list[Path] = []
         if self._audio_path.is_file():
-            if state is not None and state.status in RECOVERABLE_RECORDING_STATUSES:
+            if state is not None and state.status in (
+                RECOVERABLE_RECORDING_STATUSES | {SKIPPED_RECORDING_STATUS}
+            ):
                 return self._audio_path
             candidates.append(self._audio_path)
         archived = self._latest_archived_recording(archived_recordings_dir)

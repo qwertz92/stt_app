@@ -1472,11 +1472,11 @@ def test_a_speech_check_skip_marks_the_recording_its_persist_wrote(
     _stop_with(controller, wav_bytes(typing(120, 3.0)))
 
     assert controller._executor.calls == []
-    assert store.canceled_ids == [controller._last_persisted_recording_id]
+    assert store.skipped_ids == [controller._last_persisted_recording_id]
     assert controller._last_persisted_recording_id
-    assert "speech check" in store.canceled[-1]
-    assert "The recording is kept" in overlay.states[-1][1]
-    assert "Unfinished recordings" in overlay.states[-1][1]
+    assert store.canceled_ids == []
+    assert "speech check" in overlay.states[-1][1]
+    assert "Settings -> Import Audio -> Use last recording" in overlay.states[-1][1]
     controller.shutdown()
     _ = app
 

@@ -81,6 +81,71 @@ def recording_files_match(path: Path, original: Path) -> bool:
         return recording_audio_matches(path, audio)
 
 
+def _recording_file_name(
+    prefix: str, recorded_at: datetime, recording_id: str, language_mode: str
+) -> str:
+    stamp = recorded_at.strftime(_STAMP_FORMAT)
+    language = safe_recording_id(language_mode).lower()
+    suffix = f".{language}" if language else ""
+    return f"{prefix}{stamp}_{recording_id}{suffix}.wav"
+
+
+def save_kept_recording(
+    directory: Path,
+    wav_bytes: bytes,
+    *,
+    recording_id: str,
+    recorded_at: datetime,
+    language_mode: str,
+    previous_directory: Path | None = None,
+) -> Path:
+    """Preserve audio outside the unfinished list and the archive quota."""
+    name = _recording_file_name(
+        KEPT_RECORDING_PREFIX,
+        recorded_at,
+        safe_recording_id(recording_id),
+        language_mode,
+    )
+    if previous_directory is not None and previous_directory != directory:
+        # The configured archive may have become available since Stop.
+        try:
+            previous, found = _recording_destination(
+                previous_directory / name, match=wav_bytes
+            )
+        except OSError:
+            # Checking for a duplicate is optional. The intended archive
+            # can still be writable when the local fallback is inaccessible.
+            pass
+        else:
+            if found:
+                return previous
+    target, found = _recording_destination(directory / name, match=wav_bytes)
+    if not found:
+        atomic_write_bytes(target, wav_bytes, publish=publish_new_file)
+    return target
+
+
+def _recording_destination(
+    target: Path, *, match: bytes | None = None
+) -> tuple[Path, bool]:
+    """Choose a free name or identify an existing byte-for-byte match."""
+    base = target
+    counter = 1
+    # A symlink can point back to the slot that is about to rotate.
+    # Treat even a dangling link as an occupied name, never as a backup.
+    while target.is_symlink() or target.exists():
+        if match is not None and not target.is_symlink():
+            try:
+                if recording_audio_matches(target, BytesIO(match)):
+                    return target, True
+            except OSError:
+                # An unreadable file still occupies its name.
+                pass
+        counter += 1
+        target = base.with_stem(f"{base.stem}_{counter}")
+    return target, False
+
+
 def wav_duration_seconds(path: Path) -> float | None:
     """The WAV header's length, or None for a file that is not a readable WAV."""
     try:
@@ -130,9 +195,6 @@ class UnfinishedRecordingStore:
         safe_id = safe_recording_id(recording_id)
         if not safe_id:
             raise ValueError("a recording id is required")
-        stamp = recorded_at.strftime(_STAMP_FORMAT)
-        language = safe_recording_id(language_mode).lower()
-        suffix = f".{language}" if language else ""
         with self._save_lock:
             if verify_existing:
                 try:
@@ -152,7 +214,9 @@ class UnfinishedRecordingStore:
                 return None
             else:
                 candidate_id = safe_id
-            path = self.directory / f"unfinished_{stamp}_{candidate_id}{suffix}.wav"
+            path = self.directory / _recording_file_name(
+                "unfinished_", recorded_at, candidate_id, language_mode
+            )
             atomic_write_bytes(path, bytes(wav_bytes), publish=publish_new_file)
             return path
 
@@ -281,12 +345,7 @@ class UnfinishedRecordingStore:
         stem = recording.path.stem
         if as_kept_copy and stem.lower().startswith("unfinished_"):
             stem = KEPT_RECORDING_PREFIX + stem[len("unfinished_") :]
-        target = directory / f"{stem}.wav"
-        counter = 1
-        while target.exists():
-            counter += 1
-            target = directory / f"{stem}_{counter}.wav"
-        return target
+        return _recording_destination(directory / f"{stem}.wav")[0]
 
     def take_back(self, path: Path) -> Path:
         """Return a kept copy (`kept_<stamp>_<id>[.<language>][_<n>].wav`)

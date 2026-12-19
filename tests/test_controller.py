@@ -3630,7 +3630,7 @@ def _an_old_job_finishing_after_a_gated_recording(
         controller.toggle_recording()
         state_b = recordings.load()
         assert state_b.recording_id != state_a.recording_id
-        assert state_b.status == "canceled"
+        assert state_b.status == "skipped"
         assert recordings.audio_path.is_file()
 
         release.set()
@@ -3652,12 +3652,12 @@ def _an_old_job_finishing_after_a_gated_recording(
     return facts
 
 
-def _assert_b_is_still_the_recoverable_recording(facts, recordings_audio_path):
-    # Byte-identical to the state the gate left: id, status, its own detail.
+def _assert_b_is_still_the_selectable_recording(facts, recordings_audio_path):
+    # Byte-identical to the state the gate left, including its ID and status.
     assert facts["state_after"] == facts["state_b"]
-    assert facts["state_after"].status == "canceled"
+    assert facts["state_after"].status == "skipped"
     assert facts["audio_after"] is True
-    assert facts["recoverable_after"] is True
+    assert facts["recoverable_after"] is False
     assert facts["selectable_after"] == recordings_audio_path
 
 
@@ -3667,7 +3667,7 @@ def test_an_old_job_completing_does_not_clear_the_silence_gated_recording(
     facts = _an_old_job_finishing_after_a_gated_recording(
         monkeypatch, tmp_path, mode=CONCURRENT_TRANSCRIPTION_MODE_INSERT
     )
-    _assert_b_is_still_the_recoverable_recording(facts, tmp_path / "last_recording.wav")
+    _assert_b_is_still_the_selectable_recording(facts, tmp_path / "last_recording.wav")
     # In insert mode the older result is still delivered as before.
     assert facts["last_transcript"] == "transcript A."
     assert facts["inserted"] == ["transcript A."]
@@ -3682,7 +3682,7 @@ def test_a_job_demoted_to_history_stays_history_only_after_a_gated_recording(
     facts = _an_old_job_finishing_after_a_gated_recording(
         monkeypatch, tmp_path, mode=CONCURRENT_TRANSCRIPTION_MODE_HISTORY
     )
-    _assert_b_is_still_the_recoverable_recording(facts, tmp_path / "last_recording.wav")
+    _assert_b_is_still_the_selectable_recording(facts, tmp_path / "last_recording.wav")
     assert facts["inserted"] == []
     assert facts["history"] == ["transcript A."]
     assert facts["last_transcript"] == ""
@@ -3699,7 +3699,7 @@ def test_an_old_job_failing_does_not_relabel_the_silence_gated_recording(
         mode=CONCURRENT_TRANSCRIPTION_MODE_INSERT,
         error="model exploded",
     )
-    _assert_b_is_still_the_recoverable_recording(facts, tmp_path / "last_recording.wav")
+    _assert_b_is_still_the_selectable_recording(facts, tmp_path / "last_recording.wav")
     assert facts["overlay"][0] == "Error"
     assert "model exploded" in facts["overlay"][1]
     # A's own audio is still offered for Retry, through the in-memory copy.

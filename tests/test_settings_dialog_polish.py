@@ -329,6 +329,21 @@ def test_the_archive_checkbox_is_quoted_by_its_label(make_dialog) -> None:
     tooltip = dialog.import_open_recordings_button.toolTip()
     assert dialog.save_all_recordings_checkbox.text() in tooltip
     assert "Save all recordings" not in tooltip
+    assert "kept_*.wav" in tooltip
+
+
+def test_import_opens_the_local_folder_when_archiving_is_off(make_dialog, monkeypatch):
+    dialog = make_dialog()
+    requests = []
+    monkeypatch.setattr(
+        dialog,
+        "_open_recordings_dir",
+        lambda *, local_only: requests.append(local_only),
+    )
+    for enabled in (False, True):
+        dialog.save_all_recordings_checkbox.setChecked(enabled)
+        dialog.import_open_recordings_button.click()
+    assert requests == [True, False]
 
 
 def test_the_history_limit_is_named_the_same_everywhere(make_dialog) -> None:

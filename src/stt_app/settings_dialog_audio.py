@@ -343,8 +343,8 @@ class _AudioTabMixin:
             "Archive every recording to folder"
         )
         archive_recordings_hint = QtWidgets.QLabel(
-            "Writes every original WAV file to the recordings folder for "
-            "later retry or inspection."
+            "Saves WAV files in the folder below. Skipped speech may be kept "
+            "locally without a limit even when off."
         )
         archive_recordings_hint.setWordWrap(True)
         self._style_field_hint_label(archive_recordings_hint)
@@ -393,7 +393,8 @@ class _AudioTabMixin:
         self.recordings_max_spin.setToolTip(
             "Keep only the newest N archived recordings (recording_*.wav); 0 "
             "keeps every one. Never deleted automatically: copies kept because "
-            "part of a recording returned no text (kept_*.wav, same folder) and "
+            "the gate skipped a quiet clip or part of a recording returned no "
+            "text (kept_*.wav) and "
             "recordings not yet transcribed (unfinished recordings folder, "
             f"offered at startup). Independent of the {HISTORY_LIMIT_LABEL}: History entries "
             "whose archived audio was removed stay, but can no longer be "

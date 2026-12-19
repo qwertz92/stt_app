@@ -4665,13 +4665,19 @@ def test_benchmark_audio_picker_starts_in_recordings_dir(monkeypatch, tmp_path):
     _ = app
 
 
-def test_import_audio_picker_starts_in_recordings_dir(tmp_path):
+@pytest.mark.parametrize("archiving", [True, False])
+def test_import_audio_picker_starts_in_recordings_dir(tmp_path, monkeypatch, archiving):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    recordings_path = tmp_path / "recordings"
+    archive = tmp_path / "archive"
+    local = tmp_path / "recordings"
+    monkeypatch.setattr(
+        "stt_app.settings_dialog_import.default_recordings_dir", lambda: local
+    )
+    recordings_path = archive if archiving else local
 
     dialog = SettingsDialog(
         settings_store=_FakeSettingsStore(
-            AppSettings(recordings_dir=str(recordings_path))
+            AppSettings(recordings_dir=str(archive), save_all_recordings=archiving)
         ),
         secret_store=_FakeSecretStore(),
         app_logger=_FakeLogger(),
@@ -4690,6 +4696,7 @@ def test_import_audio_picker_starts_in_recordings_dir(tmp_path):
     assert dialog._import_file_dialog.width() >= 720
     assert dialog._import_file_dialog.height() >= 500
     assert recordings_path.is_dir()
+    assert archive.exists() == archiving
     dialog._on_import_file_dialog_finished(0)
     _ = app
 
@@ -4817,6 +4824,30 @@ def test_settings_can_edit_a_blocked_default_recordings_folder(monkeypatch, tmp_
         dialog.shutdown()
         dialog.deleteLater()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
+def test_import_folder_lookup_failure_is_visible_and_still_allows_browsing(monkeypatch):
+    dialog = SettingsDialog(
+        settings_store=_FakeSettingsStore(AppSettings()),
+        secret_store=_FakeSecretStore(),
+        app_logger=_FakeLogger(),
+    )
+    warnings = []
+
+    def blocked():
+        raise PermissionError("locked local profile")
+
+    monkeypatch.setattr(
+        settings_dialog_import_module, "default_recordings_dir", blocked
+    )
+    monkeypatch.setattr(
+        settings_dialog_import_module,
+        "styled_message_box",
+        lambda **kwargs: SimpleNamespace(exec=lambda: warnings.append(kwargs["text"])),
+    )
+    dialog.import_open_recordings_button.click()
+    assert len(warnings) == 1 and "locked local profile" in warnings[0]
+    assert dialog._import_file_dialog_dir() == ""
 
 
 def test_import_audio_picker_reuses_selected_file_directory(tmp_path):
