@@ -252,9 +252,11 @@ Verbatim pre-condensation text: `git show e608f86:docs/agents/settings-dialog.md
   The v2 list of pairs can express removal and a literal arrow in the source.
   Treat combining marks as parts of words at both boundaries. Match the
   longest eligible rule once, preserve adjacent sentence boundaries and
-  clean only punctuation or paired wrappers left by a removal. A closing
-  quote before a filler between quotations must survive, even when it
-  could also serve as an opening quote in a different context.
+  clean only punctuation or paired wrappers left by a removal. If an empty
+  wrapper directly separated words, restore a space for recognized
+  space-delimited scripts. Preserve continuous scripts such as Chinese or Thai.
+  A closing quote before a filler between quotations must survive, even when
+  it could also serve as an opening quote in a different context.
   The button counts applicable rules through `parse_corrections`. Rules run
   after Settings Save. The vocabulary sent to supporting providers and
   the words delivered during streaming have their own behavior.

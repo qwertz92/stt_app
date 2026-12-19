@@ -13,6 +13,14 @@ _MAX_PHRASE_LENGTH = 200
 _STRUCTURED = "v2\n"
 _SPACES = " \t\xa0\u202f"
 _FILLER_PUNCTUATION = ",.;:!?…"
+_SPACE_DELIMITED_LETTERS = (
+    "LATIN ",
+    "GREEK ",
+    "CYRILLIC ",
+    "ARABIC ",
+    "HEBREW ",
+    "DEVANAGARI ",
+)
 _PAIRS = {
     "(": ")",
     "[": "]",
@@ -134,10 +142,11 @@ def _trailing_openers(section: str, expected: list[str]) -> int:
 
 def _join_after_removal(
     left: str, right: str, depth: int, outer: str
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
     """Clean only the seam left by a removed phrase, never other lines."""
     before = left.rstrip(_SPACES)
     after = right.lstrip(_SPACES)
+    initial_depth = depth
     # Remove a pair only when it wrapped exactly the removed words.
     while depth and before and after:
         closing = after.lstrip(_FILLER_PUNCTUATION).lstrip(_SPACES)
@@ -148,11 +157,11 @@ def _join_after_removal(
         before, after = left.rstrip(_SPACES), right.lstrip(_SPACES)
     if (depth and left == before) or not before or before.endswith(("\r", "\n")):
         # The start of a sentence or of the words inside a wrapper.
-        return before, after.lstrip(_FILLER_PUNCTUATION).lstrip(_SPACES)
+        return before, after.lstrip(_FILLER_PUNCTUATION).lstrip(_SPACES), False
     if before.endswith((".", "!", "?", "…")) and after.startswith((".", "!", "?", "…")):
         # Keep the first sentence's ending when the filler was its own sentence.
         # Carry that boundary into the next seam for "Hello! Um. Uh. Next."
-        return before[:-1], before[-1] + after.lstrip(".!?…")
+        return before[:-1], before[-1] + after.lstrip(".!?…"), False
     # Trim only against an attached closing mark. A spaced guillemet
     # can open an inner quotation or carry intentional French spacing.
     if not after or (after == right and after[0] == outer) or after[0] in ".!?…;:\r\n":
@@ -161,11 +170,22 @@ def _join_after_removal(
             ("!", "?", ":", ";")
         ):
             after = right
-        return before.removesuffix(","), after
+        return before.removesuffix(","), after, False
     if after.startswith(","):
         right = after[1:]
         after = right.lstrip(_SPACES)
-    return left, after if left != before else right
+    return left, after if left != before else right, depth < initial_depth
+
+
+def _needs_word_separator(left: str, right: str, marks: str) -> bool:
+    # Infer a space only from familiar space-delimited scripts. In continuous
+    # text such as Chinese or Thai the wrapper need not mark a word boundary.
+    left = left.rstrip(marks)
+    return bool(left) and all(
+        char.isalpha()
+        and unicodedata.name(char, "").startswith(_SPACE_DELIMITED_LETTERS)
+        for char in (left[-1], right[0])
+    )
 
 
 def apply_personal_corrections(text: str, rules: str) -> str:
@@ -225,11 +245,32 @@ def apply_personal_corrections(text: str, rules: str) -> str:
     pieces.append(text[end:])
     sections.append("".join(pieces))
     previous = 0
+    removed_pairs: set[int] = set()
     for index, (depth, outer) in enumerate(wrappers, start=1):
-        sections[previous], sections[index] = _join_after_removal(
+        sections[previous], sections[index], removed_pair = _join_after_removal(
             sections[previous], sections[index], depth, outer
         )
+        if removed_pair:
+            removed_pairs.add(index)
         # Removing an empty wrapper may consume the entire next section.
         if sections[index]:
             previous = index
-    return "".join(sections)
+    if not removed_pairs:
+        return "".join(sections)
+
+    joined: list[str] = []
+    removed_pair = False
+    for index, section in enumerate(sections):
+        # Two adjacent wrapper-only removals can leave an empty section.
+        removed_pair = removed_pair or index in removed_pairs
+        if not section:
+            continue
+        if (
+            removed_pair
+            and joined
+            and _needs_word_separator(joined[-1], section, marks)
+        ):
+            joined.append(" ")
+        joined.append(section)
+        removed_pair = False
+    return "".join(joined)
